@@ -1716,10 +1716,6 @@ html[data-surface="butler-screen-ball"] #root {
   gap: 10px;
 }
 
-.new-task-view-mini .composer-permission {
-  display: none;
-}
-
 
 
 .app-shell {
@@ -6448,8 +6444,6 @@ html[data-surface="butler-screen-ball"] #root {
   flex: 0 0 auto;
 }
 
-.chat-composer:has(.mcp-picker-trigger[aria-expanded="true"]),
-.new-task-composer:has(.mcp-picker-trigger[aria-expanded="true"]),
 .chat-composer:has(.composer-add-trigger.active),
 .new-task-composer:has(.composer-add-trigger.active) {
   overflow: visible;
@@ -6490,6 +6484,19 @@ html[data-surface="butler-screen-ball"] #root {
   width: 16px;
   height: 16px;
   stroke-width: 1.8;
+}
+
+.composer-add-trigger > .mcp-picker-badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  pointer-events: none;
+}
+
+.composer-add-mcp-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .composer-add-popover {
@@ -8007,6 +8014,7 @@ html[data-surface="butler-screen-ball"] #root {
 
 .new-task-composer {
   position: relative;
+  container: composer / inline-size;
   width: 100%;
   overflow: hidden;
   border: 1px solid var(--fb-border-strong);
@@ -8049,7 +8057,7 @@ html[data-surface="butler-screen-ball"] #root {
   background: var(--fb-panel-bg);
 }
 
-.new-task-toolbar label:not(.composer-permission) {
+.new-task-toolbar .new-task-team-picker {
   display: inline-flex;
   min-width: 0;
   align-items: center;
@@ -8059,7 +8067,9 @@ html[data-surface="butler-screen-ball"] #root {
   font-weight: 500;
 }
 
-.new-task-toolbar label:not(.composer-permission) select {
+.new-task-team-picker select {
+  min-width: 0;
+  max-width: 100%;
   height: 30px;
   border: 0;
   border-radius: 999px;
@@ -8075,9 +8085,10 @@ html[data-surface="butler-screen-ball"] #root {
   background-size: 14px;
   cursor: pointer;
   transition: all 0.2s ease;
+  text-overflow: ellipsis;
 }
 
-.new-task-toolbar label:not(.composer-permission) select:hover {
+.new-task-team-picker select:hover {
   background-color: var(--fb-hover);
 }
 
@@ -8393,8 +8404,9 @@ html[data-surface="butler-screen-ball"] #root {
 
 .new-task-toolbar-tail {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
-  gap: var(--fb-spacing-md);
+  gap: 8px;
   margin-left: auto;
 }
 
@@ -8405,7 +8417,8 @@ html[data-surface="butler-screen-ball"] #root {
   width: calc(100% - 40px);
   min-height: 44px;
   align-items: center;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin: -1px auto 0;
   padding: 8px 14px 7px;
   border: 1px solid var(--fb-border);
@@ -8977,12 +8990,22 @@ button.new-task-context-control {
   background: var(--fb-brand-glow);
 }
 
-.composer-permission-label {
+.composer-approval {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 4px;
+  border-radius: 6px;
+  color: var(--fb-text-secondary);
+  font-size: 12px;
+}
+
+.composer-approval:hover,
+.composer-approval:focus-within {
+  color: var(--fb-text-primary);
+  background: var(--fb-hover);
 }
 
 .composer-permission-select {
@@ -9016,28 +9039,6 @@ button.new-task-context-control {
   cursor: not-allowed;
 }
 
-.composer-mcp-remote-notice {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  font-size: 11px;
-  color: var(--fb-text-tertiary);
-  background: var(--fb-bg-warning-subtle, rgba(255, 180, 0, 0.06));
-  border-radius: 6px;
-}
-
-.composer-mcp-remote-notice svg {
-  flex-shrink: 0;
-  opacity: 0.7;
-}
-
-.mcp-remote-notice-text {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .composer-session-config,
 .session-config-picker {
   position: relative;
@@ -9048,7 +9049,7 @@ button.new-task-context-control {
 }
 
 .composer-session-config .session-config-picker-trigger {
-  max-width: 240px;
+  max-width: min(240px, 100%);
   height: 30px;
   gap: 0;
   padding: 0 10px 0 12px;
@@ -10842,6 +10843,7 @@ button.new-task-context-control {
 
 .chat-composer {
   position: fixed;
+  container: composer / inline-size;
   grid-row: 2;
   left: 272px;
   right: var(--fb-detail-width, 440px);
@@ -11492,6 +11494,7 @@ button.new-task-context-control {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--fb-border);
   background: var(--fb-panel-bg);
@@ -11499,6 +11502,7 @@ button.new-task-context-control {
 
 .composer-tail {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 10px;
 }
@@ -11509,7 +11513,13 @@ button.new-task-context-control {
   white-space: nowrap;
 }
 
-/* ===== Scheduled send (composer) ===== */
+.composer-send-group {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
 .scheduled-send {
   position: relative;
   display: inline-flex;
@@ -11517,91 +11527,199 @@ button.new-task-context-control {
   flex: 0 0 auto;
 }
 
+.voice-mic-btn,
 .scheduled-send-trigger {
   display: inline-grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 1px solid var(--fb-border);
   border-radius: 999px;
   background: transparent;
   color: var(--fb-text-secondary);
+  line-height: 0;
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.scheduled-send-trigger:hover:not(:disabled),
-.scheduled-send-trigger.open {
+.voice-mic-btn:hover:not(:disabled, .recording),
+.scheduled-send-trigger:hover:not(:disabled, .open) {
   color: var(--fb-brand);
   border-color: var(--fb-brand);
   background: var(--fb-brand-glow);
 }
 
+.scheduled-send-trigger.open {
+  color: var(--fb-link);
+  border-color: var(--fb-brand);
+  background: var(--fb-brand-glow);
+}
+
+.voice-mic-btn:disabled,
 .scheduled-send-trigger:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.voice-mic-btn:focus-visible,
+.scheduled-send-trigger:focus-visible {
+  outline: 2px solid var(--fb-brand);
+  outline-offset: 2px;
+}
+
+.voice-mic-btn > svg,
+.scheduled-send-trigger > svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+
+.scheduled-send-preset:focus-visible,
+.scheduled-send-back:focus-visible,
+.scheduled-send-custom-input:focus-visible,
+.scheduled-send-custom-confirm:focus-visible {
+  outline: 2px solid var(--fb-brand);
+  outline-offset: -2px;
 }
 
 .scheduled-send-panel {
   position: fixed;
   z-index: 1200;
   display: grid;
-  gap: 8px;
-  padding: 12px;
-  border: 1px solid var(--fb-border);
-  border-radius: 12px;
+  box-sizing: border-box;
+  padding: 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--fb-border-strong);
+  border-radius: var(--fb-rounded-xl);
+  outline: none;
   background: var(--fb-panel-bg);
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+  box-shadow: var(--fb-shadow-lg);
   color: var(--fb-text-primary);
+  font-family: var(--fb-font);
 }
 
 .scheduled-send-panel-title {
-  font-size: 12px;
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--fb-text-secondary);
 }
 
 .scheduled-send-presets {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+  gap: 2px;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--fb-border);
 }
 
 .scheduled-send-preset {
-  min-width: 0;
-  height: 30px;
-  padding: 0 6px;
-  border: 1px solid var(--fb-border);
-  border-radius: 8px;
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--fb-rounded-md);
   background: transparent;
   color: var(--fb-text-primary);
   font: inherit;
-  font-size: 12.5px;
-  white-space: nowrap;
+  font-size: 13px;
+  text-align: left;
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
-.scheduled-send-preset:hover:not(:disabled) {
-  color: var(--fb-brand);
-  border-color: var(--fb-brand);
-  background: var(--fb-brand-glow);
+.scheduled-send-preset:hover:not(:disabled),
+.scheduled-send-back:hover {
+  background: var(--fb-panel-soft);
 }
 
-.scheduled-send-preset:disabled,
-.scheduled-send-custom-confirm:disabled {
+.scheduled-send-preset:disabled {
   opacity: 0.45;
-  cursor: not-allowed;
+  cursor: default;
 }
 
-.scheduled-send-needs-draft {
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: rgba(209, 134, 22, 0.1);
-  color: var(--fb-warning);
+.scheduled-send-time {
+  color: var(--fb-text-secondary);
   font-size: 12px;
-  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.scheduled-send-custom-trigger {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+}
+
+.scheduled-send-custom-trigger svg {
+  color: var(--fb-text-secondary);
+}
+
+.scheduled-send-back {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--fb-rounded-md);
+  background: transparent;
+  color: var(--fb-text-secondary);
+  cursor: pointer;
+}
+
+.scheduled-send-custom {
+  display: grid;
+  gap: 10px;
+  padding: 6px 8px 8px;
+}
+
+.scheduled-send-custom-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 8px;
+  border: 1px solid var(--fb-border-strong);
+  border-radius: var(--fb-rounded-md);
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-primary);
+  font: inherit;
+  font-size: 13px;
+}
+
+[data-theme="dark"] .scheduled-send-custom-input {
+  color-scheme: dark;
+}
+
+.scheduled-send-custom-confirm {
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--fb-rounded-md);
+  background: var(--fb-active);
+  color: var(--fb-active-fg);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scheduled-send-custom-confirm:hover {
+  opacity: 0.9;
+}
+
+.scheduled-send-error {
+  color: var(--fb-danger);
+  font-size: 12px;
 }
 
 .scheduled-send-bubble .msg-user .msg-bubble {
@@ -11780,9 +11898,12 @@ button.new-task-context-control {
 .composer-tools {
   display: inline-flex;
   min-width: 0;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.composer-tools .composer-session-config {
+  flex: 0 1 auto;
 }
 
 .preflight-warn {
@@ -18141,17 +18262,6 @@ button.ghost:disabled {
     font-size: 20px;
   }
 
-  .new-task-toolbar {
-    flex-wrap: wrap;
-    height: auto;
-  }
-
-  .new-task-toolbar-tail {
-    flex: 1 0 100%;
-    margin-left: 0;
-    justify-content: flex-end;
-  }
-
   .new-task-context-bar {
     width: calc(100% - 20px);
     flex-wrap: wrap;
@@ -18182,15 +18292,6 @@ button.ghost:disabled {
 
   .new-task-workspace-chip {
     max-width: min(100%, 260px);
-  }
-
-  .new-task-toolbar label {
-    flex: 1 1 150px;
-  }
-
-  .new-task-toolbar select {
-    max-width: none;
-    flex: 1;
   }
 
   .new-task-toolbar .new-task-send {
@@ -30354,15 +30455,47 @@ button.ghost:focus-visible,
   }
 }
 
-@media (min-width: 761px) {
-  .browser-preview-visible .chat-composer {
-    container: browser-composer / inline-size;
+@container composer (max-width: 540px) {
+  .composer-add-primary,
+  .composer-add-skills-panel {
+    max-width: calc(48cqw - 10px);
+  }
+
+  .composer-add-primary {
+    max-height: min(360px, 54vh);
+    overflow-y: auto;
+  }
+
+  .composer-add-menu-item > span {
+    overflow-wrap: anywhere;
+  }
+
+  .composer-tools .composer-hint {
+    display: none;
+  }
+
+  .composer-tools .composer-session-config .session-config-picker-trigger {
+    max-width: min(100%, 29cqw);
+  }
+
+  .new-task-agent-picker,
+  .new-task-agent-picker .agent-picker-trigger {
+    max-width: 30cqw;
   }
 }
-@container browser-composer (max-width: 360px) {
-  .composer-tail .composer-hint { display: none; }
-  .chat-composer-actions { gap: 8px; }
-  .composer-tail { flex-shrink: 0; }
+
+@container composer (max-width: 350px) {
+  .chat-composer-actions,
+  .new-task-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .composer-tail,
+  .new-task-toolbar-tail {
+    margin-left: auto;
+    gap: 6px;
+  }
 }
 
 /* Compact conversation outbox. The popover stays outside the transcript. */

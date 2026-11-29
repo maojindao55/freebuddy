@@ -11,6 +11,24 @@ export const SPEECH_PROVIDER_KINDS: readonly SpeechProviderKind[] = [
   "volcengine",
 ] as const;
 
+export function isSpeechProviderReady(
+  config: SpeechProviderConfig | undefined,
+  linkedProviders: readonly { id: string; enabled?: boolean; hasKey: boolean }[]
+): boolean {
+  if (!config?.enabled) return false;
+  if (config.kind === "volcengine") {
+    return config.volcAuthMode === "api_key"
+      ? config.hasApiKey
+      : Boolean(config.volcAppId?.trim() && config.hasVolcAccessToken);
+  }
+  if (config.credentialMode === "linked_provider") {
+    return linkedProviders.some(
+      (provider) => provider.id === config.linkedProviderId && provider.enabled && provider.hasKey
+    );
+  }
+  return config.hasApiKey;
+}
+
 export const DASHSCOPE_ENDPOINT_ORIGINS: Record<
   Exclude<DashScopeEndpointPreset, "custom">,
   string

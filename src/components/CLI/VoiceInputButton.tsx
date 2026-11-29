@@ -1,39 +1,53 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, LoaderCircle, Mic, X } from "lucide-react";
-import { speechClient } from "@/services/speech/client";
+import { LoaderCircle, Mic, X } from "lucide-react";
+import { nanoid } from "nanoid";
+import { speechClient, type SpeechProviderKind } from "@/services/speech/client";
 import { SpeechRecorder } from "@/services/speech/recorder";
-import { useSpeechStore } from "@/store/speechStore";
+import { useSpeechProviderReady, useSpeechStore } from "@/store/speechStore";
 import "./VoiceControls.css";
 
-function formatElapsed(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000));
-  const mins = Math.floor(totalSec / 60);
-  const secs = totalSec % 60;
-  return `${mins}:${secs.toString().padStart(2, "0")}`;
+const FIRST_PREVIEW_MS = 800;
+const PREVIEW_INTERVAL_MS = 1200;
+const PREVIEW_RETRY_MS = 2400;
+const MIN_PREVIEW_AUDIO_MS = 600;
+const MIN_SIGNAL_PEAK = 0.001;
+
+type VoiceHold = { pointerId: number } | { key: string };
+type VoicePhase = "idle" | "starting" | "recording" | "transcribing";
+
+interface VoiceSession {
+  hold: VoiceHold;
+  provider: SpeechProviderKind;
+  recorder: SpeechRecorder;
+  abort: AbortController;
+  originalDraft: string;
+  writtenDraft: string;
+  selectionStart: number;
+  selectionEnd: number;
+  previewText: string;
+  previewFromSample: number;
+  nextPreviewAt: number;
+  previewBusy: boolean;
+  finishing: boolean;
+  requestIds: Set<string>;
 }
 
-function insertTextAtCursor(
-  draft: string,
-  inserted: string,
-  textarea: HTMLTextAreaElement | null
-): { nextDraft: string; caretPos: number } {
-  const clean = inserted.trim();
-  if (!clean) return { nextDraft: draft, caretPos: draft.length };
-  if (!textarea) {
-    const sep = draft && !/\s$/.test(draft) ? " " : "";
-    const nextDraft = `${draft}${sep}${clean}`;
-    return { nextDraft, caretPos: nextDraft.length };
+function disposeSession(session: VoiceSession): void {
+  session.abort.abort();
+  session.recorder.cancel();
+  for (const requestId of session.requestIds) {
+    void speechClient.cancel(requestId).catch(() => {});
   }
-  const start = textarea.selectionStart ?? draft.length;
-  const end = textarea.selectionEnd ?? draft.length;
-  const before = draft.slice(0, start);
-  const after = draft.slice(end);
-  const leadSep = before && !/\s$/.test(before) ? " " : "";
-  const trailSep = after && !/^\s/.test(after) ? " " : "";
-  const nextDraft = `${before}${leadSep}${clean}${trailSep}${after}`;
-  const caretPos = before.length + leadSep.length + clean.length;
-  return { nextDraft, caretPos };
+  session.requestIds.clear();
+}
+
+function joinPreviewText(previous: string, next: string): string {
+  if (!previous) return next;
+  const needsSpace =
+    !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，。！？、]$/u.test(previous) &&
+    !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，。！？、,.!?;:]/u.test(next);
+  return previous + (needsSpace ? " " : "") + next;
 }
 
 export interface VoiceInputButtonProps {
@@ -43,7 +57,6 @@ export interface VoiceInputButtonProps {
   onAutoSend?: () => void;
   onOpenSpeechSettings?: () => void;
   disabled?: boolean;
-  compact?: boolean;
 }
 
 export function VoiceInputButton({
@@ -53,289 +66,298 @@ export function VoiceInputButton({
   onAutoSend,
   onOpenSpeechSettings,
   disabled = false,
-  compact = false,
 }: VoiceInputButtonProps) {
   const { t } = useTranslation();
   const available = speechClient.isAvailable();
   const loaded = useSpeechStore((s) => s.loaded);
   const load = useSpeechStore((s) => s.load);
-  const activeAsrProvider = useSpeechStore((s) => s.config?.preferences.activeAsrProvider ?? null);
-  const asrAfterTranscribe = useSpeechStore(
-    (s) => s.config?.preferences.asrAfterTranscribe ?? "insert"
-  );
-  const asrInputDeviceId = useSpeechStore(
-    (s) => s.config?.preferences.asrInputDeviceId ?? ""
-  );
+  const asrReady = useSpeechProviderReady("asr");
+  const activeAsrProvider = useSpeechStore((s) => s.config?.preferences.activeAsrProvider);
+  const asrAfterTranscribe = useSpeechStore((s) => s.config?.preferences.asrAfterTranscribe);
+  const asrInputDeviceId = useSpeechStore((s) => s.config?.preferences.asrInputDeviceId);
   const transcribe = useSpeechStore((s) => s.transcribe);
 
-  const [phase, setPhase] = useState<"idle" | "recording" | "transcribing">("idle");
-  const [level, setLevel] = useState(0);
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [phase, setPhase] = useState<VoicePhase>("idle");
   const [error, setError] = useState<string | null>(null);
-
-  const recorderRef = useRef<SpeechRecorder | null>(null);
-  const activeReqIdRef = useRef<string | null>(null);
-  const mountedRef = useRef(true);
+  const sessionRef = useRef<VoiceSession | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const pendingAutoSendRef = useRef(false);
+  const pendingAutoSend = useRef<string | null>(null);
 
   useEffect(() => {
-    if (available && !loaded) {
-      void load();
-    }
+    if (available && !loaded) void load();
   }, [available, loaded, load]);
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      recorderRef.current?.cancel();
-      recorderRef.current = null;
-      if (activeReqIdRef.current && speechClient.isAvailable()) {
-        void speechClient.cancel(activeReqIdRef.current).catch(() => {});
-        activeReqIdRef.current = null;
-      }
-    };
+  useEffect(() => () => {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    if (session) disposeSession(session);
   }, []);
 
   useEffect(() => {
-    if (!pendingAutoSendRef.current) return;
-    pendingAutoSendRef.current = false;
-    if (draft.trim()) {
-      onAutoSend?.();
-    }
-  }, [draft, onAutoSend]);
+    if (phase !== "idle" || pendingAutoSend.current === null) return;
+    const expectedDraft = pendingAutoSend.current;
+    pendingAutoSend.current = null;
+    if (draft === expectedDraft) onAutoSend?.();
+  }, [draft, onAutoSend, phase]);
 
   useEffect(() => {
     if (!error) return;
-    const timer = window.setTimeout(() => {
-      if (mountedRef.current) setError(null);
-    }, 6000);
+    const timer = window.setTimeout(() => setError(null), 6000);
     return () => window.clearTimeout(timer);
   }, [error]);
 
-  const finishRecording = useCallback(async () => {
-    const recorder = recorderRef.current;
-    if (!recorder || !recorder.isRecording) return;
+  const closeSession = useCallback((session: VoiceSession, restoreDraft = false) => {
+    if (sessionRef.current !== session) return;
+    sessionRef.current = null;
+    disposeSession(session);
+    if (restoreDraft && draftRef.current === session.writtenDraft && session.writtenDraft !== session.originalDraft) {
+      draftRef.current = session.originalDraft;
+      onDraft(session.originalDraft);
+    }
+    setPhase("idle");
+  }, [onDraft]);
+
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (session && (!asrReady || !available || disabled ||
+        session.provider !== activeAsrProvider || draft !== session.writtenDraft)) {
+      closeSession(session);
+    }
+  }, [activeAsrProvider, asrReady, available, closeSession, disabled, draft]);
+
+  const publishText = useCallback((session: VoiceSession, text: string) => {
+    if (sessionRef.current !== session || draftRef.current !== session.writtenDraft) return;
+    const before = session.originalDraft.slice(0, session.selectionStart);
+    const after = session.originalDraft.slice(session.selectionEnd);
+    const lead = before && !/\s$/.test(before) ? " " : "";
+    const trail = after && !/^\s/.test(after) ? " " : "";
+    const caret = before.length + lead.length + text.length;
+    const nextDraft = before + lead + text + trail + after;
+    session.writtenDraft = nextDraft;
+    draftRef.current = nextDraft;
+    onDraft(nextDraft);
+    return caret;
+  }, [onDraft]);
+
+  const transcribeAudio = useCallback(async (session: VoiceSession, wav: Uint8Array) => {
+    const requestId = `asr-${nanoid()}`;
+    session.requestIds.add(requestId);
+    try {
+      const result = await transcribe(wav, { provider: session.provider, requestId });
+      return result.text.trim();
+    } finally {
+      session.requestIds.delete(requestId);
+    }
+  }, [transcribe]);
+
+  const updatePreview = async (session: VoiceSession, elapsedMs: number) => {
+    if (sessionRef.current !== session || session.finishing || session.previewBusy ||
+        elapsedMs < session.nextPreviewAt) return;
+    session.nextPreviewAt = elapsedMs + PREVIEW_INTERVAL_MS;
+    session.previewBusy = true;
+    try {
+      const audio = await session.recorder.snapshot(session.previewFromSample);
+      if (sessionRef.current !== session || session.finishing || audio.durationMs < MIN_PREVIEW_AUDIO_MS) return;
+      if (audio.peak < MIN_SIGNAL_PEAK) {
+        session.previewFromSample = audio.endSample;
+        return;
+      }
+      const text = await transcribeAudio(session, audio.wav);
+      if (sessionRef.current !== session) return;
+      session.previewFromSample = audio.endSample;
+      if (!text) return;
+      session.previewText = joinPreviewText(session.previewText, text);
+      publishText(session, session.previewText);
+    } catch {
+      session.nextPreviewAt = elapsedMs + PREVIEW_RETRY_MS;
+    } finally {
+      session.previewBusy = false;
+    }
+  };
+
+  const finishRecording = useCallback(async (session: VoiceSession) => {
+    if (sessionRef.current !== session || session.finishing) return;
+    if (!session.recorder.isRecording) {
+      closeSession(session);
+      return;
+    }
+    session.finishing = true;
     setPhase("transcribing");
-    setLevel(0);
 
     try {
-      const { wav, durationMs, peak } = await recorder.stop();
-      if (!mountedRef.current) return;
-      if (wav.byteLength <= 44 || durationMs < 250) {
-        setPhase("idle");
+      const audio = await session.recorder.stop();
+      if (sessionRef.current !== session) return;
+      if (audio.durationMs < 250) {
         setError(t("speech.recordingTooShort"));
         return;
       }
-      if (peak < 0.001) {
-        setPhase("idle");
+      if (audio.peak < MIN_SIGNAL_PEAK) {
         setError(t("speech.micSilent"));
         return;
       }
 
-      const reqId = `asr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      activeReqIdRef.current = reqId;
-      const result = await transcribe(wav, { requestId: reqId, mimeType: "audio/wav" });
-      if (!mountedRef.current || activeReqIdRef.current !== reqId) return;
-      activeReqIdRef.current = null;
-
-      const text = result.text.trim();
+      const text = await transcribeAudio(session, audio.wav);
+      if (sessionRef.current !== session) return;
       if (!text) {
-        setPhase("idle");
-        setError(t("speech.emptyTranscript"));
+        if (!session.previewText) setError(t("speech.emptyTranscript"));
         return;
       }
 
-      const { nextDraft, caretPos } = insertTextAtCursor(
-        draftRef.current,
-        text,
-        textareaRef.current
-      );
+      const caret = publishText(session, text);
+      if (caret === undefined) return;
       if (asrAfterTranscribe === "send" && onAutoSend) {
-        pendingAutoSendRef.current = true;
+        pendingAutoSend.current = session.writtenDraft;
+      } else {
+        window.setTimeout(() => {
+          if (sessionRef.current || draftRef.current !== session.writtenDraft) return;
+          const textarea = textareaRef.current;
+          textarea?.focus({ preventScroll: true });
+          textarea?.setSelectionRange(caret, caret);
+        }, 0);
       }
-      onDraft(nextDraft);
-      setPhase("idle");
-      setError(null);
-
-      window.setTimeout(() => {
-        const el = textareaRef.current;
-        if (!el) return;
-        el.focus();
-        try {
-          el.setSelectionRange(caretPos, caretPos);
-        } catch {
-          // ignore
-        }
-      }, 0);
     } catch (err) {
-      if (!mountedRef.current) return;
-      activeReqIdRef.current = null;
-      const message = err instanceof Error ? err.message : String(err);
-      setPhase("idle");
-      if (!/cancelled/i.test(message)) {
-        setError(message);
+      if (sessionRef.current === session) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/cancelled/i.test(message)) setError(message);
       }
+    } finally {
+      closeSession(session);
     }
-  }, [asrAfterTranscribe, onAutoSend, onDraft, t, textareaRef, transcribe]);
-
-  const cancelActive = useCallback(() => {
-    if (phase === "recording") {
-      recorderRef.current?.cancel();
-      setPhase("idle");
-      setLevel(0);
-      setElapsedMs(0);
-      return;
-    }
-    if (phase === "transcribing" && activeReqIdRef.current) {
-      const reqId = activeReqIdRef.current;
-      activeReqIdRef.current = null;
-      void speechClient.cancel(reqId).catch(() => {});
-      setPhase("idle");
-    }
-  }, [phase]);
+  }, [asrAfterTranscribe, closeSession, onAutoSend, publishText, t, textareaRef, transcribeAudio]);
 
   useEffect(() => {
-    if (phase !== "recording") return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        cancelActive();
-      }
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      const session = sessionRef.current;
+      if (!session || event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeSession(session, true);
     };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [phase, cancelActive]);
+    const releaseOnBlur = () => {
+      const session = sessionRef.current;
+      if (session) void finishRecording(session);
+    };
+    if (phase === "idle") return;
+    window.addEventListener("keydown", cancelOnEscape, true);
+    window.addEventListener("blur", releaseOnBlur);
+    return () => {
+      window.removeEventListener("keydown", cancelOnEscape, true);
+      window.removeEventListener("blur", releaseOnBlur);
+    };
+  }, [closeSession, finishRecording, phase]);
 
-  const startRecording = async () => {
-    if (disabled || phase !== "idle") return;
+  const startRecording = async (hold: VoiceHold) => {
+    if (!activeAsrProvider || !asrReady || disabled || sessionRef.current) return;
+    const originalDraft = draftRef.current;
+    const textarea = textareaRef.current;
+    const session: VoiceSession = {
+      hold,
+      provider: activeAsrProvider,
+      recorder: new SpeechRecorder(),
+      abort: new AbortController(),
+      originalDraft,
+      writtenDraft: originalDraft,
+      selectionStart: textarea?.selectionStart ?? originalDraft.length,
+      selectionEnd: textarea?.selectionEnd ?? originalDraft.length,
+      previewText: "",
+      previewFromSample: 0,
+      nextPreviewAt: FIRST_PREVIEW_MS,
+      previewBusy: false,
+      finishing: false,
+      requestIds: new Set(),
+    };
+    sessionRef.current = session;
     setError(null);
-
-    if (!activeAsrProvider) {
-      onOpenSpeechSettings?.();
-      return;
-    }
+    setPhase("starting");
 
     try {
-      const statusRes = await speechClient.microphoneStatus();
-      if (statusRes.status === "not-determined") {
-        const reqRes = await speechClient.requestMicrophone();
-        if (!reqRes.granted) {
+      const { status } = await speechClient.microphoneStatus();
+      if (sessionRef.current !== session) return;
+      if (status === "not-determined") {
+        const result = await speechClient.requestMicrophone();
+        if (sessionRef.current !== session) return;
+        if (!result.granted) {
           setError(t("speech.micDenied"));
+          closeSession(session);
           return;
         }
-      } else if (statusRes.status === "denied" || statusRes.status === "restricted") {
+      } else if (status === "denied" || status === "restricted") {
         setError(t("speech.micDenied"));
+        closeSession(session);
         return;
       }
 
-      if (!recorderRef.current) {
-        recorderRef.current = new SpeechRecorder();
-      }
-      setElapsedMs(0);
-      setLevel(0);
-      await recorderRef.current.start({
-        maxDurationSec: 115,
-        deviceId: asrInputDeviceId || undefined,
-        onLevel: (lvl) => {
-          if (mountedRef.current) setLevel(lvl);
-        },
-        onElapsed: (ms) => {
-          if (mountedRef.current) setElapsedMs(ms);
-        },
-        onAutoStop: () => {
-          void finishRecording();
-        },
+      await session.recorder.start({
+        signal: session.abort.signal,
+        deviceId: asrInputDeviceId,
+        onElapsed: (elapsedMs) => void updatePreview(session, elapsedMs),
+        onAutoStop: () => void finishRecording(session),
       });
-      if (mountedRef.current) {
-        setPhase("recording");
-      }
+      if (sessionRef.current === session) setPhase("recording");
     } catch (err) {
-      if (!mountedRef.current) return;
-      recorderRef.current?.cancel();
-      setPhase("idle");
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(/denied|permission|notallowed/i.test(msg) ? t("speech.micDenied") : msg);
+      if (sessionRef.current !== session) return;
+      const message = err instanceof Error ? err.message : String(err);
+      setError(/denied|permission|notallowed/i.test(message) ? t("speech.micDenied") : message);
+      closeSession(session);
     }
   };
 
-  if (!available) return null;
+  const releasePointer = (pointerId: number) => {
+    const session = sessionRef.current;
+    if (session && "pointerId" in session.hold && session.hold.pointerId === pointerId) {
+      void finishRecording(session);
+    }
+  };
 
-  if (phase === "recording") {
-    const scaled = Math.min(1, level * 5);
-    const heights = [0.45, 0.85, 1, 0.65].map((w) =>
-      Math.max(3, Math.round(3 + scaled * 11 * w))
-    );
-    return (
-      <div className="voice-input-wrap">
-        <div className="voice-recording-pill" role="status" aria-live="polite">
-          <span className="voice-rec-dot" aria-hidden="true" />
-          {!compact && (
-            <span className="voice-level-bars" aria-hidden="true">
-              {heights.map((h, i) => (
-                <span key={i} className="voice-level-bar" style={{ height: `${h}px` }} />
-              ))}
-            </span>
-          )}
-          <span className="voice-rec-timer">{formatElapsed(elapsedMs)}</span>
-          <button
-            type="button"
-            className="voice-pill-btn confirm"
-            title={t("speech.stopRecording")}
-            aria-label={t("speech.stopRecording")}
-            onClick={() => void finishRecording()}
-          >
-            <Check size={13} />
-          </button>
-          <button
-            type="button"
-            className="voice-pill-btn"
-            title={t("speech.cancelRecording")}
-            aria-label={t("speech.cancelRecording")}
-            onClick={cancelActive}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (!available || (!asrReady && phase === "idle")) return null;
 
-  if (phase === "transcribing") {
-    return (
-      <div className="voice-input-wrap">
-        <div className="voice-recording-pill transcribing" role="status" aria-live="polite">
-          <LoaderCircle size={13} className="spin" aria-hidden="true" />
-          {!compact && <span>{t("speech.transcribing")}</span>}
-          <button
-            type="button"
-            className="voice-pill-btn"
-            title={t("speech.cancelTranscribing")}
-            aria-label={t("speech.cancelTranscribing")}
-            onClick={cancelActive}
-          >
-            <X size={13} />
-          </button>
-        </div>
-      </div>
-    );
-  }
-
+  const isRecording = phase === "recording";
+  const isTranscribing = phase === "transcribing";
+  const busy = phase === "starting" || isTranscribing;
   return (
     <div className="voice-input-wrap">
       <button
         type="button"
-        className={`voice-mic-btn${!activeAsrProvider ? " unconfigured" : ""}`}
-        disabled={disabled}
-        title={activeAsrProvider ? t("speech.voiceInput") : t("speech.voiceInputSetup")}
-        aria-label={activeAsrProvider ? t("speech.voiceInput") : t("speech.voiceInputSetup")}
-        onClick={() => void startRecording()}
+        className={`voice-mic-btn${isRecording ? " recording" : ""}`}
+        disabled={disabled && phase === "idle"}
+        title={t(isRecording ? "speech.releaseVoiceInput" : isTranscribing ? "speech.transcribing" : "speech.voiceInput")}
+        aria-label={t("speech.voiceInput")}
+        aria-pressed={isRecording}
+        aria-busy={busy}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || !event.isPrimary || disabled || sessionRef.current) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          void startRecording({ pointerId: event.pointerId });
+        }}
+        onPointerUp={(event) => releasePointer(event.pointerId)}
+        onPointerCancel={(event) => releasePointer(event.pointerId)}
+        onLostPointerCapture={(event) => releasePointer(event.pointerId)}
+        onContextMenu={(event) => event.preventDefault()}
+        onKeyDown={(event) => {
+          if (event.key !== " " && event.key !== "Enter") return;
+          event.preventDefault();
+          if (!event.repeat) void startRecording({ key: event.key });
+        }}
+        onKeyUp={(event) => {
+          const session = sessionRef.current;
+          if (session && "key" in session.hold && session.hold.key === event.key) {
+            event.preventDefault();
+            void finishRecording(session);
+          }
+        }}
+        onBlur={() => {
+          const session = sessionRef.current;
+          if (session && "key" in session.hold) void finishRecording(session);
+        }}
       >
-        <Mic size={16} strokeWidth={1.8} aria-hidden="true" />
+        {busy ? <LoaderCircle className="spin" aria-hidden="true" /> :
+          <Mic strokeWidth={1.8} aria-hidden="true" />}
       </button>
+      <span className="sr-only" role="status">
+        {isRecording ? t("speech.releaseVoiceInput") : isTranscribing ? t("speech.transcribing") : ""}
+      </span>
       {error && (
         <div className="voice-error-popover" role="alert">
           <span className="voice-error-text" title={error}>

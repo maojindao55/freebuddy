@@ -129,25 +129,33 @@ test("scheduled message renders as a user bubble in the thread with a countdown 
   assert.match(stylesSource, /\.chat-scroll > \.msg,\s+\.chat-scroll > \.scheduled-send-bubble,/);
 });
 
-test("scheduled send trigger stays clickable with an empty draft; the message stays in the composer", () => {
+test("scheduled send uses the Clock4 icon beside the primary action when there is something to schedule", () => {
   assert.match(controlSource, /className=\{`scheduled-send-trigger\$\{open \? " open" : ""\}`\}\s+title=\{t\("scheduledSend\.trigger"\)\}\s+aria-label=\{t\("scheduledSend\.trigger"\)\}\s+disabled=\{disabled\}/);
-  assert.doesNotMatch(controlSource, /disabled=\{disabled \|\| !canSchedule\}/);
+  assert.match(controlSource, /if \(!canSchedule\) return null/);
+  assert.match(controlSource, /<Clock4 aria-hidden="true"/);
+  assert.match(stylesSource, /\.voice-mic-btn,\s*\.scheduled-send-trigger\s*\{/);
+  assert.equal((chatViewSource.match(/className="composer-send-group"/g) ?? []).length, 2);
+  assert.doesNotMatch(stylesSource, /\.composer-send-group:has\(\.scheduled-send-trigger\)/);
   assert.doesNotMatch(controlSource, /<textarea/);
-  assert.match(controlSource, /className="scheduled-send-needs-draft"/);
-  assert.match(controlSource, /if \(!canSchedule\) return;\s+onSchedule\(fireAt, triggerKind\)/);
-  assert.equal((controlSource.match(/disabled=\{!canSchedule\}/g) ?? []).length, 2);
-  assert.match(controlSource, /disabled=\{!canSchedule \|\| codexReset\.kind !== "ready"\}/);
+  assert.match(controlSource, /if \(!canSchedule \|\| disabled\) return;\s+onSchedule\(fireAt, triggerKind\)/);
+  assert.match(controlSource, /disabled=\{codexReset\.kind !== "ready"\}/);
   // Compact panel: no explanatory paragraph or section labels.
   assert.doesNotMatch(controlSource, /scheduledSend\.panelHint|scheduled-send-section-label/);
 });
 
 test("scheduled send control offers presets, quota reset, and a custom time", () => {
   assert.match(controlSource, /SCHEDULED_SEND_PRESET_MINUTES\.map/);
+  assert.match(controlSource, /const fireAt = presetFireAt\(minutes, now\);[\s\S]*commit\(fireAt, "delay"\)/);
+  assert.match(controlSource, /formatScheduledFireTime\(fireAt, now, i18n\.language\)/);
   assert.match(controlSource, /cliClient\s*\.codexUsage\(\)/);
   assert.match(controlSource, /pickCodexUsageResetAt\(result\.windows\)/);
   assert.match(controlSource, /type="datetime-local"/);
+  assert.match(controlSource, /showCustom \? \(/);
+  assert.match(controlSource, /setShowCustom\(true\)/);
+  assert.match(controlSource, /<button type="submit" className="scheduled-send-custom-confirm">/);
   assert.match(controlSource, /document\.addEventListener\("mousedown", onPointerDown\)/);
-  assert.match(controlSource, /event\.key === "Escape"/);
+  assert.match(controlSource, /event\.key !== "Escape"/);
+  assert.match(controlSource, /triggerRef\.current\?\.focus\(\)/);
   assert.match(controlSource, /createPortal\(/);
 });
 
@@ -179,7 +187,7 @@ test("scheduled send styles and translations exist in both locales", () => {
     ".scheduled-send-panel",
     ".scheduled-send-preset",
     ".scheduled-send-meta",
-    ".scheduled-send-needs-draft"
+    ".composer-send-group"
   ]) {
     assert.ok(stylesSource.includes(`${cls} {`), `missing style ${cls}`);
   }

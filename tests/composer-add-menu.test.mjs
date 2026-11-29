@@ -15,7 +15,7 @@ const stylesSource = fs.readFileSync(
   "utf8"
 );
 
-test("composer consolidates attachments, skills, and plugins behind one add menu", () => {
+test("composer consolidates attachments, skills, plugins, and MCP behind one add menu", () => {
   assert.equal((chatViewSource.match(/<ComposerAddMenu/g) ?? []).length, 2);
   assert.doesNotMatch(chatViewSource, /<SkillPicker/);
   assert.doesNotMatch(chatViewSource, /<PaperclipIcon/);
@@ -25,6 +25,9 @@ test("composer consolidates attachments, skills, and plugins behind one add menu
   assert.match(menuSource, /pluginsClient\.list\(pluginAgent\)/);
   assert.match(menuSource, /skills\.menuSummary/);
   assert.match(menuSource, /plugins\.menuSummary/);
+  assert.match(menuSource, /mcp\.menuSummary/);
+  assert.match(menuSource, /activePanel === "mcp" && mcp && \(\s*<McpServerPicker/);
+  assert.doesNotMatch(chatViewSource, /<McpServerPicker/);
   assert.match(menuSource, /selectedAvailableCount/);
   assert.match(menuSource, /attachmentPreviewUrl\(plugin\.iconPath\)/);
   assert.match(chatViewSource, /plugin:\/\/\$\{plugin\.name\}@\$\{plugin\.marketplace\}/);
@@ -33,10 +36,11 @@ test("composer consolidates attachments, skills, and plugins behind one add menu
 test("composer add menu supports dismiss and independent disabled states", () => {
   assert.match(menuSource, /document\.addEventListener\("mousedown", closeOnOutsidePointer\)/);
   assert.match(menuSource, /event\.key !== "Escape"/);
-  assert.match(menuSource, /attachmentDisabled && skillsDisabled && \(!pluginAgent \|\| pluginsDisabled\)/);
+  assert.match(menuSource, /attachmentDisabled && skillsDisabled &&\s*\(!pluginAgent \|\| pluginsDisabled\)/);
   assert.match(menuSource, /disabled=\{attachmentDisabled\}/);
   assert.match(menuSource, /disabled=\{skillsDisabled\}/);
   assert.match(menuSource, /disabled=\{pluginsDisabled\}/);
+  assert.match(menuSource, /disabled=\{!mcp \|\| mcp\.disabled\}/);
   assert.match(menuSource, /onClick=\{\(\) => setActivePanel\("skills"\)\}/);
   assert.match(menuSource, /onClick=\{\(\) => setActivePanel\("plugins"\)\}/);
   assert.match(menuSource, /aria-expanded=\{open\}/);

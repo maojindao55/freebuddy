@@ -1,23 +1,25 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 function readRepoFile(relPath) {
   return fs.readFileSync(new URL(relPath, import.meta.url), "utf8");
 }
 
-async function importTranspiledTs(relPath) {
-  const source = readRepoFile(relPath);
+function transpiledTsUrl(source) {
   const transpiled = ts.transpileModule(source, {
     compilerOptions: {
       module: ts.ModuleKind.ES2022,
       target: ts.ScriptTarget.ES2022,
     },
   }).outputText;
-  return import(
-    `data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`
-  );
+  return `data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`;
+}
+
+function importTranspiledTs(relPath) {
+  return import(transpiledTsUrl(readRepoFile(relPath)));
 }
 
 test("wavEncoder encodes valid 16-bit mono PCM WAV, downsamples, and computes RMS", async () => {
@@ -64,6 +66,114 @@ test("wavEncoder encodes valid 16-bit mono PCM WAV, downsamples, and computes RM
   ]);
   assert.ok(Math.abs(mixedBothActive[0] - 0.3) < 1e-6);
   assert.ok(Math.abs(mixedBothActive[1] + 0.3) < 1e-6);
+});
+
+test("voice PCM worklet publishes frames during capture in order", () => {
+  const frames = [];
+  let Processor;
+  runInNewContext(readRepoFile("../src/services/speech/pcmCapture.worklet.js"), {
+    Float32Array,
+    AudioWorkletProcessor: class {
+      port = { postMessage: (samples) => frames.push(samples) };
+    },
+    registerProcessor: (name, processor) => {
+      assert.equal(name, "freebuddy-speech-pcm");
+      Processor = processor;
+    },
+  });
+
+  const capture = new Processor();
+  capture.process([[new Float32Array(2000).fill(0.5)]]);
+  assert.equal(frames.length, 0);
+  capture.process([[new Float32Array(100).fill(-0.5)]]);
+  assert.deepEqual([...frames[0].slice(1998, 2002)], [0.5, 0.5, -0.5, -0.5]);
+  capture.process([[new Float32Array(1996)]]);
+  assert.equal(frames.length, 2);
+  assert.equal(frames[1][51], -0.5);
+  assert.equal(frames[1][52], 0);
+});
+
+test("voice recorder previews only new audio, then flushes while releasing the microphone", async (t) => {
+  const wavUrl = transpiledTsUrl(readRepoFile("../src/services/speech/wavEncoder.ts"));
+  const recorderSource = readRepoFile("../src/services/speech/recorder.ts")
+    .replace('"./wavEncoder"', JSON.stringify(wavUrl));
+  const { SpeechRecorder } = await import(transpiledTsUrl(recorderSource));
+
+  let mediaRecorder;
+  class FakeMediaRecorder {
+    static isTypeSupported() { return true; }
+    state = "inactive";
+    emit(samples) {
+      this.ondataavailable?.({ data: new Blob([new Uint8Array(samples)]) });
+    }
+    start() {
+      mediaRecorder = this;
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      queueMicrotask(() => {
+        this.emit(1600);
+        this.onstop?.();
+      });
+    }
+  }
+
+  class FakeAudioContext {
+    sampleRate = 16000;
+    state = "running";
+    async decodeAudioData(buffer) {
+      return {
+        sampleRate: this.sampleRate,
+        numberOfChannels: 1,
+        getChannelData: () => new Float32Array(buffer.byteLength).fill(0.5),
+      };
+    }
+    async close() {
+      this.state = "closed";
+    }
+  }
+
+  const track = { stopped: false, stop() { this.stopped = true; } };
+  const stream = { getTracks: () => [track] };
+  const mediaDevices = { getUserMedia: async () => stream };
+  const globals = {
+    navigator: { mediaDevices },
+    MediaRecorder: FakeMediaRecorder,
+    window: { AudioContext: FakeAudioContext, setInterval, clearInterval, setTimeout, clearTimeout },
+  };
+  const recorder = new SpeechRecorder();
+  t.after(() => recorder.cancel());
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else delete globalThis[key];
+    });
+  }
+
+  await recorder.start();
+  mediaRecorder.emit(16000);
+  const first = await recorder.snapshot(0);
+  assert.equal(first.durationMs, 1000);
+  assert.equal(first.endSample, 16000);
+  assert.equal(track.stopped, false);
+  mediaRecorder.emit(8000);
+  const second = await recorder.snapshot(first.endSample);
+  assert.equal(second.durationMs, 500);
+  assert.equal(second.endSample, 24000);
+
+  const final = recorder.stop();
+  assert.equal(track.stopped, true);
+  assert.equal((await final).durationMs, 1600);
+
+  track.stopped = false;
+  const abort = new AbortController();
+  const pending = new SpeechRecorder().start({ signal: abort.signal });
+  abort.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  assert.equal(track.stopped, true);
 });
 
 test("speechText strips code blocks & markdown, chunks long text, and builds silent WAV", async () => {
@@ -131,6 +241,47 @@ test("speechText strips code blocks & markdown, chunks long text, and builds sil
   assert.ok(Math.abs(toneInfo.rms - 0.5) < 0.001);
 
   assert.equal(textMod.inspectPcm16Wav(new Uint8Array(10)).valid, false);
+});
+
+test("speech UI requires an enabled provider with credentials for its selected auth mode", async () => {
+  const { defaultSpeechProviderConfig, isSpeechProviderReady } = await import(
+    "../dist-electron/shared/speechCatalog.js"
+  );
+
+  const deepseek = { ...defaultSpeechProviderConfig("deepseek"), enabled: true };
+  assert.equal(isSpeechProviderReady(undefined, []), false);
+  assert.equal(isSpeechProviderReady(deepseek, []), false);
+  assert.equal(
+    isSpeechProviderReady({ ...deepseek, enabled: false, hasApiKey: true }, []),
+    false
+  );
+  assert.equal(isSpeechProviderReady({ ...deepseek, hasApiKey: true }, []), true);
+
+  const linked = {
+    ...defaultSpeechProviderConfig("dashscope"),
+    enabled: true,
+    hasApiKey: true,
+    credentialMode: "linked_provider",
+    linkedProviderId: "bailian",
+  };
+  const bailian = { id: "bailian", enabled: true, hasKey: true };
+  assert.equal(isSpeechProviderReady(linked, []), false);
+  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, enabled: false }]), false);
+  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, hasKey: false }]), false);
+  assert.equal(isSpeechProviderReady(linked, [bailian]), true);
+
+  const volcengine = {
+    ...defaultSpeechProviderConfig("volcengine"),
+    enabled: true,
+    volcAppId: "app",
+    hasVolcAccessToken: true,
+  };
+  assert.equal(isSpeechProviderReady({ ...volcengine, volcAppId: undefined }, []), false);
+  assert.equal(isSpeechProviderReady({ ...volcengine, hasVolcAccessToken: false }, []), false);
+  assert.equal(isSpeechProviderReady(volcengine, []), true);
+  const volcApiKeyMode = { ...volcengine, volcAuthMode: "api_key" };
+  assert.equal(isSpeechProviderReady(volcApiKeyMode, []), false);
+  assert.equal(isSpeechProviderReady({ ...volcApiKeyMode, hasApiKey: true }, []), true);
 });
 
 test("speechCatalog resolves DashScope PAYG / Token Plan origins and detects key mismatch", async () => {

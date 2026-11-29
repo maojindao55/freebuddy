@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isSpeechProviderReady } from "../../electron/shared/speechCatalog";
 import {
   speechClient,
   type SpeechConfigSnapshot,
@@ -14,6 +15,7 @@ import {
   speechPlayer,
   type SpeechPlaybackStatus,
 } from "@/services/speech/player";
+import { useProviderStore } from "./providerStore";
 
 interface SpeechState {
   config: SpeechConfigSnapshot | null;
@@ -131,3 +133,14 @@ export const useSpeechStore = create<SpeechState>((set, get) => {
     },
   };
 });
+
+export function useSpeechProviderReady(target: "asr" | "tts"): boolean {
+  const provider = useSpeechStore(({ config }) => {
+    if (!config) return undefined;
+    const kind = target === "asr"
+      ? config.preferences.activeAsrProvider
+      : config.preferences.activeTtsProvider;
+    return kind ? config.providers[kind] : undefined;
+  });
+  return useProviderStore((state) => isSpeechProviderReady(provider, state.providers));
+}

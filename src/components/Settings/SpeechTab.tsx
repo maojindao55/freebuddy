@@ -17,6 +17,7 @@ import {
   SPEECH_CATALOG,
   SPEECH_PROVIDER_KINDS,
   detectDashScopeKeyEndpointMismatch,
+  isSpeechProviderReady,
   resolveDashScopeOrigin,
 } from "../../../electron/shared/speechCatalog";
 import { cliClient } from "@/services/cli/client";
@@ -86,19 +87,6 @@ function configToDraft(cfg: SpeechProviderConfig): ProviderFormDraft {
     ttsModel: cfg.ttsModel ?? SPEECH_CATALOG[cfg.kind].ttsModels[0]?.id ?? "",
     ttsVoice: cfg.ttsVoice ?? SPEECH_CATALOG[cfg.kind].ttsVoices[0]?.id ?? "",
   };
-}
-
-function isProviderReady(cfg: SpeechProviderConfig): boolean {
-  if (!cfg.enabled) return false;
-  if (cfg.kind === "volcengine") {
-    return cfg.volcAuthMode === "api_key"
-      ? cfg.hasApiKey
-      : Boolean(cfg.volcAppId?.trim() && cfg.hasVolcAccessToken);
-  }
-  if (cfg.credentialMode === "linked_provider") {
-    return Boolean(cfg.linkedProviderId);
-  }
-  return cfg.hasApiKey;
 }
 
 function openExternalUrl(url: string): void {
@@ -488,7 +476,7 @@ export function SpeechTab() {
       setDraft(configToDraft(saved));
 
       // Auto-select first enabled & configured provider as default ASR/TTS when unassigned.
-      if (isProviderReady(saved)) {
+      if (isSpeechProviderReady(saved, useProviderStore.getState().providers)) {
         const patch: Partial<typeof prefs> = {};
         if (!prefs.activeAsrProvider) patch.activeAsrProvider = saved.kind;
         if (!prefs.activeTtsProvider) patch.activeTtsProvider = saved.kind;
@@ -556,9 +544,9 @@ export function SpeechTab() {
             >
               <option value="">{t("speech.disabledOption")}</option>
               {SPEECH_PROVIDER_KINDS.map((kind) => {
-                const ready = isProviderReady(config.providers[kind]);
+                const ready = isSpeechProviderReady(config.providers[kind], llmProviders);
                 return (
-                  <option key={kind} value={kind}>
+                  <option key={kind} value={kind} disabled={!ready}>
                     {t(`speech.providers.${kind}.name`)}
                     {!ready ? ` (${t("speech.notConfiguredTag")})` : ""}
                   </option>
@@ -579,9 +567,9 @@ export function SpeechTab() {
             >
               <option value="">{t("speech.disabledOption")}</option>
               {SPEECH_PROVIDER_KINDS.map((kind) => {
-                const ready = isProviderReady(config.providers[kind]);
+                const ready = isSpeechProviderReady(config.providers[kind], llmProviders);
                 return (
-                  <option key={kind} value={kind}>
+                  <option key={kind} value={kind} disabled={!ready}>
                     {t(`speech.providers.${kind}.name`)}
                     {!ready ? ` (${t("speech.notConfiguredTag")})` : ""}
                   </option>
@@ -745,7 +733,7 @@ export function SpeechTab() {
                 </span>
                 <div className="speech-provider-tab-badges">
                   <span>
-                    {isProviderReady(cfg)
+                    {isSpeechProviderReady(cfg, llmProviders)
                       ? t("speech.configuredTag")
                       : t("speech.unconfiguredTag")}
                   </span>

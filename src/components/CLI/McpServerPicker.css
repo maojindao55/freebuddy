@@ -1,50 +1,3 @@
-.mcp-picker-root {
-  position: relative;
-  display: inline-flex;
-}
-
-.mcp-picker-trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--fb-text-tertiary);
-  background: transparent;
-  border: 1px solid var(--fb-border);
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  white-space: nowrap;
-}
-
-.mcp-picker-trigger:hover:not(:disabled),
-.mcp-picker-trigger.active {
-  color: var(--fb-text-primary);
-  border-color: var(--fb-border-strong);
-  background: var(--fb-hover);
-}
-
-.mcp-picker-trigger.has-selection {
-  color: var(--fb-brand);
-  border-color: var(--fb-brand);
-}
-
-.mcp-picker-trigger:focus-visible {
-  outline: 2px solid var(--fb-brand);
-  outline-offset: 1px;
-}
-
-.mcp-picker-trigger:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.mcp-picker-label {
-  user-select: none;
-}
-
 .mcp-picker-badge {
   display: inline-flex;
   align-items: center;
@@ -59,39 +12,8 @@
   border-radius: 8px;
 }
 
-.mcp-picker-popover {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
-  z-index: 100;
-  width: 240px;
-  max-width: calc(100vw - 40px);
-  background: var(--fb-panel-bg);
-  border: 1px solid var(--fb-border);
-  border-radius: 8px;
-  box-shadow: var(--fb-shadow-lg);
-  overflow: hidden;
-}
-
-.mcp-picker-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--fb-border);
-  font-size: 12px;
-}
-
-.mcp-picker-heading strong {
-  color: var(--fb-text-primary);
-  font-weight: 600;
-}
-
-.mcp-picker-heading span {
-  color: var(--fb-text-tertiary);
-}
-
 .mcp-picker-list {
+  min-height: 0;
   max-height: 240px;
   overflow-y: auto;
   padding: 6px;

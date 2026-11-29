@@ -283,7 +283,7 @@ export function SessionConfigPicker({
         ref={triggerRef}
         type="button"
         className="composer-permission session-config-picker-trigger"
-        title={t("chat.modelPickerHint")}
+        title={`${t("chat.modelPickerHint")} · ${summaryLabel}`}
         aria-label={`${t("chat.modelPicker")}: ${summaryLabel}`}
         disabled={disabled}
         aria-expanded={open}

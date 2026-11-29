@@ -48,7 +48,7 @@ import { selectRunMetrics } from "./runCardMetrics";
 import { hasMessageRunMetrics, LiveRunElapsed, MessageRunMetrics } from "./MessageRunMetrics";
 import { useWhipEffectStore, type WhipTargetPoint } from "@/store/whipEffectStore";
 import { speechClient } from "@/services/speech/client";
-import { useSpeechStore } from "@/store/speechStore";
+import { useSpeechProviderReady, useSpeechStore } from "@/store/speechStore";
 import "./VoiceControls.css";
 
 type MessageBlock = ReturnType<typeof visibleBlocks>[number];
@@ -800,8 +800,7 @@ export const MessageBubble = memo(function MessageBubble({
   agentName,
   agentIconKey,
   afterContent,
-  cwd,
-  onOpenSpeechSettings
+  cwd
 }: {
   message: ConversationMessage;
   adapter?: string;
@@ -809,7 +808,6 @@ export const MessageBubble = memo(function MessageBubble({
   agentIconKey?: string;
   afterContent?: ReactNode;
   cwd?: string;
-  onOpenSpeechSettings?: () => void;
 }) {
   const { t } = useTranslation();
   const currentUser = useConversationStore((s) => s.currentUser);
@@ -963,7 +961,7 @@ export const MessageBubble = memo(function MessageBubble({
   const showActionBar = message.role === "assistant" && message.status === "done" && Boolean(copyText);
   const speechAvailable = speechClient.isAvailable();
   const speechLoaded = useSpeechStore((s) => s.loaded);
-  const ttsConfigured = useSpeechStore((s) => Boolean(s.config?.preferences.activeTtsProvider));
+  const ttsReady = useSpeechProviderReady("tts");
   const isSpeakingLoading = useSpeechStore(
     (s) => s.speakingMessageId === message.id && s.playbackStatus === "loading"
   );
@@ -990,11 +988,9 @@ export const MessageBubble = memo(function MessageBubble({
       useSpeechStore.getState().stopSpeaking();
       return;
     }
-    if (!ttsConfigured) {
-      onOpenSpeechSettings?.();
-      return;
+    if (ttsReady) {
+      void useSpeechStore.getState().speakMessage(message.id, copyText).catch(() => {});
     }
-    void useSpeechStore.getState().speakMessage(message.id, copyText).catch(() => {});
   };
   const runMetrics = useMemo(
     () => (message.role === "assistant" ? selectRunMetrics(items, message.taskId) : undefined),
@@ -1066,7 +1062,7 @@ export const MessageBubble = memo(function MessageBubble({
               <Copy className="msg-action-icon" aria-hidden="true" />
             )}
           </button>
-          {speechAvailable && (
+          {speechAvailable && (ttsReady || isSpeakingActive) && (
             <button
               type="button"
               className={`msg-action-btn${isSpeakingActive ? " speaking" : ""}${isSpeakingError ? " speech-error" : ""}`}
@@ -1078,18 +1074,14 @@ export const MessageBubble = memo(function MessageBubble({
                     ? t("speech.stopReading")
                     : isSpeakingError && speakingError
                       ? speakingError
-                      : ttsConfigured
-                        ? t("speech.readAloud")
-                        : t("speech.readAloudSetup")
+                      : t("speech.readAloud")
               }
               aria-label={
                 isSpeakingLoading
                   ? t("speech.synthesizing")
                   : isSpeakingPlaying
                     ? t("speech.stopReading")
-                    : ttsConfigured
-                      ? t("speech.readAloud")
-                      : t("speech.readAloudSetup")
+                    : t("speech.readAloud")
               }
             >
               {isSpeakingLoading ? (

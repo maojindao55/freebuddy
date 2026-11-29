@@ -17,7 +17,7 @@ import { useSpeechStore } from "@/store/speechStore";
 import { providersClient } from "@/services/providers/client";
 import type { Provider } from "@/services/providers/types";
 import { speechClient } from "@/services/speech/client";
-import { SPEECH_PROVIDER_KINDS } from "../../../electron/shared/speechCatalog";
+import { SPEECH_ONLY_PROVIDER_KINDS } from "../../../electron/shared/speechCatalog";
 import { ProviderEditor } from "./ProviderEditor";
 import { ProviderBrandIcon } from "./ProviderBrandIcon";
 import { ProviderPresetPicker } from "./ProviderPresetPicker";
@@ -61,9 +61,9 @@ export function ProvidersTab({ allowSpeech = false, openCatalog = false }: {
   }, [loadSpeech, showSpeech]);
 
   const selectedSpeechKind = showSpeech
-    ? SPEECH_PROVIDER_KINDS.find((kind) => selectedId === `speech:${kind}`)
+    ? SPEECH_ONLY_PROVIDER_KINDS.find((kind) => selectedId === `speech:${kind}`)
     : undefined;
-  const speechOnlyKinds = showSpeech ? SPEECH_PROVIDER_KINDS.filter((kind) =>
+  const speechOnlyKinds = showSpeech ? SPEECH_ONLY_PROVIDER_KINDS.filter((kind) =>
     Boolean(speechConfig?.providers[kind]?.updatedAt) || selectedSpeechKind === kind) : [];
   const visibleSpeechOnlyKinds = speechOnlyKinds.filter((kind) => {
     const name = t(`speech.providers.${kind}.name`);
@@ -352,7 +352,7 @@ export function ProvidersTab({ allowSpeech = false, openCatalog = false }: {
           <button type="button" className="speech-btn" onClick={() => onPickPreset("dashscope-native")}>
             <Plus size={14} />{t("speech.providers.dashscope.name")}
           </button>
-          {SPEECH_PROVIDER_KINDS.map((kind) => (
+          {SPEECH_ONLY_PROVIDER_KINDS.map((kind) => (
             <button key={kind} type="button" className="speech-btn" onClick={() => setSelectedId(`speech:${kind}`)}>
               {t("speech.addSpeechOnly", { name: t(`speech.providers.${kind}.name`) })}
             </button>

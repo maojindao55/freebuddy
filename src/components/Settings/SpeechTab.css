@@ -231,8 +231,31 @@
   align-items: center;
 }
 
-.speech-default-action {
-  margin-inline-start: auto;
+.speech-routing-grid.speech-operation-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  align-items: start;
+}
+
+.speech-operation {
+  min-width: 0;
+}
+
+.speech-operation-heading,
+.speech-operation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.speech-operation-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }
 
 .speech-secret-row {
@@ -280,12 +303,6 @@
   gap: 10px;
   padding-top: 6px;
   border-top: 1px solid var(--fb-border);
-}
-
-.speech-footer-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .speech-btn {

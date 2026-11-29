@@ -1445,6 +1445,8 @@ export function migrate(db: DB) {
       volc_access_token_preview TEXT,
       volc_asr_resource_id TEXT,
       volc_tts_resource_id TEXT,
+      asr_mode TEXT,
+      tts_mode TEXT,
       asr_model TEXT,
       tts_model TEXT,
       tts_voice TEXT,
@@ -1457,6 +1459,12 @@ export function migrate(db: DB) {
       updated_at TEXT NOT NULL
     );
   `);
+  const speechColumns = db.pragma("table_info(speech_provider_connections)") as Array<{ name: string }>;
+  for (const name of ["asr_mode", "tts_mode"]) {
+    if (!speechColumns.some((column) => column.name === name)) {
+      db.exec(`ALTER TABLE speech_provider_connections ADD COLUMN ${name} TEXT`);
+    }
+  }
 
   installHostIdempotencySchema(db);
   pruneHostIdempotencyResults({

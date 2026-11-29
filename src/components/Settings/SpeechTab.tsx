@@ -79,14 +79,14 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
   }
 
   const prefs = config.preferences;
-  const readyProviders = Object.values(config.providers).filter((provider) =>
-    isSpeechProviderReady(provider, llmProviders));
-  const readyIds = new Set(readyProviders.map(({ id }) => id));
-  const providerOptions = readyProviders.map((provider) => (
+  const providers = Object.values(config.providers);
+  const asrProviders = providers.filter((provider) => isSpeechProviderReady(provider, llmProviders, "asr"));
+  const ttsProviders = providers.filter((provider) => isSpeechProviderReady(provider, llmProviders, "tts"));
+  const renderProvider = (provider: (typeof providers)[number]) => (
     <option key={provider.id} value={provider.id}>
       {llmProviders.find(({ id }) => id === provider.linkedProviderId)?.name ?? t(`speech.providers.${provider.kind}.name`)}
     </option>
-  ));
+  );
 
   async function updatePreferences(patch: Partial<SpeechPreferences>) {
     setPreferenceError(null);
@@ -204,7 +204,7 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
 
   return (
     <div className="speech-tab">
-      {readyProviders.length === 0 && (
+      {asrProviders.length === 0 && ttsProviders.length === 0 && (
         <div className="speech-banner info speech-no-providers">
           <Info size={16} />
           <span>{t("speech.noReadyProviders")}</span>
@@ -221,11 +221,11 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
           <label htmlFor="speech-active-asr">{t("speech.activeAsr")}</label>
           <select
             id="speech-active-asr"
-            value={readyIds.has(prefs.activeAsrProvider ?? "") ? prefs.activeAsrProvider ?? "" : ""}
+            value={asrProviders.some(({ id }) => id === prefs.activeAsrProvider) ? prefs.activeAsrProvider ?? "" : ""}
             onChange={(event) => void updatePreferences({ activeAsrProvider: event.target.value || null })}
           >
             <option value="">{t("speech.disabledOption")}</option>
-            {providerOptions}
+            {asrProviders.map(renderProvider)}
           </select>
         </div>
         <div className="speech-mic-row">
@@ -301,11 +301,11 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
             <label htmlFor="speech-active-tts">{t("speech.activeTts")}</label>
             <select
               id="speech-active-tts"
-              value={readyIds.has(prefs.activeTtsProvider ?? "") ? prefs.activeTtsProvider ?? "" : ""}
+              value={ttsProviders.some(({ id }) => id === prefs.activeTtsProvider) ? prefs.activeTtsProvider ?? "" : ""}
               onChange={(event) => void updatePreferences({ activeTtsProvider: event.target.value || null })}
             >
               <option value="">{t("speech.disabledOption")}</option>
-              {providerOptions}
+              {ttsProviders.map(renderProvider)}
             </select>
           </div>
           <div className="speech-field">

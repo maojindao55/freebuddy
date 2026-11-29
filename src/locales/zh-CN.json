@@ -3162,6 +3162,14 @@
     "defaultAsrBadge": "默认输入",
     "defaultTtsBadge": "默认朗读",
     "capabilityTab": "语音能力",
+    "apiProtocol": "语音接口",
+    "nativeProtocol": "{{name}} 原生接口",
+    "nativeProtocolUnavailable": "当前连接地址与此原生接口不匹配。请选择当前服务商提供的语音接口。",
+    "openAiAudioProtocol": "OpenAI 兼容语音接口",
+    "recommendedModel": "{{model}}（推荐）",
+    "modelIdPlaceholder": "填写服务商提供的模型 ID",
+    "voiceIdPlaceholder": "填写模型支持的音色 ID",
+    "untested": "未测试",
     "inputSection": "语音输入",
     "readAloudSection": "朗读",
     "moreOptions": "更多选项",
@@ -3224,6 +3232,9 @@
       },
       "volcengine": {
         "name": "火山引擎 (豆包语音)"
+      },
+      "openai": {
+        "name": "OpenAI 兼容语音"
       }
     },
     "voiceInput": "按住说话，松手结束",

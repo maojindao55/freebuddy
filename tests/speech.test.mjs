@@ -249,13 +249,13 @@ test("speech UI requires an enabled provider with credentials for its selected a
   );
 
   const deepseek = { ...defaultSpeechProviderConfig("deepseek"), enabled: true };
-  assert.equal(isSpeechProviderReady(undefined, []), false);
-  assert.equal(isSpeechProviderReady(deepseek, []), false);
+  assert.equal(isSpeechProviderReady(undefined, [], "asr"), false);
+  assert.equal(isSpeechProviderReady(deepseek, [], "asr"), false);
   assert.equal(
-    isSpeechProviderReady({ ...deepseek, enabled: false, hasApiKey: true }, []),
+    isSpeechProviderReady({ ...deepseek, enabled: false, hasApiKey: true }, [], "asr"),
     false
   );
-  assert.equal(isSpeechProviderReady({ ...deepseek, hasApiKey: true }, []), true);
+  assert.equal(isSpeechProviderReady({ ...deepseek, hasApiKey: true }, [], "tts"), true);
 
   const linked = {
     ...defaultSpeechProviderConfig("dashscope"),
@@ -265,11 +265,11 @@ test("speech UI requires an enabled provider with credentials for its selected a
     linkedProviderId: "bailian",
   };
   const bailian = { id: "bailian", enabled: true, hasKey: true, baseUrl: "https://dashscope.aliyuncs.com" };
-  assert.equal(isSpeechProviderReady(linked, []), false);
-  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, enabled: false }]), false);
-  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, hasKey: false }]), false);
-  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, baseUrl: "https://relay.example.com/v1" }]), false);
-  assert.equal(isSpeechProviderReady(linked, [bailian]), true);
+  assert.equal(isSpeechProviderReady(linked, [], "asr"), false);
+  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, enabled: false }], "asr"), false);
+  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, hasKey: false }], "asr"), false);
+  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, baseUrl: "https://relay.example.com/v1" }], "asr"), false);
+  assert.equal(isSpeechProviderReady(linked, [bailian], "asr"), true);
 
   const volcengine = {
     ...defaultSpeechProviderConfig("volcengine"),
@@ -277,12 +277,58 @@ test("speech UI requires an enabled provider with credentials for its selected a
     volcAppId: "app",
     hasVolcAccessToken: true,
   };
-  assert.equal(isSpeechProviderReady({ ...volcengine, volcAppId: undefined }, []), false);
-  assert.equal(isSpeechProviderReady({ ...volcengine, hasVolcAccessToken: false }, []), false);
-  assert.equal(isSpeechProviderReady(volcengine, []), true);
+  assert.equal(isSpeechProviderReady({ ...volcengine, volcAppId: undefined }, [], "tts"), false);
+  assert.equal(isSpeechProviderReady({ ...volcengine, hasVolcAccessToken: false }, [], "tts"), false);
+  assert.equal(isSpeechProviderReady(volcengine, [], "tts"), true);
   const volcApiKeyMode = { ...volcengine, volcAuthMode: "api_key" };
-  assert.equal(isSpeechProviderReady(volcApiKeyMode, []), false);
-  assert.equal(isSpeechProviderReady({ ...volcApiKeyMode, hasApiKey: true }, []), true);
+  assert.equal(isSpeechProviderReady(volcApiKeyMode, [], "tts"), false);
+  assert.equal(isSpeechProviderReady({ ...volcApiKeyMode, hasApiKey: true }, [], "tts"), true);
+});
+
+test("linked speech presets prefill supported operations and preserve saved choices", async () => {
+  const {
+    defaultSpeechProviderConfig, getLinkedSpeechPreset, getSpeechOperationMode, prefillSpeechProviderConfig,
+  } = await import("../dist-electron/shared/speechCatalog.js");
+
+  const senseAudioModel = "senseaudio-asr-pro-1.5-260319";
+  const senseAudio = getLinkedSpeechPreset("openai", "https://api.senseaudio.cn/v1/");
+  assert.deepEqual(senseAudio, { asr: { mode: "openai", model: senseAudioModel } });
+  const initial = prefillSpeechProviderConfig("openai", undefined, senseAudio);
+  assert.equal(initial.asrModel, senseAudioModel);
+  assert.equal(getSpeechOperationMode(initial, "asr"), "openai");
+  assert.equal(getSpeechOperationMode(initial, "tts"), "off");
+  assert.equal(initial.enabled, false);
+
+  const stored = {
+    ...defaultSpeechProviderConfig("openai"),
+    asrMode: "openai", asrModel: "manual-asr",
+    ttsMode: "openai", ttsModel: "manual-tts", ttsVoice: "manual-voice",
+  };
+  assert.deepEqual(prefillSpeechProviderConfig("openai", stored, senseAudio), stored);
+  const filled = prefillSpeechProviderConfig("openai", { ...stored, asrModel: "  " }, senseAudio);
+  assert.deepEqual(filled, { ...stored, asrModel: senseAudioModel });
+  const disabled = { ...stored, asrMode: "off", asrModel: undefined };
+  assert.deepEqual(prefillSpeechProviderConfig("openai", disabled, senseAudio), disabled);
+
+  for (const baseUrl of [
+    "http://api.senseaudio.cn/v1", "https://api.senseaudio.cn.example.com/v1",
+    "https://api.senseaudio.cn/custom/v1", "https://proxy.example.com/v1",
+  ]) {
+    assert.equal(getLinkedSpeechPreset("openai", baseUrl), undefined);
+  }
+
+  const payg = getLinkedSpeechPreset("dashscope", "https://dashscope.aliyuncs.com/compatible-mode/v1");
+  const tokenPlan = getLinkedSpeechPreset(
+    "dashscope", "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+  );
+  assert.equal(payg.asr.model, "qwen3-asr-flash");
+  assert.equal(payg.tts.model, "qwen3-tts-flash");
+  assert.equal(tokenPlan.asr.model, "qwen-audio-3.0-asr-flash");
+  assert.equal(tokenPlan.tts.model, "qwen-audio-3.0-tts-plus");
+  assert.equal(tokenPlan.tts.voice, "longanlingxin");
+  const deepSeek = getLinkedSpeechPreset("deepseek", "https://api.deepseek.com/v1");
+  assert.equal(deepSeek.asr.mode, "native");
+  assert.equal(deepSeek.tts.voice, "stella");
 });
 
 test("speechCatalog resolves DashScope PAYG / Token Plan origins and detects key mismatch", async () => {

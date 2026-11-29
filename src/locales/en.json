@@ -3177,6 +3177,14 @@
     "defaultAsrBadge": "Default for voice input",
     "defaultTtsBadge": "Default for read aloud",
     "capabilityTab": "Voice Capabilities",
+    "apiProtocol": "Speech API",
+    "nativeProtocol": "{{name}} native API",
+    "nativeProtocolUnavailable": "The current connection does not match this native API. Select a speech API offered by this provider.",
+    "openAiAudioProtocol": "OpenAI-compatible Audio API",
+    "recommendedModel": "{{model}} (recommended)",
+    "modelIdPlaceholder": "Enter a model ID from your provider",
+    "voiceIdPlaceholder": "Enter a voice ID supported by the model",
+    "untested": "Not tested",
     "inputSection": "Voice Input",
     "readAloudSection": "Read Aloud",
     "moreOptions": "More Options",
@@ -3239,6 +3247,9 @@
       },
       "volcengine": {
         "name": "Volcengine (Doubao Speech)"
+      },
+      "openai": {
+        "name": "OpenAI-compatible Audio"
       }
     },
     "voiceInput": "Hold to talk, release to stop",

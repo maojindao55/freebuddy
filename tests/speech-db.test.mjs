@@ -245,6 +245,90 @@ test("voice preferences route two connections of the same provider independently
   }
 });
 
+test("linked OpenAI-compatible speech configures and tests ASR and TTS independently", async (t) => {
+  if (!bindingAvailable) {
+    t.skip("better-sqlite3 native binding unavailable under this Node");
+    return;
+  }
+  const { migrate, setDbForTest } = await import("../dist-electron/cli/db.js");
+  const { getSpeechConfig, saveSpeechProvider } = await import("../dist-electron/speech/storage.js");
+  const { isSpeechProviderReady } = await import("../dist-electron/shared/speechCatalog.js");
+  const { createSpeechService } = await import("../dist-electron/speech/service.js");
+  const { buildSilentWav } = await import("../dist-electron/shared/speechText.js");
+  const { upsertProvider } = await import("../dist-electron/cli/providers.js");
+  const db = new Database(":memory:");
+  setDbForTest(db);
+  migrate(db);
+
+  try {
+    const proxy = upsertProvider({
+      name: "Speech proxy", protocol: "openai-chat", apiKey: "sk-proxy-fake",
+      baseUrl: "https://voice.example.com/gateway/v1/",
+    });
+    const connection = { kind: "openai", linkedProviderId: proxy.id };
+    const inputConfig = { ...connection, asrMode: "openai", asrModel: "custom-asr" };
+    const saved = saveSpeechProvider({ ...inputConfig, defaultFor: "asr" });
+    assert.equal(saved.hasApiKey, false);
+    assert.equal(isSpeechProviderReady(saved, [proxy], "asr"), true);
+    assert.equal(isSpeechProviderReady(saved, [proxy], "tts"), false);
+    assert.throws(() => saveSpeechProvider({
+      ...connection, defaultFor: "tts", ttsMode: "openai", ttsModel: "custom-tts",
+    }), /音色/);
+    assert.equal(getSpeechConfig().preferences.activeTtsProvider, null);
+    assert.equal(getSpeechConfig().providers[saved.id].ttsModel, undefined);
+
+    const calls = [];
+    let validAudio = false;
+    const service = createSpeechService({
+      fetchImpl: async (url, init) => {
+        calls.push(String(url));
+        assert.equal(init.headers.Authorization, "Bearer sk-proxy-fake");
+        if (String(url).endsWith("/transcriptions")) {
+          assert.equal(init.body.get("model"), "custom-asr");
+          assert.equal(init.body.get("file").type, "audio/wav");
+          return Response.json({ text: "语音识别成功" });
+        }
+        assert.deepEqual(JSON.parse(init.body), {
+          model: "custom-tts", input: "测试", voice: "custom-voice", response_format: "mp3",
+        });
+        return validAudio
+          ? new Response(Uint8Array.of(0x49, 0x44, 0x33), { headers: { "Content-Type": "audio/mpeg" } })
+          : Response.json({ message: "not audio" });
+      },
+    });
+    const sampleAudio = buildSilentWav(600, 16000);
+    new DataView(sampleAudio.buffer, sampleAudio.byteOffset).setInt16(44, 4096, true);
+    assert.equal((await service.transcribeSpeech({ audio: sampleAudio })).text, "语音识别成功");
+    await assert.rejects(() => service.synthesizeSpeech({ provider: saved.id, text: "测试" }), /配置语音朗读/);
+    assert.equal(calls.length, 1);
+    const outputConfig = { ...connection, ttsMode: "openai", ttsModel: "custom-tts", ttsVoice: "custom-voice" };
+    const preview = {
+      kind: "openai", providerId: saved.id, target: "tts", draft: outputConfig, sampleText: "测试",
+    };
+    const failedTest = await service.testSpeechProvider(preview);
+    assert.equal(failedTest.details.tts.ok, false);
+    assert.match(failedTest.error, /未返回可播放/);
+    validAudio = true;
+    assert.equal((await service.testSpeechProvider(preview)).details.tts.ok, true);
+    assert.equal(getSpeechConfig().preferences.activeTtsProvider, null);
+    const output = saveSpeechProvider({ ...outputConfig, defaultFor: "tts" });
+    const snapshot = getSpeechConfig();
+    assert.equal(snapshot.preferences.activeAsrProvider, saved.id);
+    assert.equal(snapshot.preferences.activeTtsProvider, saved.id);
+    assert.equal(snapshot.providers[saved.id].asrMode, "openai");
+    assert.equal(snapshot.providers[saved.id].ttsMode, "openai");
+    assert.equal(isSpeechProviderReady(output, [proxy], "tts"), true);
+    assert.equal((await service.synthesizeSpeech({ text: "测试" })).mimeType, "audio/mpeg");
+    assert.deepEqual(calls, [
+      "https://voice.example.com/gateway/v1/audio/transcriptions",
+      ...Array(3).fill("https://voice.example.com/gateway/v1/audio/speech"),
+    ]);
+  } finally {
+    setDbForTest(null);
+    db.close();
+  }
+});
+
 test("speech service caches TTS audio and cancels in-flight requests cleanly", async (t) => {
   if (!bindingAvailable) {
     t.skip("better-sqlite3 native binding unavailable under this Node");

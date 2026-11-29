@@ -1,37 +1,74 @@
 import type {
   DashScopeEndpointPreset,
+  SpeechOperation,
+  SpeechOperationMode,
   SpeechPreferences,
   SpeechProviderConfig,
   SpeechProviderKind,
 } from "./speechTypes.js";
 
-export const SPEECH_PROVIDER_KINDS: readonly SpeechProviderKind[] = [
+export const SPEECH_ONLY_PROVIDER_KINDS = [
   "deepseek",
   "dashscope",
   "volcengine",
 ] as const;
 
+export const SPEECH_PROVIDER_KINDS: readonly SpeechProviderKind[] = [...SPEECH_ONLY_PROVIDER_KINDS, "openai"];
+
 export function speechConnectionId(kind: SpeechProviderKind, linkedProviderId?: string): string {
   return linkedProviderId ? `linked:${linkedProviderId}` : kind;
 }
 
-export function isSpeechProviderReady(
+type SpeechConnection = { id: string; enabled?: boolean; hasKey: boolean; baseUrl: string };
+
+export function hasSpeechCredentials(
   config: SpeechProviderConfig | undefined,
-  linkedProviders: readonly { id: string; enabled?: boolean; hasKey: boolean; baseUrl: string }[]
+  connection?: SpeechConnection
 ): boolean {
-  if (!config?.enabled) return false;
+  if (!config) return false;
   if (config.kind === "volcengine") {
     return config.volcAuthMode === "api_key"
       ? config.hasApiKey
       : Boolean(config.volcAppId?.trim() && config.hasVolcAccessToken);
   }
   if (config.credentialMode === "linked_provider") {
-    return linkedProviders.some(
-      (provider) => provider.id === config.linkedProviderId && provider.enabled && provider.hasKey &&
-        inferLinkedSpeechKind(provider.baseUrl) === config.kind
-    );
+    return Boolean(connection?.id === config.linkedProviderId && connection?.enabled && connection.hasKey);
   }
   return config.hasApiKey;
+}
+
+export function getSpeechOperationMode(
+  config: Pick<SpeechProviderConfig, "kind" | "asrMode" | "ttsMode">,
+  target: SpeechOperation,
+): SpeechOperationMode {
+  return (target === "asr" ? config.asrMode : config.ttsMode) ?? (config.kind === "openai" ? "off" : "native");
+}
+
+export function canUseNativeSpeech(kind: SpeechProviderKind, linkedBaseUrl?: string): boolean {
+  return kind !== "openai" && (linkedBaseUrl === undefined || inferLinkedSpeechKind(linkedBaseUrl) === kind);
+}
+
+export function isSpeechOperationConfigured(
+  config: Pick<SpeechProviderConfig, "kind" | "asrMode" | "ttsMode" | "asrModel" | "ttsModel" | "ttsVoice">,
+  target: SpeechOperation,
+  linkedBaseUrl?: string,
+): boolean {
+  const mode = getSpeechOperationMode(config, target);
+  if (mode === "native") return canUseNativeSpeech(config.kind, linkedBaseUrl);
+  if (mode === "openai" && linkedBaseUrl && config.kind !== "volcengine") {
+    return target === "asr" ? Boolean(config.asrModel?.trim()) : Boolean(config.ttsModel?.trim() && config.ttsVoice?.trim());
+  }
+  return false;
+}
+
+export function isSpeechProviderReady(
+  config: SpeechProviderConfig | undefined,
+  linkedProviders: readonly SpeechConnection[],
+  target: SpeechOperation,
+): boolean {
+  if (!config?.enabled) return false;
+  const connection = linkedProviders.find(({ id }) => id === config.linkedProviderId);
+  return hasSpeechCredentials(config, connection) && isSpeechOperationConfigured(config, target, connection?.baseUrl);
 }
 
 export const DASHSCOPE_ENDPOINT_ORIGINS: Record<
@@ -68,6 +105,15 @@ export interface SpeechProviderCatalogEntry {
 }
 
 export const SPEECH_CATALOG: Record<SpeechProviderKind, SpeechProviderCatalogEntry> = {
+  openai: {
+    kind: "openai",
+    defaultBaseUrl: "",
+    consoleUrl: "",
+    docsUrl: "",
+    asrModels: [],
+    ttsModels: [],
+    ttsVoices: [],
+  },
   deepseek: {
     kind: "deepseek",
     defaultBaseUrl: "https://api.deepseek.com",
@@ -195,6 +241,10 @@ export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
 
 export function defaultSpeechProviderConfig(kind: SpeechProviderKind): SpeechProviderConfig {
   switch (kind) {
+    case "openai":
+      return {
+        id: kind, kind, enabled: false, credentialMode: "linked_provider", hasApiKey: false,
+      };
     case "deepseek":
       return {
         id: kind,
@@ -307,6 +357,58 @@ export function getDashScopeTokenPlanModels(origin: string) {
   return preset === "token-plan-cn" || preset === "token-plan-intl"
     ? DASHSCOPE_TOKEN_PLAN_MODELS
     : null;
+}
+
+interface LinkedSpeechPreset {
+  asr?: { mode: Exclude<SpeechOperationMode, "off">; model: string };
+  tts?: { mode: Exclude<SpeechOperationMode, "off">; model: string; voice: string };
+}
+
+const OPENAI_LINKED_SPEECH_PRESETS: Readonly<Record<string, LinkedSpeechPreset>> = {
+  "https://api.senseaudio.cn/v1": {
+    asr: { mode: "openai", model: "senseaudio-asr-pro-1.5-260319" },
+  },
+};
+
+export function getLinkedSpeechPreset(kind: SpeechProviderKind, baseUrl: string): LinkedSpeechPreset | undefined {
+  if (kind === "openai") {
+    if (!URL.canParse(baseUrl)) return undefined;
+    const url = new URL(baseUrl);
+    const path = url.pathname.replace(/\/+$/, "") || "/v1";
+    return OPENAI_LINKED_SPEECH_PRESETS[`${url.origin}${path}`];
+  }
+  if (!canUseNativeSpeech(kind, baseUrl)) return undefined;
+  const defaults = defaultSpeechProviderConfig(kind);
+  const tokenPlan = kind === "dashscope" ? getDashScopeTokenPlanModels(baseUrl) : null;
+  const asrModel = tokenPlan?.asr ?? defaults.asrModel;
+  const ttsModel = tokenPlan?.tts ?? defaults.ttsModel;
+  const ttsVoice = tokenPlan ? resolveDashScopeTtsVoice(tokenPlan.tts) : defaults.ttsVoice;
+  return {
+    asr: asrModel ? { mode: "native", model: asrModel } : undefined,
+    tts: ttsModel && ttsVoice ? { mode: "native", model: ttsModel, voice: ttsVoice } : undefined,
+  };
+}
+
+export function prefillSpeechProviderConfig(
+  kind: SpeechProviderKind,
+  saved?: SpeechProviderConfig,
+  preset?: LinkedSpeechPreset,
+): SpeechProviderConfig {
+  const config = saved ?? defaultSpeechProviderConfig(kind);
+  if (!preset) return config;
+
+  const asrMode = saved?.asrMode ?? preset.asr?.mode;
+  const ttsMode = saved?.ttsMode ?? preset.tts?.mode;
+  const asr = preset.asr?.mode === asrMode ? preset.asr : undefined;
+  const tts = preset.tts?.mode === ttsMode ? preset.tts : undefined;
+  return {
+    ...config,
+    asrMode,
+    ttsMode,
+    asrModel: saved?.asrModel?.trim() ? saved.asrModel : asr?.model ?? config.asrModel,
+    ttsModel: saved?.ttsModel?.trim() ? saved.ttsModel : tts?.model ?? config.ttsModel,
+    ttsVoice: saved?.ttsVoice?.trim() ? saved.ttsVoice : tts?.voice ?? config.ttsVoice,
+  };
 }
 
 export function resolveDashScopeOrigin(options: {

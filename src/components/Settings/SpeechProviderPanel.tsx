@@ -1,14 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, CheckCircle2, ExternalLink, Eye, EyeOff, Loader2, Mic, Volume2 } from "lucide-react";
 import {
   DASHSCOPE_ENDPOINT_ORIGINS,
   SPEECH_CATALOG,
+  SPEECH_ONLY_PROVIDER_KINDS,
+  canUseNativeSpeech,
   defaultSpeechProviderConfig,
   detectDashScopeKeyEndpointMismatch,
   getDashScopeTokenPlanModels,
   getDashScopeTtsVoices,
+  getLinkedSpeechPreset,
+  getSpeechOperationMode,
+  hasSpeechCredentials,
+  isSpeechOperationConfigured,
   isSpeechProviderReady,
+  prefillSpeechProviderConfig,
   resolveDashScopeOrigin,
   resolveDashScopeTtsVoice,
   speechConnectionId,
@@ -18,6 +25,8 @@ import type { Provider } from "@/services/providers/types";
 import {
   speechClient,
   type DashScopeEndpointPreset,
+  type SpeechOperation,
+  type SpeechOperationMode,
   type SpeechProviderConfig,
   type SpeechProviderConfigUpdate,
   type SpeechProviderKind,
@@ -29,7 +38,9 @@ import { useSpeechStore } from "@/store/speechStore";
 import { ProviderBrandIcon } from "./ProviderBrandIcon";
 import "./SpeechTab.css";
 
-export const SPEECH_BRAND_ICONS: Record<SpeechProviderKind, string> = {
+type SpeechOnlyProviderKind = (typeof SPEECH_ONLY_PROVIDER_KINDS)[number];
+
+export const SPEECH_BRAND_ICONS: Record<SpeechOnlyProviderKind, string> = {
   deepseek: "deepseek", dashscope: "qwen", volcengine: "doubao",
 };
 
@@ -63,26 +74,26 @@ interface ProviderFormDraft {
   clearVolcAccessToken: boolean;
   volcAsrResourceId: string;
   volcTtsResourceId: string;
+  asrMode: SpeechOperationMode;
+  ttsMode: SpeechOperationMode;
   asrModel: string;
   ttsModel: string;
   ttsVoice: string;
 }
 
 interface ProviderVoiceTest {
-  target: "tts" | "asr";
+  configuration: string;
   result: SpeechTestResult;
-  draft: ProviderFormDraft;
-  connection?: Provider;
 }
 
 function configToDraft(cfg: SpeechProviderConfig): ProviderFormDraft {
-  const catalog = SPEECH_CATALOG[cfg.kind];
-  const ttsModel = cfg.ttsModel ?? catalog.ttsModels[0]?.id ?? "";
+  const ttsMode = getSpeechOperationMode(cfg, "tts");
+  const ttsModel = cfg.ttsModel ?? "";
   return {
     enabled: cfg.enabled,
     apiKey: "",
     clearApiKey: false,
-    baseUrl: cfg.baseUrl ?? catalog.defaultBaseUrl,
+    baseUrl: cfg.baseUrl ?? SPEECH_CATALOG[cfg.kind].defaultBaseUrl,
     dashscopeEndpointPreset: cfg.dashscopeEndpointPreset ?? "payg-cn",
     volcAuthMode: cfg.volcAuthMode ?? "app_token",
     volcAppId: cfg.volcAppId ?? "",
@@ -90,11 +101,13 @@ function configToDraft(cfg: SpeechProviderConfig): ProviderFormDraft {
     clearVolcAccessToken: false,
     volcAsrResourceId: cfg.volcAsrResourceId ?? "volc.bigasr.auc_turbo",
     volcTtsResourceId: cfg.volcTtsResourceId ?? "seed-tts-2.0",
-    asrModel: cfg.asrModel ?? catalog.asrModels[0]?.id ?? "",
+    asrMode: getSpeechOperationMode(cfg, "asr"),
+    ttsMode,
+    asrModel: cfg.asrModel ?? "",
     ttsModel,
-    ttsVoice: cfg.kind === "dashscope"
+    ttsVoice: cfg.kind === "dashscope" && ttsMode === "native"
       ? resolveDashScopeTtsVoice(ttsModel, cfg.ttsVoice)
-      : cfg.ttsVoice ?? catalog.ttsVoices[0]?.id ?? "",
+      : cfg.ttsVoice ?? "",
   };
 }
 
@@ -175,7 +188,7 @@ interface SpeechProviderPanelProps {
   active?: boolean;
 }
 
-export function SpeechOnlyProviderEditor({ kind }: { kind: SpeechProviderKind }) {
+export function SpeechOnlyProviderEditor({ kind }: { kind: SpeechOnlyProviderKind }) {
   const { t } = useTranslation();
   const saved = useSpeechStore((state) => state.config?.providers[kind]);
   const [section, setSection] = useState<"connection" | "speech">(saved?.updatedAt ? "speech" : "connection");
@@ -215,14 +228,19 @@ export function SpeechProviderPanel({
   const testProvider = useSpeechStore((state) => state.testProvider);
   const playPreview = useSpeechStore((state) => state.playPreview);
   const preferences = useSpeechStore((state) => state.config?.preferences);
-  const [draft, setDraft] = useState(() => configToDraft(saved ?? defaultSpeechProviderConfig(selectedKind)));
+  const linkedBaseUrl = connection?.baseUrl;
+  const preset = useMemo(
+    () => linkedBaseUrl ? getLinkedSpeechPreset(selectedKind, linkedBaseUrl) : undefined,
+    [selectedKind, linkedBaseUrl],
+  );
+  const [draft, setDraft] = useState(() => configToDraft(prefillSpeechProviderConfig(selectedKind, saved, preset)));
   const [showApiKey, setShowApiKey] = useState(false);
   const [showVolcToken, setShowVolcToken] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [testingTarget, setTestingTarget] = useState<"tts" | "asr" | null>(null);
+  const [testingTarget, setTestingTarget] = useState<SpeechOperation | null>(null);
   const [asrPhase, setAsrPhase] = useState<"recording" | "transcribing" | null>(null);
-  const [testResult, setTestResult] = useState<ProviderVoiceTest | null>(null);
+  const [testResults, setTestResults] = useState<Partial<Record<SpeechOperation, ProviderVoiceTest>>>({});
   const testSession = useRef<{ requestId: string; abort: AbortController } | null>(null);
 
   const cancelTest = useCallback(() => {
@@ -241,11 +259,10 @@ export function SpeechProviderPanel({
   }, [active, section, cancelTest]);
 
   useEffect(() => {
-    if (!saved) return;
-    setDraft(configToDraft(saved));
+    setDraft(configToDraft(prefillSpeechProviderConfig(selectedKind, saved, preset)));
     setShowApiKey(false);
     setShowVolcToken(false);
-  }, [saved]);
+  }, [selectedKind, saved, preset]);
 
   const savedConfig = saved ?? defaultSpeechProviderConfig(selectedKind);
   const catalog = SPEECH_CATALOG[selectedKind];
@@ -258,13 +275,14 @@ export function SpeechProviderPanel({
     ? detectDashScopeKeyEndpointMismatch(draft.apiKey, resolvedDashScopeOrigin)
     : null;
   const tokenPlanModels = getDashScopeTokenPlanModels(resolvedDashScopeOrigin);
-  const asrModel = tokenPlanModels?.asr ?? draft.asrModel;
-  const ttsModel = tokenPlanModels?.tts ?? draft.ttsModel;
-  const ttsVoice = selectedKind === "dashscope"
+  const asrModel = (draft.asrMode === "native" ? tokenPlanModels?.asr ?? draft.asrModel : draft.asrModel).trim();
+  const ttsModel = (draft.ttsMode === "native" ? tokenPlanModels?.tts ?? draft.ttsModel : draft.ttsModel).trim();
+  const ttsVoice = selectedKind === "dashscope" && draft.ttsMode === "native"
     ? resolveDashScopeTtsVoice(ttsModel, draft.ttsVoice) : draft.ttsVoice;
-  const voiceOptions = selectedKind === "dashscope" ? getDashScopeTtsVoices(ttsModel) : catalog.ttsVoices;
+  const voiceOptions = selectedKind === "dashscope" && draft.ttsMode === "native"
+    ? getDashScopeTtsVoices(ttsModel) : catalog.ttsVoices;
   const credentialMode = connection ? "linked_provider" : "custom";
-  const hasCredentials = isSpeechProviderReady({
+  const hasCredentials = hasSpeechCredentials({
     ...savedConfig,
     enabled: true,
     credentialMode,
@@ -273,20 +291,18 @@ export function SpeechProviderPanel({
     volcAuthMode: draft.volcAuthMode,
     volcAppId: draft.volcAppId,
     hasVolcAccessToken: !draft.clearVolcAccessToken && Boolean(draft.volcAccessToken.trim() || savedConfig.hasVolcAccessToken),
-  }, connection ? [connection] : []);
+  }, connection);
   const busy = saving || testingTarget !== null;
-  const savedReady = isSpeechProviderReady(saved, connection ? [connection] : []);
-  const isDefaultAsr = savedReady && preferences?.activeAsrProvider === id;
-  const isDefaultTts = savedReady && preferences?.activeTtsProvider === id;
-  const currentTest = testResult?.draft === draft && testResult.connection === connection ? testResult : null;
 
   const buildPayload = (): SpeechProviderConfigUpdate => ({
     kind: selectedKind,
-    enabled: draft.enabled,
+    enabled: connection ? draft.asrMode !== "off" || draft.ttsMode !== "off" : draft.enabled,
     credentialMode,
+    asrMode: draft.asrMode,
+    ttsMode: draft.ttsMode,
     asrModel,
     ttsModel,
-    ttsVoice,
+    ttsVoice: ttsVoice.trim(),
     ...(connection ? { linkedProviderId: connection.id } : {
       baseUrl: draft.baseUrl.trim() || null,
       ...(draft.clearApiKey ? { clearApiKey: true } : { apiKey: draft.apiKey.trim() || undefined }),
@@ -303,14 +319,38 @@ export function SpeechProviderPanel({
     }),
   });
 
-  async function handleSave(defaultFor?: "asr" | "tts") {
+  function testConfiguration(target: SpeechOperation): string {
+    const {
+      enabled, asrMode, asrModel, volcAsrResourceId, ttsMode, ttsModel, ttsVoice, volcTtsResourceId, ...common
+    } = buildPayload();
+    return JSON.stringify([
+      common,
+      connection?.baseUrl, connection?.enabled, connection?.updatedAt, connection?.hasKey,
+      savedConfig.apiKeyPreview, savedConfig.volcAccessTokenPreview,
+      target === "asr" ? [asrMode, asrModel, volcAsrResourceId] : [ttsMode, ttsModel, ttsVoice, volcTtsResourceId],
+    ]);
+  }
+
+  function updateMode(target: SpeechOperation, mode: SpeechOperationMode) {
+    const suggested = defaultSpeechProviderConfig(selectedKind);
+    const asr = preset?.asr?.mode === mode ? preset.asr : undefined;
+    const tts = preset?.tts?.mode === mode ? preset.tts : undefined;
+    setDraft((prev) => target === "asr"
+      ? { ...prev, asrMode: mode, asrModel: asr?.model ?? (mode === "native" ? suggested.asrModel ?? "" : "") }
+      : {
+          ...prev, ttsMode: mode,
+          ttsModel: tts?.model ?? (mode === "native" ? suggested.ttsModel ?? "" : ""),
+          ttsVoice: tts?.voice ?? (mode === "native" ? suggested.ttsVoice ?? "" : ""),
+        });
+  }
+
+  async function handleSave(defaultFor?: SpeechOperation) {
     setSaving(true);
     setSaveFeedback(null);
     try {
       const input = buildPayload();
       const next = await saveProvider(defaultFor ? { ...input, defaultFor } : input);
-      setDraft(configToDraft(next));
-      setTestResult(null);
+      setDraft(configToDraft(prefillSpeechProviderConfig(selectedKind, next, preset)));
       const name = connection?.name ?? t(`speech.providers.${selectedKind}.name`);
       setSaveFeedback({ ok: true, text: defaultFor
         ? t(defaultFor === "asr" ? "speech.defaultAsrSaved" : "speech.defaultTtsSaved", { name })
@@ -322,16 +362,19 @@ export function SpeechProviderPanel({
     }
   }
 
-  async function handleTest(target: "tts" | "asr") {
+  async function handleTest(target: SpeechOperation) {
     if (testSession.current) return;
     const session = { requestId: crypto.randomUUID(), abort: new AbortController() };
     const { signal } = session.abort;
     testSession.current = session;
     setTestingTarget(target);
-    setTestResult(null);
+    setTestResults((prev) => ({ ...prev, [target]: undefined }));
     setSaveFeedback(null);
     const draftConfig = buildPayload();
-    const tested = { target, draft, connection };
+    const configuration = testConfiguration(target);
+    const finishTest = (result: SpeechTestResult) => {
+      setTestResults((prev) => ({ ...prev, [target]: { configuration, result } }));
+    };
     try {
       let sampleAudio: Uint8Array | undefined;
       if (target === "asr") {
@@ -364,16 +407,16 @@ export function SpeechProviderPanel({
         await playPreview(`preview-${id}`, res.audio, res.mimeType);
       }
       signal.throwIfAborted();
-      setTestResult({ ...tested, result: res });
+      finishTest(res);
     } catch (err) {
       if (!signal.aborted) {
         const message = err instanceof Error ? err.message : String(err);
-        setTestResult({ ...tested, result: {
+        finishTest({
           ok: false,
           latencyMs: 0,
           error: target === "asr" && /denied|permission|notallowed/i.test(message) ? t("speech.micDenied") : message,
           checkedAt: new Date().toISOString(),
-        } });
+        });
       }
     } finally {
       if (testSession.current === session) {
@@ -382,6 +425,133 @@ export function SpeechProviderPanel({
         setAsrPhase(null);
       }
     }
+  }
+
+  function renderOperation(target: SpeechOperation) {
+    const isAsr = target === "asr";
+    const mode = isAsr ? draft.asrMode : draft.ttsMode;
+    const nativeAvailable = canUseNativeSpeech(selectedKind, connection?.baseUrl);
+    const canTest = hasCredentials && isSpeechOperationConfigured({
+      kind: selectedKind, asrMode: draft.asrMode, ttsMode: draft.ttsMode, asrModel, ttsModel, ttsVoice,
+    }, target, connection?.baseUrl);
+    const isDefault = isSpeechProviderReady(saved, connection ? [connection] : [], target) &&
+      (isAsr ? preferences?.activeAsrProvider : preferences?.activeTtsProvider) === id;
+    const test = testResults[target];
+    const result = test?.configuration === testConfiguration(target) ? test?.result : undefined;
+    const isTesting = testingTarget === target;
+    const model = isAsr ? asrModel : ttsModel;
+    const modelLabel = t(isAsr ? "speech.asrModel" : "speech.ttsModel");
+    const modelFieldId = `speech-${target}-model`;
+    const suggested = preset?.[target];
+    const compatibleModel = suggested?.mode === "openai" ? suggested.model : undefined;
+    const updateModel = (value: string) => setDraft((prev) => isAsr
+      ? { ...prev, asrModel: value } : { ...prev, ttsModel: value });
+    const showNativeModel = Boolean(tokenPlanModels) || (isAsr ? selectedKind !== "deepseek" : selectedKind === "dashscope");
+
+    return (
+      <section key={target} className="speech-card speech-operation">
+        <div className="speech-operation-heading">
+          <h3 className="speech-card-title">{t(isAsr ? "speech.inputSection" : "speech.readAloudSection")}</h3>
+          {isDefault && <span className="speech-default-badge">{t(isAsr ? "speech.defaultAsrBadge" : "speech.defaultTtsBadge")}</span>}
+        </div>
+        {connection && (
+          <div className="speech-field">
+            <label htmlFor={`speech-${target}-mode`}>{t("speech.apiProtocol")}</label>
+            <select id={`speech-${target}-mode`} value={mode} disabled={busy}
+              onChange={(event) => updateMode(target, event.target.value as SpeechOperationMode)}>
+              <option value="off">{t("speech.disabledOption")}</option>
+              {(nativeAvailable || mode === "native") && (
+                <option value="native" disabled={!nativeAvailable}>
+                  {t("speech.nativeProtocol", { name: t(`speech.providers.${selectedKind}.name`) })}
+                </option>
+              )}
+              <option value="openai">{t("speech.openAiAudioProtocol")}</option>
+            </select>
+            {mode === "native" && !nativeAvailable && <span className="speech-hint">{t("speech.nativeProtocolUnavailable")}</span>}
+          </div>
+        )}
+        {mode !== "off" && (
+          <>
+            <fieldset className="speech-operation-fields" disabled={busy}>
+              {mode === "openai" ? (
+                <SelectOrCustom id={modelFieldId} label={modelLabel}
+                  value={isAsr ? draft.asrModel : draft.ttsModel}
+                  options={compatibleModel ? [{ id: compatibleModel, label: t("speech.recommendedModel", { model: compatibleModel }) }] : []}
+                  placeholder={t("speech.modelIdPlaceholder")}
+                  onChange={updateModel}
+                />
+              ) : showNativeModel && (tokenPlanModels ? (
+                <div className="speech-field">
+                  <label htmlFor={modelFieldId}>{modelLabel}</label>
+                  <input id={modelFieldId} type="text" value={model} readOnly />
+                </div>
+              ) : (
+                <SelectOrCustom id={modelFieldId} label={modelLabel}
+                  value={isAsr ? draft.asrModel : draft.ttsModel} options={isAsr ? catalog.asrModels : catalog.ttsModels}
+                  onChange={updateModel}
+                />
+              ))}
+              {mode === "native" && selectedKind === "volcengine" && (
+                <SelectOrCustom id={`speech-volc-${target}-res`}
+                  label={t(isAsr ? "speech.volcAsrResourceId" : "speech.volcTtsResourceId")}
+                  value={isAsr ? draft.volcAsrResourceId : draft.volcTtsResourceId}
+                  options={(isAsr ? catalog.volcAsrResourceIds : catalog.volcTtsResourceIds) ?? []}
+                  onChange={(value) => setDraft((prev) => isAsr
+                    ? { ...prev, volcAsrResourceId: value } : { ...prev, volcTtsResourceId: value })}
+                />
+              )}
+              {!isAsr && (mode === "openai" ? (
+                <div className="speech-field">
+                  <label htmlFor="speech-tts-voice">{t("speech.ttsVoice")}</label>
+                  <input id="speech-tts-voice" type="text" value={draft.ttsVoice}
+                    placeholder={t("speech.voiceIdPlaceholder")}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, ttsVoice: event.target.value }))} />
+                </div>
+              ) : (
+                <SelectOrCustom key={voiceOptions[0]?.id ?? "custom"} id="speech-tts-voice"
+                  label={t("speech.ttsVoice")} value={ttsVoice} options={voiceOptions}
+                  onChange={(value) => setDraft((prev) => ({ ...prev, ttsVoice: value }))}
+                />
+              ))}
+            </fieldset>
+            <div className="speech-operation-actions">
+              {isAsr && isTesting ? (
+                <button type="button" className="speech-btn" onClick={cancelTest}>{t("speech.cancelAsrTest")}</button>
+              ) : (
+                <button type="button" className="speech-btn" disabled={busy || !canTest} onClick={() => void handleTest(target)}>
+                  {isTesting ? <Loader2 size={14} className="spin" /> : isAsr ? <Mic size={14} /> : <Volume2 size={14} />}
+                  {t(isAsr ? "speech.testAsr" : "speech.previewTts")}
+                </button>
+              )}
+              {canTest && !isTesting && !result && <span className="speech-hint">{t("speech.untested")}</span>}
+            </div>
+            {isAsr && asrPhase && (
+              <div className="speech-banner info" role="status">
+                {asrPhase === "recording" ? <Mic size={16} /> : <Loader2 size={16} className="spin" />}
+                {asrPhase === "recording" ? t("speech.asrTestRecording", { seconds: ASR_TEST_SECONDS }) : t("speech.transcribing")}
+              </div>
+            )}
+            {result && (
+              <div className={`speech-banner speech-test-result ${result.ok ? "success" : "error"}`}>
+                {result.ok ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+                <div className="speech-test-feedback" role={result.ok ? "status" : "alert"}>
+                  <span>{result.ok
+                    ? t(isAsr ? "speech.asrTestSuccess" : "speech.ttsTestSuccess", { ms: result.latencyMs })
+                    : t(isAsr ? "speech.asrTestFailed" : "speech.ttsTestFailed")}</span>
+                  {result.details?.asr?.text && <span>{result.details.asr.text}</span>}
+                  {result.error && <span>{result.error}</span>}
+                </div>
+                {result.ok && canTest && !isDefault && (
+                  <button type="button" className="speech-btn" disabled={busy} onClick={() => void handleSave(target)}>
+                    {t(isAsr ? "speech.saveDefaultAsr" : "speech.saveDefaultTts")}
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    );
   }
 
   return (
@@ -530,7 +700,6 @@ export function SpeechProviderPanel({
                   value={draft.dashscopeEndpointPreset}
                   onChange={(e) => {
                     const preset = e.target.value as DashScopeEndpointPreset;
-                    setTestResult(null);
                     setDraft((prev) =>
                       prev
                         ? {
@@ -585,103 +754,22 @@ export function SpeechProviderPanel({
         </>
       ) : (
         <>
-          <div className="speech-provider-state">
-            <label className="speech-checkbox-label speech-enable">
-              <input
-                type="checkbox"
-                checked={draft.enabled}
-                disabled={busy || (!hasCredentials && !draft.enabled)}
-                onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
-              />
-              {t("speech.enableProvider")}
-            </label>
-            {isDefaultAsr && <span className="speech-default-badge">{t("speech.defaultAsrBadge")}</span>}
-            {isDefaultTts && <span className="speech-default-badge">{t("speech.defaultTtsBadge")}</span>}
-          </div>
-          {!hasCredentials && <p className="speech-hint">{t("speech.credentialsNeeded")}</p>}
-          {selectedKind === "volcengine" && (
-              <div className="speech-routing-grid">
-                <SelectOrCustom
-                  id="speech-volc-asr-res"
-                  label={t("speech.volcAsrResourceId")}
-                  value={draft.volcAsrResourceId}
-                  options={catalog.volcAsrResourceIds ?? []}
-                  placeholder="volc.bigasr.auc_turbo"
-                  onChange={(val) =>
-                    setDraft((prev) =>
-                      prev ? { ...prev, volcAsrResourceId: val } : prev
-                    )
-                  }
+          {!connection && (
+            <div className="speech-provider-state">
+              <label className="speech-checkbox-label speech-enable">
+                <input
+                  type="checkbox"
+                  checked={draft.enabled}
+                  disabled={busy || (!hasCredentials && !draft.enabled)}
+                  onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
                 />
-                <SelectOrCustom
-                  id="speech-volc-tts-res"
-                  label={t("speech.volcTtsResourceId")}
-                  value={draft.volcTtsResourceId}
-                  options={catalog.volcTtsResourceIds ?? []}
-                  placeholder="seed-tts-2.0"
-                  onChange={(val) =>
-                    setDraft((prev) =>
-                      prev ? { ...prev, volcTtsResourceId: val } : prev
-                    )
-                  }
-                />
-              </div>
+                {t("speech.enableProvider")}
+              </label>
+            </div>
           )}
-          <div className="speech-routing-grid">
-            {tokenPlanModels ? (
-              <>
-                <div className="speech-field">
-                  <label htmlFor="speech-asr-model">{t("speech.asrModel")}</label>
-                  <input id="speech-asr-model" type="text" value={asrModel} readOnly />
-                </div>
-                <div className="speech-field">
-                  <label htmlFor="speech-tts-model">{t("speech.ttsModel")}</label>
-                  <input id="speech-tts-model" type="text" value={ttsModel} readOnly />
-                </div>
-              </>
-            ) : selectedKind !== "deepseek" && (
-              <SelectOrCustom
-                id="speech-asr-model"
-                label={t("speech.asrModel")}
-                value={draft.asrModel}
-                options={catalog.asrModels}
-                placeholder={catalog.asrModels[0]?.id}
-                onChange={(val) =>
-                  setDraft((prev) => (prev ? { ...prev, asrModel: val } : prev))
-                }
-              />
-            )}
-
-            {selectedKind === "dashscope" && !tokenPlanModels && (
-              <SelectOrCustom
-                id="speech-tts-model"
-                label={t("speech.ttsModel")}
-                value={draft.ttsModel}
-                options={catalog.ttsModels}
-                placeholder={catalog.ttsModels[0]?.id}
-                onChange={(model) => {
-                  setTestResult(null);
-                  setDraft((prev) => prev ? {
-                    ...prev,
-                    ttsModel: model,
-                    ttsVoice: resolveDashScopeTtsVoice(model, prev.ttsVoice),
-                  } : prev);
-                }}
-              />
-            )}
-
-            <SelectOrCustom
-              key={`${selectedKind}-${voiceOptions[0]?.id ?? "custom"}`}
-              id="speech-tts-voice"
-              label={t("speech.ttsVoice")}
-              value={ttsVoice}
-              options={voiceOptions}
-              placeholder={voiceOptions[0]?.id}
-              onChange={(val) => {
-                setTestResult(null);
-                setDraft((prev) => (prev ? { ...prev, ttsVoice: val } : prev));
-              }}
-            />
+          {!hasCredentials && <p className="speech-hint">{t("speech.credentialsNeeded")}</p>}
+          <div className="speech-routing-grid speech-operation-grid">
+            {(["asr", "tts"] as const).map(renderOperation)}
           </div>
         </>
       )}
@@ -691,56 +779,11 @@ export function SpeechProviderPanel({
           {saveFeedback.text}
         </div>
       )}
-      {asrPhase && (
-        <div className="speech-banner info" role="status">
-          {asrPhase === "recording" ? <Mic size={16} /> : <Loader2 size={16} className="spin" />}
-          {asrPhase === "recording" ? t("speech.asrTestRecording", { seconds: ASR_TEST_SECONDS }) : t("speech.transcribing")}
-        </div>
-      )}
-      {section === "speech" && currentTest && (
-        <div className={`speech-banner speech-test-result ${currentTest.result.ok ? "success" : "error"}`}>
-          {currentTest.result.ok ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
-          <div className="speech-test-feedback" role={currentTest.result.ok ? "status" : "alert"}>
-            <span>{currentTest.result.ok
-              ? t(currentTest.target === "asr" ? "speech.asrTestSuccess" : "speech.ttsTestSuccess", { ms: currentTest.result.latencyMs })
-              : t(currentTest.target === "asr" ? "speech.asrTestFailed" : "speech.ttsTestFailed")}</span>
-            {currentTest.result.details?.asr?.text && <span>{currentTest.result.details.asr.text}</span>}
-            {currentTest.result.error && <span>{currentTest.result.error}</span>}
-          </div>
-          {currentTest.result.ok && hasCredentials && !(currentTest.target === "asr" ? isDefaultAsr : isDefaultTts) && (
-            <button type="button" className="speech-btn speech-default-action" disabled={busy}
-              onClick={() => void handleSave(currentTest.target)}>
-              {t(currentTest.target === "asr" ? "speech.saveDefaultAsr" : "speech.saveDefaultTts")}
-            </button>
-          )}
-        </div>
-      )}
       <div className="speech-footer-actions">
-        <div className="speech-footer-buttons">
-          <button type="button" className="speech-btn primary" disabled={busy} onClick={() => void handleSave()}>
-            {saving && <Loader2 size={14} className="spin" />}
-            {t(saving ? "common.saving" : "speech.saveConfig")}
-          </button>
-          {section === "speech" && (
-            <>
-              {testingTarget === "asr" ? (
-                <button type="button" className="speech-btn" onClick={cancelTest}>
-                  <Loader2 size={14} className="spin" />
-                  {t("speech.cancelAsrTest")}
-                </button>
-              ) : (
-                <button type="button" className="speech-btn" disabled={busy || !hasCredentials} onClick={() => void handleTest("asr")}>
-                  <Mic size={14} />
-                  {t("speech.testAsr")}
-                </button>
-              )}
-              <button type="button" className="speech-btn" disabled={busy || !hasCredentials} onClick={() => void handleTest("tts")}>
-                {testingTarget === "tts" ? <Loader2 size={14} className="spin" /> : <Volume2 size={14} />}
-                {t("speech.previewTts")}
-              </button>
-            </>
-          )}
-        </div>
+        <button type="button" className="speech-btn primary" disabled={busy} onClick={() => void handleSave()}>
+          {saving && <Loader2 size={14} className="spin" />}
+          {t(saving ? "common.saving" : "speech.saveConfig")}
+        </button>
       </div>
     </div>
   );

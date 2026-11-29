@@ -4,9 +4,11 @@ import { getSetting, setSetting } from "../cli/settings.js";
 import { decryptSecret, encryptSecret, redactApiKey } from "../cli/store.js";
 import {
   DEFAULT_SPEECH_PREFERENCES,
+  SPEECH_ONLY_PROVIDER_KINDS,
   SPEECH_PROVIDER_KINDS,
   defaultSpeechProviderConfig,
-  inferLinkedSpeechKind,
+  getSpeechOperationMode,
+  isSpeechOperationConfigured,
   speechConnectionId,
 } from "../shared/speechCatalog.js";
 import {
@@ -15,6 +17,8 @@ import {
   type SpeechConfigSnapshot,
   type SpeechCredentialMode,
   type SpeechHealth,
+  type SpeechOperation,
+  type SpeechOperationMode,
   type SpeechPreferences,
   type SpeechProviderConfig,
   type SpeechProviderConfigUpdate,
@@ -41,6 +45,8 @@ interface SpeechProviderRow {
   volc_access_token_preview: string | null;
   volc_asr_resource_id: string | null;
   volc_tts_resource_id: string | null;
+  asr_mode: string | null;
+  tts_mode: string | null;
   asr_model: string | null;
   tts_model: string | null;
   tts_voice: string | null;
@@ -67,6 +73,8 @@ export interface ResolvedSpeechRuntimeConfig {
   volcAccessToken?: string;
   volcAsrResourceId?: string;
   volcTtsResourceId?: string;
+  asrMode?: SpeechOperationMode;
+  ttsMode?: SpeechOperationMode;
   asrModel?: string;
   ttsModel?: string;
   ttsVoice?: string;
@@ -113,7 +121,12 @@ function normalizeCredentialMode(
   raw: string | null | undefined
 ): SpeechCredentialMode {
   if (kind === "volcengine") return "custom";
+  if (kind === "openai") return "linked_provider";
   return raw === "linked_provider" ? "linked_provider" : "custom";
+}
+
+function normalizeSpeechMode(raw: unknown): SpeechOperationMode | undefined {
+  return raw === "native" || raw === "openai" || raw === "off" ? raw : undefined;
 }
 
 function normalizeDashScopePreset(raw: string | null | undefined): DashScopeEndpointPreset | undefined {
@@ -143,6 +156,8 @@ function rowToConfig(kind: SpeechProviderKind, row?: SpeechProviderRow): SpeechP
   if (!row) return defaults;
 
   const credentialMode = normalizeCredentialMode(kind, row.credential_mode);
+  const asrMode = normalizeSpeechMode(row.asr_mode);
+  const ttsMode = normalizeSpeechMode(row.tts_mode);
   return {
     id: row.id,
     kind,
@@ -171,9 +186,11 @@ function rowToConfig(kind: SpeechProviderKind, row?: SpeechProviderRow): SpeechP
           volcTtsResourceId: row.volc_tts_resource_id ?? defaults.volcTtsResourceId,
         }
       : {}),
-    asrModel: row.asr_model ?? defaults.asrModel,
-    ttsModel: row.tts_model ?? defaults.ttsModel,
-    ttsVoice: row.tts_voice ?? defaults.ttsVoice,
+    asrMode,
+    ttsMode,
+    asrModel: row.asr_model ?? (asrMode === "openai" ? undefined : defaults.asrModel),
+    ttsModel: row.tts_model ?? (ttsMode === "openai" ? undefined : defaults.ttsModel),
+    ttsVoice: row.tts_voice ?? (ttsMode === "openai" ? undefined : defaults.ttsVoice),
     ttsFormat: normalizeTtsFormat(row.tts_format) ?? defaults.ttsFormat,
     ttsSampleRate:
       typeof row.tts_sample_rate === "number" && row.tts_sample_rate > 0
@@ -277,7 +294,7 @@ export function getSpeechConfig(): SpeechConfigSnapshot {
   const rows = getDb()
     .prepare("SELECT * FROM speech_provider_connections")
     .all() as SpeechProviderRow[];
-  const providers = Object.fromEntries(SPEECH_PROVIDER_KINDS.map((kind) => [kind, defaultSpeechProviderConfig(kind)]));
+  const providers = Object.fromEntries(SPEECH_ONLY_PROVIDER_KINDS.map((kind) => [kind, defaultSpeechProviderConfig(kind)]));
   for (const row of rows) {
     if (isSpeechProviderKind(row.kind)) providers[row.id] = rowToConfig(row.kind, row);
   }
@@ -297,7 +314,7 @@ export function saveSpeechProvider(input: SpeechProviderConfigUpdate): SpeechPro
 
   return getDb().transaction(() => {
     const saved = writeSpeechProvider({ ...input, enabled: true });
-    resolveSpeechRuntimeConfig(saved.id);
+    requireSpeechOperation(resolveSpeechRuntimeConfig(saved.id), defaultFor);
     saveSpeechPreferences(defaultFor === "asr"
       ? { activeAsrProvider: saved.id }
       : { activeTtsProvider: saved.id });
@@ -316,8 +333,8 @@ function writeSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderC
     ? normalizeOptionalString(input.linkedProviderId) : undefined;
   if (credentialMode === "linked_provider") {
     const provider = linkedProviderId ? getProvider(linkedProviderId) : undefined;
-    if (!provider || inferLinkedSpeechKind(provider.baseUrl) !== input.kind) {
-      throw new SpeechError("INVALID_INPUT", "所选服务商连接不支持此语音接口", { provider: input.kind });
+    if (!provider) {
+      throw new SpeechError("INVALID_INPUT", "请先选择要复用的模型服务商", { provider: input.kind });
     }
   }
   const id = speechConnectionId(input.kind, linkedProviderId);
@@ -325,6 +342,11 @@ function writeSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderC
   const existing = row?.kind === input.kind ? row : undefined;
   const defaults = defaultSpeechProviderConfig(input.kind);
   const now = new Date().toISOString();
+  const asrMode = normalizeSpeechMode(input.asrMode ?? existing?.asr_mode);
+  const ttsMode = normalizeSpeechMode(input.ttsMode ?? existing?.tts_mode);
+  const nativeAsrModel = asrMode === "openai" ? undefined : defaults.asrModel;
+  const nativeTtsModel = ttsMode === "openai" ? undefined : defaults.ttsModel;
+  const nativeTtsVoice = ttsMode === "openai" ? undefined : defaults.ttsVoice;
 
   let apiKeyEncrypted = existing?.api_key_encrypted ?? null;
   let apiKeyPreview = existing?.api_key_preview ?? null;
@@ -387,16 +409,16 @@ function writeSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderC
 
   const asrModel =
     input.asrModel === undefined
-      ? existing?.asr_model ?? defaults.asrModel ?? null
-      : normalizeOptionalString(input.asrModel) ?? defaults.asrModel ?? null;
+      ? existing?.asr_model ?? nativeAsrModel ?? null
+      : normalizeOptionalString(input.asrModel) ?? nativeAsrModel ?? null;
   const ttsModel =
     input.ttsModel === undefined
-      ? existing?.tts_model ?? defaults.ttsModel ?? null
-      : normalizeOptionalString(input.ttsModel) ?? defaults.ttsModel ?? null;
+      ? existing?.tts_model ?? nativeTtsModel ?? null
+      : normalizeOptionalString(input.ttsModel) ?? nativeTtsModel ?? null;
   const ttsVoice =
     input.ttsVoice === undefined
-      ? existing?.tts_voice ?? defaults.ttsVoice ?? null
-      : normalizeOptionalString(input.ttsVoice) ?? defaults.ttsVoice ?? null;
+      ? existing?.tts_voice ?? nativeTtsVoice ?? null
+      : normalizeOptionalString(input.ttsVoice) ?? nativeTtsVoice ?? null;
   const ttsFormat =
     input.ttsFormat === undefined
       ? existing?.tts_format ?? defaults.ttsFormat ?? null
@@ -417,13 +439,13 @@ function writeSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderC
       api_key_encrypted, api_key_preview, base_url, dashscope_endpoint_preset,
       volc_auth_mode, volc_app_id, volc_access_token_encrypted, volc_access_token_preview,
       volc_asr_resource_id, volc_tts_resource_id,
-      asr_model, tts_model, tts_voice, tts_format, tts_sample_rate, updated_at
+      asr_mode, tts_mode, asr_model, tts_model, tts_voice, tts_format, tts_sample_rate, updated_at
     ) VALUES (
       @id, @kind, @enabled, @credential_mode, @linked_provider_id,
       @api_key_encrypted, @api_key_preview, @base_url, @dashscope_endpoint_preset,
       @volc_auth_mode, @volc_app_id, @volc_access_token_encrypted, @volc_access_token_preview,
       @volc_asr_resource_id, @volc_tts_resource_id,
-      @asr_model, @tts_model, @tts_voice, @tts_format, @tts_sample_rate, @updated_at
+      @asr_mode, @tts_mode, @asr_model, @tts_model, @tts_voice, @tts_format, @tts_sample_rate, @updated_at
     )
     ON CONFLICT(id) DO UPDATE SET
       kind = excluded.kind,
@@ -440,6 +462,8 @@ function writeSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderC
       volc_access_token_preview = excluded.volc_access_token_preview,
       volc_asr_resource_id = excluded.volc_asr_resource_id,
       volc_tts_resource_id = excluded.volc_tts_resource_id,
+      asr_mode = excluded.asr_mode,
+      tts_mode = excluded.tts_mode,
       asr_model = excluded.asr_model,
       tts_model = excluded.tts_model,
       tts_voice = excluded.tts_voice,
@@ -462,6 +486,8 @@ function writeSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderC
     volc_access_token_preview: volcAccessTokenPreview,
     volc_asr_resource_id: volcAsrResourceId,
     volc_tts_resource_id: volcTtsResourceId,
+    asr_mode: asrMode ?? null,
+    tts_mode: ttsMode ?? null,
     asr_model: asrModel,
     tts_model: ttsModel,
     tts_voice: ttsVoice,
@@ -555,17 +581,19 @@ export function resolveSpeechRuntimeConfig(
       ? normalizeOptionalString(draftOverride.volcTtsResourceId) ?? saved.volcTtsResourceId
       : saved.volcTtsResourceId;
 
+  const asrMode = normalizeSpeechMode(draftOverride?.asrMode) ?? saved.asrMode;
+  const ttsMode = normalizeSpeechMode(draftOverride?.ttsMode) ?? saved.ttsMode;
   const asrModel =
     draftOverride?.asrModel !== undefined
-      ? normalizeOptionalString(draftOverride.asrModel) ?? saved.asrModel
+      ? normalizeOptionalString(draftOverride.asrModel) ?? (asrMode === "openai" ? undefined : saved.asrModel)
       : saved.asrModel;
   const ttsModel =
     draftOverride?.ttsModel !== undefined
-      ? normalizeOptionalString(draftOverride.ttsModel) ?? saved.ttsModel
+      ? normalizeOptionalString(draftOverride.ttsModel) ?? (ttsMode === "openai" ? undefined : saved.ttsModel)
       : saved.ttsModel;
   const ttsVoice =
     draftOverride?.ttsVoice !== undefined
-      ? normalizeOptionalString(draftOverride.ttsVoice) ?? saved.ttsVoice
+      ? normalizeOptionalString(draftOverride.ttsVoice) ?? (ttsMode === "openai" ? undefined : saved.ttsVoice)
       : saved.ttsVoice;
   const ttsFormat =
     draftOverride?.ttsFormat !== undefined
@@ -590,9 +618,6 @@ export function resolveSpeechRuntimeConfig(
       throw new SpeechError("INVALID_CREDENTIALS", "关联的模型服务商不存在或已停用", {
         provider: kind,
       });
-    }
-    if (inferLinkedSpeechKind(provider.baseUrl) !== kind) {
-      throw new SpeechError("INVALID_INPUT", "所选服务商连接不支持此语音接口", { provider: kind });
     }
     const linkedKey = getProviderApiKey(linkedProviderId)?.trim();
     if (!linkedKey) {
@@ -665,10 +690,24 @@ export function resolveSpeechRuntimeConfig(
     volcAccessToken,
     volcAsrResourceId,
     volcTtsResourceId,
+    asrMode,
+    ttsMode,
     asrModel,
     ttsModel,
     ttsVoice,
     ttsFormat,
     ttsSampleRate,
   };
+}
+
+export function requireSpeechOperation(config: ResolvedSpeechRuntimeConfig, target: SpeechOperation): SpeechOperationMode {
+  const mode = getSpeechOperationMode(config, target);
+  if (!isSpeechOperationConfigured(config, target, config.linkedProviderBaseUrl)) {
+    if (mode === "native") {
+      throw new SpeechError("INVALID_INPUT", "所选服务商连接不支持此语音接口", { provider: config.kind });
+    }
+    const message = target === "asr" ? "请配置语音识别接口和模型" : "请配置语音朗读接口、模型和音色";
+    throw new SpeechError("NOT_CONFIGURED", message, { provider: config.kind });
+  }
+  return mode;
 }

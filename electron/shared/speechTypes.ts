@@ -1,4 +1,6 @@
-export type SpeechProviderKind = "deepseek" | "dashscope" | "volcengine";
+export type SpeechProviderKind = "deepseek" | "dashscope" | "volcengine" | "openai";
+export type SpeechOperation = "asr" | "tts";
+export type SpeechOperationMode = "off" | "native" | "openai";
 
 export type SpeechCredentialMode = "custom" | "linked_provider";
 
@@ -70,6 +72,8 @@ export interface SpeechProviderConfig {
   volcAccessTokenPreview?: string;
   volcAsrResourceId?: string;
   volcTtsResourceId?: string;
+  asrMode?: SpeechOperationMode;
+  ttsMode?: SpeechOperationMode;
   asrModel?: string;
   ttsModel?: string;
   ttsVoice?: string;
@@ -84,7 +88,7 @@ export interface SpeechProviderConfig {
 
 export interface SpeechProviderConfigUpdate {
   kind: SpeechProviderKind;
-  defaultFor?: "asr" | "tts";
+  defaultFor?: SpeechOperation;
   enabled?: boolean;
   credentialMode?: SpeechCredentialMode;
   linkedProviderId?: string | null;
@@ -98,6 +102,8 @@ export interface SpeechProviderConfigUpdate {
   clearVolcAccessToken?: boolean;
   volcAsrResourceId?: string | null;
   volcTtsResourceId?: string | null;
+  asrMode?: SpeechOperationMode;
+  ttsMode?: SpeechOperationMode;
   asrModel?: string | null;
   ttsModel?: string | null;
   ttsVoice?: string | null;

@@ -151,5 +151,5 @@ export function useSpeechProviderReady(target: "asr" | "tts"): boolean {
       : config.preferences.activeTtsProvider;
     return kind ? config.providers[kind] : undefined;
   });
-  return useProviderStore((state) => isSpeechProviderReady(provider, state.providers));
+  return useProviderStore((state) => isSpeechProviderReady(provider, state.providers, target));
 }

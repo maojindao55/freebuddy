@@ -6,6 +6,8 @@ export type {
   SpeechHealth,
   SpeechMicrophoneRequestResult,
   SpeechMicrophoneStatus,
+  SpeechOperation,
+  SpeechOperationMode,
   SpeechPreferences,
   SpeechProviderConfig,
   SpeechProviderConfigUpdate,

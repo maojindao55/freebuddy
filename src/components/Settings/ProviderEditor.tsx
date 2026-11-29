@@ -38,7 +38,8 @@ import {
 } from "@/services/providers/modelUtils";
 import { ProviderBrandIcon } from "./ProviderBrandIcon";
 import { SpeechProviderPanel } from "./SpeechProviderPanel";
-import { DASHSCOPE_ENDPOINT_ORIGINS, inferDashScopePresetFromUrl, inferLinkedSpeechKind } from "../../../electron/shared/speechCatalog";
+import { DASHSCOPE_ENDPOINT_ORIGINS, inferDashScopePresetFromUrl, inferLinkedSpeechKind, speechConnectionId } from "../../../electron/shared/speechCatalog";
+import { useSpeechStore } from "@/store/speechStore";
 
 const DASHSCOPE_NATIVE_PRESET: ProviderPreset = {
   id: "dashscope-native",
@@ -163,7 +164,11 @@ export function ProviderEditor({
 
   const panelId = useId();
   const [requestedPanel, setActivePanel] = useState<ProviderPanel>(initial ? "models" : "connection");
-  const speechKind = allowSpeech && initial ? inferLinkedSpeechKind(initial.baseUrl) : null;
+  const savedSpeechKind = useSpeechStore((state) =>
+    initial ? state.config?.providers[speechConnectionId("openai", initial.id)]?.kind : undefined);
+  const speechKind = allowSpeech && initial
+    ? savedSpeechKind ?? inferLinkedSpeechKind(initial.baseUrl) ?? "openai"
+    : null;
   const panels: ProviderPanel[] = speechKind ? ["models", "connection", "speech"] : ["models", "connection"];
   const activePanel = panels.includes(requestedPanel) ? requestedPanel : "connection";
   const [name, setName] = useState(initial?.name ?? preset?.name ?? "");

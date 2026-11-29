@@ -15,11 +15,13 @@ import { logMain } from "../debugLog.js";
 import {
   getSpeechPreferences,
   recordSpeechProviderHealth,
+  requireSpeechOperation,
   resolveSpeechRuntimeConfig,
   type ResolvedSpeechRuntimeConfig,
 } from "./storage.js";
 import { dashscopeSpeechAdapter } from "./providers/dashscope.js";
 import { deepseekSpeechAdapter } from "./providers/deepseek.js";
+import { openAiSpeechAdapter } from "./providers/openai.js";
 import {
   createRequestSignal,
   normalizeThrownSpeechError,
@@ -38,6 +40,7 @@ const ADAPTERS: Record<SpeechProviderKind, SpeechAdapter> = {
   deepseek: deepseekSpeechAdapter,
   dashscope: dashscopeSpeechAdapter,
   volcengine: volcengineSpeechAdapter,
+  openai: openAiSpeechAdapter,
 };
 
 interface TtsCacheEntry {
@@ -71,6 +74,8 @@ function hasDraftSecretOverride(req: SpeechTestRequest): boolean {
       d.volcAppId !== undefined ||
       d.volcAsrResourceId !== undefined ||
       d.volcTtsResourceId !== undefined ||
+      d.asrMode !== undefined ||
+      d.ttsMode !== undefined ||
       d.asrModel !== undefined ||
       d.ttsModel !== undefined ||
       d.ttsVoice !== undefined
@@ -86,6 +91,7 @@ function buildTtsCacheKey(
   const parts = [
     config.id,
     config.kind,
+    config.ttsMode ?? "",
     config.baseUrl ?? "",
     config.dashscopeEndpointPreset ?? "",
     config.linkedProviderBaseUrl ?? "",
@@ -178,7 +184,8 @@ export function createSpeechService(options?: {
     }
 
     const wavStats = inspectPcm16Wav(audio);
-    const adapter = ADAPTERS[config.kind];
+    const mode = requireSpeechOperation(config, "asr");
+    const adapter = mode === "openai" ? openAiSpeechAdapter : ADAPTERS[config.kind];
     const { controller, unregister } = registerController(requestId);
     const sig = createRequestSignal(controller.signal, asrTimeoutMs);
     const started = Date.now();
@@ -244,6 +251,7 @@ export function createSpeechService(options?: {
     config: ResolvedSpeechRuntimeConfig,
     req: SpeechSynthesizeRequest
   ): Promise<SpeechSynthesizeResult> {
+    const mode = requireSpeechOperation(config, "tts");
     const prefs = getSpeechPreferences();
     const stripCodeBlocks = req.stripCodeBlocks ?? prefs.ttsStripCodeBlocks;
     const stripMarkdown = req.stripMarkdown ?? prefs.ttsStripMarkdown;
@@ -271,7 +279,7 @@ export function createSpeechService(options?: {
       }
     }
 
-    const adapter = ADAPTERS[config.kind];
+    const adapter = mode === "openai" ? openAiSpeechAdapter : ADAPTERS[config.kind];
     const { controller, unregister } = registerController(req.requestId);
     const sig = createRequestSignal(controller.signal, ttsTimeoutMs);
     const started = Date.now();

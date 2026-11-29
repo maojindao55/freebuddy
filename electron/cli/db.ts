@@ -1429,11 +1429,12 @@ export function migrate(db: DB) {
 
   // ---- Speech (ASR / TTS) Providers ----
   db.exec(`
-    CREATE TABLE IF NOT EXISTS speech_providers (
-      kind TEXT PRIMARY KEY,
+    CREATE TABLE IF NOT EXISTS speech_provider_connections (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 0,
       credential_mode TEXT NOT NULL DEFAULT 'custom',
-      linked_provider_id TEXT,
+      linked_provider_id TEXT REFERENCES providers(id) ON DELETE CASCADE,
       api_key_encrypted TEXT,
       api_key_preview TEXT,
       base_url TEXT,

@@ -181,6 +181,7 @@ class SpeechPlaybackController {
         .synthesize({
           requestId,
           text: chunks[idx],
+          provider: prefs.activeTtsProvider ?? undefined,
           stripCodeBlocks: false,
           stripMarkdown: false,
         })

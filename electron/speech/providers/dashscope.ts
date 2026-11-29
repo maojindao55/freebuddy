@@ -1,6 +1,8 @@
 import {
   detectDashScopeKeyEndpointMismatch,
+  getDashScopeTokenPlanModels,
   resolveDashScopeOrigin,
+  resolveDashScopeTtsVoice,
 } from "../../shared/speechCatalog.js";
 import { SpeechError } from "../../shared/speechTypes.js";
 import { mapHttpError, type SpeechAdapter } from "./types.js";
@@ -22,6 +24,8 @@ function extractDashScopeTranscript(data: unknown): string {
   if (!data || typeof data !== "object") return "";
   const obj = data as {
     output?: {
+      text?: unknown;
+      sentence?: { text?: unknown };
       choices?: Array<{
         message?: {
           content?: string | Array<{ text?: unknown }>;
@@ -34,6 +38,8 @@ function extractDashScopeTranscript(data: unknown): string {
       };
     }>;
   };
+  if (typeof obj.output?.text === "string") return obj.output.text.trim();
+  if (typeof obj.output?.sentence?.text === "string") return obj.output.sentence.text.trim();
   const content =
     obj.output?.choices?.[0]?.message?.content ??
     obj.choices?.[0]?.message?.content;
@@ -46,6 +52,13 @@ function extractDashScopeTranscript(data: unknown): string {
       .trim();
   }
   return "";
+}
+
+function audioFormatFromMimeType(mimeType: string): string {
+  const subtype = mimeType.toLowerCase().split(";")[0].trim().split("/").at(-1) ?? "";
+  if (subtype === "mpeg") return "mp3";
+  if (subtype === "mp4") return "m4a";
+  return subtype.replace(/^x-/, "");
 }
 
 function inferMimeTypeFromUrl(url: string, fallback: string): string {
@@ -79,9 +92,34 @@ export const dashscopeSpeechAdapter: SpeechAdapter = {
       customBaseUrl: config.baseUrl,
       linkedProviderBaseUrl: config.linkedProviderBaseUrl,
     });
-    const model = (config.asrModel || "qwen3-asr-flash").trim();
+    const tokenPlanModels = getDashScopeTokenPlanModels(origin);
+    const model = tokenPlanModels?.asr ?? (config.asrModel?.trim() || "qwen3-asr-flash");
     const audioMime = mimeType || "audio/wav";
     const dataUri = `data:${audioMime};base64,${Buffer.from(audio).toString("base64")}`;
+    const usesQwenAudio = /^qwen-audio-3\.[01]-asr-flash$/i.test(model);
+    const payload = usesQwenAudio
+      ? {
+          model,
+          input: {
+            messages: [
+              {
+                role: "user",
+                content: [{ type: "input_audio", input_audio: { data: dataUri } }],
+              },
+            ],
+          },
+          parameters: { format: audioFormatFromMimeType(audioMime) },
+        }
+      : {
+          model,
+          input: {
+            messages: [
+              { role: "system", content: [{ text: "" }] },
+              { role: "user", content: [{ audio: dataUri }] },
+            ],
+          },
+          parameters: { asr_options: { enable_itn: true } },
+        };
 
     const res = await fetchImpl(
       `${origin}/api/v1/services/aigc/multimodal-generation/generation`,
@@ -91,20 +129,7 @@ export const dashscopeSpeechAdapter: SpeechAdapter = {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          model,
-          input: {
-            messages: [
-              { role: "system", content: [{ text: "" }] },
-              { role: "user", content: [{ audio: dataUri }] },
-            ],
-          },
-          parameters: {
-            asr_options: {
-              enable_itn: true,
-            },
-          },
-        }),
+        body: JSON.stringify(payload),
         signal,
       }
     );
@@ -149,8 +174,20 @@ export const dashscopeSpeechAdapter: SpeechAdapter = {
       customBaseUrl: config.baseUrl,
       linkedProviderBaseUrl: config.linkedProviderBaseUrl,
     });
-    const model = (modelOverride || config.ttsModel || "qwen3-tts-flash").trim();
-    const selectedVoice = (voice || config.ttsVoice || "Cherry").trim();
+    const requestedModel = modelOverride?.trim();
+    const tokenPlanModels = getDashScopeTokenPlanModels(origin);
+    if (tokenPlanModels && requestedModel && requestedModel !== tokenPlanModels.tts) {
+      throw new SpeechError("INVALID_INPUT", `百炼 Token Plan 的 TTS 模型应为 ${tokenPlanModels.tts}`, {
+        provider: "dashscope",
+      });
+    }
+    const model = tokenPlanModels?.tts ?? (requestedModel || config.ttsModel?.trim() || "qwen3-tts-flash");
+    const selectedVoice = voice?.trim() || resolveDashScopeTtsVoice(model, config.ttsVoice);
+    if (!selectedVoice) {
+      throw new SpeechError("INVALID_INPUT", "请为当前百炼 TTS 模型填写音色 ID", {
+        provider: "dashscope",
+      });
+    }
     const format = config.ttsFormat === "wav" ? "wav" : "mp3";
     const sampleRate = config.ttsSampleRate || 24000;
 
@@ -190,10 +227,12 @@ export const dashscopeSpeechAdapter: SpeechAdapter = {
 
     if (!res.ok) {
       const bodyText = await res.text().catch(() => "");
-      const hint =
-        res.status === 401 || res.status === 403
-          ? dashScopeMismatchHint(apiKey, origin)
-          : null;
+      let hint: string | null = null;
+      if (res.status === 401 || res.status === 403) {
+        hint = dashScopeMismatchHint(apiKey, origin);
+      } else if (res.status === 400 && usesSpeechSynthesizer && /Engine error \[411\]/i.test(bodyText)) {
+        hint = "请检查 TTS 音色是否与当前模型匹配，并尝试该模型的系统音色";
+      }
       throw mapHttpError("dashscope", res.status, bodyText, hint);
     }
 

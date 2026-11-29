@@ -55,6 +55,7 @@ export type SpeechTtsFormat = "wav" | "mp3" | "pcm";
 
 /** Sanitized configuration persisted in DB and exposed to the renderer. Never carries plaintext secrets. */
 export interface SpeechProviderConfig {
+  id: string;
   kind: SpeechProviderKind;
   enabled: boolean;
   credentialMode: SpeechCredentialMode;
@@ -83,6 +84,7 @@ export interface SpeechProviderConfig {
 
 export interface SpeechProviderConfigUpdate {
   kind: SpeechProviderKind;
+  defaultFor?: "asr" | "tts";
   enabled?: boolean;
   credentialMode?: SpeechCredentialMode;
   linkedProviderId?: string | null;
@@ -104,8 +106,8 @@ export interface SpeechProviderConfigUpdate {
 }
 
 export interface SpeechPreferences {
-  activeAsrProvider: SpeechProviderKind | null;
-  activeTtsProvider: SpeechProviderKind | null;
+  activeAsrProvider: string | null;
+  activeTtsProvider: string | null;
   asrAfterTranscribe: "insert" | "send";
   asrInputDeviceId?: string;
   ttsPlaybackRate: number;
@@ -116,14 +118,14 @@ export interface SpeechPreferences {
 
 export interface SpeechConfigSnapshot {
   preferences: SpeechPreferences;
-  providers: Record<SpeechProviderKind, SpeechProviderConfig>;
+  providers: Record<string, SpeechProviderConfig>;
 }
 
 export interface SpeechTranscribeRequest {
   requestId?: string;
   audio: Uint8Array;
   mimeType?: string;
-  provider?: SpeechProviderKind;
+  provider?: string;
   language?: string;
 }
 
@@ -137,7 +139,7 @@ export interface SpeechTranscribeResult {
 export interface SpeechSynthesizeRequest {
   requestId?: string;
   text: string;
-  provider?: SpeechProviderKind;
+  provider?: string;
   voice?: string;
   model?: string;
   stripMarkdown?: boolean;
@@ -155,14 +157,18 @@ export interface SpeechSynthesizeResult {
 
 export interface SpeechTestRequest {
   kind: SpeechProviderKind;
+  providerId?: string;
+  requestId?: string;
   target: "tts" | "asr" | "both";
   draft?: SpeechProviderConfigUpdate;
   sampleText?: string;
+  sampleAudio?: Uint8Array;
 }
 
 export interface SpeechTestDetail {
   ok: boolean;
   error?: string;
+  text?: string;
   latencyMs: number;
 }
 

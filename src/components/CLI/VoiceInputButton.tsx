@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { useTranslation } from "react-i18next";
 import { LoaderCircle, Mic, X } from "lucide-react";
 import { nanoid } from "nanoid";
-import { speechClient, type SpeechProviderKind } from "@/services/speech/client";
+import { speechClient } from "@/services/speech/client";
 import { SpeechRecorder } from "@/services/speech/recorder";
 import { useSpeechProviderReady, useSpeechStore } from "@/store/speechStore";
 import "./VoiceControls.css";
@@ -18,7 +18,7 @@ type VoicePhase = "idle" | "starting" | "recording" | "transcribing";
 
 interface VoiceSession {
   hold: VoiceHold;
-  provider: SpeechProviderKind;
+  provider: string;
   recorder: SpeechRecorder;
   abort: AbortController;
   originalDraft: string;

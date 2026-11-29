@@ -264,10 +264,11 @@ test("speech UI requires an enabled provider with credentials for its selected a
     credentialMode: "linked_provider",
     linkedProviderId: "bailian",
   };
-  const bailian = { id: "bailian", enabled: true, hasKey: true };
+  const bailian = { id: "bailian", enabled: true, hasKey: true, baseUrl: "https://dashscope.aliyuncs.com" };
   assert.equal(isSpeechProviderReady(linked, []), false);
   assert.equal(isSpeechProviderReady(linked, [{ ...bailian, enabled: false }]), false);
   assert.equal(isSpeechProviderReady(linked, [{ ...bailian, hasKey: false }]), false);
+  assert.equal(isSpeechProviderReady(linked, [{ ...bailian, baseUrl: "https://relay.example.com/v1" }]), false);
   assert.equal(isSpeechProviderReady(linked, [bailian]), true);
 
   const volcengine = {
@@ -331,6 +332,33 @@ test("speechCatalog resolves DashScope PAYG / Token Plan origins and detects key
     ),
     null
   );
+});
+
+test("DashScope TTS offers model-specific voices and keeps custom voice IDs", async () => {
+  const { getDashScopeTtsVoices, resolveDashScopeTtsVoice } = await import(
+    "../dist-electron/shared/speechCatalog.js"
+  );
+  const plus = "qwen-audio-3.0-tts-plus";
+  const flash = "qwen-audio-3.0-tts-flash";
+
+  assert.deepEqual(getDashScopeTtsVoices(plus).map(({ id }) => id), [
+    "longanlingxin", "longanlufeng",
+  ]);
+  assert.ok(getDashScopeTtsVoices("qwen3-tts-flash").some(({ id }) => id === "Chelsie"));
+  assert.equal(resolveDashScopeTtsVoice(plus, "Chelsie"), "longanlingxin");
+  assert.equal(resolveDashScopeTtsVoice(flash, "longanlingxin"), "longanfengyue");
+  assert.equal(resolveDashScopeTtsVoice(plus, "longanlufeng"), "longanlufeng");
+  assert.equal(resolveDashScopeTtsVoice(plus, "custom-voice-id"), "custom-voice-id");
+});
+
+test("DashScope pins the speech models only on the official Token Plan hosts", async () => {
+  const { getDashScopeTokenPlanModels } = await import("../dist-electron/shared/speechCatalog.js");
+  const models = { asr: "qwen-audio-3.0-asr-flash", tts: "qwen-audio-3.0-tts-plus" };
+  assert.deepEqual(getDashScopeTokenPlanModels("https://token-plan.cn-beijing.maas.aliyuncs.com"), models);
+  assert.deepEqual(getDashScopeTokenPlanModels("https://token-plan.ap-southeast-1.maas.aliyuncs.com"), models);
+  assert.equal(getDashScopeTokenPlanModels("https://dashscope.aliyuncs.com"), null);
+  assert.equal(getDashScopeTokenPlanModels("https://dashscope-intl.aliyuncs.com"), null);
+  assert.equal(getDashScopeTokenPlanModels("https://speech-proxy.example.com"), null);
 });
 
 test("deepseek adapter handles multipart ASR, size guard, binary TTS, and error mapping", async () => {
@@ -431,14 +459,6 @@ test("dashscope adapter routes Token Plan, qwen3-asr/tts-flash, qwen-audio Speec
         headers: { "content-type": "audio/mpeg" },
       });
     }
-    if (String(url).includes("/services/audio/tts/SpeechSynthesizer")) {
-      return new Response(
-        JSON.stringify({
-          output: { audio: { data: Buffer.from("WAVDATA").toString("base64") } },
-        }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      );
-    }
     const parsed = JSON.parse(init.body);
     if (parsed.model === "qwen3-asr-flash") {
       return new Response(
@@ -458,11 +478,11 @@ test("dashscope adapter routes Token Plan, qwen3-asr/tts-flash, qwen-audio Speec
     );
   };
 
-  const tokenPlanConfig = {
+  const paygConfig = {
     kind: "dashscope",
     credentialMode: "custom",
-    apiKey: "sk-sp-token-plan",
-    dashscopeEndpointPreset: "token-plan-cn",
+    apiKey: "sk-test-payg",
+    dashscopeEndpointPreset: "payg-cn",
     volcAuthMode: "app_token",
     asrModel: "qwen3-asr-flash",
     ttsModel: "qwen3-tts-flash",
@@ -470,7 +490,7 @@ test("dashscope adapter routes Token Plan, qwen3-asr/tts-flash, qwen-audio Speec
   };
 
   const asr = await dashscopeSpeechAdapter.transcribe({
-    config: tokenPlanConfig,
+    config: paygConfig,
     audio: new Uint8Array([1, 2, 3]),
     mimeType: "audio/wav",
     signal: new AbortController().signal,
@@ -479,7 +499,7 @@ test("dashscope adapter routes Token Plan, qwen3-asr/tts-flash, qwen-audio Speec
   assert.equal(asr.text, "百炼语音识别结果");
   assert.equal(
     calls[0].url,
-    "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+    "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
   );
   const asrPayload = JSON.parse(calls[0].init.body);
   assert.ok(
@@ -488,18 +508,24 @@ test("dashscope adapter routes Token Plan, qwen3-asr/tts-flash, qwen-audio Speec
 
   // qwen3-tts-flash -> multimodal-generation + secondary OSS download without Auth header
   const tts1 = await dashscopeSpeechAdapter.synthesize({
-    config: tokenPlanConfig,
+    config: paygConfig,
     text: "你好",
     signal: new AbortController().signal,
     fetchImpl: mockFetch,
   });
   assert.equal(tts1.mimeType, "audio/mpeg");
   assert.equal(tts1.audio.byteLength, 4);
+  assert.equal(JSON.parse(calls[1].init.body).model, "qwen3-tts-flash");
   assert.equal(calls[2].init?.headers, undefined);
 
-  // qwen-audio-3.0-tts-plus -> SpeechSynthesizer
+  // Saved qwen3 selections on Token Plan should use its supported model and voice.
   const tts2 = await dashscopeSpeechAdapter.synthesize({
-    config: { ...tokenPlanConfig, ttsModel: "qwen-audio-3.0-tts-plus" },
+    config: {
+      ...paygConfig,
+      apiKey: "sk-sp-token-plan",
+      dashscopeEndpointPreset: "token-plan-cn",
+      ttsVoice: "Chelsie",
+    },
     text: "你好",
     signal: new AbortController().signal,
     fetchImpl: mockFetch,
@@ -508,15 +534,20 @@ test("dashscope adapter routes Token Plan, qwen3-asr/tts-flash, qwen-audio Speec
     calls[3].url,
     "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer"
   );
-  assert.equal(Buffer.from(tts2.audio).toString("utf8"), "WAVDATA");
+  assert.deepEqual(JSON.parse(calls[3].init.body), {
+    model: "qwen-audio-3.0-tts-plus",
+    input: { text: "你好", voice: "longanlingxin", format: "mp3", sample_rate: 24000 },
+  });
+  assert.equal(tts2.mimeType, "audio/mpeg");
+  assert.equal(tts2.audio.byteLength, 4);
+  assert.equal(calls[4].init?.headers, undefined);
 
   // Key-endpoint mismatch hint on 401
   await assert.rejects(
     () =>
       dashscopeSpeechAdapter.synthesize({
         config: {
-          ...tokenPlanConfig,
-          dashscopeEndpointPreset: "payg-cn",
+          ...paygConfig,
           apiKey: "sk-sp-token-plan",
         },
         text: "你好",
@@ -527,6 +558,82 @@ test("dashscope adapter routes Token Plan, qwen3-asr/tts-flash, qwen-audio Speec
       err instanceof SpeechError &&
       err.code === "UNAUTHORIZED" &&
       /Token Plan/.test(err.message)
+  );
+});
+
+test("DashScope replaces a saved qwen3 ASR selection on Token Plan and parses its transcript", async () => {
+  const { dashscopeSpeechAdapter } = await import("../dist-electron/speech/providers/dashscope.js");
+  const config = {
+    apiKey: "sk-sp-token-plan",
+    dashscopeEndpointPreset: "token-plan-cn",
+    asrModel: "qwen3-asr-flash",
+  };
+  const asr = await dashscopeSpeechAdapter.transcribe({
+    config,
+    audio: new Uint8Array([1, 2, 3]),
+    mimeType: "audio/wav",
+    signal: new AbortController().signal,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation");
+      assert.deepEqual(JSON.parse(init.body), {
+        model: "qwen-audio-3.0-asr-flash",
+        input: {
+          messages: [{
+            role: "user",
+            content: [{ type: "input_audio", input_audio: { data: "data:audio/wav;base64,AQID" } }],
+          }],
+        },
+        parameters: { format: "wav" },
+      });
+      return Response.json({ output: { text: "百炼语音识别结果" } });
+    },
+  });
+  assert.equal(asr.text, "百炼语音识别结果");
+});
+
+test("a speech HTTP error with an empty JSON body reports the status and missing details", async () => {
+  const { mapHttpError } = await import("../dist-electron/speech/providers/types.js");
+  const error = mapHttpError("dashscope", 400, "{}");
+  assert.equal(error.status, 400);
+  assert.equal(error.code, "INVALID_INPUT");
+  assert.equal(error.message, "HTTP 400（服务端未提供错误详情）");
+});
+
+test("DashScope rejects an incompatible explicit TTS model override on Token Plan", async () => {
+  const { dashscopeSpeechAdapter } = await import("../dist-electron/speech/providers/dashscope.js");
+  await assert.rejects(
+    () => dashscopeSpeechAdapter.synthesize({
+      config: { apiKey: "sk-sp-token-plan", dashscopeEndpointPreset: "token-plan-intl" },
+      model: "qwen3-tts-flash",
+      text: "你好",
+      signal: new AbortController().signal,
+      fetchImpl: async () => assert.fail("Invalid model should be rejected before fetch"),
+    }),
+    (err) => err.code === "INVALID_INPUT" && /qwen-audio-3\.0-tts-plus/.test(err.message)
+  );
+});
+
+test("DashScope explains the 411 error when the selected voice is rejected", async () => {
+  const { dashscopeSpeechAdapter } = await import("../dist-electron/speech/providers/dashscope.js");
+  await assert.rejects(
+    () => dashscopeSpeechAdapter.synthesize({
+      config: {
+        apiKey: "sk-sp-token-plan",
+        dashscopeEndpointPreset: "token-plan-cn",
+        ttsModel: "qwen-audio-3.0-tts-plus",
+        ttsVoice: "custom-voice-id",
+      },
+      text: "你好",
+      signal: new AbortController().signal,
+      fetchImpl: async (_url, init) => {
+        assert.equal(JSON.parse(init.body).input.voice, "custom-voice-id");
+        return Response.json({
+          code: "InvalidParameter",
+          message: "[cosyvoice:]Engine error [411]: TTS speak operation failed",
+        }, { status: 400 });
+      },
+    }),
+    (err) => err.code === "INVALID_INPUT" && /音色是否与当前模型匹配/.test(err.message)
   );
 });
 

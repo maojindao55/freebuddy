@@ -55,6 +55,7 @@ function extractReadableError(bodyText: string): string {
       error?: { message?: unknown; code?: unknown } | string;
       header?: { message?: unknown };
     };
+    if (parsed && typeof parsed === "object" && Object.keys(parsed).length === 0) return "";
     const candidate =
       (typeof parsed?.error === "string"
         ? parsed.error
@@ -80,7 +81,8 @@ export function mapHttpError(
 ): SpeechError {
   const detail = extractReadableError(bodyText);
   const baseMessage = detail ? `HTTP ${status}: ${detail}` : `HTTP ${status}`;
-  const fullMessage = extraHint ? `${baseMessage}（${extraHint}）` : baseMessage;
+  const hint = extraHint || (!detail ? "服务端未提供错误详情" : null);
+  const fullMessage = hint ? `${baseMessage}（${hint}）` : baseMessage;
 
   if (status === 401 || status === 403) {
     return new SpeechError("UNAUTHORIZED", fullMessage, { provider, status, retryable: false });

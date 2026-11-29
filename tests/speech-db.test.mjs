@@ -76,14 +76,14 @@ test("speech_providers DB storage, secret masking, linked_provider resolution, a
       baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
       apiKey: "sk-sp-initial-1111",
     });
-    speechStorage.saveSpeechProvider({
+    const linkedSpeech = speechStorage.saveSpeechProvider({
       kind: "dashscope",
       enabled: true,
       credentialMode: "linked_provider",
       linkedProviderId: bailianLlm.id,
       dashscopeEndpointPreset: "token-plan-cn",
     });
-    const resolved1 = speechStorage.resolveSpeechRuntimeConfig("dashscope");
+    const resolved1 = speechStorage.resolveSpeechRuntimeConfig(linkedSpeech.id);
     assert.equal(resolved1.apiKey, "sk-sp-initial-1111");
     assert.equal(
       resolved1.linkedProviderBaseUrl,
@@ -97,7 +97,7 @@ test("speech_providers DB storage, secret masking, linked_provider resolution, a
       baseUrl: bailianLlm.baseUrl,
       apiKey: "sk-sp-rotated-2222",
     });
-    const resolved2 = speechStorage.resolveSpeechRuntimeConfig("dashscope");
+    const resolved2 = speechStorage.resolveSpeechRuntimeConfig(linkedSpeech.id);
     assert.equal(resolved2.apiKey, "sk-sp-rotated-2222");
 
     // 5. Volcengine forces credentialMode = custom even if linked_provider is passed, and encrypts access token
@@ -120,14 +120,14 @@ test("speech_providers DB storage, secret masking, linked_provider resolution, a
 
     // 6. Preferences round-trip + clamping
     const prefs = speechStorage.saveSpeechPreferences({
-      activeAsrProvider: "dashscope",
+      activeAsrProvider: linkedSpeech.id,
       activeTtsProvider: "volcengine",
       asrAfterTranscribe: "send",
       asrInputDeviceId: "  mic-usb-1  ",
       ttsPlaybackRate: 9.9,
       ttsMaxChunkChars: 50,
     });
-    assert.equal(prefs.activeAsrProvider, "dashscope");
+    assert.equal(prefs.activeAsrProvider, linkedSpeech.id);
     assert.equal(prefs.activeTtsProvider, "volcengine");
     assert.equal(prefs.asrAfterTranscribe, "send");
     assert.equal(prefs.asrInputDeviceId, "mic-usb-1");
@@ -136,6 +136,112 @@ test("speech_providers DB storage, secret masking, linked_provider resolution, a
     assert.equal(speechStorage.getSpeechConfig().preferences.asrInputDeviceId, "mic-usb-1");
   } finally {
     setDbForTest(null);
+  }
+});
+
+test("voice preferences route two connections of the same provider independently", async (t) => {
+  if (!bindingAvailable) {
+    t.skip("better-sqlite3 native binding unavailable under this Node");
+    return;
+  }
+
+  const { migrate, setDbForTest } = await import("../dist-electron/cli/db.js");
+  const { getSpeechConfig, saveSpeechProvider } = await import(
+    "../dist-electron/speech/storage.js"
+  );
+  const { createSpeechService } = await import("../dist-electron/speech/service.js");
+  const { buildSilentWav } = await import("../dist-electron/shared/speechText.js");
+  const { upsertProvider } = await import("../dist-electron/cli/providers.js");
+
+  const db = new Database(":memory:");
+  setDbForTest(db);
+  migrate(db);
+
+  try {
+    const beijing = upsertProvider({
+      name: "百炼北京", protocol: "openai-chat", apiKey: "sk-sp-test-beijing",
+      baseUrl: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    });
+    const singapore = upsertProvider({
+      name: "百炼新加坡", protocol: "openai-chat", apiKey: "sk-sp-test-singapore",
+      baseUrl: "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+    });
+    const inputConfig = {
+      kind: "dashscope", enabled: false, credentialMode: "linked_provider", linkedProviderId: beijing.id,
+    };
+    const outputConfig = {
+      kind: "dashscope", enabled: false, credentialMode: "linked_provider", linkedProviderId: singapore.id,
+    };
+    const input = saveSpeechProvider(inputConfig);
+    const output = saveSpeechProvider(outputConfig);
+    assert.notEqual(input.id, output.id);
+    assert.equal(getSpeechConfig().preferences.activeAsrProvider, null);
+    assert.equal(getSpeechConfig().preferences.activeTtsProvider, null);
+
+    assert.equal(saveSpeechProvider({ ...outputConfig, defaultFor: "tts" }).enabled, true);
+    assert.equal(getSpeechConfig().preferences.activeAsrProvider, null);
+    assert.equal(saveSpeechProvider({ ...inputConfig, defaultFor: "asr" }).enabled, true);
+    const { preferences, providers } = getSpeechConfig();
+    assert.equal(preferences.activeAsrProvider, input.id);
+    assert.equal(preferences.activeTtsProvider, output.id);
+    assert.equal(providers[input.id].hasApiKey, false);
+    assert.equal(providers[output.id].hasApiKey, false);
+
+    saveSpeechProvider({ kind: "deepseek", enabled: false, apiKey: "sk-test-deepseek", ttsVoice: "stella" });
+    assert.throws(() => saveSpeechProvider({ kind: "deepseek", defaultFor: "asr", clearApiKey: true, ttsVoice: "tide" }), /API Key/);
+    const afterFailedSave = getSpeechConfig();
+    assert.equal(afterFailedSave.providers.deepseek.enabled, false);
+    assert.equal(afterFailedSave.providers.deepseek.hasApiKey, true);
+    assert.equal(afterFailedSave.providers.deepseek.ttsVoice, "stella");
+    assert.deepEqual(afterFailedSave.preferences, preferences);
+
+    const submittedAsrAudio = [];
+    let transcript = "你好";
+    const svc = createSpeechService({
+      fetchImpl: async (url, init) => {
+        const { model, input } = JSON.parse(init.body);
+        if (model === "qwen-audio-3.0-asr-flash") {
+          assert.equal(new URL(url).hostname, "token-plan.cn-beijing.maas.aliyuncs.com");
+          assert.equal(init.headers.Authorization, "Bearer sk-sp-test-beijing");
+          submittedAsrAudio.push(input.messages[0].content[0].input_audio.data);
+          return Response.json({ output: { text: transcript } });
+        }
+        assert.equal(model, "qwen-audio-3.0-tts-plus");
+        assert.equal(new URL(url).hostname, "token-plan.ap-southeast-1.maas.aliyuncs.com");
+        assert.equal(init.headers.Authorization, "Bearer sk-sp-test-singapore");
+        return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "audio/mpeg" } });
+      },
+    });
+    const asr = await svc.transcribeSpeech({ audio: buildSilentWav(600, 16000) });
+    const tts = await svc.synthesizeSpeech({ text: "你好" });
+    assert.equal(asr.provider, "dashscope");
+    assert.equal(asr.text, "你好");
+    assert.equal(tts.provider, "dashscope");
+    assert.equal(tts.mimeType, "audio/mpeg");
+
+    const testRequest = { kind: "dashscope", providerId: input.id, target: "asr" };
+    const silentProbe = await svc.testSpeechProvider({ ...testRequest, sampleAudio: buildSilentWav(600, 16000) });
+    assert.equal(silentProbe.ok, false);
+    assert.equal(submittedAsrAudio.length, 1, "The silent probe should never reach the provider");
+
+    const sampleAudio = buildSilentWav(4000, 16000);
+    new DataView(sampleAudio.buffer, sampleAudio.byteOffset).setInt16(44, 4096, true);
+    const tested = await svc.testSpeechProvider({ ...testRequest, sampleAudio });
+    assert.equal(tested.ok, true);
+    assert.equal(tested.details.asr.text, "你好");
+    assert.equal(submittedAsrAudio[1], `data:audio/wav;base64,${Buffer.from(sampleAudio).toString("base64")}`);
+
+    transcript = "";
+    const emptyResult = await svc.testSpeechProvider({ ...testRequest, sampleAudio });
+    assert.equal(emptyResult.ok, false);
+    assert.match(emptyResult.error, /未识别到文字/);
+
+    upsertProvider({ ...beijing, baseUrl: "https://relay.example.com/v1" });
+    await assert.rejects(() => svc.transcribeSpeech({ audio: buildSilentWav(600, 16000) }),
+      (err) => err.code === "INVALID_INPUT");
+  } finally {
+    setDbForTest(null);
+    db.close();
   }
 });
 

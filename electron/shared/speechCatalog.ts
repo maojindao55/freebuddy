@@ -11,9 +11,13 @@ export const SPEECH_PROVIDER_KINDS: readonly SpeechProviderKind[] = [
   "volcengine",
 ] as const;
 
+export function speechConnectionId(kind: SpeechProviderKind, linkedProviderId?: string): string {
+  return linkedProviderId ? `linked:${linkedProviderId}` : kind;
+}
+
 export function isSpeechProviderReady(
   config: SpeechProviderConfig | undefined,
-  linkedProviders: readonly { id: string; enabled?: boolean; hasKey: boolean }[]
+  linkedProviders: readonly { id: string; enabled?: boolean; hasKey: boolean; baseUrl: string }[]
 ): boolean {
   if (!config?.enabled) return false;
   if (config.kind === "volcengine") {
@@ -23,7 +27,8 @@ export function isSpeechProviderReady(
   }
   if (config.credentialMode === "linked_provider") {
     return linkedProviders.some(
-      (provider) => provider.id === config.linkedProviderId && provider.enabled && provider.hasKey
+      (provider) => provider.id === config.linkedProviderId && provider.enabled && provider.hasKey &&
+        inferLinkedSpeechKind(provider.baseUrl) === config.kind
     );
   }
   return config.hasApiKey;
@@ -53,7 +58,6 @@ export interface SpeechModelPreset {
 export interface SpeechProviderCatalogEntry {
   kind: SpeechProviderKind;
   defaultBaseUrl: string;
-  supportsLinkedProvider: boolean;
   consoleUrl: string;
   docsUrl: string;
   asrModels: readonly SpeechModelPreset[];
@@ -67,7 +71,6 @@ export const SPEECH_CATALOG: Record<SpeechProviderKind, SpeechProviderCatalogEnt
   deepseek: {
     kind: "deepseek",
     defaultBaseUrl: "https://api.deepseek.com",
-    supportsLinkedProvider: true,
     consoleUrl: "https://platform.deepseek.com/api_keys",
     docsUrl: "https://api-docs.deepseek.com/",
     asrModels: [{ id: "deepseek-asr", label: "DeepSeek ASR (/v1/tools/asr)" }],
@@ -80,7 +83,6 @@ export const SPEECH_CATALOG: Record<SpeechProviderKind, SpeechProviderCatalogEnt
   dashscope: {
     kind: "dashscope",
     defaultBaseUrl: DASHSCOPE_ENDPOINT_ORIGINS["payg-cn"],
-    supportsLinkedProvider: true,
     consoleUrl: "https://bailian.console.aliyun.com/",
     docsUrl: "https://help.aliyun.com/zh/model-studio/",
     asrModels: [
@@ -117,7 +119,6 @@ export const SPEECH_CATALOG: Record<SpeechProviderKind, SpeechProviderCatalogEnt
   volcengine: {
     kind: "volcengine",
     defaultBaseUrl: "https://openspeech.bytedance.com",
-    supportsLinkedProvider: false,
     consoleUrl: "https://console.volcengine.com/speech/app",
     docsUrl: "https://www.volcengine.com/docs/6561",
     asrModels: [{ id: "bigmodel", label: "豆包录音文件识别极速版 (bigmodel)" }],
@@ -145,6 +146,42 @@ export const SPEECH_CATALOG: Record<SpeechProviderKind, SpeechProviderCatalogEnt
   },
 };
 
+// Qwen-Audio and Qwen3 TTS use separate system voice lists.
+const QWEN_AUDIO_TTS_VOICES: Readonly<Record<string, readonly SpeechVoicePreset[]>> = {
+  "qwen-audio-3.0-tts-plus": [
+    { id: "longanlingxin", label: "龙安灵心 (longanlingxin)" },
+    { id: "longanlufeng", label: "龙安鲁风 (longanlufeng)" },
+  ],
+  "qwen-audio-3.0-tts-flash": [
+    { id: "longanfengyue", label: "龙安风悦 (longanfengyue)" },
+    { id: "longanyuanfei", label: "龙安元妃 (longanyuanfei)" },
+    { id: "longanlingxi", label: "龙安灵希 (longanlingxi)" },
+    { id: "longanxiaoxin", label: "龙安小昕 (longanxiaoxin)" },
+  ],
+};
+
+export function getDashScopeTtsVoices(model: string): readonly SpeechVoicePreset[] {
+  const id = model.trim().toLowerCase();
+  if (!id || /^qwen3-tts-flash(?:-\d{4}-\d{2}-\d{2})?$/.test(id)) {
+    return SPEECH_CATALOG.dashscope.ttsVoices;
+  }
+  return Object.hasOwn(QWEN_AUDIO_TTS_VOICES, id) ? QWEN_AUDIO_TTS_VOICES[id] : [];
+}
+
+export function resolveDashScopeTtsVoice(model: string, voice?: string): string {
+  const selected = voice?.trim() ?? "";
+  const presets = getDashScopeTtsVoices(model);
+  const defaultVoice = presets[0]?.id;
+  if (!defaultVoice) return selected;
+  if (!selected || presets.some(({ id }) => id === selected)) return selected || defaultVoice;
+
+  // Old configurations could save a system voice from a different model.
+  const otherPresets = [SPEECH_CATALOG.dashscope.ttsVoices, ...Object.values(QWEN_AUDIO_TTS_VOICES)];
+  return otherPresets.some((voices) => voices.some(({ id }) => id === selected))
+    ? defaultVoice
+    : selected;
+}
+
 export const DEFAULT_SPEECH_PREFERENCES: SpeechPreferences = {
   activeAsrProvider: null,
   activeTtsProvider: null,
@@ -160,6 +197,7 @@ export function defaultSpeechProviderConfig(kind: SpeechProviderKind): SpeechPro
   switch (kind) {
     case "deepseek":
       return {
+        id: kind,
         kind: "deepseek",
         enabled: false,
         credentialMode: "custom",
@@ -174,6 +212,7 @@ export function defaultSpeechProviderConfig(kind: SpeechProviderKind): SpeechPro
       };
     case "dashscope":
       return {
+        id: kind,
         kind: "dashscope",
         enabled: false,
         credentialMode: "custom",
@@ -189,6 +228,7 @@ export function defaultSpeechProviderConfig(kind: SpeechProviderKind): SpeechPro
       };
     case "volcengine":
       return {
+        id: kind,
         kind: "volcengine",
         enabled: false,
         credentialMode: "custom",
@@ -241,6 +281,32 @@ export function inferDashScopePresetFromUrl(rawUrl: string | undefined): DashSco
   if (host === "token-plan.ap-southeast-1.maas.aliyuncs.com") return "token-plan-intl";
   if (host.endsWith(".maas.aliyuncs.com") || host.endsWith(".aliyuncs.com")) return "custom";
   return null;
+}
+
+export function inferLinkedSpeechKind(baseUrl: string): SpeechProviderKind | null {
+  const origin = normalizeOriginCandidate(baseUrl);
+  if (!origin) return null;
+  const url = new URL(origin);
+  if (url.protocol !== "https:") return null;
+  if (url.hostname === "api.deepseek.com") return "deepseek";
+  const preset = inferDashScopePresetFromUrl(origin);
+  if ((preset && preset !== "custom") ||
+    /^[\w-]+\.(cn-beijing|ap-southeast-1)\.maas\.aliyuncs\.com$/.test(url.hostname)) {
+    return "dashscope";
+  }
+  return null;
+}
+
+const DASHSCOPE_TOKEN_PLAN_MODELS = {
+  asr: "qwen-audio-3.0-asr-flash",
+  tts: "qwen-audio-3.0-tts-plus",
+} as const;
+
+export function getDashScopeTokenPlanModels(origin: string) {
+  const preset = inferDashScopePresetFromUrl(origin);
+  return preset === "token-plan-cn" || preset === "token-plan-intl"
+    ? DASHSCOPE_TOKEN_PLAN_MODELS
+    : null;
 }
 
 export function resolveDashScopeOrigin(options: {

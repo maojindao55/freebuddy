@@ -6,7 +6,6 @@ import {
   type SpeechPreferences,
   type SpeechProviderConfig,
   type SpeechProviderConfigUpdate,
-  type SpeechProviderKind,
   type SpeechTestRequest,
   type SpeechTestResult,
   type SpeechTranscribeResult,
@@ -32,7 +31,7 @@ interface SpeechState {
   testProvider(req: SpeechTestRequest): Promise<SpeechTestResult>;
   transcribe(
     audio: Uint8Array,
-    options?: { requestId?: string; mimeType?: string; provider?: SpeechProviderKind }
+    options?: { requestId?: string; mimeType?: string; provider?: string }
   ): Promise<SpeechTranscribeResult>;
   speakMessage(messageId: string, text: string): Promise<void>;
   playPreview(id: string, audio: Uint8Array, mimeType: string): Promise<void>;
@@ -83,7 +82,17 @@ export const useSpeechStore = create<SpeechState>((set, get) => {
 
     async saveProvider(input) {
       const saved = await speechClient.saveProvider(input);
-      await get().refresh();
+      if (input.defaultFor && get().config) {
+        set(({ config }) => {
+          if (!config) return {};
+          const preferences = input.defaultFor === "asr"
+            ? { ...config.preferences, activeAsrProvider: saved.id }
+            : { ...config.preferences, activeTtsProvider: saved.id };
+          return { config: { preferences, providers: { ...config.providers, [saved.id]: saved } } };
+        });
+      } else {
+        await get().refresh();
+      }
       return saved;
     },
 

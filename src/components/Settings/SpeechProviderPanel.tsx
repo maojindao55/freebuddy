@@ -1,0 +1,747 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { AlertTriangle, CheckCircle2, ExternalLink, Eye, EyeOff, Loader2, Mic, Volume2 } from "lucide-react";
+import {
+  DASHSCOPE_ENDPOINT_ORIGINS,
+  SPEECH_CATALOG,
+  defaultSpeechProviderConfig,
+  detectDashScopeKeyEndpointMismatch,
+  getDashScopeTokenPlanModels,
+  getDashScopeTtsVoices,
+  isSpeechProviderReady,
+  resolveDashScopeOrigin,
+  resolveDashScopeTtsVoice,
+  speechConnectionId,
+} from "../../../electron/shared/speechCatalog";
+import { cliClient } from "@/services/cli/client";
+import type { Provider } from "@/services/providers/types";
+import {
+  speechClient,
+  type DashScopeEndpointPreset,
+  type SpeechProviderConfig,
+  type SpeechProviderConfigUpdate,
+  type SpeechProviderKind,
+  type SpeechTestResult,
+  type VolcengineAuthMode,
+} from "@/services/speech/client";
+import { SpeechRecorder } from "@/services/speech/recorder";
+import { useSpeechStore } from "@/store/speechStore";
+import { ProviderBrandIcon } from "./ProviderBrandIcon";
+import "./SpeechTab.css";
+
+export const SPEECH_BRAND_ICONS: Record<SpeechProviderKind, string> = {
+  deepseek: "deepseek", dashscope: "qwen", volcengine: "doubao",
+};
+
+const CUSTOM_OPTION = "__custom__";
+const ASR_TEST_SECONDS = 4;
+
+function waitForAsrSample(signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, ASR_TEST_SECONDS * 1000);
+    const abort = () => {
+      window.clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+  });
+}
+
+interface ProviderFormDraft {
+  enabled: boolean;
+  apiKey: string;
+  clearApiKey: boolean;
+  baseUrl: string;
+  dashscopeEndpointPreset: DashScopeEndpointPreset;
+  volcAuthMode: VolcengineAuthMode;
+  volcAppId: string;
+  volcAccessToken: string;
+  clearVolcAccessToken: boolean;
+  volcAsrResourceId: string;
+  volcTtsResourceId: string;
+  asrModel: string;
+  ttsModel: string;
+  ttsVoice: string;
+}
+
+interface ProviderVoiceTest {
+  target: "tts" | "asr";
+  result: SpeechTestResult;
+  draft: ProviderFormDraft;
+  connection?: Provider;
+}
+
+function configToDraft(cfg: SpeechProviderConfig): ProviderFormDraft {
+  const catalog = SPEECH_CATALOG[cfg.kind];
+  const ttsModel = cfg.ttsModel ?? catalog.ttsModels[0]?.id ?? "";
+  return {
+    enabled: cfg.enabled,
+    apiKey: "",
+    clearApiKey: false,
+    baseUrl: cfg.baseUrl ?? catalog.defaultBaseUrl,
+    dashscopeEndpointPreset: cfg.dashscopeEndpointPreset ?? "payg-cn",
+    volcAuthMode: cfg.volcAuthMode ?? "app_token",
+    volcAppId: cfg.volcAppId ?? "",
+    volcAccessToken: "",
+    clearVolcAccessToken: false,
+    volcAsrResourceId: cfg.volcAsrResourceId ?? "volc.bigasr.auc_turbo",
+    volcTtsResourceId: cfg.volcTtsResourceId ?? "seed-tts-2.0",
+    asrModel: cfg.asrModel ?? catalog.asrModels[0]?.id ?? "",
+    ttsModel,
+    ttsVoice: cfg.kind === "dashscope"
+      ? resolveDashScopeTtsVoice(ttsModel, cfg.ttsVoice)
+      : cfg.ttsVoice ?? catalog.ttsVoices[0]?.id ?? "",
+  };
+}
+
+function openExternalUrl(url: string): void {
+  if (cliClient.isAvailable()) {
+    void cliClient.openBrowserExternal(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function SelectOrCustom({
+  id,
+  label,
+  value,
+  options,
+  placeholder,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  options: ReadonlyArray<{ id: string; label: string }>;
+  placeholder?: string;
+  onChange: (next: string) => void;
+}) {
+  const { t } = useTranslation();
+  const isPreset = options.some((opt) => opt.id === value);
+  const [forcingCustom, setForcingCustom] = useState(false);
+  const hasPresets = options.length > 0;
+  const showCustomInput = !hasPresets || forcingCustom || (Boolean(value) && !isPreset);
+
+  return (
+    <div className="speech-field">
+      <label htmlFor={id}>{label}</label>
+      <div className="speech-custom-input-wrap">
+        {hasPresets && (
+          <select
+            id={id}
+            value={showCustomInput ? CUSTOM_OPTION : value}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === CUSTOM_OPTION) {
+                setForcingCustom(true);
+              } else {
+                setForcingCustom(false);
+                onChange(val);
+              }
+            }}
+          >
+            {options.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+            <option value={CUSTOM_OPTION}>{t("speech.customOption")}</option>
+          </select>
+        )}
+        {showCustomInput && (
+          <input
+            id={hasPresets ? undefined : id}
+            type="text"
+            aria-label={hasPresets ? label : undefined}
+            value={value}
+            placeholder={placeholder}
+            onChange={(e) => onChange(e.target.value)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+interface SpeechProviderPanelProps {
+  kind: SpeechProviderKind;
+  connection?: Provider;
+  section?: "connection" | "speech";
+  active?: boolean;
+}
+
+export function SpeechOnlyProviderEditor({ kind }: { kind: SpeechProviderKind }) {
+  const { t } = useTranslation();
+  const saved = useSpeechStore((state) => state.config?.providers[kind]);
+  const [section, setSection] = useState<"connection" | "speech">(saved?.updatedAt ? "speech" : "connection");
+  const icon = SPEECH_BRAND_ICONS[kind];
+  return (
+    <div className="speech-only-editor">
+      <div className="speech-only-heading">
+        <ProviderBrandIcon nameOrId={icon} lobeIconId={icon} size={24} />
+        <h3>{t(`speech.providers.${kind}.name`)}</h3>
+      </div>
+      <div className="provider-section-nav" aria-label={t("providers.providerSections")}>
+        <button type="button" aria-pressed={section === "connection"} onClick={() => setSection("connection")}>
+          {t("providers.connectionTab")}
+        </button>
+        <button type="button" aria-pressed={section === "speech"} onClick={() => setSection("speech")}>
+          {t("speech.capabilityTab")}
+        </button>
+      </div>
+      <SpeechProviderPanel kind={kind} section={section} />
+    </div>
+  );
+}
+
+export function SpeechProviderPanel({
+  kind: selectedKind,
+  connection,
+  section = "speech",
+  active = true,
+}: SpeechProviderPanelProps) {
+  const { t } = useTranslation();
+  const id = speechConnectionId(selectedKind, connection?.id);
+  const saved = useSpeechStore((state) => {
+    const config = state.config?.providers[id];
+    return config?.kind === selectedKind ? config : undefined;
+  });
+  const saveProvider = useSpeechStore((state) => state.saveProvider);
+  const testProvider = useSpeechStore((state) => state.testProvider);
+  const playPreview = useSpeechStore((state) => state.playPreview);
+  const preferences = useSpeechStore((state) => state.config?.preferences);
+  const [draft, setDraft] = useState(() => configToDraft(saved ?? defaultSpeechProviderConfig(selectedKind)));
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [showVolcToken, setShowVolcToken] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testingTarget, setTestingTarget] = useState<"tts" | "asr" | null>(null);
+  const [asrPhase, setAsrPhase] = useState<"recording" | "transcribing" | null>(null);
+  const [testResult, setTestResult] = useState<ProviderVoiceTest | null>(null);
+  const testSession = useRef<{ requestId: string; abort: AbortController } | null>(null);
+
+  const cancelTest = useCallback(() => {
+    const session = testSession.current;
+    if (!session) return;
+    testSession.current = null;
+    session.abort.abort();
+    void speechClient.cancel(session.requestId).catch(() => {});
+    setTestingTarget(null);
+    setAsrPhase(null);
+  }, []);
+
+  useEffect(() => {
+    if (!active || section !== "speech") cancelTest();
+    return cancelTest;
+  }, [active, section, cancelTest]);
+
+  useEffect(() => {
+    if (!saved) return;
+    setDraft(configToDraft(saved));
+    setShowApiKey(false);
+    setShowVolcToken(false);
+  }, [saved]);
+
+  const savedConfig = saved ?? defaultSpeechProviderConfig(selectedKind);
+  const catalog = SPEECH_CATALOG[selectedKind];
+  const resolvedDashScopeOrigin = selectedKind === "dashscope"
+    ? resolveDashScopeOrigin(connection
+        ? { linkedProviderBaseUrl: connection.baseUrl }
+        : { preset: draft.dashscopeEndpointPreset, customBaseUrl: draft.baseUrl })
+    : "";
+  const dashScopeMismatch = !connection && selectedKind === "dashscope"
+    ? detectDashScopeKeyEndpointMismatch(draft.apiKey, resolvedDashScopeOrigin)
+    : null;
+  const tokenPlanModels = getDashScopeTokenPlanModels(resolvedDashScopeOrigin);
+  const asrModel = tokenPlanModels?.asr ?? draft.asrModel;
+  const ttsModel = tokenPlanModels?.tts ?? draft.ttsModel;
+  const ttsVoice = selectedKind === "dashscope"
+    ? resolveDashScopeTtsVoice(ttsModel, draft.ttsVoice) : draft.ttsVoice;
+  const voiceOptions = selectedKind === "dashscope" ? getDashScopeTtsVoices(ttsModel) : catalog.ttsVoices;
+  const credentialMode = connection ? "linked_provider" : "custom";
+  const hasCredentials = isSpeechProviderReady({
+    ...savedConfig,
+    enabled: true,
+    credentialMode,
+    linkedProviderId: connection?.id,
+    hasApiKey: !draft.clearApiKey && Boolean(draft.apiKey.trim() || savedConfig.hasApiKey),
+    volcAuthMode: draft.volcAuthMode,
+    volcAppId: draft.volcAppId,
+    hasVolcAccessToken: !draft.clearVolcAccessToken && Boolean(draft.volcAccessToken.trim() || savedConfig.hasVolcAccessToken),
+  }, connection ? [connection] : []);
+  const busy = saving || testingTarget !== null;
+  const savedReady = isSpeechProviderReady(saved, connection ? [connection] : []);
+  const isDefaultAsr = savedReady && preferences?.activeAsrProvider === id;
+  const isDefaultTts = savedReady && preferences?.activeTtsProvider === id;
+  const currentTest = testResult?.draft === draft && testResult.connection === connection ? testResult : null;
+
+  const buildPayload = (): SpeechProviderConfigUpdate => ({
+    kind: selectedKind,
+    enabled: draft.enabled,
+    credentialMode,
+    asrModel,
+    ttsModel,
+    ttsVoice,
+    ...(connection ? { linkedProviderId: connection.id } : {
+      baseUrl: draft.baseUrl.trim() || null,
+      ...(draft.clearApiKey ? { clearApiKey: true } : { apiKey: draft.apiKey.trim() || undefined }),
+      ...(selectedKind === "dashscope" && { dashscopeEndpointPreset: draft.dashscopeEndpointPreset }),
+      ...(selectedKind === "volcengine" && {
+        volcAuthMode: draft.volcAuthMode,
+        volcAppId: draft.volcAppId.trim() || null,
+        volcAsrResourceId: draft.volcAsrResourceId.trim() || null,
+        volcTtsResourceId: draft.volcTtsResourceId.trim() || null,
+        ...(draft.clearVolcAccessToken ? { clearVolcAccessToken: true } : {
+          volcAccessToken: draft.volcAccessToken.trim() || undefined,
+        }),
+      }),
+    }),
+  });
+
+  async function handleSave(defaultFor?: "asr" | "tts") {
+    setSaving(true);
+    setSaveFeedback(null);
+    try {
+      const input = buildPayload();
+      const next = await saveProvider(defaultFor ? { ...input, defaultFor } : input);
+      setDraft(configToDraft(next));
+      setTestResult(null);
+      const name = connection?.name ?? t(`speech.providers.${selectedKind}.name`);
+      setSaveFeedback({ ok: true, text: defaultFor
+        ? t(defaultFor === "asr" ? "speech.defaultAsrSaved" : "speech.defaultTtsSaved", { name })
+        : t("common.saved") });
+    } catch (err) {
+      setSaveFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleTest(target: "tts" | "asr") {
+    if (testSession.current) return;
+    const session = { requestId: crypto.randomUUID(), abort: new AbortController() };
+    const { signal } = session.abort;
+    testSession.current = session;
+    setTestingTarget(target);
+    setTestResult(null);
+    setSaveFeedback(null);
+    const draftConfig = buildPayload();
+    const tested = { target, draft, connection };
+    try {
+      let sampleAudio: Uint8Array | undefined;
+      if (target === "asr") {
+        const { status } = await speechClient.microphoneStatus();
+        signal.throwIfAborted();
+        if (status === "denied" || status === "restricted" ||
+          (status === "not-determined" && !(await speechClient.requestMicrophone()).granted)) {
+          throw new Error(t("speech.micDenied"));
+        }
+        signal.throwIfAborted();
+
+        const recorder = new SpeechRecorder();
+        try {
+          await recorder.start({ signal, deviceId: preferences?.asrInputDeviceId });
+          signal.throwIfAborted();
+          setAsrPhase("recording");
+          await waitForAsrSample(signal);
+          const sample = await recorder.stop();
+          signal.throwIfAborted();
+          sampleAudio = sample.wav;
+          setAsrPhase("transcribing");
+        } finally {
+          recorder.cancel();
+        }
+      }
+
+      const res = await testProvider({ kind: selectedKind, providerId: id, requestId: session.requestId, target, draft: draftConfig, sampleAudio });
+      signal.throwIfAborted();
+      if (target === "tts" && res.ok && res.audio && res.mimeType) {
+        await playPreview(`preview-${id}`, res.audio, res.mimeType);
+      }
+      signal.throwIfAborted();
+      setTestResult({ ...tested, result: res });
+    } catch (err) {
+      if (!signal.aborted) {
+        const message = err instanceof Error ? err.message : String(err);
+        setTestResult({ ...tested, result: {
+          ok: false,
+          latencyMs: 0,
+          error: target === "asr" && /denied|permission|notallowed/i.test(message) ? t("speech.micDenied") : message,
+          checkedAt: new Date().toISOString(),
+        } });
+      }
+    } finally {
+      if (testSession.current === session) {
+        testSession.current = null;
+        setTestingTarget(null);
+        setAsrPhase(null);
+      }
+    }
+  }
+
+  return (
+    <div className="speech-provider-panel">
+      {!connection && section === "connection" ? (
+        <>
+          <button type="button" className="speech-link-btn speech-console-link" onClick={() => openExternalUrl(catalog.consoleUrl)}>
+            {t("speech.openConsole")}
+            <ExternalLink size={12} />
+          </button>
+          {selectedKind === "volcengine" && (
+            <div className="speech-field">
+              <label htmlFor="speech-volc-auth">{t("speech.volcAuthMode")}</label>
+              <select id="speech-volc-auth" value={draft.volcAuthMode}
+                onChange={(event) => setDraft({ ...draft, volcAuthMode: event.target.value as VolcengineAuthMode })}>
+                <option value="app_token">{t("speech.volcAuthAppToken")}</option>
+                <option value="api_key">{t("speech.volcAuthApiKey")}</option>
+              </select>
+            </div>
+          )}
+          {selectedKind === "volcengine" && draft.volcAuthMode === "app_token" ? (
+            <div className="speech-routing-grid">
+              <div className="speech-field">
+                <label htmlFor="speech-volc-appid">{t("speech.volcAppId")}</label>
+                <input
+                  id="speech-volc-appid"
+                  type="text"
+                  value={draft.volcAppId}
+                  placeholder="App ID"
+                  onChange={(e) =>
+                    setDraft((prev) =>
+                      prev
+                        ? { ...prev, volcAppId: e.target.value }
+                        : prev
+                    )
+                  }
+                />
+              </div>
+              <div className="speech-field">
+                <label htmlFor="speech-volc-token">{t("speech.volcAccessToken")}</label>
+                <div className="speech-secret-row">
+                  <input
+                    id="speech-volc-token"
+                    type={showVolcToken ? "text" : "password"}
+                    value={draft.volcAccessToken}
+                    placeholder={
+                      savedConfig.hasVolcAccessToken && !draft.clearVolcAccessToken
+                        ? savedConfig.volcAccessTokenPreview || t("speech.keySavedPlaceholder")
+                        : t("speech.volcAccessTokenPlaceholder")
+                    }
+                    onChange={(e) =>
+                      setDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              volcAccessToken: e.target.value,
+                              clearVolcAccessToken: false,
+                            }
+                          : prev
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="speech-icon-toggle"
+                    onClick={() => setShowVolcToken((v) => !v)}
+                    title={t("speech.toggleKeyVisibility")}
+                  >
+                    {showVolcToken ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                  {savedConfig.hasVolcAccessToken && !draft.clearVolcAccessToken && (
+                    <button
+                      type="button"
+                      className="speech-icon-toggle"
+                      onClick={() =>
+                        setDraft((prev) =>
+                          prev
+                            ? { ...prev, volcAccessToken: "", clearVolcAccessToken: true }
+                            : prev
+                        )
+                      }
+                    >
+                      {t("speech.clearKey")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="speech-field">
+              <label htmlFor="speech-api-key">{t("speech.apiKey")}</label>
+              <div className="speech-secret-row">
+                <input
+                  id="speech-api-key"
+                  type={showApiKey ? "text" : "password"}
+                  value={draft.apiKey}
+                  placeholder={
+                    savedConfig.hasApiKey && !draft.clearApiKey
+                      ? savedConfig.apiKeyPreview || t("speech.keySavedPlaceholder")
+                      : selectedKind === "dashscope"
+                        ? "sk-... / sk-sp-..."
+                        : "sk-..."
+                  }
+                  onChange={(e) =>
+                    setDraft((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            apiKey: e.target.value,
+                            clearApiKey: false,
+                          }
+                        : prev
+                    )
+                  }
+                />
+                <button
+                  type="button"
+                  className="speech-icon-toggle"
+                  onClick={() => setShowApiKey((v) => !v)}
+                  title={t("speech.toggleKeyVisibility")}
+                >
+                  {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+                {savedConfig.hasApiKey && !draft.clearApiKey && (
+                  <button
+                    type="button"
+                    className="speech-icon-toggle"
+                    onClick={() =>
+                      setDraft((prev) =>
+                        prev ? { ...prev, apiKey: "", clearApiKey: true } : prev
+                      )
+                    }
+                  >
+                    {t("speech.clearKey")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {selectedKind === "dashscope" && (
+            <>
+              <div className="speech-field">
+                <label htmlFor="speech-dashscope-preset">{t("speech.dashscopeEndpoint")}</label>
+                <select
+                  id="speech-dashscope-preset"
+                  value={draft.dashscopeEndpointPreset}
+                  onChange={(e) => {
+                    const preset = e.target.value as DashScopeEndpointPreset;
+                    setTestResult(null);
+                    setDraft((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            dashscopeEndpointPreset: preset,
+                            ...(preset !== "custom"
+                              ? { baseUrl: DASHSCOPE_ENDPOINT_ORIGINS[preset] }
+                              : {}),
+                          }
+                        : prev
+                    );
+                  }}
+                >
+                  <option value="payg-cn">{t("speech.dashscopePresetPaygCn")}</option>
+                  <option value="payg-intl">{t("speech.dashscopePresetPaygIntl")}</option>
+                  <option value="token-plan-cn">{t("speech.dashscopePresetTokenPlanCn")}</option>
+                  <option value="token-plan-intl">{t("speech.dashscopePresetTokenPlanIntl")}</option>
+                  <option value="custom">{t("speech.dashscopePresetCustom")}</option>
+                </select>
+                <span className="speech-hint">
+                  {t("speech.resolvedEndpointHint", { url: resolvedDashScopeOrigin })}
+                </span>
+              </div>
+
+              {dashScopeMismatch && (
+                <div className="speech-banner warn">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    {dashScopeMismatch === "token_plan_key_on_payg"
+                      ? t("speech.dashscopeMismatchTokenPlanKey")
+                      : t("speech.dashscopeMismatchPaygKey")}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+
+          {(selectedKind !== "dashscope" || draft.dashscopeEndpointPreset === "custom") && (
+            <div className="speech-field">
+              <label htmlFor="speech-base-url">{t("speech.baseUrl")}</label>
+              <input
+                id="speech-base-url"
+                type="url"
+                value={draft.baseUrl}
+                placeholder={catalog.defaultBaseUrl}
+                onChange={(e) =>
+                  setDraft((prev) => (prev ? { ...prev, baseUrl: e.target.value } : prev))
+                }
+              />
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="speech-provider-state">
+            <label className="speech-checkbox-label speech-enable">
+              <input
+                type="checkbox"
+                checked={draft.enabled}
+                disabled={busy || (!hasCredentials && !draft.enabled)}
+                onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
+              />
+              {t("speech.enableProvider")}
+            </label>
+            {isDefaultAsr && <span className="speech-default-badge">{t("speech.defaultAsrBadge")}</span>}
+            {isDefaultTts && <span className="speech-default-badge">{t("speech.defaultTtsBadge")}</span>}
+          </div>
+          {!hasCredentials && <p className="speech-hint">{t("speech.credentialsNeeded")}</p>}
+          {selectedKind === "volcengine" && (
+              <div className="speech-routing-grid">
+                <SelectOrCustom
+                  id="speech-volc-asr-res"
+                  label={t("speech.volcAsrResourceId")}
+                  value={draft.volcAsrResourceId}
+                  options={catalog.volcAsrResourceIds ?? []}
+                  placeholder="volc.bigasr.auc_turbo"
+                  onChange={(val) =>
+                    setDraft((prev) =>
+                      prev ? { ...prev, volcAsrResourceId: val } : prev
+                    )
+                  }
+                />
+                <SelectOrCustom
+                  id="speech-volc-tts-res"
+                  label={t("speech.volcTtsResourceId")}
+                  value={draft.volcTtsResourceId}
+                  options={catalog.volcTtsResourceIds ?? []}
+                  placeholder="seed-tts-2.0"
+                  onChange={(val) =>
+                    setDraft((prev) =>
+                      prev ? { ...prev, volcTtsResourceId: val } : prev
+                    )
+                  }
+                />
+              </div>
+          )}
+          <div className="speech-routing-grid">
+            {tokenPlanModels ? (
+              <>
+                <div className="speech-field">
+                  <label htmlFor="speech-asr-model">{t("speech.asrModel")}</label>
+                  <input id="speech-asr-model" type="text" value={asrModel} readOnly />
+                </div>
+                <div className="speech-field">
+                  <label htmlFor="speech-tts-model">{t("speech.ttsModel")}</label>
+                  <input id="speech-tts-model" type="text" value={ttsModel} readOnly />
+                </div>
+              </>
+            ) : selectedKind !== "deepseek" && (
+              <SelectOrCustom
+                id="speech-asr-model"
+                label={t("speech.asrModel")}
+                value={draft.asrModel}
+                options={catalog.asrModels}
+                placeholder={catalog.asrModels[0]?.id}
+                onChange={(val) =>
+                  setDraft((prev) => (prev ? { ...prev, asrModel: val } : prev))
+                }
+              />
+            )}
+
+            {selectedKind === "dashscope" && !tokenPlanModels && (
+              <SelectOrCustom
+                id="speech-tts-model"
+                label={t("speech.ttsModel")}
+                value={draft.ttsModel}
+                options={catalog.ttsModels}
+                placeholder={catalog.ttsModels[0]?.id}
+                onChange={(model) => {
+                  setTestResult(null);
+                  setDraft((prev) => prev ? {
+                    ...prev,
+                    ttsModel: model,
+                    ttsVoice: resolveDashScopeTtsVoice(model, prev.ttsVoice),
+                  } : prev);
+                }}
+              />
+            )}
+
+            <SelectOrCustom
+              key={`${selectedKind}-${voiceOptions[0]?.id ?? "custom"}`}
+              id="speech-tts-voice"
+              label={t("speech.ttsVoice")}
+              value={ttsVoice}
+              options={voiceOptions}
+              placeholder={voiceOptions[0]?.id}
+              onChange={(val) => {
+                setTestResult(null);
+                setDraft((prev) => (prev ? { ...prev, ttsVoice: val } : prev));
+              }}
+            />
+          </div>
+        </>
+      )}
+      {saveFeedback && (
+        <div className={`speech-banner ${saveFeedback.ok ? "success" : "error"}`} role={saveFeedback.ok ? "status" : "alert"}>
+          {saveFeedback.ok ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+          {saveFeedback.text}
+        </div>
+      )}
+      {asrPhase && (
+        <div className="speech-banner info" role="status">
+          {asrPhase === "recording" ? <Mic size={16} /> : <Loader2 size={16} className="spin" />}
+          {asrPhase === "recording" ? t("speech.asrTestRecording", { seconds: ASR_TEST_SECONDS }) : t("speech.transcribing")}
+        </div>
+      )}
+      {section === "speech" && currentTest && (
+        <div className={`speech-banner speech-test-result ${currentTest.result.ok ? "success" : "error"}`}>
+          {currentTest.result.ok ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+          <div className="speech-test-feedback" role={currentTest.result.ok ? "status" : "alert"}>
+            <span>{currentTest.result.ok
+              ? t(currentTest.target === "asr" ? "speech.asrTestSuccess" : "speech.ttsTestSuccess", { ms: currentTest.result.latencyMs })
+              : t(currentTest.target === "asr" ? "speech.asrTestFailed" : "speech.ttsTestFailed")}</span>
+            {currentTest.result.details?.asr?.text && <span>{currentTest.result.details.asr.text}</span>}
+            {currentTest.result.error && <span>{currentTest.result.error}</span>}
+          </div>
+          {currentTest.result.ok && hasCredentials && !(currentTest.target === "asr" ? isDefaultAsr : isDefaultTts) && (
+            <button type="button" className="speech-btn speech-default-action" disabled={busy}
+              onClick={() => void handleSave(currentTest.target)}>
+              {t(currentTest.target === "asr" ? "speech.saveDefaultAsr" : "speech.saveDefaultTts")}
+            </button>
+          )}
+        </div>
+      )}
+      <div className="speech-footer-actions">
+        <div className="speech-footer-buttons">
+          <button type="button" className="speech-btn primary" disabled={busy} onClick={() => void handleSave()}>
+            {saving && <Loader2 size={14} className="spin" />}
+            {t(saving ? "common.saving" : "speech.saveConfig")}
+          </button>
+          {section === "speech" && (
+            <>
+              {testingTarget === "asr" ? (
+                <button type="button" className="speech-btn" onClick={cancelTest}>
+                  <Loader2 size={14} className="spin" />
+                  {t("speech.cancelAsrTest")}
+                </button>
+              ) : (
+                <button type="button" className="speech-btn" disabled={busy || !hasCredentials} onClick={() => void handleTest("asr")}>
+                  <Mic size={14} />
+                  {t("speech.testAsr")}
+                </button>
+              )}
+              <button type="button" className="speech-btn" disabled={busy || !hasCredentials} onClick={() => void handleTest("tts")}>
+                {testingTarget === "tts" ? <Loader2 size={14} className="spin" /> : <Volume2 size={14} />}
+                {t("speech.previewTts")}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

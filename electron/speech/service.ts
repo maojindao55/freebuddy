@@ -9,7 +9,8 @@ import {
   type SpeechTranscribeRequest,
   type SpeechTranscribeResult,
 } from "../shared/speechTypes.js";
-import { buildSilentWav, cleanTextForSpeech, inspectPcm16Wav } from "../shared/speechText.js";
+import { cleanTextForSpeech, inspectPcm16Wav } from "../shared/speechText.js";
+import { speechConnectionId } from "../shared/speechCatalog.js";
 import { logMain } from "../debugLog.js";
 import {
   getSpeechPreferences,
@@ -83,6 +84,7 @@ function buildTtsCacheKey(
   modelOverride?: string
 ): string {
   const parts = [
+    config.id,
     config.kind,
     config.baseUrl ?? "",
     config.dashscopeEndpointPreset ?? "",
@@ -349,15 +351,16 @@ export function createSpeechService(options?: {
     },
 
     async testSpeechProvider(req) {
+      const id = req.providerId ?? speechConnectionId(req.kind, req.draft?.linkedProviderId ?? undefined);
       const checkedAt = new Date().toISOString();
       const started = Date.now();
       let config: ResolvedSpeechRuntimeConfig;
       try {
-        config = resolveSpeechRuntimeConfig(req.kind, req.draft);
+        config = resolveSpeechRuntimeConfig(id, req.draft);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (!hasDraftSecretOverride(req)) {
-          recordSpeechProviderHealth(req.kind, {
+          recordSpeechProviderHealth(id, {
             ok: false,
             latencyMs: Date.now() - started,
             error: message,
@@ -379,6 +382,7 @@ export function createSpeechService(options?: {
         const ttsStart = Date.now();
         try {
           const ttsRes = await runSynthesize(config, {
+            requestId: req.requestId,
             text: req.sampleText?.trim() || DEFAULT_TEST_SAMPLE_TEXT,
             skipCache: true,
             stripCodeBlocks: false,
@@ -399,9 +403,19 @@ export function createSpeechService(options?: {
       if (req.target === "asr" || req.target === "both") {
         const asrStart = Date.now();
         try {
-          const silentWav = buildSilentWav(600, 16000);
-          await runTranscribe(config, silentWav, "audio/wav", undefined);
-          details.asr = { ok: true, latencyMs: Date.now() - asrStart };
+          const audio = req.sampleAudio;
+          if (!(audio instanceof Uint8Array)) {
+            throw new SpeechError("INVALID_INPUT", "请先录制一段测试语音");
+          }
+          const wav = inspectPcm16Wav(audio);
+          if (!wav.valid || wav.durationMs < 500 || wav.peak < 0.001) {
+            throw new SpeechError("INVALID_INPUT", "测试录音没有采集到清晰的声音，请检查麦克风后重试");
+          }
+          const { text } = await runTranscribe(config, audio, "audio/wav", undefined, req.requestId);
+          if (!text) {
+            throw new SpeechError("INVALID_INPUT", "未识别到文字，请靠近麦克风说完一句话再试");
+          }
+          details.asr = { ok: true, text, latencyMs: Date.now() - asrStart };
         } catch (err) {
           details.asr = {
             ok: false,
@@ -424,7 +438,7 @@ export function createSpeechService(options?: {
       const latencyMs = Date.now() - started;
 
       if (!hasDraftSecretOverride(req)) {
-        recordSpeechProviderHealth(req.kind, { ok, latencyMs, error });
+        recordSpeechProviderHealth(id, { ok, latencyMs, error });
       }
 
       return {

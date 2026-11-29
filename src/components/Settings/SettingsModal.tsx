@@ -228,6 +228,7 @@ function SettingsContent({
   const sidebarPinnedItems = useSettingsStore((s) => s.sidebarPinnedItems);
   const toggleSidebarNavPinned = useSettingsStore((s) => s.toggleSidebarNavPinned);
   const [internalActiveTab, setInternalActiveTab] = useState<SettingsTab>(initialTab);
+  const [openProviderCatalog, setOpenProviderCatalog] = useState(false);
   const activeTab = controlledActiveTab ?? internalActiveTab;
 
   const hiddenTabs = useMemo<SettingsTab[]>(() => {
@@ -246,6 +247,7 @@ function SettingsContent({
   }, [controlledActiveTab, initialTab]);
 
   const handleTabChange = (tab: SettingsTab) => {
+    if (tab !== "providers") setOpenProviderCatalog(false);
     onTabChange?.(tab);
     if (!controlledActiveTab) setInternalActiveTab(tab);
   };
@@ -326,14 +328,17 @@ function SettingsContent({
       )}
       {activeTab === "providers" && (
         <SettingsTabErrorBoundary>
-          <ProvidersTab />
+          <ProvidersTab allowSpeech={!hiddenTabs.includes("speech")} openCatalog={openProviderCatalog} />
         </SettingsTabErrorBoundary>
       )}
       {activeTab === "speech" && !hiddenTabs.includes("speech") && (
         <SettingsTabErrorBoundary>
           <div className="settings-tab-scroll">
             <div className="settings-tab-scroll-inner">
-              <SpeechTab />
+              <SpeechTab onConfigureProviders={() => {
+                setOpenProviderCatalog(true);
+                handleTabChange("providers");
+              }} />
             </div>
           </div>
         </SettingsTabErrorBoundary>

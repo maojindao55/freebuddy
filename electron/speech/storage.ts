@@ -6,6 +6,8 @@ import {
   DEFAULT_SPEECH_PREFERENCES,
   SPEECH_PROVIDER_KINDS,
   defaultSpeechProviderConfig,
+  inferLinkedSpeechKind,
+  speechConnectionId,
 } from "../shared/speechCatalog.js";
 import {
   SpeechError,
@@ -21,9 +23,10 @@ import {
   type VolcengineAuthMode,
 } from "../shared/speechTypes.js";
 
-const SPEECH_PREFERENCES_KEY = "speech.preferences.v1";
+const SPEECH_PREFERENCES_KEY = "speech.preferences.v2";
 
 interface SpeechProviderRow {
+  id: string;
   kind: string;
   enabled: number;
   credential_mode: string;
@@ -51,6 +54,7 @@ interface SpeechProviderRow {
 }
 
 export interface ResolvedSpeechRuntimeConfig {
+  id: string;
   kind: SpeechProviderKind;
   credentialMode: SpeechCredentialMode;
   linkedProviderId?: string;
@@ -140,6 +144,7 @@ function rowToConfig(kind: SpeechProviderKind, row?: SpeechProviderRow): SpeechP
 
   const credentialMode = normalizeCredentialMode(kind, row.credential_mode);
   return {
+    id: row.id,
     kind,
     enabled: row.enabled !== 0,
     credentialMode,
@@ -188,12 +193,8 @@ export function getSpeechPreferences(): SpeechPreferences {
   try {
     const parsed = JSON.parse(raw) as Partial<SpeechPreferences>;
     return {
-      activeAsrProvider: isSpeechProviderKind(parsed.activeAsrProvider)
-        ? parsed.activeAsrProvider
-        : null,
-      activeTtsProvider: isSpeechProviderKind(parsed.activeTtsProvider)
-        ? parsed.activeTtsProvider
-        : null,
+      activeAsrProvider: typeof parsed.activeAsrProvider === "string" ? parsed.activeAsrProvider : null,
+      activeTtsProvider: typeof parsed.activeTtsProvider === "string" ? parsed.activeTtsProvider : null,
       asrAfterTranscribe: parsed.asrAfterTranscribe === "send" ? "send" : "insert",
       asrInputDeviceId:
         typeof parsed.asrInputDeviceId === "string"
@@ -230,18 +231,8 @@ export function getSpeechPreferences(): SpeechPreferences {
 export function saveSpeechPreferences(patch: Partial<SpeechPreferences>): SpeechPreferences {
   const current = getSpeechPreferences();
   const next: SpeechPreferences = {
-    activeAsrProvider:
-      patch.activeAsrProvider === null
-        ? null
-        : isSpeechProviderKind(patch.activeAsrProvider)
-          ? patch.activeAsrProvider
-          : current.activeAsrProvider,
-    activeTtsProvider:
-      patch.activeTtsProvider === null
-        ? null
-        : isSpeechProviderKind(patch.activeTtsProvider)
-          ? patch.activeTtsProvider
-          : current.activeTtsProvider,
+    activeAsrProvider: patch.activeAsrProvider === undefined ? current.activeAsrProvider : patch.activeAsrProvider,
+    activeTtsProvider: patch.activeTtsProvider === undefined ? current.activeTtsProvider : patch.activeTtsProvider,
     asrAfterTranscribe:
       patch.asrAfterTranscribe === "send" || patch.asrAfterTranscribe === "insert"
         ? patch.asrAfterTranscribe
@@ -277,58 +268,70 @@ export function saveSpeechPreferences(patch: Partial<SpeechPreferences>): Speech
   return next;
 }
 
-export function getSpeechProvider(kind: SpeechProviderKind): SpeechProviderConfig {
-  const row = getDb()
-    .prepare("SELECT * FROM speech_providers WHERE kind = ?")
-    .get(kind) as SpeechProviderRow | undefined;
-  return rowToConfig(kind, row);
+function readSpeechProvider(id: string): SpeechProviderRow | undefined {
+  return getDb().prepare("SELECT * FROM speech_provider_connections WHERE id = ?")
+    .get(id) as SpeechProviderRow | undefined;
 }
 
 export function getSpeechConfig(): SpeechConfigSnapshot {
   const rows = getDb()
-    .prepare("SELECT * FROM speech_providers")
+    .prepare("SELECT * FROM speech_provider_connections")
     .all() as SpeechProviderRow[];
-  const rowMap = new Map(rows.map((r) => [r.kind, r]));
+  const providers = Object.fromEntries(SPEECH_PROVIDER_KINDS.map((kind) => [kind, defaultSpeechProviderConfig(kind)]));
+  for (const row of rows) {
+    if (isSpeechProviderKind(row.kind)) providers[row.id] = rowToConfig(row.kind, row);
+  }
 
   return {
     preferences: getSpeechPreferences(),
-    providers: {
-      deepseek: rowToConfig("deepseek", rowMap.get("deepseek")),
-      dashscope: rowToConfig("dashscope", rowMap.get("dashscope")),
-      volcengine: rowToConfig("volcengine", rowMap.get("volcengine")),
-    },
+    providers,
   };
 }
 
 export function saveSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderConfig {
+  const { defaultFor } = input;
+  if (defaultFor === undefined) return writeSpeechProvider(input);
+  if (defaultFor !== "asr" && defaultFor !== "tts") {
+    throw new SpeechError("INVALID_INPUT", "请选择默认语音功能");
+  }
+
+  return getDb().transaction(() => {
+    const saved = writeSpeechProvider({ ...input, enabled: true });
+    resolveSpeechRuntimeConfig(saved.id);
+    saveSpeechPreferences(defaultFor === "asr"
+      ? { activeAsrProvider: saved.id }
+      : { activeTtsProvider: saved.id });
+    return saved;
+  })();
+}
+
+function writeSpeechProvider(input: SpeechProviderConfigUpdate): SpeechProviderConfig {
   if (!isSpeechProviderKind(input.kind)) {
     throw new SpeechError("INVALID_INPUT", `Unsupported speech provider: ${String(input.kind)}`);
   }
 
   const db = getDb();
-  const existing = db
-    .prepare("SELECT * FROM speech_providers WHERE kind = ?")
-    .get(input.kind) as SpeechProviderRow | undefined;
+  const credentialMode = normalizeCredentialMode(input.kind, input.credentialMode);
+  const linkedProviderId = credentialMode === "linked_provider"
+    ? normalizeOptionalString(input.linkedProviderId) : undefined;
+  if (credentialMode === "linked_provider") {
+    const provider = linkedProviderId ? getProvider(linkedProviderId) : undefined;
+    if (!provider || inferLinkedSpeechKind(provider.baseUrl) !== input.kind) {
+      throw new SpeechError("INVALID_INPUT", "所选服务商连接不支持此语音接口", { provider: input.kind });
+    }
+  }
+  const id = speechConnectionId(input.kind, linkedProviderId);
+  const row = readSpeechProvider(id);
+  const existing = row?.kind === input.kind ? row : undefined;
   const defaults = defaultSpeechProviderConfig(input.kind);
   const now = new Date().toISOString();
-
-  const credentialMode = normalizeCredentialMode(
-    input.kind,
-    input.credentialMode ?? existing?.credential_mode
-  );
-  const linkedProviderId =
-    credentialMode === "linked_provider"
-      ? (input.linkedProviderId === undefined
-          ? existing?.linked_provider_id ?? null
-          : normalizeOptionalString(input.linkedProviderId) ?? null)
-      : null;
 
   let apiKeyEncrypted = existing?.api_key_encrypted ?? null;
   let apiKeyPreview = existing?.api_key_preview ?? null;
   if (input.clearApiKey) {
     apiKeyEncrypted = null;
     apiKeyPreview = null;
-  } else if (typeof input.apiKey === "string" && input.apiKey.trim()) {
+  } else if (!linkedProviderId && typeof input.apiKey === "string" && input.apiKey.trim()) {
     const trimmed = input.apiKey.trim();
     apiKeyEncrypted = encryptSecret(trimmed);
     apiKeyPreview = redactApiKey(trimmed);
@@ -345,13 +348,13 @@ export function saveSpeechProvider(input: SpeechProviderConfigUpdate): SpeechPro
     volcAccessTokenPreview = redactApiKey(trimmed);
   }
 
-  const baseUrl =
+  const baseUrl = linkedProviderId ? null :
     input.baseUrl === undefined
       ? existing?.base_url ?? defaults.baseUrl ?? null
       : normalizeOptionalUrl(input.baseUrl) ?? defaults.baseUrl ?? null;
 
   const dashscopeEndpointPreset =
-    input.kind === "dashscope"
+    !linkedProviderId && input.kind === "dashscope"
       ? (input.dashscopeEndpointPreset === undefined
           ? existing?.dashscope_endpoint_preset ?? defaults.dashscopeEndpointPreset ?? null
           : normalizeDashScopePreset(input.dashscopeEndpointPreset) ??
@@ -409,20 +412,21 @@ export function saveSpeechProvider(input: SpeechProviderConfigUpdate): SpeechPro
     input.enabled === undefined ? (existing ? existing.enabled : 1) : input.enabled ? 1 : 0;
 
   db.prepare(
-    `INSERT INTO speech_providers (
-      kind, enabled, credential_mode, linked_provider_id,
+    `INSERT INTO speech_provider_connections (
+      id, kind, enabled, credential_mode, linked_provider_id,
       api_key_encrypted, api_key_preview, base_url, dashscope_endpoint_preset,
       volc_auth_mode, volc_app_id, volc_access_token_encrypted, volc_access_token_preview,
       volc_asr_resource_id, volc_tts_resource_id,
       asr_model, tts_model, tts_voice, tts_format, tts_sample_rate, updated_at
     ) VALUES (
-      @kind, @enabled, @credential_mode, @linked_provider_id,
+      @id, @kind, @enabled, @credential_mode, @linked_provider_id,
       @api_key_encrypted, @api_key_preview, @base_url, @dashscope_endpoint_preset,
       @volc_auth_mode, @volc_app_id, @volc_access_token_encrypted, @volc_access_token_preview,
       @volc_asr_resource_id, @volc_tts_resource_id,
       @asr_model, @tts_model, @tts_voice, @tts_format, @tts_sample_rate, @updated_at
     )
-    ON CONFLICT(kind) DO UPDATE SET
+    ON CONFLICT(id) DO UPDATE SET
+      kind = excluded.kind,
       enabled = excluded.enabled,
       credential_mode = excluded.credential_mode,
       linked_provider_id = excluded.linked_provider_id,
@@ -443,10 +447,11 @@ export function saveSpeechProvider(input: SpeechProviderConfigUpdate): SpeechPro
       tts_sample_rate = excluded.tts_sample_rate,
       updated_at = excluded.updated_at`
   ).run({
+    id,
     kind: input.kind,
     enabled,
     credential_mode: credentialMode,
-    linked_provider_id: linkedProviderId,
+    linked_provider_id: linkedProviderId ?? null,
     api_key_encrypted: apiKeyEncrypted,
     api_key_preview: apiKeyPreview,
     base_url: baseUrl,
@@ -465,24 +470,24 @@ export function saveSpeechProvider(input: SpeechProviderConfigUpdate): SpeechPro
     updated_at: now,
   });
 
-  return getSpeechProvider(input.kind);
+  return rowToConfig(input.kind, readSpeechProvider(id));
 }
 
 export function recordSpeechProviderHealth(
-  kind: SpeechProviderKind,
+  id: string,
   health: { ok: boolean; latencyMs?: number; error?: string }
 ): void {
   const existing = getDb()
-    .prepare("SELECT kind FROM speech_providers WHERE kind = ?")
-    .get(kind) as { kind: string } | undefined;
+    .prepare("SELECT id FROM speech_provider_connections WHERE id = ?")
+    .get(id) as { id: string } | undefined;
   if (!existing) return;
 
   const now = new Date().toISOString();
   getDb()
     .prepare(
-      `UPDATE speech_providers
+      `UPDATE speech_provider_connections
        SET last_health = ?, last_latency_ms = ?, last_error = ?, last_checked_at = ?, updated_at = ?
-       WHERE kind = ?`
+       WHERE id = ?`
     )
     .run(
       health.ok ? "ok" : "error",
@@ -490,7 +495,7 @@ export function recordSpeechProviderHealth(
       health.error ?? null,
       now,
       now,
-      kind
+      id
     );
 }
 
@@ -499,17 +504,18 @@ export function recordSpeechProviderHealth(
  * Never returns these secrets over IPC.
  */
 export function resolveSpeechRuntimeConfig(
-  kind: SpeechProviderKind,
+  id: string,
   draftOverride?: SpeechProviderConfigUpdate
 ): ResolvedSpeechRuntimeConfig {
+  const row = readSpeechProvider(id);
+  const kind = draftOverride?.kind ?? row?.kind ?? id;
   if (!isSpeechProviderKind(kind)) {
-    throw new SpeechError("INVALID_INPUT", `Unsupported speech provider: ${String(kind)}`);
+    throw new SpeechError("NOT_CONFIGURED", "语音服务商未配置");
   }
-
-  const row = getDb()
-    .prepare("SELECT * FROM speech_providers WHERE kind = ?")
-    .get(kind) as SpeechProviderRow | undefined;
-  const saved = rowToConfig(kind, row);
+  const saved = rowToConfig(kind, row?.kind === kind ? row : undefined);
+  if (!draftOverride && !saved.enabled) {
+    throw new SpeechError("NOT_CONFIGURED", "语音服务商未启用", { provider: kind });
+  }
 
   const credentialMode = normalizeCredentialMode(
     kind,
@@ -522,12 +528,12 @@ export function resolveSpeechRuntimeConfig(
           : saved.linkedProviderId)
       : undefined;
 
-  const baseUrl =
+  let baseUrl =
     draftOverride?.baseUrl !== undefined
       ? normalizeOptionalUrl(draftOverride.baseUrl) ?? saved.baseUrl
       : saved.baseUrl;
 
-  const dashscopeEndpointPreset =
+  let dashscopeEndpointPreset =
     kind === "dashscope"
       ? (draftOverride?.dashscopeEndpointPreset !== undefined
           ? normalizeDashScopePreset(draftOverride.dashscopeEndpointPreset) ??
@@ -585,6 +591,9 @@ export function resolveSpeechRuntimeConfig(
         provider: kind,
       });
     }
+    if (inferLinkedSpeechKind(provider.baseUrl) !== kind) {
+      throw new SpeechError("INVALID_INPUT", "所选服务商连接不支持此语音接口", { provider: kind });
+    }
     const linkedKey = getProviderApiKey(linkedProviderId)?.trim();
     if (!linkedKey) {
       throw new SpeechError("INVALID_CREDENTIALS", "关联的模型服务商尚未填写 API Key", {
@@ -593,6 +602,8 @@ export function resolveSpeechRuntimeConfig(
     }
     apiKey = linkedKey;
     linkedProviderBaseUrl = provider.baseUrl;
+    baseUrl = provider.baseUrl;
+    dashscopeEndpointPreset = undefined;
   } else {
     if (draftOverride?.clearApiKey) {
       apiKey = undefined;
@@ -641,6 +652,7 @@ export function resolveSpeechRuntimeConfig(
   }
 
   return {
+    id,
     kind,
     credentialMode,
     linkedProviderId,

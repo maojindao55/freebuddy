@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ConfigProvider, theme as antdTheme } from "antd";
-import { LayoutGrid, Menu, Monitor, Moon, PanelLeft, PanelRight, Search, Share2, Stethoscope, Sun } from "lucide-react";
+import { LayoutGrid, ListTodo, Menu, Monitor, Moon, PanelLeft, PanelRight, Pin, Search, Share2, Stethoscope, Sun } from "lucide-react";
 
 import sidebarLogoUrl from "../assets/sidebar-logo.png";
 import { ChatView } from "./components/CLI/ChatView";
 import { ConversationList } from "./components/CLI/ConversationList";
 import { ConversationTaskPanel } from "./components/CLI/ConversationTaskPanel";
+import { TodoConversationsPanel } from "./components/CLI/TodoConversationsPanel";
 import { useConversationOverviewUpdates } from "./components/CLI/useConversationOverviewUpdates";
 import { ConversationCommandPalette } from "./components/CLI/ConversationCommandPalette";
 import {
@@ -18,6 +19,10 @@ import {
   SidebarNavigation,
   type WorkspaceView
 } from "./components/CLI/SidebarNavigation";
+import {
+  isPinnableSidebarNavId,
+  type PinnableSidebarNavId
+} from "./config/sidebarNavigation";
 import { ImageLightboxProvider } from "./components/CLI/ImageLightbox";
 import { PermissionDialog } from "./components/CLI/PermissionDialog";
 import { AuthenticationDialog } from "./components/CLI/AuthenticationDialog";
@@ -37,7 +42,10 @@ import { CliInstallPanelHost } from "./components/Settings/CliInstallPanelHost";
 import { ScheduledTasksTab } from "./components/Settings/ScheduledTasksTab";
 import { WorkflowTeamsTab } from "./components/Settings/WorkflowTeamsTab";
 import { FreebiePage } from "./components/Freebie/FreebiePage";
+import { useCliAccountsStore } from "./store/cliAccountsStore";
 import { useCliExecutorStore } from "./store/cliExecutorStore";
+import { useAuthenticationStore } from "./store/authenticationStore";
+import { usePermissionStore } from "./store/permissionStore";
 import { useProviderStore } from "./store/providerStore";
 import { useConversationStore } from "./store/conversationStore";
 import { useConversationPanelUiStore } from "./store/conversationPanelUiStore";
@@ -48,6 +56,7 @@ import { useDebugLogsDialogStore } from "./store/debugLogsDialogStore";
 import { useOnboardingStore } from "./store/onboardingStore";
 import { useSettingsStore } from "./store/settingsStore";
 import { useSkillStore } from "./store/skillStore";
+import { useMcpServerStore } from "./store/mcpServerStore";
 import { useUpdaterStore } from "./store/updaterStore";
 import { useDetailLayoutStore, selectDetailWidth } from "./store/detailLayoutStore";
 import { useBrowserSidebarLayout, resolveDetailWidth, getResponsiveDetailCollapse } from "./hooks/useBrowserSidebarLayout";
@@ -69,6 +78,7 @@ import {
 import { isAppInBackground } from "./utils/appFocus";
 import { shouldFollowConversationSelection } from "./utils/conversationPanelNavigation";
 import { startScheduledSendRunner } from "./services/scheduledSend/runner";
+import { startMessageQueueRunner } from "./services/messageQueue/runner";
 import i18next from "i18next";
 import { useTranslation } from "react-i18next";
 
@@ -116,7 +126,10 @@ function App() {
   const fullscreenTransition = useRef(false);
   const fullscreenRevision = useRef(0);
   const preferredConversationView = useConversationPanelUiStore((s) => s.preferredView);
-  useConversationOverviewUpdates(!settingsOpen && (workspaceView === "chat" || workspaceView === "conversationBoard"));
+  useConversationOverviewUpdates(
+    (!settingsOpen && (workspaceView === "chat" || workspaceView === "conversationBoard" || workspaceView === "todos")) ||
+    (settingsOpen && settingsInitialTab === "todos")
+  );
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [contextSourceId, setContextSourceId] = useState<string>();
   const [codexImportOpen, setCodexImportOpen] = useState(false);
@@ -146,6 +159,7 @@ function App() {
   }, [loadExecutors, loadProviders, loadConversations, refreshProjects]);
 
   useEffect(() => startScheduledSendRunner(), []);
+  useEffect(() => startMessageQueueRunner(), []);
 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
@@ -174,6 +188,9 @@ function App() {
   useEffect(() => {
     const lastStatusMap = new Map<string, string | undefined>();
     const off = window.freebuddy?.scheduledTasks?.onChanged?.((task) => {
+      if (task?.targetKind === "conversation_message") {
+        return;
+      }
       if (!task || task.lastStatus === "completed" || task.lastStatus === "failed") {
         void refreshConversationList();
       }
@@ -264,6 +281,39 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const off = window.freebuddy?.cli?.onIdlePermission?.((event) => {
+      if (!event?.conversationId) return;
+      const store = usePermissionStore.getState();
+      if (event.action === "enqueue" && event.request) {
+        store.enqueue(event.conversationId, event.request);
+      } else if (event.action === "remove" && event.requestId) {
+        store.remove(event.requestId);
+      }
+    });
+    return () => off?.();
+  }, []);
+
+  useEffect(() => {
+    if (!cliClient.supportsCliAccounts()) return;
+    void useCliAccountsStore.getState().load("agy-acp");
+    const off = cliClient.onAccountAuthTerminalEvent((event) => {
+      const auth = useAuthenticationStore.getState();
+      if (event.type === "authentication-terminal-started") {
+        auth.startTerminal("__cli-accounts__", event.request);
+      } else if (event.type === "authentication-terminal-update") {
+        auth.updateTerminal(event.requestId, {
+          output: event.output,
+          running: event.running,
+          exitCode: event.exitCode
+        });
+      } else if (event.type === "authentication-terminal-resolved") {
+        auth.removeTerminal(event.requestId);
+      }
+    });
+    return () => off();
+  }, []);
+
+  useEffect(() => {
     const handleFocus = () => {
       const state = useConversationStore.getState();
       if (isConversationReadingVisible() && state.activeId && state.unreadConversations[state.activeId]) {
@@ -288,7 +338,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const off = window.freebuddy?.window?.onOpenConversation?.((conversationId, embed) => {
+    const off = window.freebuddy?.window?.onOpenConversation?.((conversationId, embed, messageId) => {
       void (async () => {
         const state = useConversationStore.getState();
         // Conversations created in other renderer processes (e.g. DocStudio)
@@ -314,6 +364,14 @@ function App() {
         setSettingsOpen(false);
         setWorkspaceView("chat");
         await useConversationStore.getState().setActive(conversationId);
+        if (messageId) {
+          const loaded = await useConversationStore
+            .getState()
+            .ensureMessageLoaded(conversationId, messageId);
+          if (loaded && useConversationStore.getState().activeId === conversationId) {
+            setMessageFocus({ conversationId, messageId });
+          }
+        }
       })();
     });
     return () => {
@@ -467,6 +525,29 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    const handleMcpImport = (
+      payload: import("../electron/shared/mcpSchemeLink").McpSchemeImportEvent
+    ) => {
+      if (cancelled) return;
+      useMcpServerStore.getState().setPendingImport(payload);
+      setSettingsInitialTab("mcp");
+      setSettingsOpen(true);
+    };
+    const off = window.freebuddy?.window?.onMcpImport?.(handleMcpImport);
+    void window.freebuddy?.window
+      ?.consumePendingMcpImport?.()
+      .then((pending) => {
+        if (pending) handleMcpImport(pending);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
+
+  useEffect(() => {
     const off = window.freebuddy?.window?.onAppearanceChanged?.((theme) => {
       if (theme === "system" || theme === "light" || theme === "dark") {
         void useSettingsStore.getState().setTheme(theme, { syncPeers: false });
@@ -556,6 +637,9 @@ function App() {
   const theme = useSettingsStore((s) => s.resolvedTheme);
   const setTheme = useSettingsStore((s) => s.setTheme);
   const refreshSystemTheme = useSettingsStore((s) => s.refreshSystemTheme);
+  const sidebarPinnedItems = useSettingsStore((s) => s.sidebarPinnedItems);
+  const setSidebarNavPinned = useSettingsStore((s) => s.setSidebarNavPinned);
+  const toggleSidebarNavPinned = useSettingsStore((s) => s.toggleSidebarNavPinned);
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
@@ -660,6 +744,8 @@ function App() {
   const members = useConversationStore((s) => s.members);
   const activeId = useConversationStore((s) => s.activeId);
   const setActive = useConversationStore((s) => s.setActive);
+  const setConversationTodo = useConversationStore((s) => s.setConversationTodo);
+  const todoCount = conversations.reduce((count, c) => count + (!c.archived && c.todo ? 1 : 0), 0);
   const activeConversation = conversations.find((c) => c.id === activeId);
   const previewOpen = activeDetailTab === "preview" && !detailCollapsed;
   const detailViewVisible = !settingsOpen && workspaceView === "chat" && Boolean(activeConversation);
@@ -863,18 +949,62 @@ function App() {
     setWorkspaceView("freebie");
     void setActive(undefined);
   };
+  const openWorkspaceTool = (
+    tool: PinnableSidebarNavId,
+    teamRequest?: { teamId?: string; create?: boolean }
+  ) => {
+    const pinned = useSettingsStore.getState().sidebarPinnedItems.includes(tool);
+    if (pinned) {
+      if (tool === "todos") {
+        openTodos();
+      } else if (tool === "scheduledTasks") {
+        openScheduledTasks();
+      } else if (tool === "workflowTeams") {
+        openWorkflowTeams(teamRequest);
+      } else {
+        openFreebie();
+      }
+      return;
+    }
+    if (tool === "workflowTeams" && teamRequest) {
+      setTeamPageRequest((current) => ({
+        key: current.key + 1,
+        teamId: teamRequest.teamId,
+        create: teamRequest.create
+      }));
+    }
+    openSettings(tool);
+  };
+
+  useEffect(() => {
+    if (
+      !settingsOpen &&
+      isPinnableSidebarNavId(workspaceView) &&
+      !sidebarPinnedItems.includes(workspaceView)
+    ) {
+      setWorkspaceView("chat");
+    }
+  }, [settingsOpen, workspaceView, sidebarPinnedItems]);
 
   useEffect(() => {
     const off = window.freebuddy?.window?.onOpenView?.((payload) => {
+      if (payload.view === "todos") {
+        openWorkspaceTool("todos");
+        return;
+      }
       if (payload.view === "scheduledTasks") {
-        openScheduledTasks();
+        openWorkspaceTool("scheduledTasks");
         return;
       }
       if (payload.view === "workflowTeams") {
-        openWorkflowTeams({
+        openWorkspaceTool("workflowTeams", {
           teamId: payload.teamId,
           create: payload.create === true
         });
+        return;
+      }
+      if (payload.view === "freebie") {
+        openWorkspaceTool("freebie");
         return;
       }
       if (payload.view === "usage") {
@@ -958,7 +1088,9 @@ function App() {
   }, [exitPanelFullscreen]);
 
   useEffect(() => {
-    if (workspaceView !== "conversationBoard" || settingsOpen) void exitPanelFullscreen();
+    if ((workspaceView !== "conversationBoard" && workspaceView !== "todos") || settingsOpen) {
+      void exitPanelFullscreen();
+    }
   }, [workspaceView, settingsOpen, exitPanelFullscreen]);
 
   useEffect(() => {
@@ -969,7 +1101,7 @@ function App() {
       }
     };
     const onEscape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || workspaceView !== "conversationBoard") return;
+      if (event.key !== "Escape" || event.defaultPrevented || (workspaceView !== "conversationBoard" && workspaceView !== "todos")) return;
       const hasOverlay = [...document.querySelectorAll('[role="dialog"], [role="menu"], .ant-select-dropdown')]
         .some((element) => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
       if (hasOverlay) return;
@@ -998,7 +1130,15 @@ function App() {
     void exitPanelFullscreen();
     setWorkspaceView("chat");
   };
+  const openTodos = () => {
+    setSettingsOpen(false);
+    void exitPanelFullscreen();
+    setWorkspaceView("todos");
+  };
   const openPanelConversation = async (id: string) => {
+    if (!useConversationStore.getState().conversations.some((item) => item.id === id)) {
+      await loadConversations();
+    }
     const conversation = useConversationStore.getState().conversations.find((item) => item.id === id);
     if (conversation?.kind === "doc-studio" && !(await isConversationEmbeddedInMainWindow(id))) {
       try {
@@ -1010,10 +1150,21 @@ function App() {
         // Show the conversation in the main window if DocStudio cannot open.
       }
     }
+    setSettingsOpen(false);
     void exitPanelFullscreen();
     setMessageFocus(null);
     setWorkspaceView("chat");
     await setActive(id);
+  };
+  const openConversationAtMessage = async (conversationId: string, messageId?: string) => {
+    await openPanelConversation(conversationId);
+    if (!messageId) return;
+    const loaded = await useConversationStore
+      .getState()
+      .ensureMessageLoaded(conversationId, messageId);
+    if (loaded && useConversationStore.getState().activeId === conversationId) {
+      setMessageFocus({ conversationId, messageId });
+    }
   };
   const openPanelFile = async (conversationId: string, messageId: string, path: string) => {
     if (useConversationStore.getState().conversations.some((item) => item.id === conversationId && item.kind === "doc-studio")) {
@@ -1045,6 +1196,8 @@ function App() {
     ? t("common.settings")
     : workspaceView === "conversationBoard"
       ? t("conversationPanel.title")
+    : workspaceView === "todos"
+      ? t("todoPanel.title")
     : workspaceView === "scheduledTasks"
       ? t("scheduledTasks.title")
       : workspaceView === "workflowTeams"
@@ -1094,7 +1247,7 @@ function App() {
     >
     <ImageLightboxProvider>
     <div
-      className={`app-shell${isElectron ? " electron-shell" : ""}${!settingsOpen && workspaceView === "chat" && isNewTask ? " new-task-mode" : ""}${!settingsOpen && workspaceView !== "chat" ? " tool-page-mode" : ""}${!settingsOpen && workspaceView === "conversationBoard" ? " conversation-panel-mode" : ""}${!settingsOpen && workspaceView === "conversationBoard" && panelFullscreen ? " conversation-panel-fullscreen" : ""}${settingsOpen ? " settings-mode" : ""}${!settingsOpen && sidebarCollapsed ? " sidebar-collapsed" : ""}${!settingsOpen && workspaceView === "chat" && activeConversation && detailCollapsed ? " detail-collapsed" : ""}${previewVisible ? " browser-preview-visible" : ""}${!chromeVisible ? " chrome-hidden" : ""}${platform ? ` platform-${platform}` : ""}`}
+      className={`app-shell${isElectron ? " electron-shell" : ""}${!settingsOpen && workspaceView === "chat" && isNewTask ? " new-task-mode" : ""}${!settingsOpen && workspaceView !== "chat" ? " tool-page-mode" : ""}${!settingsOpen && (workspaceView === "conversationBoard" || workspaceView === "todos") ? " conversation-panel-mode" : ""}${!settingsOpen && (workspaceView === "conversationBoard" || workspaceView === "todos") && panelFullscreen ? " conversation-panel-fullscreen" : ""}${settingsOpen ? " settings-mode" : ""}${!settingsOpen && sidebarCollapsed ? " sidebar-collapsed" : ""}${!settingsOpen && workspaceView === "chat" && activeConversation && detailCollapsed ? " detail-collapsed" : ""}${previewVisible ? " browser-preview-visible" : ""}${!chromeVisible ? " chrome-hidden" : ""}${platform ? ` platform-${platform}` : ""}`}
       data-theme={theme}
       style={{ "--fb-detail-width": `${effectiveDetailWidth}px`, "--fb-sidebar-width": sidebarCollapsed ? "0px" : "272px" } as CSSProperties}
     >
@@ -1115,6 +1268,9 @@ function App() {
               activeTab={settingsInitialTab}
               onTabChange={setSettingsInitialTab}
               className="settings-nav-sidebar"
+              pinnedItems={sidebarPinnedItems}
+              onTogglePin={(id) => void toggleSidebarNavPinned(id)}
+              todoCount={todoCount}
             />
           </>
         ) : (
@@ -1149,10 +1305,15 @@ function App() {
             <SidebarNavigation
               workspaceView={workspaceView}
               isNewTask={isNewTask}
+              todoCount={todoCount}
+              pinnedItems={sidebarPinnedItems}
               onNewTask={startNewTask}
+              onOpenTodos={openTodos}
               onOpenScheduledTasks={openScheduledTasks}
               onOpenTeams={() => openWorkflowTeams()}
               onOpenFreebie={openFreebie}
+              onUnpinItem={(id) => void setSidebarNavPinned(id, false)}
+              onCustomizeSidebar={() => openSettings("general")}
             />
             <ConversationList
               panelActive={workspaceView === "conversationBoard"}
@@ -1232,6 +1393,26 @@ function App() {
           )}
           {settingsOpen ? (
             <div className="titlebar-actions titlebar-actions-plain">
+              {isPinnableSidebarNavId(settingsInitialTab) && (() => {
+                const pinned = sidebarPinnedItems.includes(settingsInitialTab);
+                return (
+                  <button
+                    type="button"
+                    className={`settings-pin-toggle${pinned ? " is-pinned" : ""}`}
+                    aria-pressed={pinned}
+                    onClick={() => void toggleSidebarNavPinned(settingsInitialTab)}
+                  >
+                    <Pin size={13} strokeWidth={1.9} aria-hidden="true" />
+                    <span>
+                      {t(
+                        pinned
+                          ? "settings.pinnedToSidebar"
+                          : "settings.pinToSidebar"
+                      )}
+                    </span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 className="text-button"
@@ -1248,6 +1429,22 @@ function App() {
                   <LayoutGrid size={16} aria-hidden="true" />
                 </button>
               )}
+              <button
+                type="button"
+                className={`titlebar-icon-button${activeConversation.todo ? " is-todo-active" : ""}`}
+                title={activeConversation.todo ? t("conversations.unmarkTodo") : t("conversations.markTodo")}
+                aria-label={activeConversation.todo ? t("conversations.unmarkTodo") : t("conversations.markTodo")}
+                aria-pressed={Boolean(activeConversation.todo)}
+                onClick={() => {
+                  void setConversationTodo(activeConversation.id, !activeConversation.todo).catch((error) => {
+                    if (import.meta.env?.DEV) {
+                      console.warn("[FreeBuddy] Failed to toggle todo:", error);
+                    }
+                  });
+                }}
+              >
+                <ListTodo size={14} aria-hidden="true" />
+              </button>
               {activeConversationHasContent && (
                 <button
                   type="button"
@@ -1307,12 +1504,28 @@ function App() {
               activeTab={settingsInitialTab}
               onTabChange={setSettingsInitialTab}
               onClose={() => setSettingsOpen(false)}
+              onOpenConversation={(id) => void openPanelConversation(id)}
+              onOpenFile={(conversationId, messageId, path) =>
+                void openPanelFile(conversationId, messageId, path)
+              }
+              onOpenAllConversations={openConversationPanel}
+              onNewConversation={(options) => void startNewTask(options)}
+              teamPageRequest={teamPageRequest}
             />
           ) : workspaceView === "conversationBoard" ? (
             <ConversationTaskPanel
               fullscreen={panelFullscreen}
               onToggleFullscreen={() => void togglePanelFullscreen()}
               onList={openConversationList}
+              onOpenConversation={(id) => void openPanelConversation(id)}
+              onOpenFile={(conversationId, messageId, path) => void openPanelFile(conversationId, messageId, path)}
+              onNewConversation={() => startNewTask()}
+            />
+          ) : workspaceView === "todos" ? (
+            <TodoConversationsPanel
+              fullscreen={panelFullscreen}
+              onToggleFullscreen={() => void togglePanelFullscreen()}
+              onOpenAllConversations={openConversationPanel}
               onOpenConversation={(id) => void openPanelConversation(id)}
               onOpenFile={(conversationId, messageId, path) => void openPanelFile(conversationId, messageId, path)}
               onNewConversation={() => startNewTask()}
@@ -1357,7 +1570,12 @@ function App() {
       </main>
 
       {activeConversation && !settingsOpen && workspaceView === "chat" && !detailCollapsed && (
-        <DetailColumn runningCount={runningCount} />
+        <DetailColumn
+          runningCount={runningCount}
+          onJumpToMessage={(conversationId, messageId) => {
+            void openConversationAtMessage(conversationId, messageId);
+          }}
+        />
       )}
 
       <CliInstallPanelHost />
@@ -1370,13 +1588,19 @@ function App() {
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         onNewTask={startNewTask}
-        onOpenScheduledTasks={openScheduledTasks}
+        onOpenTodos={() => openWorkspaceTool("todos")}
+        onOpenScheduledTasks={() => openWorkspaceTool("scheduledTasks")}
+        onOpenTeams={() => openWorkspaceTool("workflowTeams")}
+        onOpenFreebie={() => openWorkspaceTool("freebie")}
         onOpenSettings={() => openSettings("cli")}
         onImportCodexSession={() => {
           setCommandPaletteOpen(false);
           setCodexImportOpen(true);
         }}
         onSelectConversation={(id) => { void openPanelConversation(id); }}
+        onSelectTopic={(conversationId, messageId) => {
+          void openConversationAtMessage(conversationId, messageId);
+        }}
       />
       {contextSource && (
         <ConversationContextDialog

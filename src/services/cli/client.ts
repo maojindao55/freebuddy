@@ -19,6 +19,9 @@ import type {
   CliTaskRow,
   CodexUsageResult,
   AntigravityUsageResult,
+  CliAccountLoginInput,
+  CliAccountMutationResult,
+  CliAgentSystemAccountState,
   AgentUsagePeriod,
   AgentUsageSummary,
   CursorUsageConnectInput,
@@ -31,6 +34,7 @@ import type {
   WorkspaceFileMatch,
   CreateTaskBranchInput,
   GitWorkspaceInfo,
+  PullTaskBranchResult,
   PrepareTaskWorkspaceInput,
   PreparedTaskWorkspace,
   PrepareAttachmentFilesResult,
@@ -55,6 +59,11 @@ import type {
   AttachConversationSharesInput,
   AttachConversationSharesResult,
   ConversationContextReference,
+  ConversationDigest,
+  ConversationDigestChangedEvent,
+  ConversationDigestConfig,
+  ConversationDigestConfigState,
+  ConversationTopicSearchHit,
   BrowserToolAction,
   BrowserToolResult,
   NativeBrowserBounds,
@@ -117,6 +126,90 @@ export const cliClient = {
   },
   antigravityUsage(): Promise<AntigravityUsageResult> {
     return api().antigravityUsage();
+  },
+  supportsCliAccounts(): boolean {
+    return (
+      window.freebuddy?.platform !== "web" &&
+      typeof window.freebuddy?.cli?.getAccountsState === "function"
+    );
+  },
+  getAccountsState(adapter: string): Promise<CliAgentSystemAccountState> {
+    const cli = window.freebuddy?.cli;
+    if (!cli?.getAccountsState) {
+      return Promise.resolve({
+        adapter,
+        supported: false,
+        supportsConcurrentProfiles: false,
+        hasRunningTasks: false,
+        externalAccountMismatch: false,
+        accounts: []
+      });
+    }
+    return cli.getAccountsState(adapter);
+  },
+  importCurrentAccount(args: {
+    adapter: string;
+    label?: string;
+  }): Promise<CliAccountMutationResult> {
+    const cli = api();
+    if (!cli.importCurrentAccount) {
+      throw new Error("CLI account management is unavailable");
+    }
+    return cli.importCurrentAccount(args);
+  },
+  switchAccount(args: {
+    adapter: string;
+    accountId: string;
+  }): Promise<CliAccountMutationResult> {
+    const cli = api();
+    if (!cli.switchAccount) {
+      throw new Error("CLI account management is unavailable");
+    }
+    return cli.switchAccount(args);
+  },
+  startAccountLogin(
+    args: CliAccountLoginInput
+  ): Promise<CliAccountMutationResult> {
+    const cli = api();
+    if (!cli.startAccountLogin) {
+      throw new Error("CLI account management is unavailable");
+    }
+    return cli.startAccountLogin(args);
+  },
+  refreshAccountQuota(args: {
+    adapter: string;
+    accountId?: string;
+  }): Promise<CliAgentSystemAccountState> {
+    const cli = api();
+    if (!cli.refreshAccountQuota) {
+      throw new Error("CLI account management is unavailable");
+    }
+    return cli.refreshAccountQuota(args);
+  },
+  renameAccount(args: {
+    id: string;
+    label: string;
+  }): Promise<CliAccountMutationResult> {
+    const cli = api();
+    if (!cli.renameAccount) {
+      throw new Error("CLI account management is unavailable");
+    }
+    return cli.renameAccount(args);
+  },
+  deleteAccount(id: string): Promise<CliAgentSystemAccountState> {
+    const cli = api();
+    if (!cli.deleteAccount) {
+      throw new Error("CLI account management is unavailable");
+    }
+    return cli.deleteAccount(id);
+  },
+  onAccountsChanged(
+    cb: (payload: { adapter?: string; at?: number }) => void
+  ): () => void {
+    return window.freebuddy?.cli?.onAccountsChanged?.(cb) ?? (() => {});
+  },
+  onAccountAuthTerminalEvent(cb: (event: CliEvent) => void): () => void {
+    return window.freebuddy?.cli?.onAccountAuthTerminalEvent?.(cb) ?? (() => {});
   },
   usageSummary(period: AgentUsagePeriod = "all"): Promise<AgentUsageSummary> {
     return api().usageSummary(period);
@@ -269,6 +362,46 @@ export const cliClient = {
   listConversationOverviews(conversationIds: string[]): Promise<ConversationOverview[]> {
     return api().listConversationOverviews(conversationIds);
   },
+  getConversationDigest(conversationId: string): Promise<ConversationDigest | null> {
+    const fn = window.freebuddy?.cli?.getConversationDigest;
+    if (!fn) return Promise.resolve(null);
+    return fn(conversationId);
+  },
+  refreshConversationDigest(args: {
+    conversationId: string;
+    forceRebuild?: boolean;
+  }): Promise<ConversationDigest | null> {
+    const fn = window.freebuddy?.cli?.refreshConversationDigest;
+    if (!fn) return Promise.resolve(null);
+    return fn(args);
+  },
+  searchConversationTopics(args: {
+    query: string;
+    limit?: number;
+    includeArchived?: boolean;
+  }): Promise<ConversationTopicSearchHit[]> {
+    const fn = window.freebuddy?.cli?.searchConversationTopics;
+    if (!fn) return Promise.resolve([]);
+    return fn(args);
+  },
+  getConversationDigestConfig(): Promise<ConversationDigestConfigState | null> {
+    const fn = window.freebuddy?.cli?.getConversationDigestConfig;
+    if (!fn) return Promise.resolve(null);
+    return fn();
+  },
+  setConversationDigestConfig(
+    patch: Partial<ConversationDigestConfig>
+  ): Promise<ConversationDigestConfigState | null> {
+    const fn = window.freebuddy?.cli?.setConversationDigestConfig;
+    if (!fn) return Promise.resolve(null);
+    return fn(patch);
+  },
+  onConversationDigestChanged(
+    cb: (event: ConversationDigestChangedEvent) => void
+  ): () => void {
+    const fn = window.freebuddy?.cli?.onConversationDigestChanged;
+    return fn ? fn(cb) : () => {};
+  },
   getConversation(id: string): Promise<Conversation | undefined> {
     return api().getConversation(id);
   },
@@ -328,6 +461,9 @@ export const cliClient = {
   setConversationPinned(id: string, pinned: boolean): Promise<Conversation> {
     return api().setConversationPinned(id, pinned);
   },
+  setConversationTodo(id: string, todo: boolean): Promise<Conversation> {
+    return api().setConversationTodo(id, todo);
+  },
   moveConversationToProject(
     id: string,
     projectId: string | null
@@ -378,6 +514,14 @@ export const cliClient = {
   ): Promise<ListMessagesPage> {
     return api().listMessages(conversationId, options);
   },
+  listMessagesAround(
+    conversationId: string,
+    messageId: string
+  ): Promise<ListMessagesPage> {
+    const fn = window.freebuddy?.cli?.listMessagesAround;
+    if (!fn) return api().listMessages(conversationId);
+    return fn(conversationId, messageId);
+  },
   listMessage(id: string): Promise<ConversationMessage | undefined> {
     return api().listMessage(id);
   },
@@ -402,6 +546,15 @@ export const cliClient = {
   appendMessage(input: AppendMessageInput): Promise<ConversationMessage> {
     return api().appendMessage(input);
   },
+  isMessageQueueAvailable(): boolean {
+    const host = window.freebuddy?.cli;
+    return window.freebuddy?.platform !== "web" && Boolean(host && Object.hasOwn(host, "listMessageQueues") && typeof host.listMessageQueues === "function");
+  },
+  listMessageQueues() { return api().listMessageQueues(); },
+  getMessageQueue(id: string) { return api().getMessageQueue(id); },
+  changeMessageQueue(input: import("../../../electron/shared/messageQueueTypes").MessageQueueCommand) { return api().changeMessageQueue(input); },
+  claimConversationSend(input: import("../../../electron/shared/messageQueueTypes").ConversationSendClaim) { return api().claimConversationSend(input); },
+  releaseConversationSend(input: import("../../../electron/shared/messageQueueTypes").ConversationSendClaim) { return api().releaseConversationSend(input); },
   updateMessage(input: UpdateMessageInput): Promise<void> {
     return api().updateMessage(input);
   },
@@ -413,6 +566,9 @@ export const cliClient = {
   },
   createTaskBranch(input: CreateTaskBranchInput): Promise<GitWorkspaceInfo> {
     return api().createTaskBranch(input);
+  },
+  pullTaskBranch(cwd: string): Promise<PullTaskBranchResult> {
+    return api().pullTaskBranch(cwd);
   },
   prepareTaskWorkspace(
     input: PrepareTaskWorkspaceInput

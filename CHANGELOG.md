@@ -2,6 +2,177 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.10.73] - 2026-11-25
+
+### 新功能
+
+- collapse topic filter behind header search icon
+
+### 问题修复
+
+- add SSE streaming, chunked progressive batching, uncapped output tokens, and explicit timeout handling
+
+## [0.10.72] - 2026-11-25
+
+### 新功能
+
+- unify scheduled conversation messages with persisted scheduled tasks
+- add multi-account management for Antigravity
+- add async conversation digest, requirements outline, and cross-session topic search
+
+### 问题修复
+
+- remove click focus ring on message bubbles and flash highlight only on jump
+- deduplicate busy header spinner, strip markdown links in previews, and recover stale running status
+- add endpoint/protocol/provider fallback and clean HTML upstream errors
+- rebuild warm AGY connections when conversation context changes
+
+### 体验优化
+
+- remove redundant overall summary paragraph from digest card
+- refine conversation digest card header typography and spacing
+- remove redundant Antigravity title from usage card header
+- streamline Antigravity usage header with inline account switcher
+
+## [0.10.71] - 2026-11-19
+
+### 问题修复
+
+- preserve conversation context when switching models
+- track passive wakeup processing lifecycle
+
+## [0.10.70] - 2026-11-19
+
+### 新功能
+
+- pin todos, teams, and freebie by default for unconfigured users
+- move workspace shortcuts to Settings by default with configurable sidebar pinning
+
+### 问题修复
+
+- preserve session and retry transient session service init failures
+- start Comate login when Windows has no license
+- preserve PTY output on Unix ONLCR and stabilize Windows config probe cleanup
+
+## [0.10.69] - 2026-11-19
+
+### 新功能
+
+- pin todos, teams, and freebie by default for unconfigured users
+- move workspace shortcuts to Settings by default with configurable sidebar pinning
+
+### 问题修复
+
+- preserve session and retry transient session service init failures
+- start Comate login when Windows has no license
+
+## [0.10.68] - 2026-11-17
+
+### 新功能
+
+- handle post-end_turn idle updates and permissions for agy 1.5.10+
+
+### 问题修复
+
+- align Antigravity quota endpoint and decimal precision with agy
+
+## [0.10.67] - 2026-11-17
+
+### 其他更新
+
+- 常规维护与稳定性改进
+
+## [0.10.66] - 2026-11-17
+
+### 新功能
+
+- add conversation todo markers and Todos board
+- support separate Anthropic base URL and per-endpoint checks
+
+### 问题修复
+
+- skip redundant warm AGY session/load and surface empty end_turn errors
+- avoid Claude auto mode classifier when FreeBuddy owns approvals
+
+## [0.10.65] - 2026-11-15
+
+### 问题修复
+
+- 修复 Comate 安装遗漏实际 CLI 的问题：一键安装和引导助手现在会同时安装 comate-acp 与 @comate/comatecli。
+- 完善 ACP 配置探测失败日志，记录适配器、请求阶段、耗时和错误堆栈，便于定位启动与配置读取失败。
+- 修复主进程日志将异常记录为 {} 的问题，并继续对敏感信息进行脱敏。
+
+Comate 适配器请更新至 0.1.3，以获得 Windows npm 启动入口、工具审批恢复和历史消息 Token 统计修复。
+
+## [0.10.64] - 2026-11-15
+
+### 问题修复
+
+- 修复 Comate 安装遗漏实际 CLI 的问题：一键安装和引导助手现在会同时安装 comate-acp 与 @comate/comatecli。
+- 完善 ACP 配置探测失败日志，记录适配器、请求阶段、耗时和错误堆栈，便于定位启动与配置读取失败。
+- 修复主进程日志将异常记录为 {} 的问题，并继续对敏感信息进行脱敏。
+
+Comate 适配器请更新至 0.1.3，以获得 Windows npm 启动入口、工具审批恢复和历史消息 Token 统计修复。
+
+## [0.10.63] - 2026-11-14
+
+### 新功能
+
+- migrate Antigravity to native ACP
+
+### 问题修复
+
+- unblock release source i18n check
+
+## [0.10.62] - 2026-11-14
+
+### 新功能
+
+- add Comate (Baidu Zulu) as an ACP agent
+
+## [0.10.61] - 2026-11-12
+
+### 新功能
+
+- add one-click fast-forward pull for the current branch
+
+### 问题修复
+
+- keep team conversations out of message queues
+- make the run failure card less alarming
+- surface startup failures instead of a windowless process
+
+## [0.10.60] - 2026-11-08
+
+### 新功能
+
+- add persistent message queue for running conversations
+
+### 问题修复
+
+- normalize Windows Codex BYOK wrapper line endings to CRLF
+- allow dependency installation during MCP self-check
+
+## [0.10.59] - 2026-11-04
+
+### 问题修复
+
+- skip snapshot Git probes after deadline
+
+## [0.10.58] - 2026-11-04
+
+### 其他更新
+
+- 常规维护与稳定性改进
+
+## [0.10.57] - 2026-11-04
+
+### 问题修复
+
+- prevent background command hangs and settle cancelled turns (#227)
+- pass the BYOK provider into codex's config layer (#229)
+- drop --cwd from the ACP launch args (#228)
+
 ## [0.10.56] - 2026-11-02
 
 ### 问题修复

@@ -23,6 +23,7 @@ import {
   GitBranch,
   Laptop,
   Layers,
+  ListPlus,
   MessagesSquare,
   Plus,
   Search,
@@ -35,6 +36,10 @@ import { useTranslation } from "react-i18next";
 import { ONBOARDING_GUIDE_AGENT_ID } from "@/config/agentProfiles";
 import { OnboardingGuideSetupCard } from "@/components/Onboarding/OnboardingGuideSetupCard";
 import { useConversationStore } from "@/store/conversationStore";
+import { useMessageQueueStore } from "@/store/messageQueueStore";
+import { MessageQueueControl } from "./MessageQueueControl";
+import { supportsMessageQueue } from "../../../electron/shared/messageQueueTypes";
+import { startMessageQueueRunner } from "@/services/messageQueue/runner";
 import { useCliExecutorStore } from "@/store/cliExecutorStore";
 import { useGuideInstallStore } from "@/store/guideInstallStore";
 import { useWorkflowStore } from "@/store/workflowStore";
@@ -49,7 +54,8 @@ import { useProjectStore } from "@/store/projectStore";
 import { cliClient } from "@/services/cli/client";
 import {
   findMainModelConfigOption,
-  pruneConfigOptionOverrides
+  pruneConfigOptionOverrides,
+  snapshotSessionConfigOptionOverrides
 } from "@/utils/sessionConfigOptions";
 import type {
   AttachmentPrepareRejection,
@@ -120,6 +126,7 @@ import {
   ScheduledSendMeta
 } from "./ScheduledSendControl";
 import { useScheduledSendStore } from "@/store/scheduledSendStore";
+import type { ScheduledSendTriggerKind } from "@/utils/scheduledSend";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { McpServerPicker } from "./McpServerPicker";
 import { AgentPicker } from "./AgentPicker";
@@ -940,6 +947,10 @@ export function ChatView({
   const createConversation = useConversationStore((s) => s.newConversation);
   const sendMessage = useConversationStore((s) => s.sendMessage);
   const stopActive = useConversationStore((s) => s.stopActive);
+  const messageQueue = useMessageQueueStore(s => activeId ? s.queues[activeId] : undefined);
+  const enqueueMessage = useMessageQueueStore(s => s.enqueue);
+  const queueSubmissionRef = useRef(new Map<string, { fingerprint: string; id: string }>());
+  useEffect(() => startMessageQueueRunner(), []);
   const notify = useAgentBridgeStore((s) => s.notify);
   const scheduledSend = useScheduledSendStore((s) =>
     activeId ? s.entries[activeId] : undefined
@@ -1251,6 +1262,10 @@ export function ChatView({
   const sending =
     running ||
     (submitPreview !== null && submitPreview.conversationId === conv?.id);
+  const queueSupported = Boolean(conv && supportsMessageQueue(conv) &&
+    messageQueue?.supported !== false && activeRun?.conversationId !== conv.id &&
+    !pendingWorkflowAction && cliClient.isMessageQueueAvailable());
+  const queueSend = queueSupported && Boolean(sending || messageQueue?.entries.length || messageQueue?.busy || (conv && queueSubmissionRef.current.has(conv.id)));
   const prevSendingRef = useRef(sending);
   useEffect(() => {
     if (prevSendingRef.current && !sending) {
@@ -1456,9 +1471,9 @@ export function ChatView({
     onChange: setDraft,
     textareaRef: chatTextareaRef
   });
-  const messageSkillsDisabled = Boolean(sending || sendLock || pendingWorkflowAction ||
+  const messageSkillsDisabled = Boolean((sending && !queueSupported) || sendLock || pendingWorkflowAction ||
     conv?.kind === "workflow" || conv?.kind === "delegation");
-  const referenceTags = <ConversationReferenceTags references={selectedReferences} disabled={sendLock || newTaskSendLock || sending || Boolean(pendingWorkflowAction)}
+  const referenceTags = <ConversationReferenceTags references={selectedReferences} disabled={sendLock || newTaskSendLock || (sending && !queueSupported) || Boolean(pendingWorkflowAction)}
     onRemove={id => {
       setSelectedReferences(selectedReferences.filter(reference => reference.id !== id));
       window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".chat-composer textarea, .new-task-composer textarea")?.focus());
@@ -2014,6 +2029,12 @@ export function ChatView({
     snapTargetRef.current = null;
     target.scrollIntoView({ block: "center", behavior: "instant" });
     target.focus({ preventScroll: true });
+    target.classList.remove("is-jump-highlighted");
+    void target.offsetWidth;
+    target.classList.add("is-jump-highlighted");
+    const clearHighlight = () => target.classList.remove("is-jump-highlighted");
+    target.addEventListener("animationend", clearHighlight, { once: true });
+    window.setTimeout(clearHighlight, 1800);
     onMessageFocused?.();
   }, [messageFocus, activeId, displayMessages, historyReveal, onMessageFocused]);
 
@@ -2134,7 +2155,7 @@ export function ChatView({
   const canImportAttachments = (target: "chat" | "new") => {
     if (attachmentBusy) return false;
     if (target === "chat") {
-      if (sending || sendLock || sendInFlightRef.current) return false;
+      if ((sending && !queueSupported) || sendLock || sendInFlightRef.current) return false;
     } else if (newTaskSendLock || newTaskSendInFlightRef.current) {
       return false;
     }
@@ -2272,7 +2293,7 @@ export function ChatView({
     conversations,
     targetId: conv?.id,
     scopeKey: referenceScope,
-    disabled: attachmentBusy || (conv ? sending || sendLock || Boolean(pendingWorkflowAction) : newTaskSendLock),
+    disabled: attachmentBusy || (conv ? (sending && !queueSupported) || sendLock || Boolean(pendingWorkflowAction) : newTaskSendLock),
     onAdd: reference => setSelectedReferences(mergeConversationReferences(selectedReferences, [reference])),
     onReject: reason => notify(t(reason === "self" ? "contextShare.cannotReferenceSelf" : "contextShare.dragSourceUnavailable"))
   });
@@ -2424,6 +2445,7 @@ export function ChatView({
         const cwd = preparedWorkspace?.cwd;
         const newConv = await createConversation({
           member: teamMember,
+          kind: "workflow",
           cwd,
           projectId: newTaskProjectId,
           metadata: buildNewTaskMetadata(
@@ -2579,6 +2601,95 @@ export function ChatView({
   };
 
   const onSend = async () => {
+    if (newTaskSendLock || attachmentBusy || sendInFlightRef.current || sendLock || !conv) return;
+    if (!draft.trim() && !pendingAttachments.length) return;
+    const refreshQueueSupport = async () => {
+      const fresh = await cliClient.getConversation(conv.id);
+      if (fresh) useConversationStore.setState(state => ({
+        conversations: state.conversations.map(item => item.id === fresh.id ? {
+          ...item, kind: fresh.kind, archived: fresh.archived, messageQueueSupported: fresh.messageQueueSupported
+        } : item)
+      }));
+      return fresh;
+    };
+    let shouldEnqueue = queueSend;
+    if (shouldEnqueue) {
+      // A different window or a team run may have changed this conversation
+      // since the composer rendered. Never route that stale view into the outbox.
+      sendInFlightRef.current = true;
+      setSendLock(true);
+      protectManagedAttachments(pendingAttachments);
+      try {
+        const fresh = await refreshQueueSupport();
+        if (!fresh || fresh.archived) {
+          queueSubmissionRef.current.delete(conv.id);
+          const message = t("messageQueue.conversationUnavailable");
+          if (useConversationStore.getState().activeId === conv.id) setPreflightMsg(message);
+          else notify(message);
+          return;
+        }
+        shouldEnqueue = supportsMessageQueue(fresh);
+        if (!shouldEnqueue) queueSubmissionRef.current.delete(conv.id);
+      } catch (error) {
+        setPreflightMsg(t("errors.sendFailed", { err: error instanceof Error ? error.message : String(error) }));
+        return;
+      } finally {
+        unprotectManagedAttachments(pendingAttachments);
+        sendInFlightRef.current = false;
+        setSendLock(false);
+      }
+    }
+    if (shouldEnqueue) {
+      if (attachmentBusy || sendInFlightRef.current || sendLock) return;
+      if (!draft.trim() && !pendingAttachments.length) return;
+      const conversationId = conv.id;
+      const originalDraft = draft;
+      const attachments = pendingAttachments;
+      const entry = {
+        prompt: draft.trim(), attachments, messageSkills,
+        conversationReferences: selectedReferences, approvalMode: permissionMode,
+        configOptionOverrides: snapshotSessionConfigOptionOverrides(conv.configOptionOverrides, activeConversationConfigOptions ?? sessionConfigOptions), hiddenContext: getPromptContext?.()
+      };
+      const fingerprint = JSON.stringify({ conversationId, ...entry });
+      if (queueSubmissionRef.current.get(conversationId)?.fingerprint !== fingerprint) {
+        queueSubmissionRef.current.set(conversationId, { fingerprint, id: nanoid() });
+      }
+      const submission = queueSubmissionRef.current.get(conversationId)!;
+      sendInFlightRef.current = true;
+      setSendLock(true);
+      protectManagedAttachments(attachments);
+      try {
+        await enqueueMessage(conversationId, { ...entry, id: submission.id });
+        queueSubmissionRef.current.delete(conversationId);
+        setMessageSkillDrafts(current => ({ ...current, [conversationId]: (current[conversationId] ?? []).filter(skill => !entry.messageSkills.some(sent => sent.id === skill.id)) }));
+        setReferenceDrafts(current => ({ ...current, [conversationId]: (current[conversationId] ?? []).filter(reference => !entry.conversationReferences.some(sent => sent.id === reference.id)) }));
+        if (useConversationStore.getState().activeId === conversationId) {
+          setDraft(current => current === originalDraft ? "" : current);
+          setPendingAttachments(current => detachAttachmentsForSend(attachments, current));
+          setPreflightMsg(null);
+          focusComposer();
+        } else {
+          if (conversationDraftsRef.current.get(conversationId) === originalDraft) conversationDraftsRef.current.set(conversationId, "");
+          conversationAttachmentsRef.current.set(conversationId, detachAttachmentsForSend(attachments, conversationAttachmentsRef.current.get(conversationId) ?? []));
+        }
+        notify(t("messageQueue.enqueued"));
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const unavailable = /message_queue_unsupported|conversation_not_found/.test(detail);
+        if (unavailable) {
+          queueSubmissionRef.current.delete(conversationId);
+          await refreshQueueSupport().catch(() => {});
+        }
+        const message = unavailable ? t("messageQueue.unavailable") : t("messageQueue.enqueueFailed", { error: detail });
+        if (useConversationStore.getState().activeId === conversationId) setPreflightMsg(message);
+        else notify(message);
+      } finally {
+        unprotectManagedAttachments(attachments);
+        sendInFlightRef.current = false;
+        setSendLock(false);
+      }
+      return;
+    }
     if (attachmentBusy || sendInFlightRef.current || sendLock || sending) return;
     const prompt = draft.trim();
     const attachmentsToSend = pendingAttachments;
@@ -2740,7 +2851,7 @@ export function ChatView({
         return;
       }
 
-      await sendMessage({
+      const accepted = await sendMessage({
         conversationId: conv.id,
         prompt: outgoingPrompt,
         attachments: attachmentsToSend,
@@ -2750,6 +2861,7 @@ export function ChatView({
         hiddenContext: getPromptContext?.(),
         messageSkills: skillsToSend
       });
+      if (!accepted) throw new Error(t("messageQueue.busy"));
       setSelectedReferences([]);
       setSubmitPreview(null);
     } catch (e) {
@@ -2769,38 +2881,160 @@ export function ChatView({
     }
   };
 
-  const onScheduleSend = (fireAt: number) => {
+  const formatScheduledSendError = (error: unknown): string => {
+    const raw = error instanceof Error ? error.message : String(error);
+    return raw
+      .split(/\s*;\s*/)
+      .filter(Boolean)
+      .map((part) => (part.startsWith("scheduledTasks.errors.") ? t(part) : part))
+      .join("; ");
+  };
+
+  const onScheduleSend = async (
+    fireAt: number,
+    triggerKind: ScheduledSendTriggerKind = "schedule"
+  ) => {
     if (!conv || attachmentBusy || sendLock || pendingWorkflowAction) return;
     const prompt = draft.trim();
     const attachmentsToSend = pendingAttachments;
+    const skillsToSend = messageSkills;
+    const refsToSend = selectedReferences;
     if (!prompt && attachmentsToSend.length === 0) return;
 
-    const previous = useScheduledSendStore.getState().entries[conv.id];
-    scheduleSend({
-      conversationId: conv.id,
-      prompt,
-      attachments: attachmentsToSend,
-      messageSkills,
-      conversationReferences: selectedReferences,
-      fireAt
-    });
+    const convId = conv.id;
+    const previous = useScheduledSendStore.getState().entries[convId];
     protectManagedAttachments(attachmentsToSend);
-    if (previous) unprotectManagedAttachments(previous.attachments);
-    setPreflightMsg(null);
-    setDraft("");
-    setMessageSkills([]);
-    setSelectedReferences([]);
-    setPendingAttachments((prev) => detachAttachmentsForSend(attachmentsToSend, prev));
-    window.setTimeout(focusComposer, 0);
+    try {
+      const entry = await scheduleSend({
+        conversationId: convId,
+        agentId: conv.agentId,
+        title: conv.title,
+        prompt,
+        attachments: attachmentsToSend,
+        messageSkills: skillsToSend,
+        conversationReferences: refsToSend,
+        approvalMode: conv.approvalMode,
+        triggerKind,
+        fireAt
+      });
+      if (entry.taskId) {
+        unprotectManagedAttachments(attachmentsToSend);
+      }
+      if (previous && !previous.taskId) {
+        unprotectManagedAttachments(previous.attachments);
+      }
+      setPreflightMsg(null);
+      if (useConversationStore.getState().activeId === convId) {
+        setDraft("");
+        setMessageSkills([]);
+        setSelectedReferences([]);
+        setPendingAttachments((prev) => detachAttachmentsForSend(attachmentsToSend, prev));
+        window.setTimeout(focusComposer, 0);
+      }
+    } catch (e) {
+      unprotectManagedAttachments(attachmentsToSend);
+      setPreflightMsg(
+        t("errors.sendFailed", {
+          err: formatScheduledSendError(e)
+        })
+      );
+    }
   };
 
-  const onEditScheduledSend = () => {
+  const onScheduleNewTask = async (
+    fireAt: number,
+    triggerKind: ScheduledSendTriggerKind = "schedule"
+  ) => {
+    if (newTaskSendLock || newTaskSendInFlightRef.current || attachmentBusy || teamMode) return;
+    const prompt = newTaskDraft.trim();
+    const attachmentsToSend = newTaskPendingAttachments;
+    const skillsToSend = newTaskMessageSkills;
+    const refsToSend = selectedReferences;
+    if (!prompt && attachmentsToSend.length === 0) return;
+
+    const selectedMember = members.find((m) => m.id === selectedMemberId);
+    if (!selectedMember || !availableAgentIds.has(selectedMember.id)) return;
+
+    newTaskSendInFlightRef.current = true;
+    setNewTaskSendLock(true);
+    setPreflightMsg(null);
+    protectManagedAttachments(attachmentsToSend);
+    let keepMemoryProtection = false;
+    let createdConvId: string | null = null;
+    try {
+      if (!(await preflightMember(selectedMember))) return;
+      const preparedWorkspace = await prepareWorkspaceForNewTask();
+      const newConv = await createConversation({
+        member: selectedMember,
+        cwd: preparedWorkspace?.cwd,
+        projectId: newTaskProjectId,
+        metadata: buildNewTaskMetadata(preparedWorkspace, newTaskMcpServerIds),
+        title: buildConversationTitle({
+          prompt,
+          attachmentName: attachmentsToSend[0]?.name,
+          fallback: t("chat.defaultAttachmentTitle")
+        }),
+        approvalMode: permissionMode,
+        configOptionOverrides: newTaskConfigOptionOverrides
+      });
+      createdConvId = newConv.id;
+      setPreferredAgentId(selectedMember.id);
+      const entry = await scheduleSend({
+        conversationId: newConv.id,
+        agentId: selectedMember.id,
+        title: newConv.title,
+        prompt,
+        attachments: attachmentsToSend,
+        messageSkills: skillsToSend,
+        conversationReferences: refsToSend,
+        approvalMode: permissionMode,
+        triggerKind,
+        fireAt
+      });
+      createdConvId = null;
+      if (!entry.taskId) {
+        keepMemoryProtection = true;
+      }
+      setNewTaskDraft("");
+      setNewTaskMessageSkills([]);
+      setSelectedReferences([]);
+      setNewTaskPendingAttachments((prev) =>
+        detachAttachmentsForSend(attachmentsToSend, prev)
+      );
+    } catch (e) {
+      if (createdConvId) {
+        const convStore = useConversationStore.getState();
+        if (convStore.activeId === createdConvId) {
+          await convStore.setActive(undefined).catch(() => {});
+        }
+        await convStore.deleteConversation(createdConvId).catch(() => {});
+      }
+      setPreflightMsg(
+        t("errors.taskFailed", {
+          err: formatScheduledSendError(e)
+        })
+      );
+    } finally {
+      if (!keepMemoryProtection) {
+        unprotectManagedAttachments(attachmentsToSend);
+      }
+      newTaskSendInFlightRef.current = false;
+      setNewTaskSendLock(false);
+      window.setTimeout(focusComposer, 0);
+    }
+  };
+
+  const onEditScheduledSend = async () => {
     if (!conv) return;
-    const entry = removeScheduledSend(conv.id);
+    const entry = await removeScheduledSend(conv.id, { preserveAttachments: true });
     if (!entry) return;
-    unprotectManagedAttachments(entry.attachments);
+    if (!entry.taskId) {
+      unprotectManagedAttachments(entry.attachments);
+    }
     setMessageSkills(mergeMessageSkills(messageSkills, entry.messageSkills ?? []));
-    setSelectedReferences(mergeConversationReferences(selectedReferences, entry.conversationReferences ?? []));
+    setSelectedReferences(
+      mergeConversationReferences(selectedReferences, entry.conversationReferences ?? [])
+    );
     setDraft((current) =>
       current.trim() ? `${entry.prompt}\n${current}` : entry.prompt
     );
@@ -2808,10 +3042,12 @@ export function ChatView({
     window.setTimeout(() => chatTextareaRef.current?.focus(), 0);
   };
 
-  const onCancelScheduledSend = () => {
+  const onCancelScheduledSend = async () => {
     if (!conv) return;
-    const entry = removeScheduledSend(conv.id);
-    if (entry) unprotectManagedAttachments(entry.attachments);
+    const entry = await removeScheduledSend(conv.id);
+    if (entry && !entry.taskId) {
+      unprotectManagedAttachments(entry.attachments);
+    }
   };
 
   const handleGeneratePlan = async () => {
@@ -2867,6 +3103,7 @@ export function ChatView({
       const cwd = preparedWorkspace?.cwd ?? pendingTeamPreview.cwd;
       const newConv = await createConversation({
         member: teamMember,
+        kind: "workflow",
         cwd,
         projectId: newTaskProjectId,
         metadata: buildNewTaskMetadata(
@@ -3059,6 +3296,12 @@ export function ChatView({
           setRequestedTeamId(teamId);
         }}
         sendLocked={newTaskSendLock}
+        selectedAdapter={
+          members.find((entry) => entry.id === selectedMemberId)?.cli.adapter
+        }
+        onScheduleSend={(fireAt, triggerKind) =>
+          void onScheduleNewTask(fireAt, triggerKind)
+        }
         onSubmit={() => void onCreateAndSend()}
         variant={variant}
       />
@@ -3296,10 +3539,10 @@ export function ChatView({
                 <ScheduledSendMeta
                   entry={scheduledSend}
                   now={scheduledSendNow}
-                  onSendNow={() => fireScheduledSendNow(conv.id)}
-                  onRetry={() => retryScheduledSend(conv.id)}
-                  onEdit={onEditScheduledSend}
-                  onCancel={onCancelScheduledSend}
+                  onSendNow={() => void fireScheduledSendNow(conv.id)}
+                  onRetry={() => void retryScheduledSend(conv.id)}
+                  onEdit={() => void onEditScheduledSend()}
+                  onCancel={() => void onCancelScheduledSend()}
                 />
               </>}
             />
@@ -3340,12 +3583,13 @@ export function ChatView({
       {conv && <DelegationApprovalCard conversationId={conv.id} />}
 
       <div
-        className={`chat-composer${variant === "mini" ? " chat-composer-mini" : ""}${chatAttachmentImport.dragActive ? " attachment-drop-active" : ""}${conversationDrop.dragActive ? " conversation-drop-active" : ""}`}
+        className={`chat-composer${variant === "mini" ? " chat-composer-mini" : ""}${queueSupported ? " message-queue-enabled" : ""}${chatAttachmentImport.dragActive ? " attachment-drop-active" : ""}${conversationDrop.dragActive ? " conversation-drop-active" : ""}`}
         onDragEnter={composerDropHandlers.onDragEnter}
         onDragLeave={composerDropHandlers.onDragLeave}
         onDragOver={composerDropHandlers.onDragOver}
         onDrop={composerDropHandlers.onDrop}
       >
+        {(queueSupported || Boolean(messageQueue?.entries.length)) && <MessageQueueControl key={conv.id} conversationId={conv.id} supported={queueSupported} />}
         {conversationDrop.dragActive && <div className="conversation-drop-overlay" role="status">
           <MessagesSquare size={20} aria-hidden="true" />{t("contextShare.dropToReference")}
         </div>}
@@ -3362,6 +3606,7 @@ export function ChatView({
               conversation={conv}
               project={conversationProject}
               gitInfo={composerGitInfo}
+              running={running}
             />
           </div>
         )}
@@ -3396,7 +3641,7 @@ export function ChatView({
               placeholder ??
               (pendingWorkflowAction
                 ? t("workflow.requestChangesPlaceholder")
-                : sending
+                : queueSend ? t("messageQueue.placeholder") : sending
                 ? t("chat.agentRunning")
                 : messageSkills.length ? t("chat.skillTaskPlaceholder")
                 : !messageSkillsDisabled && skills.some(skill => skill.enabled && skill.trusted)
@@ -3434,8 +3679,9 @@ export function ChatView({
                 return;
               }
               if (e.key === "Enter" && !e.shiftKey) {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 e.preventDefault();
-                if (!attachmentBusy && !sendLock && !sending) void onSend();
+                if (!attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) void onSend();
               }
             }}
           />
@@ -3448,14 +3694,14 @@ export function ChatView({
               requiredIds={[]}
               pluginAgent={pluginAgentForAdapter(member?.cli.adapter ?? conv?.adapter)}
               attachmentDisabled={
-                sending ||
+                (sending && !queueSupported) ||
                 attachmentBusy ||
                 pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE
               }
               skillsDisabled={messageSkillsDisabled}
-              pluginsDisabled={sending}
+              pluginsDisabled={sending && !queueSupported}
               onSelectConversationReference={() => setReferencePickerScope(referenceScope)}
-              referencesDisabled={sending || sendLock || attachmentBusy || Boolean(pendingWorkflowAction)}
+              referencesDisabled={(sending && !queueSupported) || sendLock || attachmentBusy || Boolean(pendingWorkflowAction)}
               onSelectAttachments={() => void handleSelectAttachments("chat")}
               onSelectPlugin={(plugin) =>
                 insertPluginMention(draft, plugin, chatTextareaRef.current, setDraft)
@@ -3508,7 +3754,7 @@ export function ChatView({
               overrides={conv?.configOptionOverrides}
               disabled={sending}
               fallback={
-                <span className="composer-hint">{t("chat.enterHint")}</span>
+                <span className="composer-hint">{t(queueSend ? "messageQueue.enterHint" : "chat.enterHint")}</span>
               }
               onChange={async (next) => {
                 const prevProvider = conv?.configOptionOverrides?.provider;
@@ -3560,8 +3806,7 @@ export function ChatView({
                   }
                 }
                 if (conv?.id) {
-                  void setConfigOptionOverrides(conv.id, next);
-                  useConversationStore.getState().requestFreshContext(conv.id);
+                  void setConfigOptionOverrides(conv.id, next).catch(() => {});
                 }
               }}
             />
@@ -3570,7 +3815,7 @@ export function ChatView({
                 adapter={member?.cli.adapter ?? conv.adapter}
                 disabled={attachmentBusy || sendLock}
                 canSchedule={!!(draft.trim() || pendingAttachments.length > 0)}
-                onSchedule={onScheduleSend}
+                onSchedule={(fireAt, triggerKind) => void onScheduleSend(fireAt, triggerKind)}
               />
             ) : null}
             {sending ? (
@@ -3584,20 +3829,22 @@ export function ChatView({
               >
                 {running ? <StopIcon /> : <span className="starting-spinner">…</span>}
               </button>
-            ) : (
+            ) : null}
+            {(!sending || queueSupported) && (
               <button
                 className="primary send-icon-button"
                 type="button"
                 disabled={
                   sendLock ||
+                  newTaskSendLock ||
                   attachmentBusy ||
                   !(draft.trim() || pendingAttachments.length > 0)
                 }
-                title={t("chat.send")}
-                aria-label={t("chat.sendAria")}
+                title={t(queueSend ? "messageQueue.enqueue" : "chat.send")}
+                aria-label={t(queueSend ? "messageQueue.enqueue" : "chat.sendAria")}
                 onClick={onSend}
               >
-                ↑
+                {queueSend ? <ListPlus size={17} /> : "↑"}
               </button>
             )}
           </div>
@@ -3663,6 +3910,8 @@ function NewTaskHome({
   onAttachmentPaste,
   onTaskMode,
   onTeam,
+  selectedAdapter,
+  onScheduleSend,
   onSubmit,
   variant = "default"
 }: {
@@ -3721,6 +3970,8 @@ function NewTaskHome({
   onAttachmentPaste: (event: ClipboardEvent) => void;
   onTaskMode: (value: "normal" | "team") => void;
   onTeam: (id: string) => void;
+  selectedAdapter?: string;
+  onScheduleSend?: (fireAt: number, triggerKind: ScheduledSendTriggerKind) => void;
   onSubmit: () => void;
   variant?: "default" | "mini";
 }) {
@@ -3967,6 +4218,20 @@ function NewTaskHome({
                   ) : null
                 }
                 onChange={onConfigOptionOverrides}
+              />
+            ) : null}
+            {variant !== "mini" && !teamMode && onScheduleSend ? (
+              <ScheduledSendControl
+                adapter={selectedAdapter}
+                disabled={
+                  sendLocked ||
+                  attachmentBusy ||
+                  !agentAvailability.available.some(
+                    (entry) => entry.member.id === selectedMemberId
+                  )
+                }
+                canSchedule={!!(draft.trim() || pendingAttachments.length > 0)}
+                onSchedule={onScheduleSend}
               />
             ) : null}
             <button

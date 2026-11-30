@@ -162,6 +162,9 @@
       onMessagesChanged: function (cb) {
         return subscribe("messages://changed", function (p) { if (p && p.conversationId) cb(p.conversationId); });
       },
+      onConversationDigestChanged: function (cb) {
+        return subscribe("conversationDigest://changed", function (p) { if (p && p.conversationId) cb(p); });
+      },
       codexUsage: function () { return invoke("cli:codexUsage"); },
       usageSummary: function (period) { return invoke("cli:usageSummary", period); },
       refreshUsage: function (period) { return invoke("cli:refreshUsage", period); },
@@ -203,6 +206,11 @@
 
       listConversations: function (args) { return invoke("cli:listConversations", args); },
       listConversationOverviews: function (conversationIds) { return invoke("cli:listConversationOverviews", conversationIds); },
+      getConversationDigest: function (conversationId) { return invoke("cli:getConversationDigest", conversationId); },
+      refreshConversationDigest: function (args) { return invoke("cli:refreshConversationDigest", args); },
+      searchConversationTopics: function (args) { return invoke("cli:searchConversationTopics", args); },
+      getConversationDigestConfig: function () { return invoke("cli:getConversationDigestConfig"); },
+      setConversationDigestConfig: function (patch) { return invoke("cli:setConversationDigestConfig", patch); },
       getConversation: function (id) { return invoke("cli:getConversation", id); },
       createConversation: function (input) { return invoke("cli:createConversation", input); },
       previewHandoffBrief: function (input) { return invoke("cli:previewHandoffBrief", input); },
@@ -215,6 +223,7 @@
       updateConversationAgentName: function (agentId, agentName) { return invoke("cli:updateConversationAgentName", { agentId: agentId, agentName: agentName }); },
       archiveConversation: function (id, archived) { return invoke("cli:archiveConversation", { id: id, archived: archived }); },
       setConversationPinned: function (id, pinned) { return invoke("cli:setConversationPinned", { id: id, pinned: pinned }); },
+      setConversationTodo: function (id, todo) { return invoke("cli:setConversationTodo", { id: id, todo: todo }); },
       forkConversation: function (input) { return invoke("cli:forkConversation", input); },
       moveConversationToProject: function (id, projectId) { return invoke("cli:moveConversationToProject", { id: id, projectId: projectId }); },
       setConversationOrder: function (conversationIds) { return invoke("cli:setConversationOrder", { conversationIds: conversationIds }); },
@@ -223,7 +232,10 @@
       setConversationApprovalMode: function (id, approvalMode) { return invoke("cli:setConversationApprovalMode", { id: id, approvalMode: approvalMode }); },
       setConversationConfigOptionOverrides: function (id, overrides) { return invoke("cli:setConversationConfigOptionOverrides", { id: id, overrides: overrides }); },
       setConversationSkills: function (id, skillIds) { return invoke("cli:setConversationSkills", { id: id, skillIds: skillIds }); },
+      claimConversationSend: function (input) { return invoke("cli:claimConversationSend", input); },
+      releaseConversationSend: function (input) { return invoke("cli:releaseConversationSend", input); },
       listMessages: function (conversationId, options) { return invoke("cli:listMessages", conversationId, options); },
+      listMessagesAround: function (conversationId, messageId) { return invoke("cli:listMessagesAround", conversationId, messageId); },
       listMessage: function (id) { return invoke("cli:listMessage", id); },
       listMessageFileEdits: function (messageId, cursor, groupFiles) { return invoke("cli:listMessageFileEdits", messageId, cursor, groupFiles); },
       readFileEditBlob: function (conversationId, blobKey, offset) { return invoke("cli:readFileEditBlob", conversationId, blobKey, offset); },
@@ -431,8 +443,11 @@
       listAgents: function () { return invoke("scheduledTasks:listAgents"); },
       create: function (input) { return invoke("scheduledTasks:create", input); },
       update: function (args) { return invoke("scheduledTasks:update", args); },
-      delete: function (id) { return invoke("scheduledTasks:delete", id); },
+      delete: function (id, options) { return invoke("scheduledTasks:delete", id, options); },
       run: function (id) { return invoke("scheduledTasks:run", id); },
+      claimDispatch: function (id, options) { return invoke("scheduledTasks:claimDispatch", id, options); },
+      completeDispatch: function (args) { return invoke("scheduledTasks:completeDispatch", args); },
+      markWaiting: function (id) { return invoke("scheduledTasks:markWaiting", id); },
       onChanged: function (cb) { return subscribe("scheduledTasks://changed", cb); }
     },
 

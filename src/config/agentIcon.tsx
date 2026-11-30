@@ -11,6 +11,9 @@ const defaultAgentIcon: Partial<Record<CLIAdapterId, string>> = {
   "cursor-agent-acp": "Cursor",
   "kimi-acp": "Kimi",
   "qoder-acp": "Qoder",
+  // LobeHub ships no Comate mark; use its ERNIE brand-family icon until
+  // an official Comate asset is available.
+  "comate-acp": "Wenxin",
   "codebuddy-acp": "CodeBuddy",
   "grok-acp": "Grok",
   "agy-acp": "Gemini",

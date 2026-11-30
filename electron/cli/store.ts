@@ -7,7 +7,7 @@ import {
   resolveCodexBinaryHint,
   resolveNodeBinaryHint
 } from "./codexBinaryHint.js";
-import { buildCodexAppServerWrapperContent } from "./codexByokWrapper.js";
+import { buildCodexAppServerWrapperContent, type CodexByokProviderConfig } from "./codexByokWrapper.js";
 import {
   registerCodexChatBridgeRoute,
   setResponsesBridgeLogger,
@@ -15,6 +15,7 @@ import {
 } from "./responsesBridge.js";
 import { getDataDir, getDb } from "./db.js";
 import { getCallerUserId, isCallerAdmin } from "./callerContext.js";
+import { getActiveAccountContext } from "./accounts/accountContext.js";
 import { logMain } from "../debugLog.js";
 
 export interface CLICodexByokConfig {
@@ -78,6 +79,8 @@ export interface CLIPiByokConfig {
   enabled?: boolean;
   /** 引用的服务商 id（provider-xxx），有值时 baseUrl/Key/模型走服务商 */
   providerId?: string;
+  /** 引用多协议服务商时选用的协议 */
+  protocol?: "openai-chat" | "openai-responses" | "anthropic" | "deepseek";
   baseUrl?: string;
   envKey?: string;
   apiKey?: string;
@@ -433,12 +436,13 @@ function readOverrideBinary(id: string): string | undefined {
 }
 
 function createCodexAppServerWrapper(
-  modelCatalogPath: string
+  modelCatalogPath: string,
+  provider?: CodexByokProviderConfig
 ): string | undefined {
   const dir = path.join(getDataDir(), "codex-wrappers");
   fs.mkdirSync(dir, { recursive: true });
   const { extension, script } =
-    buildCodexAppServerWrapperContent(modelCatalogPath);
+    buildCodexAppServerWrapperContent(modelCatalogPath, process.platform, provider);
   const file = path.join(
     dir,
     `${safeCatalogFilePart(modelCatalogPath)}${extension}`
@@ -525,6 +529,36 @@ function providerModelsOf(rec: Record<string, unknown>): CLIByokModel[] {
   }
 }
 
+function parseProviderRowProtocols(rawProtocols: unknown, fallback: unknown): string[] {
+  const fb = typeof fallback === "string" && fallback.trim() ? fallback.trim() : "openai-chat";
+  if (typeof rawProtocols === "string" && rawProtocols.trim()) {
+    try {
+      const parsed = JSON.parse(rawProtocols);
+      if (Array.isArray(parsed) && parsed.length) {
+        const list = parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+        if (list.length) return list;
+      }
+    } catch { /* ignore */ }
+  }
+  return [fb];
+}
+
+function resolveEnvKeyForProtocol(
+  rowEnvKey: string | undefined,
+  rawEnvKey: string | undefined,
+  protocol: string,
+): string | undefined {
+  const candidate = rowEnvKey?.trim() || rawEnvKey?.trim();
+  if (!candidate) return undefined;
+  if (protocol === "anthropic" && (candidate === "OPENAI_API_KEY" || candidate === "DEEPSEEK_API_KEY")) {
+    return "ANTHROPIC_API_KEY";
+  }
+  if (protocol !== "anthropic" && candidate === "ANTHROPIC_API_KEY") {
+    return protocol === "deepseek" ? "DEEPSEEK_API_KEY" : "OPENAI_API_KEY";
+  }
+  return candidate;
+}
+
 /** 同步版：providers 表已有数据时直接读（resolve*Env 是同步的，保持同步） */
 function resolveByokWithProvider(
   overrideId: string,
@@ -553,10 +587,35 @@ function resolveByokWithProvider(
       apiKey = decryptSecret(enc);
     } catch { apiKey = undefined; }
     const models = providerModelsOf(row);
+    const rowProtocols = parseProviderRowProtocols(row.protocols, row.protocol);
+    const openAiUrl = (row.base_url as string | undefined)?.trim();
+    const anthropicUrl = (row.anthropic_base_url as string | undefined)?.trim();
+    const piRequestedProtocol = (raw as { protocol?: string }).protocol?.trim();
+    const piProtocol =
+      piRequestedProtocol && rowProtocols.includes(piRequestedProtocol)
+        ? piRequestedProtocol
+        : (row.protocol as string | undefined) || rowProtocols[0] || "openai-chat";
+    const targetProtocol =
+      kind === "claude"
+        ? "anthropic"
+        : kind === "deepseek"
+          ? "deepseek"
+          : kind === "pi"
+            ? piProtocol
+            : "openai-chat";
+    const providerBaseUrl =
+      targetProtocol === "anthropic"
+        ? anthropicUrl || openAiUrl
+        : openAiUrl || anthropicUrl;
+    const resolvedEnvKey = resolveEnvKeyForProtocol(
+      row.env_key as string | undefined,
+      (raw as { envKey?: string }).envKey,
+      targetProtocol,
+    );
     const merged = {
       ...raw,
-      baseUrl: (row.base_url as string) || (raw as { baseUrl?: string }).baseUrl,
-      envKey: (row.env_key as string) || (raw as { envKey?: string }).envKey,
+      baseUrl: providerBaseUrl || (raw as { baseUrl?: string }).baseUrl,
+      envKey: resolvedEnvKey || (raw as { envKey?: string }).envKey,
       models: models.length ? models : (raw as { models?: CLIByokModel[] }).models,
       contextWindow:
         (raw as { contextWindow?: number }).contextWindow ?? (row.context_window as number | undefined),
@@ -573,7 +632,7 @@ function resolveByokWithProvider(
       (merged as Record<string, unknown>).wireApi = row.wire_api as string;
     }
     if (kind === "pi") {
-      (merged as Record<string, unknown>).__providerProtocol = row.protocol as string | undefined;
+      (merged as Record<string, unknown>).__providerProtocol = piProtocol;
     }
     return merged as ResolvedCodexByok;
   } catch {
@@ -622,9 +681,16 @@ function hasCodexChatWireByok(): boolean {
 export async function ensureCodexChatBridge(): Promise<void> {
   if (!hasCodexChatWireByok()) return;
   setResponsesBridgeLogger((log) => {
+    if (log.event === "completion") {
+      logMain().info("responsesBridge", "upstream finished", log);
+      return;
+    }
     logMain().info("responsesBridge", "request translated", {
+      requestId: log.requestId,
+      routeId: log.routeId,
       model: log.model,
       stream: log.stream,
+      maxOutputTokens: log.maxOutputTokens,
       tools: log.toolNames,
       localShell: log.localShellToolNames,
       custom: log.customToolNames,
@@ -656,6 +722,7 @@ function normalizePiByokForStorage(
     return {
       enabled: true,
       providerId: providerRef,
+      ...(input.protocol ? { protocol: input.protocol } : {}),
       ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
       ...(input.envKey?.trim() ? { envKey: input.envKey.trim() } : {}),
       ...(input.models?.length ? { models: normalizeByokModels(input.models) } : {}),
@@ -1059,23 +1126,30 @@ export function resolveCodexByokEnv(
     ...(model ? [{ id: model }] : []),
     ...readCachedCodexModelSlugs().map((slug) => ({ id: slug }))
   ]);
-  const modelCatalogPath = createCodexByokModelCatalog(
-    catalogModels,
-    byok.contextWindow
-  );
-  const codexPath = modelCatalogPath
-    ? createCodexAppServerWrapper(modelCatalogPath)
-    : undefined;
+  // Resolve the effective base_url before building the wrapper: codex itself no
+  // longer speaks chat/completions, so chat providers are routed through
+  // FreeBuddy's local Responses↔chat bridge. The wrapper's `-c` provider layer
+  // and the request config must agree on the same URL.
   const wireApi = normalizeWireApi(byok.wireApi);
   let baseUrl = byok.baseUrl?.trim();
   if (wireApi === "chat" && baseUrl) {
-    // codex itself no longer speaks chat/completions; hand codex a local
-    // bridge route that translates Responses ↔ chat/completions instead.
     // Without a running bridge fall back to direct "responses" (previous
     // behavior) so codex still starts.
     const route = registerCodexChatBridgeRoute(baseUrl);
     if (route) baseUrl = `http://127.0.0.1:${route.port}/v1/${route.routeId}`;
   }
+  const modelCatalogPath = createCodexByokModelCatalog(
+    catalogModels,
+    byok.contextWindow
+  );
+  const codexPath = modelCatalogPath
+    ? createCodexAppServerWrapper(modelCatalogPath, {
+        providerId,
+        providerName: byok.providerName,
+        baseUrl,
+        envKey
+      })
+    : undefined;
   const config: Record<string, unknown> = {
     model_provider: providerId,
     ...(model ? { model } : {}),
@@ -1273,17 +1347,30 @@ export function resolvePiByokEnv(
   const model =
     selectedModel?.trim() ||
     models[0]?.id;
+  const api = piApiForProtocol(byok.__providerProtocol);
+  const rawBaseUrl = byok.baseUrl?.trim();
+  const baseUrl = rawBaseUrl
+    ? api === "anthropic-messages"
+      ? rawBaseUrl.replace(/\/v1\/?$/, "")
+      : rawBaseUrl
+    : undefined;
   const env: Record<string, string> = {};
-  const isCustomBaseUrl = Boolean(
-    byok.baseUrl?.trim() && !byok.baseUrl.includes("api.openai.com")
+  const isCustomOpenAiUrl = Boolean(
+    baseUrl && !baseUrl.includes("api.openai.com")
+  );
+  const isCustomAnthropicUrl = Boolean(
+    baseUrl && !baseUrl.includes("api.anthropic.com")
   );
   if (apiKey) {
     env.FREEBUDDY_PI_RELAY_KEY = apiKey;
     const keyName = byok.envKey?.trim() || "OPENAI_API_KEY";
-    // Only inject OPENAI_API_KEY if the endpoint actually targets official OpenAI.
-    // When using a custom relay/proxy, exposing non-OpenAI credentials in OPENAI_API_KEY
-    // causes pi's built-in OpenAI provider to activate and fail upstream authentication.
-    if (!isCustomBaseUrl || keyName !== "OPENAI_API_KEY") {
+    // Only inject OPENAI_API_KEY / ANTHROPIC_API_KEY if the endpoint actually targets official APIs.
+    // When using a custom relay/proxy, exposing relay credentials in those env vars causes pi's
+    // built-in providers to activate and fail upstream authentication.
+    if (
+      (keyName !== "OPENAI_API_KEY" || !isCustomOpenAiUrl) &&
+      (keyName !== "ANTHROPIC_API_KEY" || !isCustomAnthropicUrl)
+    ) {
       env[keyName] = apiKey;
     }
   }
@@ -1291,9 +1378,9 @@ export function resolvePiByokEnv(
     enabled: true,
     providerId: byok.providerId?.trim() || "freebuddy-byok",
     providerName: byok.providerId?.trim() || "FreeBuddy BYOK",
-    baseUrl: byok.baseUrl?.trim() || undefined,
+    baseUrl,
     envKey: "FREEBUDDY_PI_RELAY_KEY",
-    api: piApiForProtocol(byok.__providerProtocol),
+    api,
     models: models.map((model) => ({
       id: model.id,
       name: model.name ?? model.id,
@@ -1464,6 +1551,7 @@ export interface ToolSessionRecord {
   sessionId: string;
   title?: string;
   ownerId?: string | null;
+  accountId?: string;
   updatedAt: string;
 }
 
@@ -1485,7 +1573,7 @@ export function getToolSession(
   let row = getDb()
     .prepare(
       `SELECT key, agent_id, workspace_path, adapter, session_id, title,
-              owner_id, updated_at
+              owner_id, account_id, updated_at
        FROM cli_tool_sessions WHERE key = ?`
     )
     .get(toolSessionKey(agentId, workspacePath, ownerId)) as
@@ -1497,6 +1585,7 @@ export function getToolSession(
         session_id: string;
         title: string | null;
         owner_id: string | null;
+        account_id: string | null;
         updated_at: string;
       }
     | undefined;
@@ -1504,7 +1593,7 @@ export function getToolSession(
     row = getDb()
       .prepare(
         `SELECT key, agent_id, workspace_path, adapter, session_id, title,
-                owner_id, updated_at
+                owner_id, account_id, updated_at
          FROM cli_tool_sessions WHERE key = ?`
       )
       .get(toolSessionKey(agentId, workspacePath, null)) as typeof row;
@@ -1518,6 +1607,7 @@ export function getToolSession(
     sessionId: row.session_id,
     title: row.title ?? undefined,
     ownerId: row.owner_id ?? null,
+    ...(row.account_id ? { accountId: row.account_id } : {}),
     updatedAt: row.updated_at
   };
 }
@@ -1527,21 +1617,25 @@ export function saveToolSession(
   workspacePath: string,
   adapter: string,
   sessionId: string,
-  title?: string
+  title?: string,
+  accountId?: string
 ): void {
   const now = new Date().toISOString();
   const ownerId = getCallerUserId();
+  const resolvedAccountId =
+    accountId ?? getActiveAccountContext(adapter)?.accountId ?? null;
   getDb()
     .prepare(
       `INSERT INTO cli_tool_sessions
          (key, agent_id, workspace_path, adapter, session_id, title, owner_id,
-          updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          account_id, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(key) DO UPDATE SET
          adapter=excluded.adapter,
          session_id=excluded.session_id,
          title=COALESCE(excluded.title, cli_tool_sessions.title),
          owner_id=excluded.owner_id,
+         account_id=excluded.account_id,
          updated_at=excluded.updated_at`
     )
     .run(
@@ -1552,6 +1646,7 @@ export function saveToolSession(
       sessionId,
       title ?? null,
       ownerId,
+      resolvedAccountId,
       now
     );
 }

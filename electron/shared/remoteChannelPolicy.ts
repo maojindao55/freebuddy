@@ -29,25 +29,30 @@ const ALLOW = [
   "cli:deleteConversation",
   "cli:forkConversation",
   "cli:getConversation",
+  "cli:getConversationDigest",
   "cli:listConversationContextReferences",
   "cli:listConversations",
   "cli:listConversationOverviews",
   "cli:listFollowupMessages",
   "cli:listMessage",
   "cli:listMessages",
+  "cli:listMessagesAround",
   "cli:readMessageDetails",
   "cli:listMessageFileEdits",
   "cli:moveConversationToProject",
   "cli:readFileEditBlob",
   "cli:readMessageFileEdit",
+  "cli:refreshConversationDigest",
   "cli:removeConversationContextReference",
   "cli:renameConversation",
   "cli:resetConversationOrder",
+  "cli:searchConversationTopics",
   "cli:setConversationApprovalMode",
   "cli:setConversationConfigOptionOverrides",
   "cli:setConversationOrder",
   "cli:setConversationPinned",
   "cli:setConversationSkills",
+  "cli:setConversationTodo",
   "cli:transferConversation",
   "cli:updateConversationAgentName",
   "cli:updateMessage",
@@ -59,6 +64,8 @@ const ALLOW = [
   "cli:inspectSessionConfigOptions",
   "cli:kill",
   "cli:run",
+  "cli:claimConversationSend",
+  "cli:releaseConversationSend",
 
   // Interactive prompts belonging to an in-flight session.
   "cli:authenticationDecision",
@@ -124,11 +131,14 @@ const ALLOW = [
   "remote:whoami",
 
   // Scheduled tasks are scoped by owner_id inside the handlers.
+  "scheduledTasks:claimDispatch",
+  "scheduledTasks:completeDispatch",
   "scheduledTasks:create",
   "scheduledTasks:delete",
   "scheduledTasks:list",
   "scheduledTasks:listAgents",
   "scheduledTasks:listRuns",
+  "scheduledTasks:markWaiting",
   "scheduledTasks:run",
   "scheduledTasks:update",
 
@@ -194,6 +204,10 @@ const ALLOW = [
 ] as const;
 
 const ADMIN_ONLY = [
+  // Native desktop outbox v1. Remote clients keep their existing send flow.
+  "cli:listMessageQueues",
+  "cli:getMessageQueue",
+  "cli:changeMessageQueue",
   // Delegation teams are shared host configuration, not per-user resources.
   "delegation:createTeam",
   "delegation:deleteTeam",
@@ -220,6 +234,10 @@ const ADMIN_ONLY = [
   "cli:getConversationMcpServerIds",
   "cli:setConversationMcpServerIds",
 
+  // Digest provider/model configuration is host-level configuration.
+  "cli:getConversationDigestConfig",
+  "cli:setConversationDigestConfig",
+
   // 服务商含 API Key：读是脱敏列表，写是 host 配置，均仅桌面端。
   "providers:list",
   "providers:upsert",
@@ -238,6 +256,13 @@ const ADMIN_ONLY = [
   // Host-level credentials for the coding CLIs.
   "cli:logout",
   "cli:probeAuthentication",
+  "cliAccounts:getState",
+  "cliAccounts:importCurrent",
+  "cliAccounts:switch",
+  "cliAccounts:startLogin",
+  "cliAccounts:refreshQuota",
+  "cliAccounts:rename",
+  "cliAccounts:delete",
   "cli:checkUpdates",
   "cli:verifyUpgrade",
   "cli:connectCursorUsage",
@@ -267,6 +292,7 @@ const DENY = [
   "cli:selectDirectory",
   "cli:inspectTaskWorkspace",
   "cli:createTaskBranch",
+  "cli:pullTaskBranch",
   "cli:prepareTaskWorkspace",
   "cli:openBrowserExternal",
   "cli:showNativeBrowser",
@@ -390,8 +416,13 @@ export const REMOTE_READABLE_SETTING_KEYS: readonly string[] = [
   "language",
   "theme",
   "telemetry.enabled",
-  "member.runtimeOverrides"
+  "member.runtimeOverrides",
+  "ui.sidebarPinnedItems"
 ];
 
 /** Telemetry is a host-level privacy decision, so it is read-only remotely. */
-export const REMOTE_WRITABLE_SETTING_KEYS: readonly string[] = ["language", "theme"];
+export const REMOTE_WRITABLE_SETTING_KEYS: readonly string[] = [
+  "language",
+  "theme",
+  "ui.sidebarPinnedItems"
+];

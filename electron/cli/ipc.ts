@@ -1,5 +1,10 @@
 import { app, ipcMain, BrowserWindow, dialog, shell, type IpcMainInvokeEvent } from "electron";
 import { registerHandler } from "../invokeRegistry.js";
+import {
+  acceptConversationSend, acknowledgeConversationSend, cancelConversationSend, changeMessageQueue, claimConversationSend,
+  conversationSendEvent, getMessageQueue, listMessageQueues, pauseMessageQueue, releaseConversationSend
+} from "./messageQueue.js";
+import type { ConversationSendClaim, MessageQueueCommand } from "../shared/messageQueueTypes.js";
 import { appendRendererLogEntries } from "../debugLog.js";
 import {
   buildDebugLogPreview,
@@ -14,6 +19,13 @@ import { pathToFileURL } from "node:url";
 import { cliAdapterDefinitions } from "./adapters.js";
 import { readMessageDetails } from "./messageDetails.js";
 import { listConversationOverviews } from "./conversationOverview.js";
+import {
+  getConversationDigest,
+  getConversationDigestConfigState,
+  scheduleConversationDigest,
+  searchConversationTopics,
+  setConversationDigestConfig
+} from "./conversationDigest.js";
 import { listMessageFileEdits, readMessageFileEdit, readFileEditBlob, readFileEditSnapshot, readTurnFileSnapshotForHandoff } from "./fileEditBlobs.js";
 import { cliCheck, cliCheckUpdates, prepareCliUpgrade, verifyCliUpgrade, cliInstall, cliInstallStream, listRuntimes } from "./check.js";
 import type { CliRuntimeUpdateRequest, CliUpgradePlan } from "../shared/cliRuntimeUpdate.js";
@@ -67,6 +79,7 @@ import {
   listConversations,
   getMessageForIpc,
   listMessages,
+  listMessagesAroundForIpc,
   listMessagesForIpc,
   listFollowupMessagesForIpc,
   moveConversationToProject,
@@ -78,6 +91,7 @@ import {
   setConversationMcpServerIds,
   setConversationPinned,
   setConversationSkills,
+  setConversationTodo,
   setConversationOrder,
   resetConversationOrder,
   recoverInterruptedMessages,
@@ -188,6 +202,17 @@ import { registerDelegationTeamIpc } from "./delegationTeamIpc.js";
 import { readCodexUsage } from "./codexUsage.js";
 import { readAntigravityUsage } from "./antigravityUsage.js";
 import {
+  deleteAccount,
+  getAccountsState,
+  importCurrentSystemAccount,
+  recordActiveUsageSnapshot,
+  refreshAccountQuota,
+  renameAccount,
+  startInteractiveAccountLogin,
+  switchAccount
+} from "./accounts/accountManager.js";
+import type { CliAccountLoginInput } from "../shared/cliAccountTypes.js";
+import {
   deleteSkill,
   importSkills,
   listSkills,
@@ -224,6 +249,7 @@ import {
   createTaskBranch,
   inspectTaskWorkspace,
   prepareTaskWorkspace,
+  pullTaskBranch,
   type CreateTaskBranchInput,
   type PrepareTaskWorkspaceInput
 } from "./taskWorkspace.js";
@@ -798,6 +824,13 @@ export function registerCliIpc() {
     return createTaskBranch(parsed);
   });
 
+  registerHandler("cli:pullTaskBranch", async (_event, rawCwd: unknown) => {
+    if (typeof rawCwd !== "string" || !rawCwd.trim()) {
+      throw new Error("Task workspace directory is required");
+    }
+    return pullTaskBranch(rawCwd);
+  });
+
   registerHandler(
     "cli:prepareTaskWorkspace",
     async (_event, rawInput: unknown) => {
@@ -947,7 +980,48 @@ export function registerCliIpc() {
   registerHandler("cli:prepareUpgrade", (_e, args: CliRuntimeUpdateRequest) => prepareCliUpgrade(args));
   registerHandler("cli:verifyUpgrade", (_e, args: { request: CliRuntimeUpdateRequest; plan: CliUpgradePlan }) => verifyCliUpgrade(args.request, args.plan));
   registerHandler("cli:codexUsage", () => readCodexUsage());
-  registerHandler("cli:antigravityUsage", () => readAntigravityUsage());
+  registerHandler("cli:antigravityUsage", async () => {
+    const result = await readAntigravityUsage();
+    recordActiveUsageSnapshot("agy-acp", result);
+    return result;
+  });
+  registerHandler("cliAccounts:getState", (_e, adapter: string) =>
+    getAccountsState(adapter)
+  );
+  registerHandler(
+    "cliAccounts:importCurrent",
+    (_e, args: { adapter: string; label?: string }) =>
+      importCurrentSystemAccount(args.adapter, args.label)
+  );
+  registerHandler(
+    "cliAccounts:switch",
+    (_e, args: { adapter: string; accountId: string }) =>
+      switchAccount(args.adapter, args.accountId)
+  );
+  registerHandler(
+    "cliAccounts:startLogin",
+    (event, args: CliAccountLoginInput) =>
+      startInteractiveAccountLogin(args, (cliEvent) => {
+        safeSendToWebContents(
+          event.sender,
+          "cli-accounts://auth-terminal",
+          cliEvent
+        );
+      })
+  );
+  registerHandler(
+    "cliAccounts:refreshQuota",
+    (_e, args: { adapter: string; accountId?: string }) =>
+      refreshAccountQuota(args.adapter, args.accountId)
+  );
+  registerHandler(
+    "cliAccounts:rename",
+    (_e, args: { id: string; label: string }) =>
+      renameAccount(args.id, args.label)
+  );
+  registerHandler("cliAccounts:delete", (_e, id: string) =>
+    deleteAccount(id)
+  );
   registerHandler("cli:probeAuthentication", (_e, args: CliAuthControlArgs) =>
     probeAcpAuthentication(args)
   );
@@ -993,6 +1067,11 @@ export function registerCliIpc() {
     if (args.conversationId && !conversation) {
       throw new Error("conversation_not_found");
     }
+    // Claim synchronously, before workspace resolution can yield to another sender.
+    if (args.conversationId && !claimConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id)) {
+      throw new Error("conversation_busy");
+    }
+    try {
     recordSessionOwner(args.sessionId, conversation?.ownerId ?? getCallerUserId());
     const {
       contextReferences: _rendererContextReferences,
@@ -1045,9 +1124,13 @@ export function registerCliIpc() {
       }
     }
     // Don't await: spawn returns immediately, streaming continues via events.
-    void cliRun(win.webContents, runArgs).catch((error) => {
+    if (args.conversationId) acceptConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+    void cliRun(win.webContents, runArgs, (e) => {
+      if (args.conversationId) conversationSendEvent(args.conversationId, args.sessionId, e);
+    }).catch((error) => {
       const message = (error as Error)?.message || String(error);
       console.error(`[cli] run failed for ${args.sessionId}:`, error);
+      if (args.conversationId) conversationSendEvent(args.conversationId, args.sessionId, { type: "done", exitCode: -1 });
       safeSendToWebContents(
         win.webContents,
         channelName(args.sessionId),
@@ -1061,6 +1144,10 @@ export function registerCliIpc() {
       clearSessionOwner(args.sessionId);
     });
     return { sessionId: args.sessionId };
+    } catch (error) {
+      if (args.conversationId) releaseConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+      throw error;
+    }
   });
   registerHandler(
     "cli:getCachedSessionConfigOptions",
@@ -1074,6 +1161,7 @@ export function registerCliIpc() {
   );
   registerHandler("cli:kill", (_e, sessionId: string) => {
     if (!callerCanControlSession(sessionId)) return false;
+    cancelConversationSend(sessionId);
     const killed = cliKill(sessionId);
     // A live run clears its owner after broadcasting its terminal event.
     // Clean up here only when there is no process that can do so.
@@ -1327,11 +1415,67 @@ export function registerCliIpc() {
 
   // ---- Conversations -----------------------------------------------------
 
+  registerHandler("cli:listMessageQueues", () => listMessageQueues());
+  registerHandler("cli:getMessageQueue", (_e, id: string) => getMessageQueue(id));
+  registerHandler("cli:changeMessageQueue", (event, command: MessageQueueCommand) => changeMessageQueue(command, event.sender.id));
+  registerHandler("cli:claimConversationSend", (event, input: ConversationSendClaim) => {
+    const accepted = claimConversationSend(input, event.sender.id);
+    if (accepted) recordSessionOwner(input.sessionId, requireOwnedConversation(input.conversationId)?.ownerId ?? getCallerUserId());
+    return accepted;
+  });
+  registerHandler("cli:releaseConversationSend", (event, input: ConversationSendClaim) => {
+    if (!requireOwnedConversation(input.conversationId)) throw new Error("conversation_not_found");
+    releaseConversationSend(input, event.sender.id);
+  });
+
   registerHandler("cli:listConversations", (_e, args: ListConversationsArgs = {}) =>
     listConversations(args)
   );
   registerHandler("cli:listConversationOverviews", (_e, conversationIds: string[]) =>
     listConversationOverviews(conversationIds)
+  );
+  registerHandler("cli:getConversationDigest", (_e, conversationId: string) =>
+    getConversationDigest(conversationId)
+  );
+  registerHandler(
+    "cli:refreshConversationDigest",
+    (_e, args: { conversationId: string; forceRebuild?: boolean }) => {
+      const conversationId = String(args?.conversationId ?? "").trim();
+      if (!conversationId || !requireOwnedConversation(conversationId)) {
+        return null;
+      }
+      const queued = scheduleConversationDigest(conversationId, {
+        immediate: true,
+        forceRebuild: Boolean(args?.forceRebuild)
+      });
+      const current = getConversationDigest(conversationId);
+      if (current && queued && current.status !== "running") {
+        return { ...current, status: "queued" as const };
+      }
+      return current;
+    }
+  );
+  registerHandler(
+    "cli:searchConversationTopics",
+    (
+      _e,
+      args: { query: string; limit?: number; includeArchived?: boolean }
+    ) => searchConversationTopics(args ?? { query: "" })
+  );
+  registerHandler("cli:getConversationDigestConfig", () =>
+    getConversationDigestConfigState()
+  );
+  registerHandler(
+    "cli:setConversationDigestConfig",
+    (
+      _e,
+      patch: {
+        enabled?: boolean;
+        providerId?: string;
+        model?: string;
+        minUserTurns?: number;
+      }
+    ) => setConversationDigestConfig(patch ?? {})
   );
   registerHandler("cli:getConversation", (_e, id: string) =>
     requireOwnedConversation(id)
@@ -1647,6 +1791,23 @@ export function registerCliIpc() {
     }
   );
   registerHandler(
+    "cli:setConversationTodo",
+    (_e, args: { id: string; todo: boolean }): Conversation => {
+      if (typeof args.id !== "string" || !args.id.trim()) {
+        throw new Error("A conversation id is required.");
+      }
+      if (typeof args.todo !== "boolean") {
+        throw new Error("todo must be a boolean.");
+      }
+      const conversation = setConversationTodo(args.id, args.todo);
+      trackTelemetryEvent("conversation_todo_toggled", {
+        todo: args.todo
+      });
+      notifyConversationsChanged();
+      return conversation;
+    }
+  );
+  registerHandler(
     "cli:setConversationOrder",
     (_e, args: { conversationIds: string[] }): Conversation[] => {
       const updated = setConversationOrder(args.conversationIds);
@@ -1775,6 +1936,19 @@ export function registerCliIpc() {
       };
     }
   );
+  registerHandler(
+    "cli:listMessagesAround",
+    (_e, conversationId: string, targetMessageId: string) => {
+      if (!requireOwnedConversation(conversationId)) {
+        return { messages: [], hasMore: false };
+      }
+      const page = listMessagesAroundForIpc(conversationId, targetMessageId);
+      return {
+        messages: sanitizeMessagesForIpc(page.messages),
+        hasMore: page.hasMore
+      };
+    }
+  );
   registerHandler("cli:listMessage", (_e, id: string) => {
     if (!callerCanAccessMessage(id)) return undefined;
     const message = getMessageForIpc(id);
@@ -1808,6 +1982,7 @@ export function registerCliIpc() {
   registerHandler("cli:updateMessage", (_e, input: UpdateMessageInput) => {
     if (!callerCanAccessMessage(input.id)) return;
     updateMessage(input);
+    if (input.status === "done" || input.status === "failed" || input.status === "killed") acknowledgeConversationSend(input.id);
   });
 
   registerHandler("settings:get", (_e, key: string) => getSetting(key));

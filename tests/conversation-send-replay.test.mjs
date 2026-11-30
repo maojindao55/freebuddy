@@ -24,6 +24,17 @@ async function loadConversationStoreHarness() {
     export let followupMessages = [];
     export let capturedFollowupQuery;
     export let capturedForkInput;
+    export let claimAllowed = true;
+    export let runFailure;
+    export let configOverrideError;
+    export let configOverrideGate;
+    export let eventHandler;
+    export const persistedMessages = new Map();
+    export let handledEvents = 0;
+    export function setClaimAllowed(value) { claimAllowed = value; }
+    export function setRunFailure(value) { runFailure = value; }
+    export function setConfigOverrideError(value) { configOverrideError = value; }
+    export function setConfigOverrideGate(value) { configOverrideGate = value; }
     export function setFollowupMessages(value) { followupMessages = value; }
 
     export function setSavedToolSession(value) {
@@ -65,7 +76,15 @@ async function loadConversationStoreHarness() {
     ];
 
     export const cliClient = {
-      appendMessage: async (message) => message,
+      claimConversationSend: async () => claimAllowed,
+      releaseConversationSend: async () => undefined,
+      appendMessage: async (message) => {
+        if (persistedMessages.has(message.id)) throw new Error("duplicate message");
+        persistedMessages.set(message.id, message);
+        return message;
+      },
+      listMessage: async (id) => persistedMessages.get(id),
+      attachConversationShares: async () => ({references:[], attachedCount:0}),
       archiveConversation: async () => undefined,
       forkConversation: async (input) => {
         capturedForkInput = input;
@@ -90,11 +109,27 @@ async function loadConversationStoreHarness() {
         capturedFollowupQuery = { conversationId, excludeMessageIds };
         return followupMessages.filter((message) => !excludeMessageIds.includes(message.id));
       },
-      updateMessage: async () => undefined,
-      onEvent: () => () => {},
+      updateMessage: async (input) => { persistedMessages.set(input.id, {...persistedMessages.get(input.id),...input}); },
+      setConversationConfigOptionOverrides: async (id, overrides) => {
+        if (configOverrideGate) await configOverrideGate;
+        if (configOverrideError) throw new Error(configOverrideError);
+        return {
+          id,
+          title: "Replay test",
+          agentId: "agent-1",
+          agentName: "Mock ACP",
+          adapter: "mock-acp",
+          skillSnapshot: [],
+          ...(overrides ? { configOptionOverrides: overrides } : {}),
+          createdAt: "2026-10-28T00:00:00.000Z",
+          updatedAt: "2026-10-28T00:00:00.000Z"
+        };
+      },
+      onEvent: (_id, handler) => { eventHandler = handler; return () => {}; },
       awaitPendingMcpSelection: async () => {},
       run: async (args) => {
         capturedRunArgs = args;
+        if (runFailure) throw new Error(runFailure);
       }
     };
 
@@ -110,8 +145,10 @@ async function loadConversationStoreHarness() {
     };
 
     export const composeMessageWithAttachments = (prompt) => prompt;
+    export const buildReferencedPrompt = async (prompt) => prompt;
     export const filterSessionConfigPickerOptions = () => [];
-    export const resolveConfigOptionOverrides = () => undefined;
+    export const resolveConfigOptionOverrides = (overrides) =>
+      overrides && Object.keys(overrides).length > 0 ? overrides : undefined;
 
     export const useCliExecutorStore = {
       getState: () => ({
@@ -133,6 +170,10 @@ async function loadConversationStoreHarness() {
       getState: () => ({ projects: [] })
     };
 
+    export const useCliAccountsStore = {
+      getState: () => ({ activeAccountIdForAdapter: () => undefined })
+    };
+
     export const buildOrphanFollowupContext = () => undefined;
     export const composeOrphanFollowupPrompt = (prompt) => prompt;
     export const defaultTitleFor = () => "Mock ACP";
@@ -140,7 +181,7 @@ async function loadConversationStoreHarness() {
     export const mergeConversationMessages = (_, messages) => messages;
     export const shouldApplyAgentSessionTitle = () => false;
     export const handleStreamControlEvent = () => false;
-    export const handleStreamEvent = () => undefined;
+    export const handleStreamEvent = () => { handledEvents += 1; };
     export const killConversation = async () => undefined;
     export const latestConfigOptionsFromItems = () => [];
     export const latestConfigOptionsFromMessages = () => [];
@@ -206,6 +247,11 @@ async function loadConversationStoreHarness() {
     import(toDataUrl(mockedStoreSource)),
     import(mockUrl)
   ]);
+  mocks.persistedMessages.clear();
+  mocks.setClaimAllowed(true);
+  mocks.setRunFailure(undefined);
+  mocks.setConfigOverrideError(undefined);
+  mocks.setConfigOverrideGate(undefined);
   return { ...storeModule, mocks };
 }
 
@@ -489,4 +535,116 @@ test("forkConversation keeps followup context so the first send sees forked hist
   // No source-session resume and no fresh-context reset: a brand-new session.
   assert.equal(mocks.capturedRunArgs.toolSessionId, undefined);
   assert.equal(mocks.capturedRunArgs.resumeToolSession, true);
+});
+
+function seedQueueSendHarness(store) {
+  store.setState({
+    conversations: [{id:'queue-conversation',title:'Queue test',agentId:'agent-1',agentName:'Mock ACP',adapter:'mock-acp',skillSnapshot:[]}],
+    messages:{},live:{},pendingFreshContext:{}
+  });
+}
+
+test('a rejected host claim returns busy without persisting or losing a user message',async()=>{
+  const {useConversationStore:store,mocks}=await loadConversationStoreHarness();
+  seedQueueSendHarness(store);mocks.persistedMessages.clear();mocks.setClaimAllowed(false);
+  try{
+    const accepted=await store.getState().sendMessage({conversationId:'queue-conversation',prompt:'still pending'});
+    assert.equal(accepted,false);assert.equal(mocks.persistedMessages.size,0);assert.equal(store.getState().live['queue-conversation'],undefined);
+  }finally{mocks.setClaimAllowed(true);}
+});
+
+test('retrying an unaccepted queued launch reuses its message ids without duplicate transcript entries',async()=>{
+  const {useConversationStore:store,mocks}=await loadConversationStoreHarness();
+  seedQueueSendHarness(store);mocks.persistedMessages.clear();mocks.setRunFailure('launch rejected');
+  const input={conversationId:'queue-conversation',prompt:'queued work',queueId:'outbox-item',userMessageId:'queue-user',assistantMessageId:'queue-assistant'};
+  try{
+    await assert.rejects(()=>store.getState().sendMessage(input),/launch rejected/);
+    assert.equal(mocks.persistedMessages.size,2);assert.equal(mocks.persistedMessages.get('queue-assistant').status,'failed');
+    mocks.setRunFailure(undefined);
+    assert.equal(await store.getState().sendMessage(input),true);
+    assert.equal(mocks.persistedMessages.size,2);assert.equal(mocks.capturedRunArgs.userMessageId,'queue-user');
+  }finally{mocks.setRunFailure(undefined);}
+});
+
+test('events from an earlier turn cannot mutate the next live turn',async()=>{
+  const {useConversationStore:store,mocks}=await loadConversationStoreHarness();
+  seedQueueSendHarness(store);mocks.persistedMessages.clear();
+  await store.getState().sendMessage({conversationId:'queue-conversation',prompt:'first'});
+  const oldHandler=mocks.eventHandler, before=mocks.handledEvents;
+  store.setState({live:{'queue-conversation':{messageId:'next-message',taskSessionId:'next-task',status:'running',items:[]}}});
+  oldHandler({type:'done',exitCode:0});assert.equal(mocks.handledEvents,before);assert.equal(store.getState().live['queue-conversation'].taskSessionId,'next-task');
+});
+
+test('switching model overrides updates store optimistically and keeps existing session context', async () => {
+  const { useConversationStore: store, mocks } = await loadConversationStoreHarness();
+  mocks.setSavedToolSession({
+    adapter: 'mock-acp',
+    sessionId: 'saved-session'
+  });
+  const timestamp = '2026-11-19T00:00:00.000Z';
+  const conversation = {
+    id: 'conv-model-switch',
+    title: 'Model switch test',
+    agentId: 'agent-1',
+    agentName: 'Mock ACP',
+    adapter: 'mock-acp',
+    cwd: '/tmp/model-switch',
+    configOptionOverrides: { model: 'model-a' },
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  let releaseGate;
+  const gate = new Promise((resolve) => {
+    releaseGate = resolve;
+  });
+  mocks.setConfigOverrideGate(gate);
+  store.setState({
+    conversations: [conversation],
+    messages: { [conversation.id]: [] },
+    live: {},
+    pendingFreshContext: {}
+  });
+
+  const pendingUpdate = store
+    .getState()
+    .setConversationConfigOptionOverrides(conversation.id, { model: 'model-b' });
+
+  // Optimistic update is visible immediately before IPC finishes, and does not reset context.
+  assert.deepEqual(store.getState().conversations[0].configOptionOverrides, {
+    model: 'model-b'
+  });
+  assert.notEqual(store.getState().pendingFreshContext[conversation.id], true);
+
+  await store.getState().sendMessage({
+    conversationId: conversation.id,
+    prompt: 'follow up after model switch',
+    userMessageId: 'u-2',
+    assistantMessageId: 'a-2'
+  });
+
+  assert.equal(mocks.capturedRunArgs.toolSessionId, 'saved-session');
+  assert.equal(mocks.capturedRunArgs.resumeToolSession, true);
+  assert.deepEqual(mocks.capturedRunArgs.configOptionOverrides, {
+    model: 'model-b'
+  });
+
+  releaseGate();
+  await pendingUpdate;
+  assert.deepEqual(store.getState().conversations[0].configOptionOverrides, {
+    model: 'model-b'
+  });
+
+  // Rolls back to previous overrides if persistence fails.
+  mocks.setConfigOverrideGate(undefined);
+  mocks.setConfigOverrideError('persist failed');
+  await assert.rejects(
+    () =>
+      store
+        .getState()
+        .setConversationConfigOptionOverrides(conversation.id, { model: 'model-c' }),
+    /persist failed/
+  );
+  assert.deepEqual(store.getState().conversations[0].configOptionOverrides, {
+    model: 'model-b'
+  });
 });

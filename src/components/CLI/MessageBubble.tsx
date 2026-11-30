@@ -40,7 +40,8 @@ import { AgentAvatar } from "./AgentAvatar";
 import { MessageSkillTags } from "./MessageSkillTags";
 import { useImageLightbox } from "./ImageLightbox";
 import { StreamItem, StreamToolInvocation } from "./StreamItem";
-import { isVisibleItem, visibleBlocks } from "./messageBlocks";
+import { ToolActivityStatus } from "./ToolActivityStatus";
+import { filterVisibleItems, visibleBlocks } from "./messageBlocks";
 import { selectRunMetrics } from "./runCardMetrics";
 import { hasMessageRunMetrics, LiveRunElapsed, MessageRunMetrics } from "./MessageRunMetrics";
 import { useWhipEffectStore, type WhipTargetPoint } from "@/store/whipEffectStore";
@@ -829,12 +830,7 @@ export const MessageBubble = memo(function MessageBubble({
     }
     return normalizeStoredItems(appendItems(restored, saved));
   }, [items, restoredItems]);
-  const visibleItems = useMemo(() => {
-    const hideDiagnosticStderr = displayItems.some(
-      (item) => item.kind === "error" && Boolean(item.details?.length)
-    );
-    return displayItems.filter((item) => isVisibleItem(item, hideDiagnosticStderr));
-  }, [displayItems]);
+  const visibleItems = useMemo(() => filterVisibleItems(displayItems), [displayItems]);
   const blocks = useMemo(() => visibleBlocks(visibleItems), [visibleItems]);
   const renderedBlocks = blocks;
   const renderedSections = useMemo(
@@ -1066,7 +1062,7 @@ export const MessageBubble = memo(function MessageBubble({
     const userInitial = (userAuthor[0] ?? "?").toUpperCase();
 
     return (
-      <div className="msg msg-user">
+      <div className="msg msg-user" data-message-id={message.id} tabIndex={-1}>
         <div className="msg-content-wrapper">
           <div className="msg-header">
             {timeStr && <span className="msg-time">{timeStr}</span>}
@@ -1170,6 +1166,8 @@ export const MessageBubble = memo(function MessageBubble({
             </div>
           </div>
         )}
+        <ToolActivityStatus items={displayItems} active={runActive}
+          onStop={() => useConversationStore.getState().stopActive(message.conversationId)} />
         {isWaitingForAgent && (
           <div className="msg-loading">
             <span className="loading-dots">●●●</span>

@@ -48,13 +48,20 @@ import {
   buildSessionPromptRequest,
   buildSessionResumeRequest,
   buildSessionSetConfigOptionRequest,
+  buildSessionSetModeRequest,
   buildTerminalOutputResponse,
   contentBlockToItems,
+  hasAcpModeConfigOption,
   isMissingSavedSessionError,
+  isTransientSessionServiceInitError,
   formatAcpRpcError,
   parseAcpLine,
+  resolveClaudeAcpModeOverride,
+  credentialFileLoginMethod,
+  isAcpMissingCredentialMessage,
   selectAcpAuthMethod,
   selectAcpSessionStartMode,
+  skipsAuthenticateRpc,
   shouldDiscardAcpToolSession,
   shouldEmitAcpUpdate,
   shouldRetryEmptyResumedDshTurn,
@@ -133,9 +140,23 @@ test("buildCommand starts OpenCode through its ACP server", () => {
   });
 
   assert.equal(built.bin, "opencode");
-  assert.deepEqual(built.args, ["acp", "--cwd", "/tmp/project"]);
+  assert.deepEqual(built.args, ["acp"]);
   assert.equal(built.promptViaStdin, false);
   assert.equal(built.protocol, "acp");
+});
+
+test("buildCommand never passes --cwd to the OpenCode ACP server", () => {
+  // opencode 2.x rejects `acp --cwd`; the directory travels via spawn cwd and
+  // the ACP session/new request. Guards against reintroducing the flag.
+  const built = buildCommand({
+    adapter: "opencode-acp",
+    prompt: "hello",
+    cwd: "/tmp/project",
+    workspaceRoots: ["/tmp/project", "/tmp/other"]
+  });
+
+  assert.equal(built.args.includes("--cwd"), false);
+  assert.equal(built.args[0], "acp");
 });
 
 test("buildCommand omits OpenCode permission for single workspace root", () => {
@@ -194,7 +215,7 @@ test("buildCommand applies OpenCode ACP model through config env", () => {
     extraArgs: ["-m", "openai/gpt-4.1", "--print-logs"]
   });
 
-  assert.deepEqual(built.args, ["acp", "--cwd", "/tmp/project", "--print-logs"]);
+  assert.deepEqual(built.args, ["acp", "--print-logs"]);
   assert.deepEqual(built.env, {
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "openai/gpt-4.1" })
   });
@@ -224,6 +245,7 @@ test("visible adapter definitions are ACP-only with product names", () => {
       { id: "cursor-agent-acp", label: "Cursor", protocol: "acp" },
       { id: "kimi-acp", label: "Kimi", protocol: "acp" },
       { id: "qoder-acp", label: "Qoder", protocol: "acp" },
+      { id: "comate-acp", label: "Comate", protocol: "acp" },
       { id: "codebuddy-acp", label: "CodeBuddy", protocol: "acp" },
       { id: "grok-acp", label: "Grok", protocol: "acp" },
       { id: "agy-acp", label: "Antigravity", protocol: "acp" },
@@ -450,6 +472,28 @@ test("buildCommand forwards extra args to Qoder ACP server", () => {
   });
 
   assert.deepEqual(built.args, ["--acp", "--yolo", "--some-flag"]);
+  assert.equal(built.promptViaStdin, false);
+  assert.equal(built.protocol, "acp");
+});
+
+test("buildCommand starts Comate through its ACP adapter binary", () => {
+  const built = buildCommand({ adapter: "comate-acp", prompt: "hello" });
+
+  // comate-acp is itself the ACP server, so it takes no subcommand.
+  assert.equal(built.bin, "comate-acp");
+  assert.deepEqual(built.args, []);
+  assert.equal(built.promptViaStdin, false);
+  assert.equal(built.protocol, "acp");
+});
+
+test("buildCommand forwards extra args to the Comate ACP adapter", () => {
+  const built = buildCommand({
+    adapter: "comate-acp",
+    prompt: "hello",
+    extraArgs: ["--some-flag"]
+  });
+
+  assert.deepEqual(built.args, ["--some-flag"]);
   assert.equal(built.promptViaStdin, false);
   assert.equal(built.protocol, "acp");
 });
@@ -1123,6 +1167,26 @@ test("ACP auth request builders use stable v1 method shapes", () => {
   });
 });
 
+test("missing Comate credentials are treated as a login, not a finished turn", () => {
+  const wrapped =
+    "comatecli 退出码 1: Error: No license or token provided.\nTips：可进入如流群（12199111）获得帮助";
+  assert.equal(isAcpMissingCredentialMessage(wrapped), true);
+  assert.equal(isAcpMissingCredentialMessage("context window exceeded"), false);
+
+  const method = credentialFileLoginMethod({
+    id: "comate-login",
+    name: "Comate 登录",
+    description: "在终端运行 `comatecli login` 完成登录；已登录则可忽略。"
+  });
+  assert.equal(method.type, "terminal");
+  assert.deepEqual(method.args, ["--login"]);
+  assert.equal(skipsAuthenticateRpc(method), true);
+  assert.equal(
+    skipsAuthenticateRpc({ id: "chat-gpt", name: "ChatGPT", type: "terminal" }),
+    false
+  );
+});
+
 test("ACP auth selection prefers available API keys, otherwise interactive login", () => {
   const methods = [
     {
@@ -1284,12 +1348,43 @@ test("isMissingSavedSessionError recognizes Cursor Invalid params Session not fo
       message: "Failed to initialize session services"
     }
   });
-  assert.equal(isMissingSavedSessionError(cursorInitErr), true);
+  assert.equal(isMissingSavedSessionError(cursorInitErr), false);
+  assert.equal(
+    isMissingSavedSessionError(new Error(formatAcpRpcError(cursorInitErr))),
+    false
+  );
 
   const invalidParamsUnrelated = Object.assign(new Error("Invalid params"), {
     code: -32602
   });
   assert.equal(isMissingSavedSessionError(invalidParamsUnrelated), false);
+});
+
+test("isTransientSessionServiceInitError and formatAcpRpcError handle session service init failures", () => {
+  const cursorInitErr = Object.assign(new Error("Internal error"), {
+    code: -32603,
+    data: {
+      message: "Failed to initialize session services"
+    }
+  });
+  assert.equal(isTransientSessionServiceInitError(cursorInitErr), true);
+
+  const formatted = formatAcpRpcError(cursorInitErr);
+  assert.match(formatted, /Failed to initialize session services/);
+  assert.match(formatted, /原会话已保留/);
+  assert.equal(isTransientSessionServiceInitError(new Error(formatted)), true);
+
+  const sessionNotFound = Object.assign(new Error("Invalid params"), {
+    code: -32602,
+    data: {
+      message: 'Session "8140ff9a-7f50-426d-987e-3e8c5c2b0ece" not found'
+    }
+  });
+  assert.equal(isTransientSessionServiceInitError(sessionNotFound), false);
+  assert.match(
+    formatAcpRpcError(sessionNotFound),
+    /Session "8140ff9a-7f50-426d-987e-3e8c5c2b0ece" not found/
+  );
 });
 
 test("ACP session lifecycle injects FreeBuddy stdio MCP servers", () => {
@@ -3065,4 +3160,167 @@ test("isMissingSavedSessionError does not abandon session on active writer confl
     }
   };
   assert.equal(isMissingSavedSessionError(err), false);
+});
+
+test("buildSessionSetModeRequest builds a session/set_mode RPC request", () => {
+  assert.deepEqual(buildSessionSetModeRequest(7, "sess-1", "default"), {
+    jsonrpc: "2.0",
+    id: 7,
+    method: "session/set_mode",
+    params: {
+      sessionId: "sess-1",
+      modeId: "default"
+    }
+  });
+});
+
+test("hasAcpModeConfigOption distinguishes native mode configOptions from legacy modes", () => {
+  assert.equal(
+    hasAcpModeConfigOption({ configOptions: [{ id: "mode", category: "mode" }] }),
+    true
+  );
+  assert.equal(
+    hasAcpModeConfigOption({ config_options: [{ id: "permission_mode", category: "mode" }] }),
+    true
+  );
+  assert.equal(
+    hasAcpModeConfigOption({
+      configOptions: [{ id: "model", category: "model" }],
+      modes: { currentModeId: "auto", availableModes: [{ id: "auto" }] }
+    }),
+    false
+  );
+  assert.equal(hasAcpModeConfigOption({}), false);
+});
+
+test("resolveClaudeAcpModeOverride avoids Claude auto mode classifier while respecting FreeBuddy approvalMode", () => {
+  const claudeModeValues = [
+    { id: "default", name: "Default" },
+    { id: "acceptEdits", name: "Accept Edits" },
+    { id: "auto", name: "Auto" },
+    { id: "bypassPermissions", name: "Bypass Permissions" },
+    { id: "plan", name: "Plan" }
+  ];
+  const makeModeOption = (currentValue, values = claudeModeValues, id = "mode") => ({
+    id,
+    category: "mode",
+    name: "Mode",
+    currentValue,
+    values
+  });
+
+  // Non-Claude adapters and missing mode options are left alone.
+  assert.equal(
+    resolveClaudeAcpModeOverride({
+      adapter: "codex-acp",
+      approvalMode: "auto",
+      setupOptions: [makeModeOption("auto")]
+    }),
+    undefined
+  );
+  assert.equal(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "auto",
+      setupOptions: []
+    }),
+    undefined
+  );
+
+  // approvalMode === "auto": auto -> bypassPermissions, falling back to default if bypassPermissions is unavailable.
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "auto",
+      setupOptions: [makeModeOption("auto")]
+    }),
+    { modeOptionId: "mode", value: "bypassPermissions", clearRequestedMode: false }
+  );
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude",
+      approvalMode: "auto",
+      setupOptions: [
+        makeModeOption("auto", [
+          { id: "default", name: "Default" },
+          { id: "auto", name: "Auto" }
+        ])
+      ]
+    }),
+    { modeOptionId: "mode", value: "default", clearRequestedMode: false }
+  );
+
+  // approvalMode === "auto": stale requestedMode "auto" does not trigger an extra RPC when already bypassPermissions.
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "auto",
+      requestedMode: "auto",
+      setupOptions: [makeModeOption("bypassPermissions")]
+    }),
+    { modeOptionId: "mode", clearRequestedMode: true }
+  );
+
+  // Explicit non-auto settings.json mode is preserved unless overridden; explicit requestedMode is honored.
+  assert.equal(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "auto",
+      setupOptions: [makeModeOption("acceptEdits")]
+    }),
+    undefined
+  );
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "auto",
+      requestedMode: "acceptEdits",
+      setupOptions: [makeModeOption("auto")]
+    }),
+    { modeOptionId: "mode", value: "acceptEdits", clearRequestedMode: false }
+  );
+
+  // approvalMode === "ask" (or unset): auto and stale bypassPermissions both revert to default.
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "ask",
+      setupOptions: [makeModeOption("auto")]
+    }),
+    { modeOptionId: "mode", value: "default", clearRequestedMode: false }
+  );
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "ask",
+      setupOptions: [makeModeOption("bypassPermissions")]
+    }),
+    { modeOptionId: "mode", value: "default", clearRequestedMode: false }
+  );
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "ask",
+      requestedMode: "bypassPermissions",
+      setupOptions: [makeModeOption("auto")]
+    }),
+    { modeOptionId: "mode", value: "default", clearRequestedMode: false }
+  );
+  assert.deepEqual(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "ask",
+      requestedMode: "auto",
+      setupOptions: [makeModeOption("default")]
+    }),
+    { modeOptionId: "mode", clearRequestedMode: true }
+  );
+  assert.equal(
+    resolveClaudeAcpModeOverride({
+      adapter: "claude-agent-acp",
+      approvalMode: "ask",
+      setupOptions: [makeModeOption("plan", claudeModeValues, "permission_mode")]
+    }),
+    undefined
+  );
 });

@@ -4,6 +4,7 @@ import type { ChildProcessByStdio } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
 import spawn from "cross-spawn";
+import { logMain } from "../debugLog.js";
 
 import {
   acpSessionSetupToItems,
@@ -11,6 +12,7 @@ import {
   buildSessionCloseRequest,
   buildSessionNewRequest,
   buildSessionSetConfigOptionRequest,
+  formatAcpRpcError,
   parseAcpLine,
   type AcpMessage
 } from "./acp.js";
@@ -20,6 +22,7 @@ import { ensurePackagedPiRuntime } from "./piRuntimePackage.js";
 import { waitForCodexToolchainAutoUpdate } from "./check.js";
 import { killProcessTree } from "./process-kill.js";
 import { mergeBuiltEnv } from "./runtime.js";
+import { getActiveAccountContext } from "./accounts/accountContext.js";
 import {
   cliByokModelSignature,
   ensureCodexChatBridge,
@@ -52,11 +55,32 @@ export interface SessionConfigProbeInput {
 const PROBE_TIMEOUT_MS = 15_000;
 const CACHE_VERSION = 2;
 const CACHE_PREFIX = "session-config-options:";
+const inFlightProbes = new Map<string, Promise<SessionConfigOption[]>>();
+
+function inFlightProbeKey(input: SessionConfigProbeInput): string {
+  const envEntries = Object.entries(input.env ?? {}).sort(([a], [b]) =>
+    a.localeCompare(b)
+  );
+  const accountContext = getActiveAccountContext(input.adapter) ?? { revision: 0 };
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        cacheKey: sessionConfigCacheKey(input),
+        cwd: input.cwd,
+        envEntries,
+        accountId: accountContext.accountId ?? "",
+        accountRevision: accountContext.revision,
+        configOptionOverrides: input.configOptionOverrides ?? null
+      })
+    )
+    .digest("hex");
+}
 
 function sessionConfigCacheKey(input: SessionConfigProbeInput): string {
   // Deliberately exclude env values because they may contain API keys. Env
   // names, launch configuration, and the public BYOK model list are enough to
   // invalidate most stale catalogs, while a successful probe refreshes them.
+  const accountContext = getActiveAccountContext(input.adapter) ?? { revision: 0 };
   const signature = JSON.stringify({
     agentId: input.agentId,
     adapter: input.adapter,
@@ -64,7 +88,9 @@ function sessionConfigCacheKey(input: SessionConfigProbeInput): string {
     extraArgs: input.extraArgs ?? [],
     envKeys: Object.keys(input.env ?? {}).sort(),
     byokModels: cliByokModelSignature(input.agentId, input.adapter),
-    provider: input.configOptionOverrides?.provider ?? ""
+    provider: input.configOptionOverrides?.provider ?? "",
+    accountId: accountContext.accountId ?? "",
+    accountRevision: accountContext.revision
   });
   return `${CACHE_PREFIX}${createHash("sha256").update(signature).digest("hex")}`;
 }
@@ -139,6 +165,48 @@ function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
 export async function inspectSessionConfigOptions(
   input: SessionConfigProbeInput
 ): Promise<SessionConfigOption[]> {
+  const probeKey = inFlightProbeKey(input);
+  const existing = inFlightProbes.get(probeKey);
+  if (existing) return existing;
+
+  const startedAt = Date.now();
+  const diagnostics = { phase: "prepare", stderrTail: "" };
+  const run = probeSessionConfigOptions(input, diagnostics)
+    .catch((error) => {
+      const rpcError = error instanceof Error
+        ? (error as Error & { code?: unknown; data?: unknown })
+        : undefined;
+      logMain().error("acp", "session config probe failed", {
+        adapter: input.adapter,
+        agentId: input.agentId,
+        cwd: input.cwd,
+        phase: diagnostics.phase,
+        durationMs: Date.now() - startedAt,
+        error: error instanceof Error ? {
+          name: error.name,
+          message: error.message,
+          stack: error.stack,
+          code: rpcError?.code,
+          ...(rpcError?.data !== undefined ? { data: rpcError.data } : {})
+        } : String(error),
+        stderr: diagnostics.stderrTail || undefined
+      });
+      throw error;
+    })
+    .finally(() => {
+      if (inFlightProbes.get(probeKey) === run) {
+        inFlightProbes.delete(probeKey);
+      }
+    });
+
+  inFlightProbes.set(probeKey, run);
+  return run;
+}
+
+async function probeSessionConfigOptions(
+  input: SessionConfigProbeInput,
+  diagnostics: { phase: string; stderrTail: string }
+): Promise<SessionConfigOption[]> {
   const definition = getAdapterDefinition(input.adapter);
   if (definition?.protocol !== "acp") return [];
 
@@ -174,6 +242,7 @@ export async function inspectSessionConfigOptions(
       built.env?.ANTHROPIC_MODEL
     )
   );
+  diagnostics.phase = "spawn";
   const child = spawn(built.bin, built.args, {
     cwd,
     env,
@@ -188,16 +257,19 @@ export async function inspectSessionConfigOptions(
     { resolve: (value: any) => void; reject: (reason: Error) => void }
   >();
   const stdout = readline.createInterface({ input: child.stdout });
-  // Drain diagnostics so a verbose agent cannot fill the stderr pipe and
-  // deadlock this otherwise short-lived metadata probe.
-  child.stderr.resume();
+  // Keep a bounded tail for failures while draining verbose diagnostics.
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    diagnostics.stderrTail = `${diagnostics.stderrTail}${chunk}`.slice(-4000);
+  });
 
   const rejectPending = (error: Error) => {
     for (const waiter of pending.values()) waiter.reject(error);
     pending.clear();
   };
-  const request = (message: AcpMessage) =>
-    withTimeout(
+  const request = (message: AcpMessage) => {
+    diagnostics.phase = message.method ?? "ACP request";
+    return withTimeout(
       new Promise<any>((resolve, reject) => {
         if (message.id == null) {
           reject(new Error("ACP requests require an id"));
@@ -208,6 +280,7 @@ export async function inspectSessionConfigOptions(
       }),
       message.method ?? "ACP request"
     );
+  };
 
   stdout.on("line", (line) => {
     const message = parseAcpLine(line);
@@ -217,8 +290,14 @@ export async function inspectSessionConfigOptions(
       if (!waiter) return;
       pending.delete(String(message.id));
       if (message.error) {
-        const error = new Error(message.error.message);
-        (error as Error & { code?: number }).code = message.error.code;
+        const error = new Error(formatAcpRpcError(message.error)) as Error & {
+          code?: number;
+          data?: unknown;
+        };
+        error.code = message.error.code;
+        if (message.error.data !== undefined) {
+          error.data = message.error.data;
+        }
         waiter.reject(error);
       } else {
         waiter.resolve(message.result);

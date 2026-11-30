@@ -25,6 +25,7 @@ import {
   type RemoteWorkspace
 } from "./remoteWorkspaces.js";
 import { safeSendToWebContents } from "./ipcSend.js";
+import { supportsMessageQueue } from "../shared/messageQueueTypes.js";
 import {
   IPC_LIST_MESSAGES_PAGE_SIZE,
   IPC_LIST_MESSAGES_PAGE_CHARS,
@@ -33,11 +34,32 @@ import {
 } from "./messagePayloadSanitize.js";
 
 let notifyMessagesChangedHandler: ((conversationId: string) => void) | null = null;
+let notifyScheduledTasksChangedHandler: (() => void) | null = null;
+let notifyTurnFinishedHandler: ((conversationId: string) => void) | null = null;
+let notifyConversationDeletedHandler: ((conversationId: string) => void) | null = null;
 
 export function bindConversationNotifier(
   fn: ((conversationId: string) => void) | null
 ): void {
   notifyMessagesChangedHandler = fn;
+}
+
+export function bindScheduledTasksChangedNotifier(
+  fn: (() => void) | null
+): void {
+  notifyScheduledTasksChangedHandler = fn;
+}
+
+export function bindConversationTurnFinishedNotifier(
+  fn: ((conversationId: string) => void) | null
+): void {
+  notifyTurnFinishedHandler = fn;
+}
+
+export function bindConversationDeletedNotifier(
+  fn: ((conversationId: string) => void) | null
+): void {
+  notifyConversationDeletedHandler = fn;
 }
 
 export function notifyConversationsChanged(): void {
@@ -81,9 +103,13 @@ export interface Conversation {
   skillSnapshot: SkillSnapshot[];
   titleSource?: ConversationTitleSource;
   archived: boolean;
+  messageQueueSupported?: boolean;
   /** Pinned conversations float to the top of their list group. */
   pinned?: boolean;
   pinnedAt?: string;
+  /** Marked as a todo; remains in its regular list and also appears in Todos. */
+  todo?: boolean;
+  todoAt?: string;
   /** Manual list position; null = order by activity (new arrivals float in). */
   sortPosition?: number | null;
   createdAt: string;
@@ -194,13 +220,18 @@ function rowToConversation(
   ) {
     sourceCwd = (taskWorkspace as Record<string, unknown>).sourceCwd as string;
   }
+  const kind = (r.kind as ConversationKind) || "default";
+  const archived = r.archived === 1;
+  const messageQueueSupported = supportsMessageQueue({ kind, archived }) &&
+    !getDb().prepare("SELECT 1 FROM workflow_runs WHERE conversation_id = ? LIMIT 1").get(r.id);
   return {
     id: r.id,
     title: r.title,
     agentId: r.agent_id,
     agentName: r.agent_name,
     adapter: r.adapter,
-    kind: (r.kind as ConversationKind) || "default",
+    kind,
+    messageQueueSupported,
     metadata,
     cwd,
     sourceCwd,
@@ -214,9 +245,11 @@ function rowToConversation(
     ),
     skillSnapshot: parseSkillSnapshot(r.skill_snapshot),
     titleSource: parseTitleSource(r.title_source),
-    archived: r.archived === 1,
+    archived,
     pinned: r.pinned === 1,
     pinnedAt: r.pinned_at ?? undefined,
+    todo: r.todo === 1,
+    todoAt: r.todo_at ?? undefined,
     /** Manual list position; null = order by activity (new arrivals float in). */
     sortPosition: typeof r.sort_position === "number" ? r.sort_position : null,
     createdAt: r.created_at,
@@ -444,9 +477,11 @@ export function markDocStudioConversation(id: string, filePath?: string): boolea
   if (conv.kind === "doc-studio" && (!filePath || conv.metadata?.docStudioFilePath === filePath)) {
     return true;
   }
-  getDb()
-    .prepare("UPDATE conversations SET kind = ?, metadata = ? WHERE id = ?")
-    .run("doc-studio", JSON.stringify(metadata), id);
+  getDb().transaction(() => {
+    getDb().prepare("UPDATE conversations SET kind = ?, metadata = ? WHERE id = ?")
+      .run("doc-studio", JSON.stringify(metadata), id);
+    pausePendingMessages(id, "unsupported");
+  })();
   notifyConversationsChanged();
   return true;
 }
@@ -488,6 +523,22 @@ export function setConversationPinned(id: string, pinned: boolean): Conversation
       `UPDATE conversations SET pinned = ?, pinned_at = ?, updated_at = ? WHERE id = ?`
     )
     .run(pinned ? 1 : 0, pinned ? now : null, now, id);
+  return getConversation(id) as Conversation;
+}
+
+/**
+ * Mark or clear a conversation as a todo. Todos stay in their original
+ * project/recent list and are aggregated in the Todos panel.
+ */
+export function setConversationTodo(id: string, todo: boolean): Conversation {
+  const conversation = requireOwnedConversation(id);
+  if (!conversation) throw new Error("Conversation not found");
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(
+      `UPDATE conversations SET todo = ?, todo_at = ?, updated_at = ? WHERE id = ?`
+    )
+    .run(todo ? 1 : 0, todo ? now : null, now, id);
   return getConversation(id) as Conversation;
 }
 
@@ -751,13 +802,35 @@ export function updateConversationAgentName(
     .run(agentName, now, agentId);
 }
 
+function pausePendingMessages(id: string, reason: string): void {
+  getDb().prepare(`UPDATE conversation_queue_state SET paused = 1, reason = ?, error = NULL
+    WHERE conversation_id = ? AND EXISTS (
+      SELECT 1 FROM conversation_message_queue WHERE conversation_id = ?
+    )`).run(reason, id, id);
+}
+
 export function archiveConversation(id: string, archived: boolean): void {
   const now = new Date().toISOString();
-  getDb()
-    .prepare(
-      `UPDATE conversations SET archived = ?, updated_at = ? WHERE id = ?`
-    )
-    .run(archived ? 1 : 0, now, id);
+  let pausedScheduledTasks = 0;
+  getDb().transaction(() => {
+    getDb().prepare(`UPDATE conversations SET archived = ?, updated_at = ? WHERE id = ?`)
+      .run(archived ? 1 : 0, now, id);
+    if (archived) {
+      pausePendingMessages(id, "archived");
+      pausedScheduledTasks = getDb()
+        .prepare(
+          `UPDATE scheduled_tasks
+           SET enabled = 0, last_status = 'missed', updated_at = ?
+           WHERE target_conversation_id = ?
+             AND target_kind = 'conversation_message'
+             AND enabled = 1`
+        )
+        .run(now, id).changes;
+    }
+  })();
+  if (pausedScheduledTasks > 0) {
+    notifyScheduledTasksChangedHandler?.();
+  }
 }
 
 export function deleteConversation(id: string): void {
@@ -769,9 +842,11 @@ export function deleteConversation(id: string): void {
   const managedPaths: string[] = [];
   const rows = getDb()
     .prepare(
-      `SELECT attachments FROM conversation_messages WHERE conversation_id = ? AND attachments IS NOT NULL`
+      `SELECT attachments FROM conversation_messages WHERE conversation_id = ? AND attachments IS NOT NULL
+       UNION ALL SELECT attachments FROM conversation_message_queue WHERE conversation_id = ?
+       UNION ALL SELECT attachments FROM scheduled_tasks WHERE target_conversation_id = ? AND attachments IS NOT NULL`
     )
-    .all(id) as Array<{ attachments: string | null }>;
+    .all(id, id, id) as Array<{ attachments: string | null }>;
 
   for (const row of rows) {
     if (!row.attachments) continue;
@@ -787,10 +862,20 @@ export function deleteConversation(id: string): void {
     }
   }
 
-  getDb().prepare(`DELETE FROM conversations WHERE id = ?`).run(id);
+  const db = getDb();
+  const deletedScheduledTasks = db
+    .prepare(`DELETE FROM scheduled_tasks WHERE target_conversation_id = ?`)
+    .run(id).changes;
+  db.prepare(`DELETE FROM conversation_topics WHERE conversation_id = ?`).run(id);
+  db.prepare(`DELETE FROM conversation_digest_state WHERE conversation_id = ?`).run(id);
+  db.prepare(`DELETE FROM conversations WHERE id = ?`).run(id);
+  notifyConversationDeletedHandler?.(id);
   acpProcessPool.closeConversation(id);
   for (const filePath of managedPaths) {
     discardManagedAttachmentIfUnreferenced(filePath);
+  }
+  if (deletedScheduledTasks > 0) {
+    notifyScheduledTasksChangedHandler?.();
   }
 }
 
@@ -892,7 +977,15 @@ export function updateMessage(input: UpdateMessageInput): void {
     .run(...params);
   if (input.status !== undefined) {
     const msg = getMessage(input.id);
-    if (msg) notifyMessagesChangedHandler?.(msg.conversationId);
+    if (msg) {
+      notifyMessagesChangedHandler?.(msg.conversationId);
+      if (
+        msg.role === "assistant" &&
+        (input.status === "done" || input.status === "failed")
+      ) {
+        notifyTurnFinishedHandler?.(msg.conversationId);
+      }
+    }
   }
 }
 
@@ -1036,6 +1129,84 @@ export function listMessagesForIpc(
   const hasMore = rows.length > page.length;
   page.reverse();
   return { messages: page.map(rowToMessage), hasMore };
+}
+
+/**
+ * Load a message window centered around a specific message ID so jumping to an
+ * earlier requirement topic brings its surrounding context into the timeline.
+ */
+export function listMessagesAroundForIpc(
+  conversationId: string,
+  targetMessageId: string
+): ListMessagesIpcPage {
+  const db = getDb();
+  const target = db
+    .prepare(
+      `SELECT id, rowid AS message_sequence, created_at
+       FROM conversation_messages
+       WHERE conversation_id = ? AND id = ?`
+    )
+    .get(conversationId, targetMessageId) as
+    | { id: string; message_sequence: number; created_at: string }
+    | undefined;
+  if (!target) {
+    return listMessagesForIpc(conversationId);
+  }
+
+  const newerRow = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM conversation_messages
+       WHERE conversation_id = ?
+         AND (created_at > ? OR (created_at = ? AND rowid > ?))`
+    )
+    .get(
+      conversationId,
+      target.created_at,
+      target.created_at,
+      target.message_sequence
+    ) as { cnt: number };
+
+  const olderRows = db
+    .prepare(
+      `${IPC_MESSAGE_SELECT}
+       WHERE conversation_id = ?
+         AND (created_at < ? OR (created_at = ? AND rowid < ?))
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT 13`
+    )
+    .all(
+      IPC_CONTENT_FETCH_CHARS,
+      conversationId,
+      target.created_at,
+      target.created_at,
+      target.message_sequence
+    ) as any[];
+  const hasMore = olderRows.length > 12;
+  const olderPage = olderRows.slice(0, 12).reverse();
+
+  const forwardLimit = newerRow.cnt <= 120 ? 140 : 41;
+  const forwardRows = db
+    .prepare(
+      `${IPC_MESSAGE_SELECT}
+       WHERE conversation_id = ?
+         AND (created_at > ? OR (created_at = ? AND rowid >= ?))
+       ORDER BY created_at ASC, rowid ASC
+       LIMIT ?`
+    )
+    .all(
+      IPC_CONTENT_FETCH_CHARS,
+      conversationId,
+      target.created_at,
+      target.created_at,
+      target.message_sequence,
+      forwardLimit
+    ) as any[];
+
+  return {
+    messages: [...olderPage, ...forwardRows].map(rowToMessage),
+    hasMore
+  };
 }
 
 /** Recent effective turns for context, independent of the UI's history window. */

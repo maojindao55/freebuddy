@@ -130,6 +130,11 @@ export function mergeToolCalls(
   const status = next.status ?? previous.status;
   if (status !== undefined) merged.status = status;
 
+  const startedAt = previous.startedAt ?? next.startedAt;
+  if (startedAt !== undefined) merged.startedAt = startedAt;
+  const lastProgressAt = next.lastProgressAt ?? previous.lastProgressAt;
+  if (lastProgressAt !== undefined) merged.lastProgressAt = lastProgressAt;
+
   const toolKind = next.toolKind ?? previous.toolKind;
   if (toolKind !== undefined) merged.toolKind = toolKind;
 

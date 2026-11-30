@@ -28,11 +28,20 @@ import { setLocalInvokeWindowGetter, registerHandler } from "./invokeRegistry.js
 import { setButlerAppWindowGetter } from "./butlerToolService.js";
 import { ensureOwnerUser, getOwnerUser } from "./cli/users.js";
 import {
+  bindConversationDeletedNotifier,
   bindConversationNotifier,
+  bindConversationTurnFinishedNotifier,
   getConversation,
   requireOwnedConversation,
   updateConversationMetadata
 } from "./cli/conversations.js";
+import {
+  bindConversationDigestNotifier,
+  cancelConversationDigest,
+  scheduleConversationDigest,
+  shutdownConversationDigest
+} from "./cli/conversationDigest.js";
+import { broadcastEvent } from "./eventBus.js";
 import { bindDelegationRunFinishedNotifier } from "./cli/delegationRuns.js";
 import { applyOwnerBackfill } from "./cli/ownerBackfill.js";
 import { initFileBridge } from "./fileBridge.js";
@@ -84,6 +93,13 @@ import {
 import { applyWindowsExplorerCommandPackage } from "./cli/windowsExplorerCommand.js";
 import { initializeAgentUsageReconciler } from "./cli/usageReconciler.js";
 import { initDebugLog, logMain } from "./debugLog.js";
+import { formatStartupFailure } from "./shared/startupFailure.js";
+import {
+  findSchemeUrlInArgv,
+  isMcpSchemeUrl,
+  parseMcpSchemeLink,
+  type McpSchemeImportEvent
+} from "./shared/mcpSchemeLink.js";
 import {
   clearMainWindowPresence,
   setMainWindowPresence,
@@ -168,8 +184,6 @@ crashReporter.start({
   compress: false
 });
 
-const PROTOCOL = isDevInstance ? "freebuddy-dev" : "freebuddy";
-
 let pendingExternalShare: {
   id: string;
   timestamp: number;
@@ -195,6 +209,8 @@ let pendingShellOpen: ShellOpenEvent | null = null;
 const queuedShellOpenPaths: string[] = [];
 let shellOpenListenerReady = false;
 let shellOpenFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingMcpImport: McpSchemeImportEvent | null = null;
+let mcpImportListenerReady = false;
 
 function emitShellOpen(event: ShellOpenEvent) {
   if (!event.cwd && event.files.length === 0) return;
@@ -363,9 +379,57 @@ function handleExternalShare(shareId: string | null, payloadPath: string | null)
   }
 }
 
+function emitMcpImport(event: McpSchemeImportEvent) {
+  if (
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    !mainWindow.webContents.isLoading() &&
+    mcpImportListenerReady
+  ) {
+    safeSendToWebContents(mainWindow.webContents, "freebuddy://mcp-import", event);
+    revealMainWindow();
+    return;
+  }
+  pendingMcpImport = event;
+  if (app.isReady()) {
+    revealMainWindow();
+  }
+}
+
+function handleMcpImportSchemeUrl(raw: string) {
+  const result = parseMcpSchemeLink(raw, { allowThirdPartySchemes: false });
+  const fallbackSource = raw.trim().toLowerCase().startsWith("freebuddy-dev://")
+    ? "freebuddy-dev"
+    : "freebuddy";
+  const event: McpSchemeImportEvent = result.ok
+    ? {
+        id: crypto.randomUUID(),
+        source: result.source,
+        draft: result.draft,
+        warnings: result.warnings
+      }
+    : {
+        id: crypto.randomUUID(),
+        source: result.source ?? fallbackSource,
+        errorCode: result.errorCode
+      };
+
+  logMain().info("mcp-scheme", "received mcp scheme link", {
+    ok: result.ok,
+    source: event.source,
+    transport: result.ok ? result.draft.transport : undefined,
+    errorCode: result.ok ? undefined : result.errorCode
+  });
+
+  emitMcpImport(event);
+}
+
 function handleSchemeUrl(raw: string) {
   try {
     const parsed = new URL(raw);
+    if (app.isPackaged && !isDevInstance && parsed.protocol.toLowerCase() === "freebuddy-dev:") {
+      return;
+    }
     const action = parsed.hostname || parsed.pathname.replace(/^\//, "");
     if (action === "preview" && mainWindow && !mainWindow.isDestroyed()) {
       safeSendToWebContents(mainWindow.webContents, "freebuddy://bridge", {
@@ -380,23 +444,25 @@ function handleSchemeUrl(raw: string) {
       handleExternalShare(shareId, payloadPath);
       return;
     }
+    if (isMcpSchemeUrl(raw)) {
+      handleMcpImportSchemeUrl(raw);
+      return;
+    }
   } catch {
     // ignore malformed scheme urls
   }
 }
 
 if (app.isPackaged) {
-  if (!app.isDefaultProtocolClient(PROTOCOL)) {
-    app.setAsDefaultProtocolClient(PROTOCOL);
-  }
   if (!isDevInstance && !app.isDefaultProtocolClient("freebuddy")) {
     app.setAsDefaultProtocolClient("freebuddy");
   }
-  if (isDevInstance && !app.isDefaultProtocolClient("freebuddy-dev")) {
-    app.setAsDefaultProtocolClient("freebuddy-dev");
-  }
+} else if (process.platform === "darwin") {
+  app.setAsDefaultProtocolClient("freebuddy-dev");
 } else {
-  const devArgs = process.argv.slice(1);
+  const devArgs = process.argv
+    .slice(1)
+    .filter((arg) => !/^freebuddy(?:-dev)?:\/\//i.test(arg));
   if (!app.isDefaultProtocolClient("freebuddy-dev", process.execPath, devArgs)) {
     app.setAsDefaultProtocolClient("freebuddy-dev", process.execPath, devArgs);
   }
@@ -421,7 +487,7 @@ app.on("open-file", (event, filePath) => {
 });
 
 app.on("second-instance", (_event, argv) => {
-  const url = argv.find((arg) => arg.startsWith("freebuddy://") || arg.startsWith("freebuddy-dev://"));
+  const url = findSchemeUrlInArgv(argv);
   if (url) handleSchemeUrl(url);
   const launchPaths = collectLaunchShellOpenPaths(argv);
   const docPaths = launchPaths.filter(isDocStudioOpenableFile);
@@ -1765,6 +1831,11 @@ function shutdownAppServices(): Promise<void> {
         await shutdownTelemetry().catch(() => {});
       }
       try {
+        shutdownConversationDigest();
+      } catch {
+        /* digest scheduler may not have started */
+      }
+      try {
         await shutdownCliProcesses();
       } catch {
         /* agent runtime may not have started */
@@ -1863,11 +1934,16 @@ function createWindow() {
   });
 
   mainWindow.on("closed", () => {
+    mcpImportListenerReady = false;
     mainWindow = null;
     clearMainWindowPresence();
     butlerBuddyTask = null;
     butlerBuddyStateCoordinator.setStreaming(false);
     closeButlerBuddyWindows();
+  });
+
+  mainWindow.webContents.on("did-start-loading", () => {
+    mcpImportListenerReady = false;
   });
 
   // Allow-list the main window's own webContents for DocStudio IPC (the
@@ -2014,6 +2090,14 @@ type SaveReceiptImagePayload = {
 };
 
 function registerTaskNotificationIpc(): void {
+  ipcMain.handle("window:consume-pending-mcp-import", (event) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return null;
+    mcpImportListenerReady = true;
+    const next = pendingMcpImport;
+    pendingMcpImport = null;
+    return next;
+  });
   ipcMain.handle("window:get-fullscreen", (event) => {
     const win = mainWindow;
     if (!win || win.isDestroyed() || event.sender !== win.webContents) return false;
@@ -2126,7 +2210,40 @@ app.on("child-process-gone", (_event, details) => {
   });
 });
 
-app.whenReady().then(async () => {
+/**
+ * Surfaces a rejected startup step instead of leaving a windowless process
+ * running. Without this, a synchronous throw in `bootstrap()` (e.g. `getDb()`
+ * failing to load its native module) rejects the `whenReady()` chain, skips
+ * `createWindow()`, and the only trace is the JSONL debug log.
+ */
+function reportStartupFailure(error: unknown): void {
+  logMain().error("crash", "startup failed", {
+    stage: "whenReady",
+    error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    stack: error instanceof Error ? error.stack?.slice(0, 4000) : undefined
+  });
+
+  const report = formatStartupFailure({
+    stage: "whenReady",
+    error,
+    appName: APP_NAME,
+    locale: app.getLocale()
+  });
+
+  console.error(`[FreeBuddy] startup failed — ${report.summary}`);
+
+  try {
+    // Do not attach this to a BrowserWindow: the failure may be exactly that
+    // no window exists yet. `showErrorBox` is a native modal and works before
+    // the first window is created.
+    dialog.showErrorBox(report.title, `${report.message}\n\n${report.detail}`);
+  } catch (dialogError) {
+    console.error("[FreeBuddy] failed to show startup error box", dialogError);
+  }
+  process.exitCode = 1;
+}
+
+async function bootstrap(): Promise<void> {
   initDebugLog();
   scheduleButlerBuddySleepBoundary();
   logMain().info("main", "app ready", {
@@ -2237,6 +2354,22 @@ app.whenReady().then(async () => {
       safeSendToWebContents(win.webContents, "messages://changed", { conversationId });
     }
   });
+  bindConversationTurnFinishedNotifier((conversationId) => {
+    scheduleConversationDigest(conversationId);
+  });
+  bindConversationDeletedNotifier((conversationId) => {
+    cancelConversationDigest(conversationId);
+  });
+  bindConversationDigestNotifier((event) => {
+    const windows = BrowserWindow.getAllWindows();
+    if (windows.length === 0) {
+      broadcastEvent("conversationDigest://changed", event);
+      return;
+    }
+    for (const win of windows) {
+      safeSendToWebContents(win.webContents, "conversationDigest://changed", event);
+    }
+  });
   bindDelegationRunFinishedNotifier((event) => {
     for (const win of BrowserWindow.getAllWindows()) {
       safeSendToWebContents(win.webContents, "delegation://finished", event);
@@ -2271,6 +2404,10 @@ app.whenReady().then(async () => {
     }
   }
   createWindow();
+  const initialSchemeUrl = findSchemeUrlInArgv(process.argv);
+  if (initialSchemeUrl) {
+    handleSchemeUrl(initialSchemeUrl);
+  }
   screen.on("display-metrics-changed", () => {
     updateButlerScreenBallDisplayAfterDrag();
   });
@@ -2323,7 +2460,14 @@ app.whenReady().then(async () => {
       revealMainWindow();
     }
   });
-});
+}
+
+// `.then(onFulfilled, onRejected)` would not catch a rejection thrown by
+// `bootstrap()` itself — only by `whenReady()`. Chain a real `.catch()` so any
+// failing startup step reaches `reportStartupFailure`.
+void app.whenReady()
+  .then(bootstrap)
+  .catch(reportStartupFailure);
 
 app.on("window-all-closed", () => {
   // The app lives in the tray. Only the tray's "Quit" entry or an explicit

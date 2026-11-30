@@ -33,6 +33,7 @@ import {
   resolveConfigOptionOverrides
 } from "@/utils/sessionConfigOptions";
 
+import { useCliAccountsStore } from "./cliAccountsStore";
 import { useCliExecutorStore } from "./cliExecutorStore";
 import { useProjectStore } from "./projectStore";
 import {
@@ -67,6 +68,7 @@ import {
   type UnreadConversationMap
 } from "./conversationUnread";
 import { isAppInBackground } from "@/utils/appFocus";
+import { buildReferencedPrompt, type ConversationReferenceDraft } from "@/utils/conversationReferences";
 
 function resolveWorkspaceRootsForConversation(conv: Conversation): string[] {
   const taskWorkspace = conv.metadata?.taskWorkspace;
@@ -124,6 +126,7 @@ export interface ConversationState {
   setActive(id: string | undefined): Promise<void>;
   loadMessages(id: string, messageIds?: string[]): Promise<void>;
   loadOlderMessages(id: string): Promise<number>;
+  ensureMessageLoaded(conversationId: string, messageId: string): Promise<boolean>;
   markConversationUnread(id: string): void;
   markConversationCompletedUnread(
     id: string,
@@ -180,6 +183,7 @@ export interface ConversationState {
     restored: Conversation
   ): Promise<void>;
   setConversationPinned(id: string, pinned: boolean): Promise<Conversation>;
+  setConversationTodo(id: string, todo: boolean): Promise<Conversation>;
   moveConversationToProject(
     id: string,
     projectId: string | null
@@ -210,7 +214,9 @@ export interface ConversationState {
     configOptionOverrides?: Record<string, string>;
     hiddenContext?: string;
     messageSkills?: SkillSnapshot[];
-  }): Promise<void>;
+    queueId?: string;
+    conversationReferences?: ConversationReferenceDraft[];
+  }): Promise<boolean>;
   stopActive(conversationId: string): Promise<void>;
   isRunning(conversationId: string): boolean;
 }
@@ -786,8 +792,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
   requestFreshContext(id) {
     // Force the next sendMessage for this conversation to start a fresh agent
-    // session (no toolSession resume). Used by the ButlerBuddy model picker so a
-    // newly chosen model reliably takes effect at session/new time.
+    // session (no toolSession resume).
     set((s) => ({
       pendingFreshContext: { ...s.pendingFreshContext, [id]: true }
     }));
@@ -1005,6 +1010,34 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     } finally {
       olderMessagesInFlight.delete(id);
     }
+  },
+
+  async ensureMessageLoaded(conversationId, messageId) {
+    if (!cliClient.isAvailable() || !conversationId || !messageId) return false;
+    const current = get().messages[conversationId] ?? [];
+    if (current.some((message) => message.id === messageId)) {
+      return true;
+    }
+    const page = await cliClient.listMessagesAround(conversationId, messageId);
+    let loadedTarget = false;
+    set((s) => {
+      const merged = mergeConversationMessages(
+        s.messages[conversationId] ?? [],
+        page.messages
+      );
+      loadedTarget = merged.some((message) => message.id === messageId);
+      return {
+        messages: {
+          ...s.messages,
+          [conversationId]: merged
+        },
+        olderMessagesAvailable: {
+          ...s.olderMessagesAvailable,
+          [conversationId]: page.hasMore
+        }
+      };
+    });
+    return loadedTarget;
   },
 
   async newConversation({
@@ -1271,6 +1304,16 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     return conversation;
   },
 
+  async setConversationTodo(id, todo) {
+    const conversation = await cliClient.setConversationTodo(id, todo);
+    set((s) => ({
+      conversations: s.conversations.map((c) =>
+        c.id === conversation.id ? conversation : c
+      )
+    }));
+    return conversation;
+  },
+
   async moveConversationToProject(id, projectId) {
     const conversation = await cliClient.moveConversationToProject(
       id,
@@ -1338,22 +1381,47 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   },
 
   async setConversationConfigOptionOverrides(id, overrides) {
+    const previousOverrides = get().conversations.find(
+      (c) => c.id === id
+    )?.configOptionOverrides;
     const next =
       Object.keys(overrides).length > 0 ? overrides : null;
-    const updated = await cliClient.setConversationConfigOptionOverrides(
-      id,
-      next
-    );
+    const optimisticOverrides = next ? { ...next } : undefined;
+    // Update the store optimistically so an immediate send picks up the newly
+    // selected model/config before the IPC round-trip finishes.
     set((s) => ({
-      conversations: s.conversations.map((c) => {
-        if (c.id !== id) return c;
-        if (updated) return updated;
-        return {
-          ...c,
-          configOptionOverrides: next ?? undefined
-        };
-      })
+      conversations: s.conversations.map((c) =>
+        c.id === id
+          ? { ...c, configOptionOverrides: optimisticOverrides }
+          : c
+      )
     }));
+    try {
+      const updated = await cliClient.setConversationConfigOptionOverrides(
+        id,
+        next
+      );
+      set((s) => ({
+        conversations: s.conversations.map((c) => {
+          if (c.id !== id) return c;
+          if (c.configOptionOverrides !== optimisticOverrides) return c;
+          if (updated) return updated;
+          return {
+            ...c,
+            configOptionOverrides: optimisticOverrides
+          };
+        })
+      }));
+    } catch (error) {
+      set((s) => ({
+        conversations: s.conversations.map((c) =>
+          c.id === id && c.configOptionOverrides === optimisticOverrides
+            ? { ...c, configOptionOverrides: previousOverrides }
+            : c
+        )
+      }));
+      throw error;
+    }
   },
 
   async setConversationSkills(id, skillIds) {
@@ -1419,11 +1487,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     memberOverride,
     configOptionOverrides,
     hiddenContext,
-    messageSkills = []
+    messageSkills = [],
+    queueId,
+    conversationReferences = []
   }) {
-    const trimmed = prompt.trim();
-    if (!trimmed && attachments.length === 0) return;
-    if (get().isRunning(conversationId)) return;
+    let trimmed = prompt.trim();
+    if (!trimmed && attachments.length === 0) return false;
+    if (get().isRunning(conversationId)) return false;
 
     const userMsgId = userMessageId ?? nanoid();
     const assistantMsgId = assistantMessageId ?? nanoid();
@@ -1458,19 +1528,25 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const conv = get().conversations.find((c) => c.id === conversationId);
     if (!conv) {
       releaseClaimedLive();
-      return;
+      return false;
     }
-    const workflowRun = await workflowRunForConversation(conversationId);
-    const member =
-      memberOverride ??
-      (memberForWorkflowFollowup(workflowRun, get().members) ??
-      get().members.find((m) => m.id === conv.agentId));
-    if (!member) {
-      releaseClaimedLive();
-      throw new Error(`Member ${conv.agentId} not found`);
-    }
-
+    let claimed = false;
+    let claimHeartbeat: ReturnType<typeof setInterval> | undefined;
+    const claim = { conversationId, sessionId: taskSessionId, queueId };
     try {
+    claimed = await cliClient.claimConversationSend(claim);
+    if (!claimed) {
+      releaseClaimedLive();
+      return false;
+    }
+    claimHeartbeat = setInterval(() => { void cliClient.claimConversationSend(claim).catch(() => {}); }, 15_000);
+    const workflowRun = await workflowRunForConversation(conversationId);
+    const member = memberOverride ?? (memberForWorkflowFollowup(workflowRun, get().members) ?? get().members.find(m => m.id === conv.agentId));
+    if (!member) throw new Error(`Member ${conv.agentId} not found`);
+    if (queueId) {
+      trimmed = await buildReferencedPrompt(trimmed, conversationReferences, cliClient.createConversationShare, conversationId);
+      await cliClient.attachConversationShares({ targetConversationId: conversationId, targetMessageId: userMsgId, text: trimmed });
+    }
     if (!internalPrompt) {
       const userMsg: ConversationMessage = {
         id: userMsgId,
@@ -1493,7 +1569,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
           )
         }
       }));
-      const savedUser = await cliClient.appendMessage({
+      const savedUser = (queueId ? await cliClient.listMessage(userMsgId) : undefined) ?? await cliClient.appendMessage({
         id: userMsgId,
         conversationId,
         role: "user",
@@ -1502,6 +1578,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         attachments,
         skillSnapshot: messageSkills
       });
+      if (queueId && savedUser.content !== trimmed) await cliClient.updateMessage({ id: userMsgId, content: trimmed });
       set((s) => ({
         messages: {
           ...s.messages,
@@ -1538,7 +1615,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         )
       }
     }));
-    await cliClient.appendMessage({
+    const existingAssistant = queueId ? await cliClient.listMessage(assistantMsgId) : undefined;
+    if (existingAssistant) {
+      await cliClient.updateMessage({ id: assistantMsgId, status: "running", content: "[]" });
+    } else await cliClient.appendMessage({
       id: assistantMsgId,
       conversationId,
       role: "assistant",
@@ -1565,17 +1645,28 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       ? workflowFollowupToolSessionScope(workflowRun, member)
       : `conversation:${conv.id}`;
 
+    const activeAccountId =
+      useCliAccountsStore?.getState?.()?.activeAccountIdForAdapter?.(
+        member.cli.adapter
+      );
     let resumedFromSessionId: string | undefined;
     if (!wantFresh) {
       const prev = await cliClient.getToolSession(member.id, toolSessionScope);
-      if (prev && prev.adapter === member.cli.adapter) {
-        resumedFromSessionId = prev.sessionId;
-      }
-      if (!workflowRun) {
-        resumedFromSessionId ??= latestSessionIdFromMessages(
-          get().messages[conversationId] ?? [],
-          member.cli.adapter
-        );
+      const accountMismatch = Boolean(
+        activeAccountId &&
+          prev?.accountId &&
+          prev.accountId !== activeAccountId
+      );
+      if (!accountMismatch) {
+        if (prev && prev.adapter === member.cli.adapter) {
+          resumedFromSessionId = prev.sessionId;
+        }
+        if (!workflowRun) {
+          resumedFromSessionId ??= latestSessionIdFromMessages(
+            get().messages[conversationId] ?? [],
+            member.cli.adapter
+          );
+        }
       }
     }
     const userPrompt = composeMessageWithAttachments(trimmed, attachments);
@@ -1605,10 +1696,19 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const fromLive = latestConfigOptionsFromItems(liveItems ?? []);
     const configOptions = fromLive.length > 0 ? fromLive : fromMessages;
     const activeOverrides = configOptionOverrides ?? conv.configOptionOverrides;
-    const overridesToSend = resolveConfigOptionOverrides(
+    let overridesToSend = resolveConfigOptionOverrides(
       activeOverrides,
       configOptions
     );
+    if (member.cli.adapter === "agy-acp") {
+      // Old messages can still carry the bridge catalog on the first native turn.
+      const { antigravityConfigOverrides, isAntigravityBridgeBinary } = await import("../../electron/shared/antigravity");
+      const bridge = isAntigravityBridgeBinary(binary);
+      overridesToSend = {
+        ...antigravityConfigOverrides(overridesToSend, bridge),
+        ...resolveConfigOptionOverrides(antigravityConfigOverrides(activeOverrides, bridge), configOptions)
+      };
+    }
     const combinedOverrides = {
       ...(member.cli.adapter === "codex-acp" && memberExecutor?.codexByok?.enabled
         ? { model: memberExecutor.codexByok.models?.[0]?.id?.trim() }
@@ -1690,6 +1790,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     });
 
     const unsubscribe = cliClient.onEvent(taskSessionId, (e: CliEvent) => {
+      if (get().live[conversationId]?.taskSessionId !== taskSessionId) return;
       handleStreamEvent(
         set,
         get,
@@ -1710,6 +1811,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
 
     try {
       await cliClient.awaitPendingMcpSelection(conversationId);
+      const currentLive = get().live[conversationId];
+      if (!currentLive || currentLive.taskSessionId !== taskSessionId || currentLive.status === "killed") throw new Error("conversation_stopped");
       await cliClient.run(runArgs);
     } catch (err) {
       const msg = (err as Error)?.message || String(err);
@@ -1772,10 +1875,15 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
             (persistError as Error)?.message || String(persistError)
         });
       }
+      if (queueId) throw err;
     }
+    return true;
     } catch (err) {
       releaseClaimedLive();
       throw err;
+    } finally {
+      if (claimHeartbeat) clearInterval(claimHeartbeat);
+      if (claimed) await cliClient.releaseConversationSend(claim).catch(() => {});
     }
   },
 

@@ -12,6 +12,7 @@ import type {
 
 import type { AcpStdioMcpServer } from "../shared/browserToolProtocol.js";
 import { fileEditFromToolResponse } from "./acpFileEditVersions.js";
+import type { CliPermissionOption } from "./runtimeShared.js";
 
 export type AcpRequestId = number | string | null;
 
@@ -27,7 +28,8 @@ export interface AcpMessage {
 /** Keep the inactivity watchdog aware of a silent, in-flight ACP tool call. */
 export function updateActiveAcpToolCalls(
   activeToolCallIds: Set<string>,
-  update: any
+  update: any,
+  activeToolNames?: Map<string, string>
 ): void {
   const type = String(update?.sessionUpdate ?? "");
   if (type !== "tool_call" && type !== "tool_call_update") return;
@@ -37,9 +39,99 @@ export function updateActiveAcpToolCalls(
   const status = String(update?.status ?? "").toLowerCase();
   if (["completed", "failed", "cancelled", "done", "error"].includes(status)) {
     activeToolCallIds.delete(toolCallId);
+    activeToolNames?.delete(toolCallId);
     return;
   }
   activeToolCallIds.add(toolCallId);
+  if (activeToolNames && typeof update?.name === "string" && update.name) {
+    activeToolNames.set(toolCallId, update.name);
+  }
+}
+
+export function isNativeAntigravityAcp(
+  adapter: string,
+  agentInfo?: { name?: string }
+): boolean {
+  return adapter === "agy-acp" && agentInfo?.name === "Antigravity ACP Server";
+}
+
+export function normalizePermissionOptions(raw: unknown): CliPermissionOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CliPermissionOption[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const e = entry as Record<string, unknown>;
+    const optionId =
+      typeof e.optionId === "string"
+        ? e.optionId
+        : typeof e.id === "string"
+          ? e.id
+          : undefined;
+    if (!optionId) continue;
+    out.push({
+      optionId,
+      name:
+        typeof e.name === "string"
+          ? e.name
+          : typeof e.label === "string"
+            ? (e.label as string)
+            : undefined,
+      kind: typeof e.kind === "string" ? (e.kind as string) : undefined
+    });
+  }
+  return out;
+}
+
+export function pickAutoApprovedOption(
+  options: CliPermissionOption[]
+): CliPermissionOption | undefined {
+  const allowOnce = options.find((o) => o.kind === "allow_once");
+  if (allowOnce) return allowOnce;
+  const allowAlways = options.find((o) => o.kind === "allow_always");
+  if (allowAlways) return allowAlways;
+  const idHint = options.find((o) => /^allow(-|_)?(once|always)?$/i.test(o.optionId));
+  if (idHint) return idHint;
+  return undefined;
+}
+
+export function shouldSkipWarmSessionLoad(input: {
+  adapter: string;
+  agentInfo?: { name?: string };
+  warmSessionId?: string;
+  requestedToolSessionId?: string;
+}): boolean {
+  return Boolean(
+    isNativeAntigravityAcp(input.adapter, input.agentInfo) &&
+      input.warmSessionId &&
+      input.requestedToolSessionId &&
+      input.warmSessionId === input.requestedToolSessionId
+  );
+}
+
+export function emptyAcpTurnErrorMessage(input: {
+  adapter: string;
+  resumedOrWarm: boolean;
+  pendingAskQuestion?: boolean;
+  sessionId?: string;
+  language?: string;
+}): string | undefined {
+  if (input.adapter !== "agy-acp" || !input.resumedOrWarm) return undefined;
+  const isZh = String(input.language ?? "").startsWith("zh");
+  const hint = input.sessionId
+    ? isZh
+      ? `可在终端运行 \`agy --conversation ${input.sessionId}\` 处理挂起步骤，或新建会话继续。`
+      : `Run \`agy --conversation ${input.sessionId}\` in a terminal to resolve the pending step, or start a new conversation.`
+    : isZh
+      ? "请重试或新建会话继续。"
+      : "Please retry or start a new conversation.";
+  if (input.pendingAskQuestion) {
+    return isZh
+      ? `Agent 本轮未返回任何内容（上一轮 \`ask_question\` 交互未闭合导致会话挂起）。${hint}`
+      : `The agent completed the turn without producing output (the session is wedged on an unresolved \`ask_question\` interaction). ${hint}`;
+  }
+  return isZh
+    ? `Agent 本轮未返回任何内容（底层会话状态可能已挂起）。${hint}`
+    : `The agent completed the turn without producing output (the underlying session state may be wedged). ${hint}`;
 }
 
 export function shouldRetryEmptyResumedDshTurn(input: {
@@ -130,6 +222,47 @@ export function selectAcpAuthMethod(
     )
   );
   return interactiveMethods.length === 1 ? interactiveMethods[0] : undefined;
+}
+
+/** comatecli exits headless turns with this text instead of an ACP auth error. */
+export function isAcpMissingCredentialMessage(message: string): boolean {
+  return /no license or token provided/i.test(message);
+}
+
+/**
+ * comate-acp advertises `comate-login` without `type: "terminal"` and only
+ * starts `comatecli login` when its process is launched with `--login`.
+ * Credentials are written to disk, so the follow-up ACP `authenticate` call
+ * is not implemented and must be skipped.
+ */
+export function credentialFileLoginMethod(method: AcpAuthMethod): AcpAuthMethod {
+  const text = `${method.id} ${method.name ?? ""} ${method.description ?? ""}`;
+  if (method.id !== "comate-login" && !/comatecli\s+login/i.test(text)) {
+    return method;
+  }
+  const args = [...(method.args ?? [])];
+  if (!args.includes("--login")) args.push("--login");
+  const previous = method._meta?.freebuddy;
+  const freebuddy =
+    previous && typeof previous === "object"
+      ? { ...(previous as Record<string, unknown>) }
+      : {};
+  freebuddy.credentialFileLogin = true;
+  return {
+    ...method,
+    type: method.type === "agent" ? "agent" : "terminal",
+    args,
+    _meta: { ...method._meta, freebuddy }
+  };
+}
+
+export function skipsAuthenticateRpc(method: AcpAuthMethod): boolean {
+  const freebuddy = method._meta?.freebuddy;
+  return Boolean(
+    freebuddy &&
+      typeof freebuddy === "object" &&
+      (freebuddy as Record<string, unknown>).credentialFileLogin === true
+  );
 }
 
 export type AcpStreamItem =
@@ -376,13 +509,7 @@ export function selectAcpSessionStartMode(
   return "new";
 }
 
-/**
- * Detect ACP session/load or session/resume failures where the saved session
- * id is gone (process died, session GC'd, etc.). Cursor reports this as
- * `-32602 Invalid params` with nested `Session "…" not found`; other agents
- * may use `-32002` / "resource not found".
- */
-export function isMissingSavedSessionError(err: unknown): boolean {
+function extractAcpErrorText(err: unknown): string {
   const e = err as Error & { code?: number; data?: unknown };
   const parts: string[] = [String(e?.message ?? err)];
   if (typeof e?.data === "string") {
@@ -390,14 +517,33 @@ export function isMissingSavedSessionError(err: unknown): boolean {
   } else if (e?.data && typeof e.data === "object") {
     const data = e.data as Record<string, unknown>;
     if (typeof data.message === "string") parts.push(data.message);
+    if (typeof data.details === "string") parts.push(data.details);
     try {
       parts.push(JSON.stringify(e.data));
     } catch {
       /* noop */
     }
   }
-  const haystack = parts.join(" ");
+  return parts.join(" ");
+}
+
+/**
+ * Detect ACP session/load or session/resume failures where the saved session
+ * id is gone (process died, session GC'd, etc.). Cursor reports this as
+ * `-32602 Invalid params` with nested `Session "…" not found`; other agents
+ * may use `-32002` / "resource not found".
+ *
+ * Note: Cursor's `Failed to initialize session services` (-32603) occurs in
+ * `initSharedServices()` before any session id is loaded or created (typically
+ * a transient backend/network failure), so it must NOT discard the saved session.
+ */
+export function isMissingSavedSessionError(err: unknown): boolean {
+  const e = err as Error & { code?: number; data?: unknown };
+  const haystack = extractAcpErrorText(err);
   if (/already\s+has\s+an\s+active\s+writer/i.test(haystack)) {
+    return false;
+  }
+  if (/failed to initialize session services/i.test(haystack)) {
     return false;
   }
   if (/session\s+["'`]?[^"'`\s]+["'`]?\s+not found/i.test(haystack)) {
@@ -406,14 +552,23 @@ export function isMissingSavedSessionError(err: unknown): boolean {
   if (e?.code === -32002 && /resource not found/i.test(haystack)) {
     return true;
   }
-  if (/failed to initialize session services/i.test(haystack)) {
-    return true;
-  }
   if (/session (?:load|resume|initialization) failed/i.test(haystack)) {
     return true;
   }
   return /saved (?:agent )?session.*(?:not found|no longer available|unavailable)/i.test(
     haystack
+  );
+}
+
+/**
+ * Detect transient ACP service initialization failures (such as Cursor's
+ * `Failed to initialize session services` when `initSharedServices()` fails
+ * on a flaky backend/TLS connection). Callers can safely retry while keeping
+ * any saved session id intact.
+ */
+export function isTransientSessionServiceInitError(err: unknown): boolean {
+  return /failed to initialize session services/i.test(
+    extractAcpErrorText(err)
   );
 }
 
@@ -486,7 +641,12 @@ export function formatAcpRpcError(err: unknown): string {
     return `该会话${threadSuffix}正被另一个 Codex/ChatGPT 实例占用，请关闭其他客户端后重试（thread already has an active writer）。`;
   }
 
-  // 3. Fallback for other errors: prefer specific details/message over generic "Internal error"
+  // 3. Detect transient session service initialization failures (e.g. Cursor initSharedServices network failure)
+  if (/failed to initialize session services/i.test(allTexts)) {
+    return "Agent 会话服务初始化失败（Failed to initialize session services），通常为连接服务端网络或代理异常，原会话已保留，请检查网络连通性后重试。";
+  }
+
+  // 4. Fallback for other errors: prefer specific details/message over generic "Internal error"
   const isGeneric = !rawMessage || /^internal error$/i.test(rawMessage) || /^request error$/i.test(rawMessage);
   if (isGeneric) {
     if (details) return details;
@@ -687,6 +847,22 @@ export function buildSessionSetConfigOptionRequest(
       sessionId,
       configId,
       value
+    }
+  };
+}
+
+export function buildSessionSetModeRequest(
+  id: AcpRequestId,
+  sessionId: string,
+  modeId: string
+): AcpMessage {
+  return {
+    jsonrpc: "2.0",
+    id,
+    method: "session/set_mode",
+    params: {
+      sessionId,
+      modeId
     }
   };
 }
@@ -1109,7 +1285,7 @@ type AvailableCommandItem = Extract<
   { kind: "available-commands" }
 >["commands"][number];
 
-type ConfigOptionItem = Extract<
+export type ConfigOptionItem = Extract<
   AcpStreamItem,
   { kind: "config-options" }
 >["options"][number];
@@ -1367,6 +1543,82 @@ export function acpSessionSetupToItems(
   return items;
 }
 
+export function hasAcpModeConfigOption(result: any): boolean {
+  const rawOptions = result?.configOptions ?? result?.config_options;
+  return (
+    Array.isArray(rawOptions) &&
+    rawOptions.some(
+      (option: any) =>
+        option?.id === "mode" || option?.category === "mode"
+    )
+  );
+}
+
+/** Avoid Claude Code's `auto` mode classifier (which emits repeated billing
+ *  warnings on third-party gateways) when FreeBuddy owns approval decisions. */
+export function resolveClaudeAcpModeOverride(input: {
+  adapter: string;
+  approvalMode?: "auto" | "ask";
+  setupOptions: ConfigOptionItem[];
+  requestedMode?: string;
+}):
+  | { modeOptionId: string; value?: string; clearRequestedMode: boolean }
+  | undefined {
+  if (input.adapter !== "claude-agent-acp" && input.adapter !== "claude") {
+    return undefined;
+  }
+  const modeOption = input.setupOptions.find(
+    (option) => option.id === "mode" || option.category === "mode"
+  );
+  if (!modeOption) return undefined;
+
+  const availableIds = new Set(
+    (modeOption.values ?? []).map((value) => value.id)
+  );
+  const currentMode = modeOption.currentValue;
+  const requested = input.requestedMode?.trim() || undefined;
+
+  let targetMode: string | undefined;
+  if (input.approvalMode === "auto") {
+    if (requested && requested !== "auto") {
+      targetMode = requested;
+    } else if (currentMode === "auto" || requested === "auto") {
+      targetMode = availableIds.has("bypassPermissions")
+        ? "bypassPermissions"
+        : availableIds.has("default")
+          ? "default"
+          : undefined;
+    }
+  } else {
+    const staleElevatedAskMode =
+      input.approvalMode === "ask" &&
+      (currentMode === "bypassPermissions" || requested === "bypassPermissions");
+    if (requested && requested !== "auto" && !staleElevatedAskMode) {
+      targetMode = requested;
+    } else if (
+      currentMode === "auto" ||
+      requested === "auto" ||
+      staleElevatedAskMode
+    ) {
+      targetMode = availableIds.has("default") ? "default" : undefined;
+    }
+  }
+
+  if (!targetMode) {
+    return requested === "auto"
+      ? { modeOptionId: modeOption.id, clearRequestedMode: true }
+      : undefined;
+  }
+  if (targetMode === currentMode) {
+    return { modeOptionId: modeOption.id, clearRequestedMode: true };
+  }
+  return {
+    modeOptionId: modeOption.id,
+    value: targetMode,
+    clearRequestedMode: false
+  };
+}
+
 export function acpSessionListToItems(
   sessionId: string,
   listResult: any
@@ -1552,7 +1804,8 @@ export function acpNonRetryableUpstreamError(update: any): string | undefined {
 export function acpUpdateToItems(
   update: any,
   fallbackSessionId?: string,
-  adapter?: string
+  adapter?: string,
+  options?: { legacyAgyBridge?: boolean }
 ): AcpStreamItem[] {
   const type = String(update?.sessionUpdate ?? "");
   switch (type) {
@@ -1561,13 +1814,18 @@ export function acpUpdateToItems(
     case "agent_message_chunk":
       {
         const text = textFromContent(update.content).trim();
+        // Native ACP can return provider failures as warning text with end_turn.
+        if (adapter === "agy-acp" && options?.legacyAgyBridge === false &&
+            /^⚠\s*[A-Z][A-Z_]+\s*\(code [45]\d{2}\):/.test(text)) {
+          return [{ kind: "error", message: text.replace(/^⚠\s*/, ""), terminal: true }];
+        }
         // agy-acp-bridge <= 0.3.1 reports a failed native `agy` result as an
         // ordinary, message-id-less assistant chunk and then resolves the ACP
         // prompt with `end_turn`. Without this adapter-specific compatibility
         // guard, timeouts such as "The stream was interrupted" are persisted
         // and announced as successful assistant replies.
         if (
-          adapter === "agy-acp" &&
+          (options?.legacyAgyBridge ?? adapter === "agy-acp") &&
           !update.messageId &&
           /^Error:\s*\S/i.test(text)
         ) {

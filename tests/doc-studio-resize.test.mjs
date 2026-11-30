@@ -19,6 +19,9 @@ test("DocStudio resizes across an Office iframe, releases the drag and retains t
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), "freebuddy-doc-resize-"));
   const server = await createServer({
     root,
+    // Parallel browser tests must not replace each other's optimized dependencies.
+    cacheDir: path.join(profile, "node_modules", ".vite"),
+    optimizeDeps: { entries: ["tests/fixtures/doc-studio-preview.html"] },
     logLevel: "error",
     server: { host: "127.0.0.1", port: 0, strictPort: false }
   });
@@ -53,8 +56,17 @@ test("DocStudio resizes across an Office iframe, releases the drag and retains t
     });
     let sequence = 0;
     const pending = new Map();
+    const browserErrors = [];
     ws.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
+      if (message.method === "Runtime.exceptionThrown") {
+        const details = message.params.exceptionDetails;
+        browserErrors.push(details.exception?.description ?? details.text);
+      }
+      if (message.method === "Network.responseReceived" && message.params.response.status >= 400) {
+        const { status, url } = message.params.response;
+        browserErrors.push(`HTTP ${status}: ${url}`);
+      }
       const request = pending.get(message.id);
       if (!request) return;
       pending.delete(message.id);
@@ -62,12 +74,12 @@ test("DocStudio resizes across an Office iframe, releases the drag and retains t
       if (message.error) request.reject(new Error(message.error.message));
       else request.resolve(message.result);
     });
-    const cdp = (method, params = {}) => new Promise((resolve, reject) => {
+    const cdp = (method, params = {}, timeoutMs = 10000) => new Promise((resolve, reject) => {
       const id = ++sequence;
       const timeout = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`Timed out: ${method}`));
-      }, 10000);
+      }, timeoutMs);
       pending.set(id, { resolve, reject, timeout });
       ws.send(JSON.stringify({ id, method, params }));
     });
@@ -76,12 +88,13 @@ test("DocStudio resizes across an Office iframe, releases the drag and retains t
       assert.equal(result.exceptionDetails, undefined, `Browser evaluation failed: ${expression}`);
       return result.result.value;
     };
-    const waitFor = async (expression) => {
-      for (let attempt = 0; attempt < 200; attempt++) {
+    const waitFor = async (expression, timeoutMs = 20000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
         if (await evaluate(expression)) return;
         await sleep(100);
       }
-      assert.fail(`Browser condition not reached: ${expression}`);
+      assert.fail(`Browser condition not reached: ${expression}\n${browserErrors.join("\n")}`);
     };
     const panelWidth = () => evaluate("document.querySelector('.ds-copilot-panel').getBoundingClientRect().width");
     const move = async (x, y) => {
@@ -89,9 +102,12 @@ test("DocStudio resizes across an Office iframe, releases the drag and retains t
       await sleep(50);
     };
     await cdp("Page.enable");
+    await cdp("Runtime.enable");
+    await cdp("Network.enable");
     await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await cdp("Page.navigate", { url: `http://127.0.0.1:${port}/tests/fixtures/doc-studio-preview.html?view=empty` });
-    await waitFor("!!document.querySelector('.ds-resize-handle') && typeof window.onOpenDocStudioFile === 'function'");
+    // Cold dependency optimization competes with the rest of the release suite.
+    await cdp("Page.navigate", { url: `http://127.0.0.1:${port}/tests/fixtures/doc-studio-preview.html?view=empty` }, 60000);
+    await waitFor("!!document.querySelector('.ds-resize-handle') && typeof window.onOpenDocStudioFile === 'function'", 60000);
 
     // An opaque-origin iframe reproduces the engine's event boundary without
     // needing an installed engine or touching any real document.
@@ -119,7 +135,7 @@ test("DocStudio resizes across an Office iframe, releases the drag and retains t
     assert.equal(await evaluate(`document.elementFromPoint(${handle.x - 300}, ${handle.y}).tagName`), "IFRAME", "the Office preview receives input again after dragging");
     assert.equal(await evaluate("localStorage.getItem('docStudio.copilotWidth')"), "550");
     await evaluate("window.__beforeResizeReload = true");
-    await cdp("Page.reload");
+    await cdp("Page.reload", {}, 30000);
     await waitFor("!window.__beforeResizeReload && !!document.querySelector('.ds-copilot-panel')");
     assert.equal(await panelWidth(), 550, "reopening retains the chosen width");
     const reopenedHandle = await evaluate("(() => { const r = document.querySelector('.ds-resize-handle').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + 200 }; })()");

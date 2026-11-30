@@ -9,6 +9,7 @@ import type {
   DraftToolEvent,
   DraftToolResolution
 } from "./shared/browserToolProtocol.js";
+import type { McpSchemeImportEvent } from "./shared/mcpSchemeLink.js";
 
 type CliInstallEvent =
   | { type: "stdout" | "stderr"; content: string }
@@ -61,8 +62,58 @@ const cli = {
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.off(channel, handler);
   },
+  onConversationDigestChanged: (
+    cb: (event: {
+      conversationId: string;
+      status: string;
+      source: string;
+      updatedAt: string;
+    }) => void
+  ): (() => void) => {
+    const channel = "conversationDigest://changed";
+    const handler = (
+      _e: IpcRendererEvent,
+      payload: {
+        conversationId: string;
+        status: string;
+        source: string;
+        updatedAt: string;
+      }
+    ) => {
+      if (payload?.conversationId) cb(payload);
+    };
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.off(channel, handler);
+  },
   codexUsage: () => ipcRenderer.invoke("cli:codexUsage"),
   antigravityUsage: () => ipcRenderer.invoke("cli:antigravityUsage"),
+  getAccountsState: (adapter: string) =>
+    ipcRenderer.invoke("cliAccounts:getState", adapter),
+  importCurrentAccount: (args: { adapter: string; label?: string }) =>
+    ipcRenderer.invoke("cliAccounts:importCurrent", args),
+  switchAccount: (args: { adapter: string; accountId: string }) =>
+    ipcRenderer.invoke("cliAccounts:switch", args),
+  startAccountLogin: (args: unknown) =>
+    ipcRenderer.invoke("cliAccounts:startLogin", args),
+  refreshAccountQuota: (args: { adapter: string; accountId?: string }) =>
+    ipcRenderer.invoke("cliAccounts:refreshQuota", args),
+  renameAccount: (args: { id: string; label: string }) =>
+    ipcRenderer.invoke("cliAccounts:rename", args),
+  deleteAccount: (id: string) =>
+    ipcRenderer.invoke("cliAccounts:delete", id),
+  onAccountsChanged: (cb: (payload: { adapter?: string; at?: number }) => void): (() => void) => {
+    const channel = "cli-accounts://changed";
+    const handler = (_e: IpcRendererEvent, payload: { adapter?: string; at?: number }) =>
+      cb(payload ?? {});
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.off(channel, handler);
+  },
+  onAccountAuthTerminalEvent: (cb: (event: unknown) => void): (() => void) => {
+    const channel = "cli-accounts://auth-terminal";
+    const handler = (_e: IpcRendererEvent, payload: unknown) => cb(payload);
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.off(channel, handler);
+  },
   usageSummary: (period?: unknown) => ipcRenderer.invoke("cli:usageSummary", period),
   refreshUsage: (period?: unknown) => ipcRenderer.invoke("cli:refreshUsage", period),
   cursorUsageStatus: () => ipcRenderer.invoke("cli:cursorUsageStatus"),
@@ -140,6 +191,25 @@ const cli = {
     ipcRenderer.invoke("cli:listConversations", args),
   listConversationOverviews: (conversationIds: string[]) =>
     ipcRenderer.invoke("cli:listConversationOverviews", conversationIds),
+  getConversationDigest: (conversationId: string) =>
+    ipcRenderer.invoke("cli:getConversationDigest", conversationId),
+  refreshConversationDigest: (args: {
+    conversationId: string;
+    forceRebuild?: boolean;
+  }) => ipcRenderer.invoke("cli:refreshConversationDigest", args),
+  searchConversationTopics: (args: {
+    query: string;
+    limit?: number;
+    includeArchived?: boolean;
+  }) => ipcRenderer.invoke("cli:searchConversationTopics", args),
+  getConversationDigestConfig: () =>
+    ipcRenderer.invoke("cli:getConversationDigestConfig"),
+  setConversationDigestConfig: (patch: {
+    enabled?: boolean;
+    providerId?: string;
+    model?: string;
+    minUserTurns?: number;
+  }) => ipcRenderer.invoke("cli:setConversationDigestConfig", patch),
   getConversation: (id: string) => ipcRenderer.invoke("cli:getConversation", id),
   createConversation: (input: unknown) =>
     ipcRenderer.invoke("cli:createConversation", input),
@@ -171,6 +241,8 @@ const cli = {
     ipcRenderer.invoke("cli:archiveConversation", { id, archived }),
   setConversationPinned: (id: string, pinned: boolean) =>
     ipcRenderer.invoke("cli:setConversationPinned", { id, pinned }),
+  setConversationTodo: (id: string, todo: boolean) =>
+    ipcRenderer.invoke("cli:setConversationTodo", { id, todo }),
   moveConversationToProject: (id: string, projectId: string | null) =>
     ipcRenderer.invoke("cli:moveConversationToProject", { id, projectId }),
   setConversationOrder: (conversationIds: string[]) =>
@@ -201,6 +273,8 @@ const cli = {
     conversationId: string,
     options?: { limit?: number; beforeCreatedAt?: string; beforeId?: string }
   ) => ipcRenderer.invoke("cli:listMessages", conversationId, options),
+  listMessagesAround: (conversationId: string, messageId: string) =>
+    ipcRenderer.invoke("cli:listMessagesAround", conversationId, messageId),
   listMessage: (id: string) =>
     ipcRenderer.invoke("cli:listMessage", id),
   readMessageDetails: (messageId: string, offset?: number) =>
@@ -215,6 +289,11 @@ const cli = {
     ipcRenderer.invoke("cli:listFollowupMessages", conversationId, excludeMessageIds),
   appendMessage: (input: unknown) =>
     ipcRenderer.invoke("cli:appendMessage", input),
+  listMessageQueues: () => ipcRenderer.invoke("cli:listMessageQueues"),
+  getMessageQueue: (id: string) => ipcRenderer.invoke("cli:getMessageQueue", id),
+  changeMessageQueue: (input: unknown) => ipcRenderer.invoke("cli:changeMessageQueue", input),
+  claimConversationSend: (input: unknown) => ipcRenderer.invoke("cli:claimConversationSend", input),
+  releaseConversationSend: (input: unknown) => ipcRenderer.invoke("cli:releaseConversationSend", input),
   updateMessage: (input: unknown) =>
     ipcRenderer.invoke("cli:updateMessage", input),
 
@@ -224,6 +303,8 @@ const cli = {
     ipcRenderer.invoke("cli:inspectTaskWorkspace", cwd),
   createTaskBranch: (input: unknown) =>
     ipcRenderer.invoke("cli:createTaskBranch", input),
+  pullTaskBranch: (cwd: string) =>
+    ipcRenderer.invoke("cli:pullTaskBranch", cwd),
   prepareTaskWorkspace: (input: unknown) =>
     ipcRenderer.invoke("cli:prepareTaskWorkspace", input),
   searchWorkspaceFiles: (cwd: string, query: string, limit?: number, roots?: string[]) =>
@@ -356,6 +437,12 @@ const cli = {
     const handler = (_e: IpcRendererEvent, payload: unknown) => cb(payload);
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.off(channel, handler);
+  },
+  onIdlePermission(cb: (event: unknown) => void): () => void {
+    const channel = "freebuddy://acp-permission";
+    const handler = (_e: IpcRendererEvent, payload: unknown) => cb(payload);
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.off(channel, handler);
   }
 };
 
@@ -391,10 +478,19 @@ const window = {
   resolveBrowserTool(resolution: BrowserToolResolution): Promise<boolean> {
     return ipcRenderer.invoke("browser-tool:resolve", resolution);
   },
-  onOpenConversation(cb: (conversationId: string, embed?: boolean) => void): () => void {
-    const handler = (_e: IpcRendererEvent, payload: string | { conversationId: string; embed?: boolean }) => {
+  onOpenConversation(
+    cb: (conversationId: string, embed?: boolean, messageId?: string) => void
+  ): () => void {
+    const handler = (
+      _e: IpcRendererEvent,
+      payload:
+        | string
+        | { conversationId: string; embed?: boolean; messageId?: string }
+    ) => {
       if (typeof payload === "string") cb(payload);
-      else if (payload && typeof payload.conversationId === "string") cb(payload.conversationId, payload.embed);
+      else if (payload && typeof payload.conversationId === "string") {
+        cb(payload.conversationId, payload.embed, payload.messageId);
+      }
     };
     ipcRenderer.on("window:open-conversation", handler);
     return () => ipcRenderer.off("window:open-conversation", handler);
@@ -483,6 +579,14 @@ const window = {
       cb(payload?.tab ?? "cli");
     ipcRenderer.on("freebuddy://open-settings", handler);
     return () => ipcRenderer.off("freebuddy://open-settings", handler);
+  },
+  onMcpImport(cb: (payload: McpSchemeImportEvent) => void): () => void {
+    const handler = (_e: IpcRendererEvent, payload: McpSchemeImportEvent) => cb(payload);
+    ipcRenderer.on("freebuddy://mcp-import", handler);
+    return () => ipcRenderer.off("freebuddy://mcp-import", handler);
+  },
+  consumePendingMcpImport(): Promise<McpSchemeImportEvent | null> {
+    return ipcRenderer.invoke("window:consume-pending-mcp-import");
   },
   onAppearanceChanged(cb: (theme: string) => void): () => void {
     const handler = (_e: IpcRendererEvent, payload: { theme?: string }) =>
@@ -848,8 +952,14 @@ const scheduledTasks = {
   listAgents: () => ipcRenderer.invoke("scheduledTasks:listAgents"),
   create: (input: unknown) => ipcRenderer.invoke("scheduledTasks:create", input),
   update: (args: unknown) => ipcRenderer.invoke("scheduledTasks:update", args),
-  delete: (id: string) => ipcRenderer.invoke("scheduledTasks:delete", id),
+  delete: (id: string, options?: { preserveAttachments?: boolean }) =>
+    ipcRenderer.invoke("scheduledTasks:delete", id, options),
   run: (id: string) => ipcRenderer.invoke("scheduledTasks:run", id),
+  claimDispatch: (id: string, options?: { force?: boolean }) =>
+    ipcRenderer.invoke("scheduledTasks:claimDispatch", id, options),
+  completeDispatch: (args: unknown) =>
+    ipcRenderer.invoke("scheduledTasks:completeDispatch", args),
+  markWaiting: (id: string) => ipcRenderer.invoke("scheduledTasks:markWaiting", id),
   onChanged: (cb: (task: unknown) => void): (() => void) => {
     const channel = "scheduledTasks://changed";
     const handler = (_e: IpcRendererEvent, task: unknown) => cb(task);

@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolvePiAcpSpawnPlan } from "./piRuntime.js";
+import { isAntigravityBridgeBinary } from "../shared/antigravity.js";
 
 /** Node 22+ emits this for `node:sqlite`; DeepSeek ACP uses it via session-query-sqlite. */
 export const DSH_ACP_NODE_DISABLE_WARNING =
@@ -28,6 +29,7 @@ export type CLIAdapterId =
   | "cursor-agent-acp"
   | "kimi-acp"
   | "qoder-acp"
+  | "comate-acp"
   | "codebuddy-acp"
   | "grok-acp"
   | "agy-acp"
@@ -212,6 +214,21 @@ export const cliAdapterDefinitions: CLIAdapterDefinition[] = [
     protocol: "acp"
   },
   {
+    // comatecli has no ACP mode; comate-acp is the adapter that provides one.
+    id: "comate-acp",
+    label: "Comate",
+    defaultBinary: "comate-acp",
+    checkProbe: { args: ["--version"], versionOptional: false },
+    streamMode: "raw",
+    commandGroup: "comate",
+    capabilities: { toolSession: true, skills: { mode: "native", nativeDirs: [".comate/skills"], reloadPolicy: "process-start" } },
+    toolSessionArgs: [],
+    toolSessionArgPrefixes: [],
+    installHint: "npm install -g comate-acp @comate/comatecli",
+    docsUrl: "https://www.npmjs.com/package/comate-acp",
+    protocol: "acp"
+  },
+  {
     id: "codebuddy-acp",
     label: "CodeBuddy",
     defaultBinary: "codebuddy",
@@ -245,15 +262,17 @@ export const cliAdapterDefinitions: CLIAdapterDefinition[] = [
   {
     id: "agy-acp",
     label: "Antigravity",
-    defaultBinary: "agy-acp",
-    checkProbe: { args: ["--version"], versionOptional: true },
+    defaultBinary: "agy",
+    checkProbe: { args: ["--version"], versionOptional: false },
     streamMode: "raw",
     commandGroup: "antigravity",
     capabilities: { toolSession: true, skills: { mode: "native", nativeDirs: [".agents/skills"], reloadPolicy: "process-start" } },
     toolSessionArgs: [],
     toolSessionArgPrefixes: [],
-    installHint: "npm install -g agy-acp-bridge",
-    docsUrl: "https://github.com/maojindao55/agy-acp",
+    installHint: process.platform === "win32"
+      ? "irm https://antigravity.google/cli/install.ps1 | iex"
+      : "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    docsUrl: "https://antigravity.google/docs/ide/extensions/acp/",
     protocol: "acp"
   },
   {
@@ -1631,8 +1650,12 @@ export function buildCommand(input: BuildCommandInput): BuiltCommand {
     }
     case "opencode-acp": {
       const { model, args: acpArgs } = splitModelArg(extra);
+      // `opencode acp` takes its working directory from the spawn cwd (1.x
+      // defaulted `--cwd` to process.cwd()) and opencode 2.x removed the
+      // `--cwd` flag entirely, so passing it breaks 2.x with
+      // "Unrecognized flag: --cwd in command opencode acp". The directory is
+      // delivered via the spawn cwd and the ACP session/new request instead.
       const args: string[] = ["acp"];
-      if (input.cwd) args.push("--cwd", input.cwd);
       args.push(...acpArgs);
       const configContent = buildOpenCodeConfigContent({
         model,
@@ -1692,6 +1715,16 @@ export function buildCommand(input: BuildCommandInput): BuiltCommand {
         protocol: "acp"
       };
     }
+    case "comate-acp": {
+      // The adapter is itself the ACP server; comatecli is resolved inside it.
+      const args: string[] = [...extra];
+      return {
+        bin,
+        args,
+        promptViaStdin: false,
+        protocol: "acp"
+      };
+    }
     case "grok-acp": {
       const args: string[] = [...extra, "agent", "stdio"];
       return {
@@ -1702,7 +1735,11 @@ export function buildCommand(input: BuildCommandInput): BuiltCommand {
       };
     }
     case "agy-acp": {
-      const args: string[] = [...extra];
+      const nativeExtra = extra[0] === "acp" ? extra.slice(1) : extra;
+      const args: string[] = isAntigravityBridgeBinary(bin)
+        ? [...extra]
+        : ["acp", ...(nativeExtra.some(arg => /^--process-per-session(?:=|$)/.test(arg))
+          ? [] : ["--process-per-session"]), ...nativeExtra];
       return {
         bin,
         args,

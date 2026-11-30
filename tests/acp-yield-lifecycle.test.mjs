@@ -12,6 +12,8 @@ import * as acp from "../dist-electron/cli/acp.js";
 import * as acpLocalDiff from "../dist-electron/cli/acpLocalDiff.js";
 import * as piTurn from "../dist-electron/cli/piTurn.js";
 import * as acpEmbeddedTerminal from "../dist-electron/cli/acpEmbeddedTerminal.js";
+import * as acpToolActivity from "../dist-electron/cli/acpToolActivity.js";
+import * as backgroundExecution from "../dist-electron/cli/backgroundExecution.js";
 import { RunMetricsCollector } from "../dist-electron/cli/runMetricsCollector.js";
 import { PiRunUsageReader } from "../dist-electron/cli/piRunUsage.js";
 import { DelegationOrchestrator, createMemoryDelegationRepository } from "../packages/delegation-runtime/dist/index.js";
@@ -24,14 +26,17 @@ const compiled = ts.transpileModule(source, {
 }).outputText;
 const require = createRequire(import.meta.url);
 
-async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions) {
+async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions, scenarioOptions) {
   const child = warm?.child ?? new EventEmitter();
   child.exitCode = null;
   child.signalCode = null;
   child.stdout ??= new PassThrough();
   child.stderr ??= new PassThrough();
   const running = new Map();
-  const events = [], requests = [], traces = [];
+  const events = [], requests = [], rpcMessages = [], traces = [];
+  let promptRequestId;
+  let sessionEstablishAttempts = 0;
+  let terminalOptions;
   const captureOrder = [];
   const timers = new Set();
   const isPi = mode.startsWith("pi-");
@@ -62,6 +67,7 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
     write(chunk, _encoding, callback) {
       const msg = JSON.parse(chunk.toString());
       requests.push(msg.method);
+      rpcMessages.push({ method: msg.method, params: msg.params });
       const failingMethod = {
         "stdin-initialize-error": "initialize",
         "stdin-prompt-error": "session/prompt",
@@ -88,8 +94,135 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
             ...(mode.startsWith("pi-v1-") ? { _meta: { piAcp: { lifecycleStatusVersion: 1, promptOutcomeVersion: 1 } } } : {}),
             agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, close: {} } } });
         }
-        else if (msg.method === "session/new" || msg.method === "session/load") reply(msg, { sessionId: "fake-session" });
+        else if (msg.method === "session/new" || msg.method === "session/load") {
+          sessionEstablishAttempts += 1;
+          if (
+            (mode === "transient-init-recover" && msg.method === "session/load" && sessionEstablishAttempts === 1) ||
+            (mode === "transient-init-exhaust" && msg.method === "session/load")
+          ) {
+            child.stdout.write(JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: {
+                code: -32603,
+                message: "Internal error",
+                data: { message: "Failed to initialize session services" }
+              }
+            }) + "\n");
+          } else if (mode === "transient-init-then-missing" && msg.method === "session/load") {
+            if (sessionEstablishAttempts === 1) {
+              child.stdout.write(JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: {
+                  code: -32603,
+                  message: "Internal error",
+                  data: { message: "Failed to initialize session services" }
+                }
+              }) + "\n");
+            } else {
+              child.stdout.write(JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: {
+                  code: -32602,
+                  message: "Invalid params",
+                  data: { message: 'Session "saved-session-123" not found' }
+                }
+              }) + "\n");
+            }
+          } else if (mode === "claude-auto-native-mode") {
+            reply(msg, {
+              sessionId: "fake-session",
+              configOptions: [
+                {
+                  id: "model",
+                  category: "model",
+                  name: "Model",
+                  type: "select",
+                  currentValue: "claude-sonnet-4-5",
+                  options: [
+                    { value: "claude-sonnet-4-5", name: "Sonnet" },
+                    { value: "claude-opus-4-6", name: "Opus" }
+                  ]
+                },
+                {
+                  id: "mode",
+                  category: "mode",
+                  name: "Mode",
+                  type: "select",
+                  currentValue: "auto",
+                  options: [
+                    { value: "default", name: "Default" },
+                    { value: "acceptEdits", name: "Accept Edits" },
+                    { value: "auto", name: "Auto" },
+                    { value: "bypassPermissions", name: "Bypass Permissions" }
+                  ]
+                }
+              ]
+            });
+          } else if (mode === "claude-auto-legacy-modes") {
+            reply(msg, {
+              sessionId: "fake-session",
+              modes: {
+                currentModeId: "auto",
+                availableModes: [
+                  { id: "default", name: "Default" },
+                  { id: "acceptEdits", name: "Accept Edits" },
+                  { id: "auto", name: "Auto" },
+                  { id: "bypassPermissions", name: "Bypass Permissions" }
+                ]
+              }
+            });
+          } else {
+            reply(msg, { sessionId: "fake-session" });
+          }
+        }
+        else if (msg.method === "session/set_config_option") {
+          reply(
+            msg,
+            mode === "claude-auto-native-mode"
+              ? {
+                  configOptions: [
+                    {
+                      id: "model",
+                      category: "model",
+                      name: "Model",
+                      type: "select",
+                      currentValue:
+                        msg.params?.configId === "model"
+                          ? msg.params.value
+                          : "claude-opus-4-6",
+                      options: [
+                        { value: "claude-sonnet-4-5", name: "Sonnet" },
+                        { value: "claude-opus-4-6", name: "Opus" }
+                      ]
+                    },
+                    {
+                      id: "mode",
+                      category: "mode",
+                      name: "Mode",
+                      type: "select",
+                      currentValue:
+                        msg.params?.configId === "mode"
+                          ? msg.params.value
+                          : "auto",
+                      options: [
+                        { value: "default", name: "Default" },
+                        { value: "acceptEdits", name: "Accept Edits" },
+                        { value: "auto", name: "Auto" },
+                        { value: "bypassPermissions", name: "Bypass Permissions" }
+                      ]
+                    }
+                  ]
+                }
+              : { configOptions: [] }
+          );
+        } else if (msg.method === "session/set_mode") {
+          reply(msg, {});
+        }
         else if (msg.method === "session/prompt") {
+          promptRequestId = msg.id;
           if (captureOptions) { assert.ok(captureOrder.includes("prepared")); captureOrder.push("prompt"); }
           if (mode === "pi-terminal-metadata") {
             notify({ sessionUpdate: "tool_call", toolCallId: "pi-tool", kind: "execute", title: "git status --short", status: "in_progress",
@@ -150,6 +283,11 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
           } else if (mode === "failed") child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "fixture prompt failed" } }) + "\n");
           else if (mode.startsWith("yield")) running.get("test-turn").yield();
           else if (mode === "cancel" || mode === "stdin-cancel-error") running.get("test-turn").cancel();
+          else if (mode === "cancel-unresponsive") running.get("test-turn").cancel();
+          else if (mode === "active-tool-dead" || mode === "active-tool-alive" || mode === "progress-during-probe" || mode === "terminal-progress-during-probe") {
+            notify({ sessionUpdate: "tool_call", toolCallId: "silent", title: "run_command", status: "in_progress",
+              ...(mode === "terminal-progress-during-probe" ? { content: [{ type: "terminal", terminalId: "host-terminal" }] } : {}) });
+          }
           else if (mode === "stdin-probe-error") { /* Wait for the inactivity probe. */ }
           else if (mode === "stdin-stream-error") child.stdin.emit("error", new Error("write EPIPE"));
           else if (mode === "stdin-permission-error" || mode === "stdin-terminal-error" || mode === "stdin-unsupported-error") {
@@ -209,6 +347,24 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
           if (["yield-close", "cancel", "pi-cancel", "pi-cancel-thinking", "pi-yield"].includes(mode)) close();
           // yield-silent deliberately never replies or exits until killed.
         } else if (msg.method === "session/list") {
+          if (mode === "terminal-progress-during-probe") {
+            terminalOptions.onOutput("host-terminal", { output: "streaming output", truncated: false, exited: false });
+            child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "unsupported" } }) + "\n");
+            setTimeout(() => {
+              notify({ sessionUpdate: "tool_call_update", toolCallId: "silent", status: "completed" });
+              reply({ id: promptRequestId }, { stopReason: "end_turn" });
+            }, 5);
+            return;
+          }
+          if (mode === "active-tool-dead") {
+            child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "unsupported" } }) + "\n");
+            return;
+          }
+          if (mode === "progress-during-probe") {
+            notify({ sessionUpdate: "tool_call_update", toolCallId: "silent", status: "completed", rawOutput: "finished" });
+            // Finish shortly after the probe returns. The stale probe must not kill the turn.
+            setTimeout(() => reply({ id: promptRequestId }, { stopReason: "end_turn" }), 5);
+          }
           if (mode === "exit-during-list") close();
           else if (mode !== "silent-cleanup") reply(msg, { sessions: [] });
         } else if (msg.method === "session/close" && mode !== "silent-cleanup") reply(msg, {});
@@ -233,11 +389,13 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
     PiRunUsageReader,
     getDataDir: () => piDataDir,
     persistFileEditItems: (_sessionId, items) => items,
-    createAcpTerminalManager: () => ({ dispose: noop }),
+    createAcpTerminalManager: options => { terminalOptions = options; return { dispose: noop }; },
     logMain: () => ({ info: (...args) => traces.push(args), warn: (...args) => traces.push(args), error: (...args) => traces.push(args) }),
     selectAcpSessionStartMode: acp.selectAcpSessionStartMode,
+    mergeCliByokModelOption: (_agentId, _adapter, options) => options,
+    hasCliByokModels: () => false,
     getLanguage: () => "en-US",
-    killProcessTree: () => { killCount++; close(); },
+    killProcessTree: () => { killCount++; if (mode !== "cancel-unresponsive") close(); },
     formatAcpAgentExitMessage: (code) => `Agent exited ${code}`
   };
   const exports = {};
@@ -246,7 +404,7 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
     setTimeout: (fn, delay) => {
       // Accelerate teardown, and the watchdog only for the failed-probe case.
       const timer = setTimeout(fn, [250, 500, 2000].includes(delay) ||
-        (mode === "stdin-probe-error" && delay === 10 * 60 * 1000) ? 10 : delay);
+        ((mode === "stdin-probe-error" || mode.startsWith("active-tool-") || mode.endsWith("progress-during-probe")) && delay === 10 * 60 * 1000) ? 10 : delay);
       timers.add(timer);
       return timer;
     },
@@ -257,6 +415,8 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
       if (name === "./acpLocalDiff.js") return acpLocalDiff;
       if (name === "./piTurn.js") return piTurn;
       if (name === "./acpEmbeddedTerminal.js") return acpEmbeddedTerminal;
+      if (name === "./acpToolActivity.js") return acpToolActivity;
+      if (name === "./backgroundExecution.js") return backgroundExecution;
       return new Proxy(services, { get: (obj, key) => key === "__esModule" ? true : obj[key] ?? noop });
     }
   };
@@ -267,9 +427,13 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
   const turn = exports.runAcpAgent({
     child, pid: 1, webContents: {},
     warmConnection, parkConnection: warmConnection ? () => { parked = true; } : undefined,
-    args: { sessionId: "test-turn", agentId: "test", adapter: isPi ? "pi-acp" : adapter, approvalMode: "auto", prompt: "test", knownStreamMessageIds: ["historical"],
+    args: { sessionId: "test-turn", agentId: "test", adapter: isPi ? "pi-acp" : adapter, approvalMode: scenarioOptions?.approvalMode ?? "auto", prompt: "test", knownStreamMessageIds: ["historical"],
+      ...(scenarioOptions?.configOptionOverrides ? { configOptionOverrides: scenarioOptions.configOptionOverrides } : {}),
       ...(captureOptions ? { conversationId: "conversation", cwd: "C:/project" } : {}) },
-    toolSessionId: warm?.sessionId ?? (mode === "metrics" ? "fake-session" : undefined),
+    toolSessionId: scenarioOptions?.toolSessionId ?? warm?.sessionId ?? (mode === "metrics" ? "fake-session" : undefined),
+    ...(scenarioOptions?.sessionServiceRetryDelaysMs
+      ? { sessionServiceRetryDelaysMs: scenarioOptions.sessionServiceRetryDelaysMs }
+      : {}),
     logStream: null, running, capturedSessions: new Map(), emit: event => { events.push(event); if (event.type === "done") captureOrder.push("done"); }, metrics,
     agentCommand: { bin: "fake", args: [], env: {} }, restartAgent: async () => { throw new Error("unexpected restart"); }
   });
@@ -280,7 +444,7 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions)
     })]);
   } finally { clearTimeout(deadline); }
   await new Promise(resolve => setTimeout(resolve, 30));
-  return { events, requests, traces, running, killCount, metricSnapshots, warmConnection, parked, child, captureOrder };
+  return { events, requests, rpcMessages, traces, running, killCount, metricSnapshots, warmConnection, parked, child, captureOrder };
 }
 
 test("Pi display-only terminal metadata reaches live output and exit events", async t => {
@@ -295,6 +459,45 @@ test("Pi display-only terminal metadata reaches live output and exit events", as
   assert.equal(call.tool, "git status --short");
   assert.equal(call.input, undefined);
   assert.equal(result.requests.includes("terminal/create"), false);
+});
+
+test("an active tool does not earn watchdog reprieves when its adapter cannot answer the probe", async t => {
+  const result = await runScenario(t, "active-tool-dead");
+  assert.equal(result.requests.filter(method => method === "session/list").length, 1);
+  assert.equal(result.events.find(event => event.type === "done").exitCode, -1);
+  assert.match(result.events.find(event => event.type === "error").message, /did not respond to a liveness probe/);
+  assert.equal(result.running.size, 0);
+});
+
+test("a responsive silent adapter still has bounded liveness reprieves", async t => {
+  const result = await runScenario(t, "active-tool-alive");
+  assert.equal(result.requests.filter(method => method === "session/list").length, 3);
+  assert.equal(result.events.find(event => event.type === "done").exitCode, -1);
+  assert.match(result.events.find(event => event.type === "error").message, /reprieves exhausted/);
+});
+
+test("tool progress during a liveness probe prevents stale timeout cancellation", async t => {
+  const result = await runScenario(t, "progress-during-probe");
+  assert.equal(result.events.find(event => event.type === "done").exitCode, 0);
+  assert.equal(result.events.some(event => event.type === "error"), false);
+  const tool = result.events.flatMap(event => event.items ?? []).find(item => item.kind === "tool-call");
+  assert.ok(tool.startedAt > 0);
+  assert.ok(tool.lastProgressAt >= tool.startedAt);
+});
+
+test("streaming client terminal output rescues the turn even when the liveness probe is unsupported", async t => {
+  const result = await runScenario(t, "terminal-progress-during-probe");
+  assert.equal(result.events.find(event => event.type === "done").exitCode, 0);
+  assert.equal(result.events.some(event => event.type === "error"), false);
+  assert.ok(result.events.some(event => event.type === "terminal-update" && event.output === "streaming output"));
+});
+
+test("cancelling a nonresponsive adapter settles the turn without a process close event", async t => {
+  const result = await runScenario(t, "cancel-unresponsive");
+  assert.ok(result.killCount > 0);
+  assert.equal(result.events.filter(event => event.type === "done").length, 1);
+  assert.equal(result.running.size, 0);
+  assert.equal(result.events.some(event => event.type === "error"), false);
 });
 
 test("modern Pi status uses diagnostics while completion follows ACP without native inference", async t => {
@@ -583,4 +786,129 @@ test("cancelled AGY turns are reaped instead of entering the warm pool", async t
   assert.equal(result.metricSnapshots.at(-1).status, "cancelled");
   assert.equal(result.requests.includes("session/list"), false);
   assert.equal(result.requests.includes("session/close"), false);
+});
+
+test("claude-agent-acp switches away from auto mode after model override and before prompt in auto mode", async t => {
+  const result = await runScenario(
+    t,
+    "claude-auto-native-mode",
+    "claude-agent-acp",
+    undefined,
+    undefined,
+    {
+      approvalMode: "auto",
+      configOptionOverrides: { model: "claude-opus-4-6" }
+    }
+  );
+  assert.equal(result.events.find(event => event.type === "done").exitCode, 0);
+  const configCalls = result.rpcMessages
+    .filter(message => message.method === "session/set_config_option")
+    .map(message => ({ configId: message.params?.configId, value: message.params?.value }));
+  assert.deepEqual(configCalls, [
+    { configId: "model", value: "claude-opus-4-6" },
+    { configId: "mode", value: "bypassPermissions" }
+  ]);
+  const lastConfigIdx = result.requests.lastIndexOf("session/set_config_option");
+  const promptIdx = result.requests.indexOf("session/prompt");
+  assert.ok(lastConfigIdx !== -1 && lastConfigIdx < promptIdx);
+});
+
+test("claude-agent-acp switches stale auto mode to default before prompt in ask mode", async t => {
+  const result = await runScenario(
+    t,
+    "claude-auto-native-mode",
+    "claude-agent-acp",
+    undefined,
+    undefined,
+    {
+      approvalMode: "ask",
+      configOptionOverrides: { mode: "auto" }
+    }
+  );
+  assert.equal(result.events.find(event => event.type === "done").exitCode, 0);
+  const configCalls = result.rpcMessages
+    .filter(message => message.method === "session/set_config_option")
+    .map(message => ({ configId: message.params?.configId, value: message.params?.value }));
+  assert.deepEqual(configCalls, [{ configId: "mode", value: "default" }]);
+  assert.ok(result.requests.indexOf("session/set_config_option") < result.requests.indexOf("session/prompt"));
+});
+
+test("claude-agent-acp falls back to session/set_mode when only legacy modes are advertised", async t => {
+  const result = await runScenario(
+    t,
+    "claude-auto-legacy-modes",
+    "claude-agent-acp",
+    undefined,
+    undefined,
+    { approvalMode: "auto" }
+  );
+  assert.equal(result.events.find(event => event.type === "done").exitCode, 0);
+  assert.equal(result.requests.includes("session/set_config_option"), false);
+  const setModeCall = result.rpcMessages.find(message => message.method === "session/set_mode");
+  assert.deepEqual(setModeCall?.params, {
+    sessionId: "fake-session",
+    modeId: "bypassPermissions"
+  });
+  assert.ok(result.requests.indexOf("session/set_mode") < result.requests.indexOf("session/prompt"));
+});
+
+test("transient session service init failure retries session/load without clearing saved toolSessionId", async t => {
+  const result = await runScenario(
+    t,
+    "transient-init-recover",
+    "cursor-agent-acp",
+    undefined,
+    undefined,
+    {
+      toolSessionId: "saved-session-123",
+      sessionServiceRetryDelaysMs: [1, 1]
+    }
+  );
+  assert.equal(result.events.find(event => event.type === "done")?.exitCode, 0);
+  const loadCalls = result.rpcMessages.filter(message => message.method === "session/load");
+  assert.equal(loadCalls.length, 2);
+  assert.deepEqual(loadCalls.map(call => call.params?.sessionId), ["saved-session-123", "saved-session-123"]);
+  assert.equal(result.requests.includes("session/new"), false);
+  assert.doesNotMatch(JSON.stringify(result.events), /no longer available/);
+  assert.equal(result.events.some(event => event.type === "error"), false);
+});
+
+test("exhausted transient session service init failures preserve saved toolSessionId instead of starting a fresh session", async t => {
+  const result = await runScenario(
+    t,
+    "transient-init-exhaust",
+    "cursor-agent-acp",
+    undefined,
+    undefined,
+    {
+      toolSessionId: "saved-session-123",
+      sessionServiceRetryDelaysMs: [1, 1]
+    }
+  );
+  assert.equal(result.requests.filter(method => method === "session/load").length, 3);
+  assert.equal(result.requests.includes("session/new"), false);
+  assert.doesNotMatch(JSON.stringify(result.events), /no longer available/);
+  const errEvent = result.events.find(event => event.type === "error");
+  assert.ok(errEvent);
+  assert.match(errEvent.message, /Failed to initialize session services/);
+  assert.doesNotMatch(errEvent.message, /no longer available/);
+  assert.notEqual(result.events.find(event => event.type === "done")?.exitCode, 0);
+});
+
+test("transient init retry that subsequently reports missing saved session clears stale session and starts fresh", async t => {
+  const result = await runScenario(
+    t,
+    "transient-init-then-missing",
+    "cursor-agent-acp",
+    undefined,
+    undefined,
+    {
+      toolSessionId: "saved-session-123",
+      sessionServiceRetryDelaysMs: [1, 1]
+    }
+  );
+  assert.equal(result.events.find(event => event.type === "done")?.exitCode, 0);
+  assert.equal(result.requests.filter(method => method === "session/load").length, 2);
+  assert.equal(result.requests.includes("session/new"), true);
+  assert.match(JSON.stringify(result.events), /Previous agent session is no longer available/);
 });

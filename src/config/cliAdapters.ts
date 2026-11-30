@@ -10,6 +10,7 @@ export type CLIAdapterId =
   | "cursor-agent-acp"
   | "kimi-acp"
   | "qoder-acp"
+  | "comate-acp"
   | "codebuddy-acp"
   | "grok-acp"
   | "agy-acp"
@@ -126,6 +127,19 @@ export const cliAdapterDefinitions: CLIAdapterDefinition[] = [
     protocol: "acp"
   },
   {
+    id: "comate-acp",
+    label: "Comate",
+    defaultBinary: "comate-acp",
+    streamMode: "raw",
+    commandGroup: "comate",
+    capabilities: { toolSession: true },
+    toolSessionArgs: [],
+    toolSessionArgPrefixes: [],
+    installHint: "npm install -g comate-acp @comate/comatecli",
+    docsUrl: "https://www.npmjs.com/package/comate-acp",
+    protocol: "acp"
+  },
+  {
     id: "codebuddy-acp",
     label: "CodeBuddy",
     defaultBinary: "codebuddy",
@@ -155,14 +169,14 @@ export const cliAdapterDefinitions: CLIAdapterDefinition[] = [
   {
     id: "agy-acp",
     label: "Antigravity",
-    defaultBinary: "agy-acp",
+    defaultBinary: "agy",
     streamMode: "raw",
     commandGroup: "antigravity",
     capabilities: { toolSession: true },
     toolSessionArgs: [],
     toolSessionArgPrefixes: [],
-    installHint: "npm install -g agy-acp-bridge",
-    docsUrl: "https://github.com/maojindao55/agy-acp",
+    installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    docsUrl: "https://antigravity.google/docs/ide/extensions/acp/",
     protocol: "acp"
   },
   {

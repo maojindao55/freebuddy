@@ -36,6 +36,8 @@ export function getDb(): DB {
   db.pragma("foreign_keys = ON");
   migrate(db);
   recoverInterruptedFileCaptures(db);
+  // Never resume unattended work after restarting the application.
+  recoverMessageQueues(db);
   const transcriptRows = db
     .prepare(
       `SELECT transcript_path FROM handoff_briefs WHERE transcript_path IS NOT NULL
@@ -61,6 +63,13 @@ export function getDataDir(): string {
   const dir = path.join(electronAppPath("userData"), "freebuddy");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+export function recoverMessageQueues(db: DB): void {
+  db.transaction(() => {
+    db.exec(`UPDATE conversation_queue_state SET paused = 1, reason = 'restart';
+      UPDATE conversation_message_queue SET claim_token = NULL;`);
+  })();
 }
 
 export function getLogDir(): string {
@@ -278,8 +287,32 @@ export function migrate(db: DB) {
       session_id TEXT NOT NULL,
       title TEXT,
       owner_id TEXT,
+      account_id TEXT,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS cli_agent_accounts (
+      id TEXT PRIMARY KEY,
+      adapter TEXT NOT NULL,
+      label TEXT NOT NULL,
+      account_identity TEXT,
+      auth_method TEXT,
+      storage_mode TEXT NOT NULL,
+      credential_encrypted TEXT,
+      profile_dir TEXT,
+      is_active INTEGER NOT NULL DEFAULT 0,
+      quota_snapshot TEXT,
+      quota_updated_at TEXT,
+      last_used_at TEXT,
+      last_synced_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cli_agent_accounts_adapter
+      ON cli_agent_accounts(adapter, is_active DESC, updated_at DESC);
+    UPDATE cli_agent_accounts
+       SET label = substr(label, 1, length(label) - 13)
+     WHERE label LIKE '% (auto-saved)' AND length(label) > 13;
 
     CREATE TABLE IF NOT EXISTS conversations (
       id TEXT PRIMARY KEY,
@@ -307,6 +340,8 @@ export function migrate(db: DB) {
       metadata TEXT,
       pinned INTEGER NOT NULL DEFAULT 0,
       pinned_at TEXT,
+      todo INTEGER NOT NULL DEFAULT 0,
+      todo_at TEXT,
       sort_position INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_conversations_updated
@@ -351,6 +386,31 @@ export function migrate(db: DB) {
     CREATE INDEX IF NOT EXISTS idx_messages_task_conv
       ON conversation_messages(task_id, conversation_id)
       WHERE task_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS conversation_queue_state (
+      conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+      paused INTEGER NOT NULL DEFAULT 0,
+      reason TEXT,
+      error TEXT
+    );
+    CREATE TABLE IF NOT EXISTS conversation_message_queue (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+      id TEXT NOT NULL UNIQUE,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      payload TEXT NOT NULL,
+      attachments TEXT NOT NULL DEFAULT '[]',
+      user_message_id TEXT NOT NULL UNIQUE,
+      assistant_message_id TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      claim_token TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_message_queue_conversation
+      ON conversation_message_queue(conversation_id, sequence);
+    CREATE TABLE IF NOT EXISTS conversation_queue_receipts (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      payload_hash TEXT NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS file_edit_blobs (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -533,6 +593,13 @@ export function migrate(db: DB) {
       cwd TEXT,
       execution_mode TEXT NOT NULL DEFAULT 'new_conversation',
       config_option_overrides TEXT,
+      target_kind TEXT NOT NULL DEFAULT 'new_conversation',
+      target_conversation_id TEXT,
+      trigger_kind TEXT NOT NULL DEFAULT 'schedule',
+      fire_at_ms INTEGER,
+      cleanup_after_run INTEGER NOT NULL DEFAULT 0,
+      attachments TEXT,
+      payload_json TEXT,
       enabled INTEGER NOT NULL DEFAULT 1,
       next_run_at TEXT,
       last_run_at TEXT,
@@ -854,6 +921,9 @@ export function migrate(db: DB) {
   if (!toolSessionCols.some((c) => c.name === "owner_id")) {
     db.exec("ALTER TABLE cli_tool_sessions ADD COLUMN owner_id TEXT");
   }
+  if (!toolSessionCols.some((c) => c.name === "account_id")) {
+    db.exec("ALTER TABLE cli_tool_sessions ADD COLUMN account_id TEXT");
+  }
 
   const messageCols = db
     .prepare("PRAGMA table_info(conversation_messages)")
@@ -893,6 +963,8 @@ export function migrate(db: DB) {
   const conversationCols = db
     .prepare("PRAGMA table_info(conversations)")
     .all() as Array<{ name: string }>;
+  const queueStateCols = db.prepare("PRAGMA table_info(conversation_queue_state)").all() as Array<{ name: string }>;
+  if (!queueStateCols.some(column => column.name === "error")) db.exec("ALTER TABLE conversation_queue_state ADD COLUMN error TEXT");
   if (!conversationCols.some((c) => c.name === "approval_mode")) {
     db.exec("ALTER TABLE conversations ADD COLUMN approval_mode TEXT");
   }
@@ -938,6 +1010,12 @@ export function migrate(db: DB) {
   if (!conversationCols.some((c) => c.name === "pinned_at")) {
     db.exec("ALTER TABLE conversations ADD COLUMN pinned_at TEXT");
   }
+  if (!conversationCols.some((c) => c.name === "todo")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN todo INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!conversationCols.some((c) => c.name === "todo_at")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN todo_at TEXT");
+  }
   if (!conversationCols.some((c) => c.name === "sort_position")) {
     db.exec("ALTER TABLE conversations ADD COLUMN sort_position INTEGER");
   }
@@ -974,6 +1052,15 @@ export function migrate(db: DB) {
   if (!workflowRunCols.some((c) => c.name === "runtime_api_version")) {
     db.exec("ALTER TABLE workflow_runs ADD COLUMN runtime_api_version TEXT");
   }
+
+  // Older team chats were created as default conversations. Their run records
+  // remain authoritative even after completion; preserve explicit special kinds.
+  db.exec(`UPDATE conversations SET kind = CASE WHEN EXISTS (
+      SELECT 1 FROM workflow_runs WHERE conversation_id = conversations.id AND kind = 'delegation'
+    ) THEN 'delegation' ELSE 'workflow' END
+    WHERE COALESCE(kind, 'default') IN ('', 'default') AND EXISTS (
+      SELECT 1 FROM workflow_runs WHERE conversation_id = conversations.id
+    )`);
 
   const workflowStepCols = db
     .prepare("PRAGMA table_info(workflow_steps)")
@@ -1124,6 +1211,36 @@ export function migrate(db: DB) {
   if (!currentScheduledTaskCols.some((c) => c.name === "config_option_overrides")) {
     db.exec("ALTER TABLE scheduled_tasks ADD COLUMN config_option_overrides TEXT");
   }
+  if (!currentScheduledTaskCols.some((c) => c.name === "target_kind")) {
+    db.exec(
+      "ALTER TABLE scheduled_tasks ADD COLUMN target_kind TEXT NOT NULL DEFAULT 'new_conversation'"
+    );
+  }
+  if (!currentScheduledTaskCols.some((c) => c.name === "target_conversation_id")) {
+    db.exec("ALTER TABLE scheduled_tasks ADD COLUMN target_conversation_id TEXT");
+  }
+  if (!currentScheduledTaskCols.some((c) => c.name === "trigger_kind")) {
+    db.exec(
+      "ALTER TABLE scheduled_tasks ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'schedule'"
+    );
+  }
+  if (!currentScheduledTaskCols.some((c) => c.name === "fire_at_ms")) {
+    db.exec("ALTER TABLE scheduled_tasks ADD COLUMN fire_at_ms INTEGER");
+  }
+  if (!currentScheduledTaskCols.some((c) => c.name === "cleanup_after_run")) {
+    db.exec(
+      "ALTER TABLE scheduled_tasks ADD COLUMN cleanup_after_run INTEGER NOT NULL DEFAULT 0"
+    );
+  }
+  if (!currentScheduledTaskCols.some((c) => c.name === "attachments")) {
+    db.exec("ALTER TABLE scheduled_tasks ADD COLUMN attachments TEXT");
+  }
+  if (!currentScheduledTaskCols.some((c) => c.name === "payload_json")) {
+    db.exec("ALTER TABLE scheduled_tasks ADD COLUMN payload_json TEXT");
+  }
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_target_conv ON scheduled_tasks(target_conversation_id)"
+  );
 
   // ---- 服务商 / Provider（模型 API 渠道，中转站/BYOK）----
   db.exec(`
@@ -1134,6 +1251,7 @@ export function migrate(db: DB) {
       protocol TEXT NOT NULL DEFAULT 'openai-chat',
       protocols TEXT,
       base_url TEXT NOT NULL,
+      anthropic_base_url TEXT,
       env_key TEXT,
       api_key_encrypted TEXT,
       api_key_preview TEXT,
@@ -1153,6 +1271,12 @@ export function migrate(db: DB) {
     CREATE INDEX IF NOT EXISTS idx_providers_preset ON providers(preset_id);
     CREATE INDEX IF NOT EXISTS idx_providers_enabled ON providers(enabled, position);
   `);
+  const currentProviderCols = db
+    .prepare("PRAGMA table_info(providers)")
+    .all() as Array<{ name: string }>;
+  if (!currentProviderCols.some((c) => c.name === "anthropic_base_url")) {
+    db.exec("ALTER TABLE providers ADD COLUMN anthropic_base_url TEXT");
+  }
   // 老 freebie-* override 迁移：只建服务商架子（不含 Key，由用户重新填），避免 Key 明文搬运
   try {
     const hasOverrides = db
@@ -1240,6 +1364,7 @@ export function migrate(db: DB) {
       env TEXT,
       enabled INTEGER NOT NULL DEFAULT 1,
       last_check_status TEXT,
+      last_check_code TEXT,
       last_check_error TEXT,
       last_check_tools TEXT,
       last_checked_at TEXT,
@@ -1264,6 +1389,7 @@ export function migrate(db: DB) {
     db.exec("ALTER TABLE user_mcp_servers ADD COLUMN headers TEXT NOT NULL DEFAULT '[]'");
   }
   for (const [name, definition] of [
+    ["last_check_code", "TEXT"],
     ["auth_type", "TEXT NOT NULL DEFAULT 'headers'"],
     ["oauth_client_id", "TEXT"],
     ["oauth_scope", "TEXT"],
@@ -1274,6 +1400,41 @@ export function migrate(db: DB) {
       db.exec(`ALTER TABLE user_mcp_servers ADD COLUMN ${name} ${definition}`);
     }
   }
+
+  // ---- ButlerBuddy Async Conversation Digest ----
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS conversation_digest_state (
+      conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+      overall_summary TEXT,
+      source TEXT NOT NULL DEFAULT 'rule',
+      status TEXT NOT NULL DEFAULT 'idle',
+      last_message_id TEXT,
+      last_message_seq INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS conversation_topics (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      source TEXT NOT NULL DEFAULT 'rule',
+      start_message_id TEXT NOT NULL,
+      end_message_id TEXT NOT NULL,
+      turn_count INTEGER NOT NULL DEFAULT 1,
+      keywords_json TEXT NOT NULL DEFAULT '[]',
+      files_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_conversation_topics_conv
+      ON conversation_topics(conversation_id, sort_order ASC);
+    CREATE INDEX IF NOT EXISTS idx_conversation_topics_updated
+      ON conversation_topics(updated_at DESC);
+  `);
 
   installHostIdempotencySchema(db);
   pruneHostIdempotencyResults({

@@ -65,6 +65,17 @@ test("renderer stream utilities re-export the sole shared accumulator", async ()
   );
 });
 
+test("tool timing survives partial output and completion merges", async () => {
+  const { appendItems } = await loadConversationUtils();
+  const initial = [{ kind: "tool-call", id: "command", tool: "run_command", status: "running", startedAt: 100, lastProgressAt: 100 }];
+  const progress = appendItems(initial, [{ kind: "tool-call", id: "command", tool: "tool", lastProgressAt: 300 }]);
+  const final = appendItems(progress, [{ kind: "tool-call", id: "command", tool: "tool", status: "completed" }]);
+  assert.equal(final[0].tool, "run_command");
+  assert.equal(final[0].startedAt, 100);
+  assert.equal(final[0].lastProgressAt, 300);
+  assert.equal(final[0].status, "completed");
+});
+
 test("appendItems coalesces repeated updates for the same tool result", async () => {
   const { appendItems } = await loadConversationUtils();
 
@@ -509,6 +520,26 @@ test("tool block renderer groups command items with the tool call", () => {
   assert.match(blockSource, /next\.kind !== "tool-result" && next\.kind !== "command"/);
   assert.match(bubbleSource, /commands=\{block\.commands\}/);
   assert.match(bubbleSource, /extras=\{block\.extras\}/);
+});
+
+test("an error card hides the redundant non-zero exit line", async () => {
+  const source = ts.transpileModule(
+    fs.readFileSync(new URL("../src/components/CLI/messageBlocks.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }
+  ).outputText.replace(
+    /import \{ appendItems \} from "@\/store\/conversationUtils";/,
+    "const appendItems = (a, b) => [...a, ...b];"
+  );
+  const { filterVisibleItems } = await import(
+    `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
+  );
+  const failedExit = { kind: "done", exitCode: -1 };
+  const error = { kind: "error", message: "authentication failed or timed out" };
+  assert.deepEqual(filterVisibleItems([error, failedExit]), [error]);
+  assert.deepEqual(filterVisibleItems([failedExit]), [failedExit]);
+  const stderr = { kind: "command-output", stream: "stderr", content: "noise" };
+  assert.deepEqual(filterVisibleItems([stderr, { ...error, details: ["log"] }]).length, 1);
+  assert.deepEqual(filterVisibleItems([stderr, error]).length, 2);
 });
 
 test("tool invocation renderer applies final result deduplication", () => {

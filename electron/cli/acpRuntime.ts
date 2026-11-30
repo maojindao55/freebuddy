@@ -22,27 +22,40 @@ import {
   buildSessionPromptRequest,
   buildSessionResumeRequest,
   buildSessionSetConfigOptionRequest,
+  buildSessionSetModeRequest,
   buildTerminalOutputResponse,
+  hasAcpModeConfigOption,
+  normalizePermissionOptions,
   parseAcpLine,
+  pickAutoApprovedOption,
+  resolveClaudeAcpModeOverride,
   selectAcpSessionStartMode,
   selectAcpAuthMethod,
+  credentialFileLoginMethod,
+  isAcpMissingCredentialMessage,
+  skipsAuthenticateRpc,
   shouldDropReplayPhaseAgentChunk,
   shouldSuppressAcpReplayByPhase,
   shouldEmitAcpUpdate,
   shouldWriteAcpStdoutLog,
   compactAcpStdoutLine,
+  emptyAcpTurnErrorMessage,
+  isNativeAntigravityAcp,
   shouldSkipUserMessageChunk,
+  shouldSkipWarmSessionLoad,
   shouldDiscardAcpToolSession,
   shouldRetryEmptyResumedDshTurn,
   textFromContent,
   updateActiveAcpToolCalls,
   isMissingSavedSessionError,
+  isTransientSessionServiceInitError,
   formatAcpRpcError,
   isAcpMetadataSessionUpdate,
   type AcpAuthMethod,
   type AcpMessage,
   type AcpSessionMeta,
-  type AcpRequestId
+  type AcpRequestId,
+  type ConfigOptionItem
 } from "./acp.js";
 import { createAcpTerminalManager } from "./acpTerminal.js";
 import { updateRuntimeRun, recordRuntimeAgentVersion } from "./check.js";
@@ -50,6 +63,7 @@ import { getDataDir } from "./db.js";
 import { persistFileEditItems } from "./fileEditBlobs.js";
 import { prepareTurnFileCapture, finalizeTurnFileCapture, type TurnFileCapture } from "./turnFileSnapshots.js";
 import { importAgyLocalDiff, withoutInlineFileBodies } from "./acpLocalDiff.js";
+import { antigravityConfigOverrides, isAntigravityBridgeBinary } from "../shared/antigravity.js";
 import { findLastPiSessionErrorMessage } from "./piRuntime.js";
 import {
   hasCliByokModels,
@@ -99,6 +113,7 @@ import {
 } from "../delegationToolService.js";
 import { BUTLERBUDDY_AGENT_ID } from "./agentProfiles.js";
 import {
+  rebindContextToolSession,
   registerContextToolSession,
   unregisterContextToolSession
 } from "../contextToolService.js";
@@ -147,7 +162,10 @@ import type { RunMetricsCollector } from "./runMetricsCollector.js";
 import { PiRunUsageReader } from "./piRunUsage.js";
 import { PiTurnTracker, piBridgeStatus, piLifecycleStatus } from "./piTurn.js";
 import { AcpEmbeddedTerminalTracker } from "./acpEmbeddedTerminal.js";
+import { AcpToolActivityTracker } from "./acpToolActivity.js";
+import { backgroundExecutionPrompt } from "./backgroundExecution.js";
 import type { AcpWarmConnection } from "./acpProcessPool.js";
+import { createAcpIdleMonitor } from "./acpIdleMonitor.js";
 
 const PERMISSION_REQUEST_TIMEOUT_MS = 2 * 60 * 1000;
 // An ACP turn blocks on a single session/prompt request that only resolves
@@ -243,6 +261,7 @@ export interface AcpRuntimeInput {
       autoCompactWindow?: number;
     };
   };
+  sessionServiceRetryDelaysMs?: number[];
   restartAgent: () => Promise<{
     child: ChildProcessByStdio<Writable, Readable, Readable>;
     pid: number;
@@ -265,6 +284,7 @@ export async function runAcpAgent({
   parkConnection,
   agentCommand,
   claudeAcpSessionOptions,
+  sessionServiceRetryDelaysMs = [1_500, 3_000],
   restartAgent
 }: AcpRuntimeInput): Promise<void> {
   let child = initialChild;
@@ -299,11 +319,16 @@ export async function runAcpAgent({
   let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
   let inactivityFired = false;
   let inactivityReprieves = 0;
+  let activityRevision = 0;
   let promptHadContent = false;
   let turnHadTerminalError = false;
   let turnTerminalErrorMessage: string | undefined;
   let turnHadLiveAgentChunk = false;
   let sessionWasResumed = false;
+  let warmSessionReused = false;
+  const previousTurnPendingAskQuestion = Boolean(warmConnection?.pendingAskQuestion);
+  let sessionSetupConfigOptions: ConfigOptionItem[] = [];
+  let sessionHasNativeModeConfigOption = false;
   let mcpServers: AcpStdioMcpServer[] = [];
   let mcpSecretValues: string[] = [];
   const redactMcpLog = (text: string) =>
@@ -314,6 +339,8 @@ export async function runAcpAgent({
   let emptySessionResetAttempted = false;
   let nonRetryableUpstreamError: string | undefined;
   const activeToolCallIds = new Set<string>();
+  const activeToolNames = new Map<string, string>();
+  const toolActivity = new AcpToolActivityTracker();
   const embeddedTerminals = new AcpEmbeddedTerminalTracker();
   let activePrompt = args.prompt;
   const sessionMeta: AcpSessionMeta | undefined = claudeAcpSessionOptions
@@ -381,6 +408,12 @@ export async function runAcpAgent({
       });
     },
     onOutput: (terminalId, snap) => {
+      if (promptStarted && !finished) {
+        activityRevision += 1;
+        armInactivityTimer();
+        const timing = toolActivity.terminalProgress(terminalId);
+        if (timing) emit({ type: "items", items: [{ kind: "tool-call", tool: "tool", ...timing }] });
+      }
       emit({
         type: "terminal-update",
         terminalId,
@@ -505,23 +538,27 @@ export async function runAcpAgent({
       return;
     }
     if (finished) return;
+    const revisionBeforeProbe = activityRevision;
     const alive = await probeAgentLiveness();
     if (finished) return;
+    // Progress can arrive while the probe is in flight. A stale probe must not
+    // cancel an active command or consume one of its liveness reprieves.
+    if (activityRevision !== revisionBeforeProbe) {
+      inactivityFired = false;
+      armInactivityTimer();
+      return;
+    }
     const minutes = Math.round(INACTIVITY_TIMEOUT_MS / 60000);
     const hasActiveToolCall = activeToolCallIds.size > 0;
     if (
-      (alive || hasActiveToolCall) &&
+      alive &&
       inactivityReprieves < MAX_INACTIVITY_REPRIEVES
     ) {
       inactivityReprieves += 1;
       appendLog(
         logStream,
         "system",
-        `inactivity after ${INACTIVITY_TIMEOUT_MS}ms; ${
-          alive
-            ? "agent responded to liveness probe"
-            : `ACP tool call still active (${activeToolCallIds.size})`
-        }; continuing (reprieve ${inactivityReprieves}/${MAX_INACTIVITY_REPRIEVES})`
+        `inactivity after ${INACTIVITY_TIMEOUT_MS}ms; agent responded to liveness probe; continuing (reprieve ${inactivityReprieves}/${MAX_INACTIVITY_REPRIEVES})`
       );
       inactivityFired = false;
       disarmInactivityTimer();
@@ -538,7 +575,7 @@ export async function runAcpAgent({
       "failed",
       -1,
       hasActiveToolCall
-        ? `Agent's active tool call produced no output for ${minutes} minutes and remained silent after ${MAX_INACTIVITY_REPRIEVES} watchdog reprieves.`
+        ? `Agent's active tool call produced no new progress for ${minutes} minutes; ${alive ? `liveness reprieves exhausted (${inactivityReprieves})` : "the agent did not respond to a liveness probe"}.`
         : alive
         ? `Agent produced no output for ${minutes} minutes and was still silent after ${MAX_INACTIVITY_REPRIEVES} liveness probes. This usually means a tool spawned a long-running process (for example a dev server or sub-agent) that held the agent's output stream open.`
         : `Agent produced no output for ${minutes} minutes and did not respond to a liveness probe. This usually means a tool spawned a long-running process (for example a dev server) that held the agent's output stream open.`
@@ -592,7 +629,7 @@ export async function runAcpAgent({
     unregisterSkillToolSession(args.sessionId);
     unregisterButlerToolSession(args.sessionId);
     unregisterDelegateToolSession(args.sessionId);
-    unregisterContextToolSession(args.sessionId);
+    if (!keepWarm) unregisterContextToolSession(args.sessionId);
     unregisterWorkspaceFsToolSession(args.sessionId);
     clearAuthenticationTerminalsForSession(args.sessionId);
     clearAuthenticationResolversForSession(args.sessionId);
@@ -700,6 +737,9 @@ export async function runAcpAgent({
           /* noop */
         }
       }
+      // Cancellation must settle the UI even if the adapter never closes its
+      // transport or answers the outstanding session/prompt request.
+      if (!finished) finish("killed", -1);
     }, 500);
   };
   const yieldRun = () => {
@@ -763,7 +803,7 @@ export async function runAcpAgent({
       }
       const updateType = String(msg.params?.update?.sessionUpdate ?? "");
       if (promptStarted) {
-        updateActiveAcpToolCalls(activeToolCallIds, msg.params?.update);
+        updateActiveAcpToolCalls(activeToolCallIds, msg.params?.update, activeToolNames);
       }
       const upstreamFailure = acpNonRetryableUpstreamError(msg.params?.update);
       if (!nonRetryableUpstreamError && upstreamFailure) {
@@ -799,6 +839,7 @@ export async function runAcpAgent({
         )
       ) {
         promptHadContent = true;
+        activityRevision += 1;
         armInactivityTimer();
       }
       if (
@@ -849,6 +890,7 @@ export async function runAcpAgent({
       const piStatus = args.adapter === "pi-acp"
         ? (piStructuredStatus ? piLifecycleStatus : piBridgeStatus)(msg.params?.update, getLanguage().startsWith("zh")) : undefined;
       if (piStatus) {
+        activityRevision += 1;
         armInactivityTimer();
         if (piStatus.kind === "retry-start") piTurn?.retrying();
         collectPiUsage();
@@ -859,7 +901,11 @@ export async function runAcpAgent({
         return;
       }
       const localDiff = importAgyLocalDiff(msg.params?.update, args.adapter);
-      const items = acpUpdateToItems(localDiff.update, sessionId, args.adapter);
+      const timing = promptStarted ? toolActivity.observe(msg.params?.update) : undefined;
+      const items = acpUpdateToItems(localDiff.update, sessionId, args.adapter, {
+        legacyAgyBridge: args.adapter === "agy-acp" && isAntigravityBridgeBinary(args.binary)
+      }).map(item =>
+        item.kind === "tool-call" && timing ? { ...item, ...timing } : item);
       piTurn?.observe(items, updateType === "tool_call" ? msg.params?.update?.toolCallId : undefined);
       metrics?.observe(items, arrivedAt);
       // Some tool calls render as plans / edits instead of tool-call items.
@@ -916,45 +962,6 @@ export async function runAcpAgent({
       }
     }
   };
-
-  function normalizePermissionOptions(raw: unknown): CliPermissionOption[] {
-    if (!Array.isArray(raw)) return [];
-    const out: CliPermissionOption[] = [];
-    for (const entry of raw) {
-      if (!entry || typeof entry !== "object") continue;
-      const e = entry as Record<string, unknown>;
-      const optionId =
-        typeof e.optionId === "string"
-          ? e.optionId
-          : typeof e.id === "string"
-            ? e.id
-            : undefined;
-      if (!optionId) continue;
-      out.push({
-        optionId,
-        name:
-          typeof e.name === "string"
-            ? e.name
-            : typeof e.label === "string"
-              ? (e.label as string)
-              : undefined,
-        kind: typeof e.kind === "string" ? (e.kind as string) : undefined
-      });
-    }
-    return out;
-  }
-
-  function pickAutoApprovedOption(
-    options: CliPermissionOption[]
-  ): CliPermissionOption | undefined {
-    const allowOnce = options.find((o) => o.kind === "allow_once");
-    if (allowOnce) return allowOnce;
-    const allowAlways = options.find((o) => o.kind === "allow_always");
-    if (allowAlways) return allowAlways;
-    const idHint = options.find((o) => /^allow(-|_)?(once|always)?$/i.test(o.optionId));
-    if (idHint) return idHint;
-    return undefined;
-  }
 
   function respondToPermission(
     requestRpcId: AcpRequestId,
@@ -1357,16 +1364,33 @@ export async function runAcpAgent({
     });
   };
 
+  const clearWarmSessionState = () => {
+    warmSessionReused = false;
+    if (!warmConnection) return;
+    warmConnection.stopIdle?.();
+    warmConnection.startIdle = undefined;
+    warmConnection.stopIdle = undefined;
+    warmConnection.sessionId = undefined;
+    warmConnection.sessionSetup = undefined;
+    warmConnection.pendingAskQuestion = undefined;
+  };
+
   const restartAndInitialize = async () => {
     const restarted = await restartAgent();
     child = restarted.child;
-    if (warmConnection) { warmConnection.child = child; warmConnection.initialize = undefined; }
+    if (warmConnection) {
+      warmConnection.child = child;
+      warmConnection.initialize = undefined;
+    }
+    clearWarmSessionState();
     pid = restarted.pid;
     activeAcpSessionId = undefined;
     promptStarted = false;
     promptHadContent = false;
     turnHadLiveAgentChunk = false;
     sessionWasResumed = false;
+    sessionSetupConfigOptions = [];
+    sessionHasNativeModeConfigOption = false;
     updateRunningProcess();
     attachConnection();
     const init = await request(buildInitializeRequest(nextId()));
@@ -1379,9 +1403,35 @@ export async function runAcpAgent({
     applyInitialize(init);
   };
 
-  const establishSession = async () => {
+  const waitForSessionServiceRetryDelay = async (delayMs: number) => {
+    if (
+      delayMs <= 0 ||
+      finished ||
+      cancellationRequested ||
+      yieldRequested ||
+      connectionClosed()
+    ) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const targetChild = child;
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        targetChild.off("close", done);
+        resolve();
+      };
+      const timer = setTimeout(done, delayMs);
+      targetChild.once("close", done);
+    });
+  };
+
+  const establishSessionAttempt = async () => {
     const emitSetupItems = (result: any) => {
       if (!activeAcpSessionId) return;
+      sessionHasNativeModeConfigOption = hasAcpModeConfigOption(result);
       const items = acpSessionSetupToItems(activeAcpSessionId, result).map(
         (item) => item.kind === "config-options"
           ? {
@@ -1395,10 +1445,35 @@ export async function runAcpAgent({
             }
           : item
       );
+      sessionSetupConfigOptions =
+        items.find((item) => item.kind === "config-options")?.options ?? [];
       if (items.length) emit({ type: "items", items });
     };
 
     sessionWasResumed = false;
+    sessionSetupConfigOptions = [];
+    sessionHasNativeModeConfigOption = false;
+    warmSessionReused = false;
+    if (
+      shouldSkipWarmSessionLoad({
+        adapter: args.adapter,
+        agentInfo,
+        warmSessionId: warmConnection?.sessionId,
+        requestedToolSessionId
+      })
+    ) {
+      activeAcpSessionId = warmConnection!.sessionId!;
+      warmSessionReused = true;
+      appendLog(
+        logStream,
+        "system",
+        `reusing warm ACP session ${activeAcpSessionId}; skipping session/load`
+      );
+      if (warmConnection?.sessionSetup) {
+        emitSetupItems(warmConnection.sessionSetup);
+      }
+      return;
+    }
     const sessionStartMode = selectAcpSessionStartMode(
       requestedToolSessionId,
       agentCaps
@@ -1415,6 +1490,7 @@ export async function runAcpAgent({
       );
       activeAcpSessionId = requestedToolSessionId!;
       sessionWasResumed = true;
+      if (warmConnection) warmConnection.sessionSetup = loaded;
       emitSetupItems(loaded);
     } else if (sessionStartMode === "resume") {
       const resumed = await request(
@@ -1428,13 +1504,54 @@ export async function runAcpAgent({
       );
       activeAcpSessionId = requestedToolSessionId!;
       sessionWasResumed = true;
+      if (warmConnection) warmConnection.sessionSetup = resumed;
       emitSetupItems(resumed);
     } else {
       const created = await request(
         buildSessionNewRequest(nextId(), args.cwd, mcpServers, sessionMeta)
       );
       activeAcpSessionId = created?.sessionId ?? created?.session_id;
+      if (warmConnection) warmConnection.sessionSetup = created;
       emitSetupItems(created);
+    }
+  };
+
+  const establishSession = async () => {
+    const retryDelaysMs = sessionServiceRetryDelaysMs;
+    const totalAttempts = 1 + retryDelaysMs.length;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await establishSessionAttempt();
+        return;
+      } catch (sessionErr) {
+        if (
+          attempt >= retryDelaysMs.length ||
+          finished ||
+          cancellationRequested ||
+          yieldRequested ||
+          connectionClosed() ||
+          !isTransientSessionServiceInitError(sessionErr)
+        ) {
+          throw sessionErr;
+        }
+        const delayMs = Math.max(0, retryDelaysMs[attempt] ?? 0);
+        appendLog(
+          logStream,
+          "system",
+          `transient ACP session service init failure on attempt ${attempt + 1}/${totalAttempts}` +
+            `${requestedToolSessionId ? ` (retaining session ${requestedToolSessionId})` : ""}; ` +
+            `retrying in ${delayMs}ms: ${formatAcpRpcError(sessionErr)}`
+        );
+        await waitForSessionServiceRetryDelay(delayMs);
+        if (
+          finished ||
+          cancellationRequested ||
+          yieldRequested ||
+          connectionClosed()
+        ) {
+          throw sessionErr;
+        }
+      }
     }
   };
 
@@ -1472,6 +1589,8 @@ export async function runAcpAgent({
     turnHadLiveAgentChunk = false;
     inactivityReprieves = 0;
     activeToolCallIds.clear();
+    activeToolNames.clear();
+    toolActivity.clear();
     // Replay suppression remains active on resumed sessions until the first
     // live chunk or non-replayed tool call signals real generation.
     armInactivityTimer();
@@ -1480,7 +1599,7 @@ export async function runAcpAgent({
         buildSessionPromptRequest(
           nextId(),
           activeAcpSessionId!,
-          activePrompt,
+          backgroundExecutionPrompt(activePrompt, process.platform),
           args.promptAttachments
         )
       );
@@ -1591,7 +1710,7 @@ export async function runAcpAgent({
   };
 
   const authenticate = async (methods: AcpAuthMethod[]) => {
-    const method = await chooseAuthMethod(methods);
+    const method = credentialFileLoginMethod(await chooseAuthMethod(methods));
     authenticationAttempted = true;
     appendLog(
       logStream,
@@ -1613,7 +1732,11 @@ export async function runAcpAgent({
         emit
       });
       await restartAndInitialize();
-      await request(buildAuthenticateRequest(nextId(), method.id));
+      // Disk-credential logins such as `comate-acp --login` have no
+      // `authenticate` RPC. Calling it fails the turn after a successful login.
+      if (!skipsAuthenticateRpc(method)) {
+        await request(buildAuthenticateRequest(nextId(), method.id));
+      }
       return true;
     }
     if (remoteIsolated && args.adapter.includes("grok")) {
@@ -1632,9 +1755,10 @@ export async function runAcpAgent({
     }
     if (e?.code === -32000) return true;
     if (e?.code === 401 || e?.code === 403) return true;
-    const message = String(e?.message ?? err).toLowerCase();
+    const message = String(e?.message ?? err);
+    if (isAcpMissingCredentialMessage(message)) return true;
     return /\b(auth|unauthorized|unauthenticated|login|credential|api key|subscription)\b/.test(
-      message
+      message.toLowerCase()
     );
   };
 
@@ -1667,6 +1791,9 @@ export async function runAcpAgent({
     requestedToolSessionId = undefined;
     activeAcpSessionId = undefined;
     sessionWasResumed = false;
+    sessionSetupConfigOptions = [];
+    sessionHasNativeModeConfigOption = false;
+    clearWarmSessionState();
   };
 
   try {
@@ -1743,9 +1870,25 @@ export async function runAcpAgent({
         );
       }
       if (args.contextReferences?.length) {
-        mcpServers.push(
-          registerContextToolSession(args.sessionId, args.contextReferences)
+        const previousRunId = warmConnection?.previousRunId;
+        const rebound = Boolean(
+          warmConnection?.contextServer &&
+            previousRunId &&
+            rebindContextToolSession(previousRunId, args.sessionId)
         );
+        const contextServer = rebound
+          ? warmConnection!.contextServer!
+          : registerContextToolSession(args.sessionId, args.contextReferences);
+        if (warmConnection) {
+          warmConnection.contextServer = contextServer;
+          if (!rebound && warmConnection.sessionId) {
+            clearWarmSessionState();
+          }
+        }
+        mcpServers.push(contextServer);
+      } else if (warmConnection?.contextServer) {
+        warmConnection.contextServer = undefined;
+        if (warmConnection.sessionId) clearWarmSessionState();
       }
       const roots = (args.workspaceRoots ?? [])
         .map((root) => (typeof root === "string" ? root.trim() : ""))
@@ -1862,7 +2005,24 @@ export async function runAcpAgent({
     }
 
     const applyConfigOptionOverrides = async () => {
-      const overrides = { ...(args.configOptionOverrides ?? {}) };
+      const overrides = { ...(args.adapter === "agy-acp"
+        ? antigravityConfigOverrides(args.configOptionOverrides, isAntigravityBridgeBinary(args.binary))
+        : args.configOptionOverrides) };
+      const resolvedMode = resolveClaudeAcpModeOverride({
+        adapter: args.adapter,
+        approvalMode: args.approvalMode,
+        setupOptions: sessionSetupConfigOptions,
+        requestedMode: overrides.mode
+      });
+      if (resolvedMode) {
+        if (resolvedMode.value) {
+          if (resolvedMode.modeOptionId !== "mode") delete overrides.mode;
+          overrides[resolvedMode.modeOptionId] = resolvedMode.value;
+        } else if (resolvedMode.clearRequestedMode) {
+          delete overrides[resolvedMode.modeOptionId];
+          delete overrides.mode;
+        }
+      }
       if (!overrides.model && args.adapter === "pi-acp") {
         const defaultPiModel = resolvePiByokDefaultModel(
           args.agentId,
@@ -1873,7 +2033,12 @@ export async function runAcpAgent({
         }
       }
       if (!Object.keys(overrides).length || !activeAcpSessionId) return;
-      const order = ["provider", "model", "thought_level"];
+      const order = [
+        "provider",
+        "model",
+        resolvedMode?.modeOptionId ?? "mode",
+        "thought_level"
+      ];
       const sortedOverrides = Object.entries(overrides).sort(([a], [b]) => {
         const ai = order.indexOf(a);
         const bi = order.indexOf(b);
@@ -1892,6 +2057,36 @@ export async function runAcpAgent({
           continue;
         }
         try {
+          if (
+            resolvedMode &&
+            configId === resolvedMode.modeOptionId &&
+            !sessionHasNativeModeConfigOption
+          ) {
+            await request(
+              buildSessionSetModeRequest(nextId(), activeAcpSessionId, value)
+            );
+            sessionSetupConfigOptions = sessionSetupConfigOptions.map(
+              (option) =>
+                option.id === configId
+                  ? {
+                      ...option,
+                      currentValue: value,
+                      currentLabel:
+                        option.values?.find((candidate) => candidate.id === value)
+                          ?.name ?? value
+                    }
+                  : option
+            );
+            if (sessionSetupConfigOptions.length) {
+              emit({
+                type: "items",
+                items: [
+                  { kind: "config-options", options: sessionSetupConfigOptions }
+                ]
+              });
+            }
+            continue;
+          }
           const result = await request(
             buildSessionSetConfigOptionRequest(
               nextId(),
@@ -1935,7 +2130,13 @@ export async function runAcpAgent({
                 }
               : item
             );
-          if (items.length) emit({ type: "items", items });
+          if (items.length) {
+            const updatedOptions = items.find(
+              (item) => item.kind === "config-options"
+            )?.options;
+            if (updatedOptions) sessionSetupConfigOptions = updatedOptions;
+            emit({ type: "items", items });
+          }
         } catch (err) {
           const message = (err as Error)?.message || String(err);
           appendLog(
@@ -1985,6 +2186,7 @@ export async function runAcpAgent({
         }
         requestedToolSessionId = undefined;
         activeAcpSessionId = undefined;
+        clearWarmSessionState();
         activePrompt = [
           args.prompt.trimEnd(),
           "",
@@ -2010,7 +2212,10 @@ export async function runAcpAgent({
         isAuthenticationRequiredError(promptErr)
       ) {
         const restarted = await authenticate(authMethods);
-        if (restarted) await establishSession();
+        if (restarted) {
+          await establishSession();
+          await applyConfigOptionOverrides();
+        }
         await runPromptOnSession();
       } else {
         throw promptErr;
@@ -2058,6 +2263,7 @@ export async function runAcpAgent({
       requestedToolSessionId = undefined;
       activeAcpSessionId = undefined;
       sessionWasResumed = false;
+      clearWarmSessionState();
       activePrompt = [
         args.prompt.trimEnd(),
         "",
@@ -2074,6 +2280,26 @@ export async function runAcpAgent({
     await syncSessionMetadataFromList();
     if (yieldRequested || finished) return;
 
+    if (!promptHadContent && !finished && !cancellationRequested) {
+      const resumedOrWarm = warmSessionReused || initialPromptResumedSession;
+      clearWarmSessionState();
+      const emptyTurnError = emptyAcpTurnErrorMessage({
+        adapter: args.adapter,
+        resumedOrWarm,
+        pendingAskQuestion: previousTurnPendingAskQuestion,
+        sessionId: activeAcpSessionId,
+        language: getLanguage()
+      });
+      if (emptyTurnError) {
+        appendLog(
+          logStream,
+          "system",
+          `ACP resumed/warm turn returned no content (session=${activeAcpSessionId ?? "unknown"} pendingAskQuestion=${previousTurnPendingAskQuestion})`
+        );
+        throw new Error(emptyTurnError);
+      }
+    }
+
     // Some agents (e.g. kimi when signed out) let session creation succeed but
     // return an empty turn because the model layer is unauthenticated. If the
     // agent advertised auth methods and produced nothing, treat it as a missing
@@ -2084,7 +2310,10 @@ export async function runAcpAgent({
         hasCliByokModels(args.agentId, args.adapter);
       if (!authenticationAttempted && !isPiByok) {
         const restarted = await authenticate(authMethods);
-        if (restarted) await establishSession();
+        if (restarted) {
+          await establishSession();
+          await applyConfigOptionOverrides();
+        }
         await runPromptOnSession();
       }
       if (!promptHadContent) {
@@ -2126,8 +2355,13 @@ export async function runAcpAgent({
       }
     }
 
+    const hasPendingAskQuestion = Array.from(activeToolNames.values()).some(
+      (name) => name === "ask_question"
+    );
     keepWarm = Boolean(warmConnection && parkConnection && activeAcpSessionId &&
-      warmConnection.initialize?._meta?.freebuddy?.persistentSession === true && !cancellationRequested &&
+      promptHadContent &&
+      (warmConnection.initialize?._meta?.freebuddy?.persistentSession === true ||
+        (isNativeAntigravityAcp(args.adapter, agentInfo) && agentCaps.loadSession)) && !cancellationRequested &&
       !connectionClosed() && !inactivityFired && !turnHadTerminalError);
     if (!keepWarm && !cancellationRequested && !connectionClosed() && agentCaps?.sessionCapabilities?.close) {
       try {
@@ -2143,6 +2377,32 @@ export async function runAcpAgent({
       warmConnection.requestId = requestId;
       warmConnection.sessionId = activeAcpSessionId;
       warmConnection.previousRunId = args.sessionId;
+      warmConnection.pendingAskQuestion = hasPendingAskQuestion;
+      if (
+        args.conversationId &&
+        isNativeAntigravityAcp(args.adapter, agentInfo) &&
+        typeof createAcpIdleMonitor === "function"
+      ) {
+        const idleMonitor = createAcpIdleMonitor({
+          child,
+          conversationId: args.conversationId,
+          acpSessionId: activeAcpSessionId!,
+          agentId: args.agentId,
+          agentName: args.agentName,
+          adapter: args.adapter,
+          binary: args.binary,
+          approvalMode: args.approvalMode,
+          ownerUserId: getCallerUserId(),
+          webContents,
+          running,
+          activeToolCallIds
+        });
+        warmConnection.startIdle = idleMonitor?.startIdle;
+        warmConnection.stopIdle = idleMonitor?.stopIdle;
+      } else {
+        warmConnection.startIdle = undefined;
+        warmConnection.stopIdle = undefined;
+      }
       finish("done", 0);
       await captureCompletion;
       parkConnection();

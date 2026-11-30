@@ -1,15 +1,21 @@
 export type MainWorkspaceView =
   | "chat"
   | "conversationBoard"
+  | "todos"
   | "scheduledTasks"
   | "workflowTeams"
   | "usage"
   | "freebie";
 
 export type MainSettingsTab =
+  | "todos"
+  | "scheduledTasks"
+  | "workflowTeams"
+  | "freebie"
   | "general"
   | "cli"
   | "providers"
+  | "mcp"
   | "skills"
   | "plugins"
   | "feed"
@@ -55,6 +61,7 @@ export interface ButlerBuddyTaskPresence {
 const WORKSPACE_VIEWS = new Set<MainWorkspaceView>([
   "chat",
   "conversationBoard",
+  "todos",
   "scheduledTasks",
   "workflowTeams",
   "usage",
@@ -62,9 +69,14 @@ const WORKSPACE_VIEWS = new Set<MainWorkspaceView>([
 ]);
 
 const SETTINGS_TABS = new Set<MainSettingsTab>([
+  "todos",
+  "scheduledTasks",
+  "workflowTeams",
+  "freebie",
   "general",
   "cli",
   "providers",
+  "mcp",
   "skills",
   "plugins",
   "feed",

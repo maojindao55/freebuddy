@@ -20,6 +20,9 @@ import type {
   CliTaskListArgs,
   CodexUsageResult,
   AntigravityUsageResult,
+  CliAccountLoginInput,
+  CliAccountMutationResult,
+  CliAgentSystemAccountState,
   AgentUsagePeriod,
   AgentUsageSummary,
   CursorUsageConnectInput,
@@ -34,6 +37,7 @@ import type {
   WorkspaceFileMatch,
   CreateTaskBranchInput,
   GitWorkspaceInfo,
+  PullTaskBranchResult,
   PrepareTaskWorkspaceInput,
   PreparedTaskWorkspace,
   PrepareAttachmentFilesResult,
@@ -60,7 +64,12 @@ import type {
   CreateConversationShareResult,
   AttachConversationSharesInput,
   AttachConversationSharesResult,
-  ConversationContextReference
+  ConversationContextReference,
+  ConversationDigest,
+  ConversationDigestChangedEvent,
+  ConversationDigestConfig,
+  ConversationDigestConfigState,
+  ConversationTopicSearchHit
 } from "@/services/cli/types";
 import type { CliStreamItem } from "@/services/cli/parsers";
 import type {
@@ -114,6 +123,8 @@ import type {
 import type {
   ScheduledTask,
   ScheduledTaskAgent,
+  ScheduledTaskDispatchClaimResult,
+  ScheduledTaskDispatchOutcome,
   ScheduledTaskInput,
   ScheduledTaskMutationResult,
   ScheduledTaskRun
@@ -133,10 +144,18 @@ declare global {
       enabled: boolean;
     }): Promise<import("@/services/providers/types").Provider>;
     reorder(ids: string[]): Promise<import("@/services/providers/types").Provider[]>;
-    test(id: string): Promise<import("@/services/providers/types").ProviderTestResult>;
+    test(
+      target: string | import("@/services/providers/types").TestProviderOptions
+    ): Promise<import("@/services/providers/types").ProviderTestResult>;
+    getApiKey(id: string): Promise<string | undefined>;
   }
 
   interface FreebuddyCli {
+    listMessageQueues(): Promise<import("../../electron/shared/messageQueueTypes").MessageQueueSnapshot[]>;
+    getMessageQueue(id: string): Promise<import("../../electron/shared/messageQueueTypes").MessageQueueSnapshot>;
+    changeMessageQueue(input: import("../../electron/shared/messageQueueTypes").MessageQueueCommand): Promise<import("../../electron/shared/messageQueueTypes").MessageQueueSnapshot>;
+    claimConversationSend(input: import("../../electron/shared/messageQueueTypes").ConversationSendClaim): Promise<boolean>;
+    releaseConversationSend(input: import("../../electron/shared/messageQueueTypes").ConversationSendClaim): Promise<void>;
     listAdapters(): Promise<CLIAdapterDefinition[]>;
 
     listOverrides(): Promise<CLIExecutorOverride[]>;
@@ -150,8 +169,44 @@ declare global {
     onRuntimeUpdated(cb: (runtime: CliRuntime) => void): () => void;
     onConversationsChanged(cb: () => void): () => void;
     onMessagesChanged(cb: (conversationId: string) => void): () => void;
+    onConversationDigestChanged?(
+      cb: (event: ConversationDigestChangedEvent) => void
+    ): () => void;
+    onIdlePermission(
+      cb: (event: {
+        conversationId: string;
+        action: "enqueue" | "remove";
+        request?: CliPermissionRequest;
+        requestId?: string;
+      }) => void
+    ): () => void;
     codexUsage(): Promise<CodexUsageResult>;
     antigravityUsage(): Promise<AntigravityUsageResult>;
+    getAccountsState?(adapter: string): Promise<CliAgentSystemAccountState>;
+    importCurrentAccount?(args: {
+      adapter: string;
+      label?: string;
+    }): Promise<CliAccountMutationResult>;
+    switchAccount?(args: {
+      adapter: string;
+      accountId: string;
+    }): Promise<CliAccountMutationResult>;
+    startAccountLogin?(
+      args: CliAccountLoginInput
+    ): Promise<CliAccountMutationResult>;
+    refreshAccountQuota?(args: {
+      adapter: string;
+      accountId?: string;
+    }): Promise<CliAgentSystemAccountState>;
+    renameAccount?(args: {
+      id: string;
+      label: string;
+    }): Promise<CliAccountMutationResult>;
+    deleteAccount?(id: string): Promise<CliAgentSystemAccountState>;
+    onAccountsChanged?(
+      cb: (payload: { adapter?: string; at?: number }) => void
+    ): () => void;
+    onAccountAuthTerminalEvent?(cb: (event: CliEvent) => void): () => void;
     usageSummary(period?: AgentUsagePeriod): Promise<AgentUsageSummary>;
     refreshUsage(period?: AgentUsagePeriod): Promise<AgentUsageSummary>;
     cursorUsageStatus(): Promise<CursorUsageStatus>;
@@ -234,6 +289,20 @@ declare global {
 
     listConversations(args?: ListConversationsArgs): Promise<Conversation[]>;
     listConversationOverviews(conversationIds: string[]): Promise<ConversationOverview[]>;
+    getConversationDigest?(conversationId: string): Promise<ConversationDigest | null>;
+    refreshConversationDigest?(args: {
+      conversationId: string;
+      forceRebuild?: boolean;
+    }): Promise<ConversationDigest | null>;
+    searchConversationTopics?(args: {
+      query: string;
+      limit?: number;
+      includeArchived?: boolean;
+    }): Promise<ConversationTopicSearchHit[]>;
+    getConversationDigestConfig?(): Promise<ConversationDigestConfigState>;
+    setConversationDigestConfig?(
+      patch: Partial<ConversationDigestConfig>
+    ): Promise<ConversationDigestConfigState>;
     getConversation(id: string): Promise<Conversation | undefined>;
     createConversation(
       input: CreateConversationInput
@@ -274,6 +343,7 @@ declare global {
     ): Promise<void>;
     archiveConversation(id: string, archived: boolean): Promise<void>;
     setConversationPinned(id: string, pinned: boolean): Promise<Conversation>;
+    setConversationTodo(id: string, todo: boolean): Promise<Conversation>;
     moveConversationToProject(
       id: string,
       projectId: string | null
@@ -304,6 +374,10 @@ declare global {
         beforeId?: string;
       }
     ): Promise<{ messages: ConversationMessage[]; hasMore: boolean }>;
+    listMessagesAround?(
+      conversationId: string,
+      messageId: string
+    ): Promise<{ messages: ConversationMessage[]; hasMore: boolean }>;
     listMessage(id: string): Promise<ConversationMessage | undefined>;
     listMessageFileEdits(messageId: string, cursor?: number, groupFiles?: boolean): Promise<FileEditPage>;
     readFileEditBlob(conversationId: string, blobKey: string, offset?: number): Promise<FileEditBlobChunk | undefined>;
@@ -322,6 +396,7 @@ declare global {
     selectDirectory(defaultPath?: string): Promise<string | null>;
     inspectTaskWorkspace(cwd: string): Promise<GitWorkspaceInfo>;
     createTaskBranch(input: CreateTaskBranchInput): Promise<GitWorkspaceInfo>;
+    pullTaskBranch(cwd: string): Promise<PullTaskBranchResult>;
     prepareTaskWorkspace(
       input: PrepareTaskWorkspaceInput
     ): Promise<PreparedTaskWorkspace>;
@@ -399,24 +474,36 @@ declare global {
     ): () => void;
     onBrowserTool(cb: (event: BrowserToolEvent) => void): () => void;
     resolveBrowserTool(resolution: BrowserToolResolution): Promise<boolean>;
-    onOpenConversation(cb: (conversationId: string, embed?: boolean) => void): () => void;
+    onOpenConversation(
+      cb: (conversationId: string, embed?: boolean, messageId?: string) => void
+    ): () => void;
     onNewConversation(cb: () => void): () => void;
     onExternalShare(cb: (payload: ExternalSharePayload) => void): () => void;
     onShellOpen(cb: (payload: ShellOpenPayload) => void): () => void;
     onOpenTaskReceipt(cb: () => void): () => void;
     onOpenView(
       cb: (payload: {
-        view: "chat" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie" | string;
+        view: "chat" | "todos" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie" | string;
         teamId?: string;
         create?: boolean;
       }) => void
     ): () => void;
     onOpenSettings(cb: (tab: string) => void): () => void;
+    onMcpImport?(
+      cb: (payload: import("../../electron/shared/mcpSchemeLink").McpSchemeImportEvent) => void
+    ): () => void;
+    consumePendingMcpImport?(): Promise<
+      import("../../electron/shared/mcpSchemeLink").McpSchemeImportEvent | null
+    >;
     onAppearanceChanged(cb: (theme: string) => void): () => void;
     setUiPresence(snapshot: {
-      workspaceView: "chat" | "conversationBoard" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie";
+      workspaceView: "chat" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie";
       settingsOpen: boolean;
       settingsTab:
+        | "todos"
+        | "scheduledTasks"
+        | "workflowTeams"
+        | "freebie"
         | "general"
         | "cli"
         | "providers"
@@ -812,8 +899,20 @@ declare global {
       id: string;
       input: ScheduledTaskInput;
     }): Promise<ScheduledTaskMutationResult>;
-    delete(id: string): Promise<boolean>;
+    delete(id: string, options?: { preserveAttachments?: boolean }): Promise<boolean>;
     run(id: string): Promise<boolean>;
+    claimDispatch(
+      id: string,
+      options?: { force?: boolean }
+    ): Promise<ScheduledTaskDispatchClaimResult>;
+    completeDispatch(args: {
+      id: string;
+      claimToken: string;
+      outcome: ScheduledTaskDispatchOutcome;
+      error?: string;
+      preserveAttachments?: boolean;
+    }): Promise<boolean>;
+    markWaiting(id: string): Promise<boolean>;
     onChanged(cb: (task?: ScheduledTask) => void): () => void;
   }
 

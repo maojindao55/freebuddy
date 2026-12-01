@@ -3,6 +3,38 @@ export interface CleanTextForSpeechOptions {
   stripMarkdown?: boolean;
 }
 
+function replaceInlineLinks(text: string): string {
+  if (!text.includes("](")) return text;
+  // Match destination parentheses once, including nested ones. An unfinished
+  // destination can then be left alone without rescanning the remaining text.
+  const linkEnds = new Map<number, number>();
+  const closing: number[] = [];
+  for (let i = text.length - 1; i >= 0; i--) {
+    if (text[i] === ")") closing.push(i);
+    if (text[i] === "(") {
+      const end = closing.pop();
+      if (end !== undefined && text[i - 1] === "]") linkEnds.set(i, end);
+    }
+  }
+
+  const pieces: string[] = [];
+  let copied = 0;
+  let labelStart = -1;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "[") labelStart = i;
+    if (text[i] !== "]" || labelStart < 0) continue;
+    const end = linkEnds.get(i + 1);
+    if (end !== undefined) {
+      const start = text[labelStart - 1] === "!" ? labelStart - 1 : labelStart;
+      pieces.push(text.slice(copied, start), text.slice(labelStart + 1, i));
+      copied = end + 1;
+      i = end;
+    }
+    labelStart = -1;
+  }
+  return pieces.length ? pieces.join("") + text.slice(copied) : text;
+}
+
 /**
  * Strips fenced code blocks, Markdown formatting, and bare URLs so TTS engines
  * read natural prose instead of punctuation and file paths.
@@ -25,10 +57,7 @@ export function cleanTextForSpeech(
   }
 
   if (stripMarkdown) {
-    // Replace Markdown images ![alt](url) -> alt
-    out = out.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
-    // Replace Markdown links [label](url) -> label
-    out = out.replace(/\[([^\]]+)\]\((?:[^()]+|\([^()]*\))*\)/g, "$1");
+    out = replaceInlineLinks(out);
     // Remove reference-style link definitions [id]: https://...
     out = out.replace(/^\s*\[[^\]]+\]:\s*\S+.*$/gm, "");
     // Remove bare HTTP(S) URLs

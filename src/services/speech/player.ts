@@ -143,12 +143,14 @@ class SpeechPlaybackController {
         this.emit({ activeMessageId: null, status: "idle" });
       }
     } catch (err) {
-      if (this.runToken !== token) return;
-      this.emit({
-        activeMessageId: id,
-        status: "error",
-        error: err instanceof Error ? err.message : String(err),
-      });
+      if (this.runToken === token) {
+        this.emit({
+          activeMessageId: id,
+          status: "error",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      throw err;
     }
   }
 
@@ -175,7 +177,7 @@ class SpeechPlaybackController {
     }
 
     const requestChunk = (idx: number) => {
-      const requestId = `tts-${token}-${idx}`;
+      const requestId = crypto.randomUUID();
       this.inFlightRequestIds.add(requestId);
       return speechClient
         .synthesize({
@@ -187,6 +189,9 @@ class SpeechPlaybackController {
         })
         .finally(() => {
           this.inFlightRequestIds.delete(requestId);
+        })
+        .then(result => ({ ok: true as const, result }), (error: unknown) => {
+          return { ok: false as const, error };
         });
     };
 
@@ -197,8 +202,10 @@ class SpeechPlaybackController {
         if (this.runToken !== token) return;
         this.emit({ activeMessageId: messageId, status: "loading" });
 
-        const synthesized = await nextPromise;
+        const chunk = await nextPromise;
         if (this.runToken !== token) return;
+        if (!chunk.ok) throw chunk.error;
+        const synthesized = chunk.result;
 
         // Prefetch the next chunk while playing the current one to keep speech seamless.
         if (i + 1 < chunks.length) {

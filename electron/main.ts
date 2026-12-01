@@ -2250,11 +2250,7 @@ function configureDefaultSessionPermissions(): void {
       return false;
     }
     if (permission === "media") {
-      const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes;
-      if (Array.isArray(mediaTypes) && mediaTypes.length > 0) {
-        return mediaTypes.every((t) => t === "audio");
-      }
-      return true;
+      return details.mediaType === "audio";
     }
     return permission === "clipboard-read" || permission === "clipboard-sanitized-write" || permission === "notifications";
   });
@@ -2270,7 +2266,7 @@ function configureDefaultSessionPermissions(): void {
     }
     if (permission === "media") {
       const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes;
-      if (Array.isArray(mediaTypes) && mediaTypes.length > 0 && !mediaTypes.every((t) => t === "audio")) {
+      if (!mediaTypes?.length || !mediaTypes.every((t) => t === "audio")) {
         callback(false);
         return;
       }
@@ -2403,7 +2399,11 @@ async function bootstrap(): Promise<void> {
   seedBuiltinDelegationTeams();
   configureDefaultSessionPermissions();
   registerCliIpc();
-  registerSpeechIpc();
+  registerSpeechIpc(() => {
+    if (butlerChatWindow && !butlerChatWindow.isDestroyed()) {
+      safeSendToWebContents(butlerChatWindow.webContents, "speech:configChanged", undefined);
+    }
+  });
   registerTaskNotificationIpc();
   registerButlerBuddyWindowIpc();
   bindConversationNotifier((conversationId) => {

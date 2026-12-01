@@ -1105,6 +1105,11 @@ const providers = {
 };
 
 const speech = {
+  onConfigChanged: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("speech:configChanged", handler);
+    return () => ipcRenderer.off("speech:configChanged", handler);
+  },
   getConfig: () => ipcRenderer.invoke("speech:getConfig"),
   saveProvider: (input: unknown) => ipcRenderer.invoke("speech:saveProvider", input),
   savePreferences: (patch: unknown) => ipcRenderer.invoke("speech:savePreferences", patch),

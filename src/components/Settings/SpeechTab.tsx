@@ -5,6 +5,7 @@ import { isSpeechProviderReady } from "../../../electron/shared/speechCatalog";
 import { speechClient, type SpeechPreferences } from "@/services/speech/client";
 import { useProviderStore } from "@/store/providerStore";
 import { useSpeechStore } from "@/store/speechStore";
+import { monitorMicrophoneLevel } from "@/services/speech/microphoneLevel";
 import "./SpeechTab.css";
 
 interface AudioInputDeviceOption {
@@ -26,7 +27,7 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
   const [micTestLevel, setMicTestLevel] = useState(0);
   const [micTestPeak, setMicTestPeak] = useState(0);
   const [micTestError, setMicTestError] = useState<string | null>(null);
-  const micTestCleanupRef = useRef<(() => void) | null>(null);
+  const micTestRef = useRef<AbortController | null>(null);
 
   const refreshAudioDevices = useCallback(async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -60,8 +61,8 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
 
   useEffect(() => {
     return () => {
-      micTestCleanupRef.current?.();
-      micTestCleanupRef.current = null;
+      micTestRef.current?.abort();
+      micTestRef.current = null;
     };
   }, []);
 
@@ -98,102 +99,48 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
   }
 
   const stopMicTest = () => {
-    micTestCleanupRef.current?.();
-    micTestCleanupRef.current = null;
+    micTestRef.current?.abort();
+    micTestRef.current = null;
     setMicTesting(false);
     setMicTestLevel(0);
   };
 
   const startMicTest = async () => {
-    if (micTesting) {
+    if (micTestRef.current) {
       stopMicTest();
       return;
     }
+    const controller = new AbortController();
+    micTestRef.current = controller;
+    const { signal } = controller;
+    setMicTesting(true);
     setMicTestError(null);
     setMicTestPeak(0);
     setMicTestLevel(0);
     try {
       const statusRes = await speechClient.microphoneStatus();
+      signal.throwIfAborted();
       if (statusRes.status === "not-determined") {
         const reqRes = await speechClient.requestMicrophone();
+        signal.throwIfAborted();
         if (!reqRes.granted) {
-          setMicTestError(t("speech.micDenied"));
-          return;
+          throw new Error(t("speech.micDenied"));
         }
       } else if (statusRes.status === "denied" || statusRes.status === "restricted") {
-        setMicTestError(t("speech.micDenied"));
-        return;
+        throw new Error(t("speech.micDenied"));
       }
 
       if (!navigator.mediaDevices?.getUserMedia) {
-        setMicTestError(t("speech.micTestNoSignal"));
-        return;
+        throw new Error(t("speech.micTestNoSignal"));
       }
 
-      const deviceId = prefs.asrInputDeviceId?.trim();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: deviceId ? { deviceId: { ideal: deviceId } } : true,
-        video: false,
+      await monitorMicrophoneLevel(prefs.asrInputDeviceId?.trim(), signal, (level, peak) => {
+        setMicTestLevel(level);
+        setMicTestPeak(peak);
       });
-      void refreshAudioDevices();
-
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      if (ctx.state === "suspended") {
-        await ctx.resume();
-      }
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      const buf = new Float32Array(analyser.fftSize);
-      source.connect(analyser);
-
-      let maxPeak = 0;
-      const timer = window.setInterval(() => {
-        analyser.getFloatTimeDomainData(buf);
-        let sum = 0;
-        let framePeak = 0;
-        for (let i = 0; i < buf.length; i += 1) {
-          const v = buf[i];
-          const abs = Math.abs(v);
-          if (abs > framePeak) framePeak = abs;
-          sum += v * v;
-        }
-        const rms = Math.min(1, Math.sqrt(sum / buf.length));
-        if (framePeak > maxPeak) {
-          maxPeak = framePeak;
-          setMicTestPeak(maxPeak);
-        }
-        setMicTestLevel(rms);
-      }, 60);
-
-      micTestCleanupRef.current = () => {
-        window.clearInterval(timer);
-        try {
-          analyser.disconnect();
-        } catch {
-          // ignore
-        }
-        try {
-          source.disconnect();
-        } catch {
-          // ignore
-        }
-        for (const track of stream.getTracks()) {
-          try {
-            track.stop();
-          } catch {
-            // ignore
-          }
-        }
-        if (ctx.state !== "closed") {
-          void ctx.close().catch(() => {});
-        }
-      };
-      setMicTesting(true);
+      if (!signal.aborted) void refreshAudioDevices();
     } catch (err) {
+      if (signal.aborted) return;
       const msg = err instanceof Error ? err.message : String(err);
       setMicTestError(
         /denied|permission|notallowed/i.test(msg) ? t("speech.micDenied") : msg

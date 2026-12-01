@@ -39,6 +39,7 @@ interface SpeechState {
 }
 
 export const useSpeechStore = create<SpeechState>((set, get) => {
+  let refreshVersion = 0;
   speechPlayer.subscribe((snap) => {
     set({
       speakingMessageId: snap.activeMessageId,
@@ -62,6 +63,7 @@ export const useSpeechStore = create<SpeechState>((set, get) => {
     },
 
     async refresh() {
+      const version = ++refreshVersion;
       if (!speechClient.isAvailable()) {
         set({ loaded: true, loading: false, config: null });
         return;
@@ -69,14 +71,15 @@ export const useSpeechStore = create<SpeechState>((set, get) => {
       set({ loading: true, error: undefined });
       try {
         const config = await speechClient.getConfig();
-        set({ config, loaded: true, error: undefined });
+        if (version === refreshVersion) set({ config, loaded: true, error: undefined });
       } catch (err) {
+        if (version !== refreshVersion) return;
         set({
           loaded: true,
           error: err instanceof Error ? err.message : String(err),
         });
       } finally {
-        set({ loading: false });
+        if (version === refreshVersion) set({ loading: false });
       }
     },
 

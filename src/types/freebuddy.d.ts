@@ -152,6 +152,7 @@ declare global {
 
   interface FreebuddySpeech {
     getConfig(): Promise<import("../../electron/shared/speechTypes").SpeechConfigSnapshot>;
+    onConfigChanged(cb: () => void): () => void;
     saveProvider(
       input: import("../../electron/shared/speechTypes").SpeechProviderConfigUpdate
     ): Promise<import("../../electron/shared/speechTypes").SpeechProviderConfig>;

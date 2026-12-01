@@ -59,14 +59,18 @@ export async function requestMicrophonePermission(): Promise<SpeechMicrophoneReq
   return { granted: true, status: "granted" };
 }
 
-export function registerSpeechIpc(): void {
+export function registerSpeechIpc(onConfigChanged: () => void): void {
   registerHandler("speech:getConfig", () => getSpeechConfig());
-  registerHandler("speech:saveProvider", (_e, input: SpeechProviderConfigUpdate) =>
-    saveSpeechProvider(input)
-  );
-  registerHandler("speech:savePreferences", (_e, patch: Partial<SpeechPreferences>) =>
-    saveSpeechPreferences(patch)
-  );
+  registerHandler("speech:saveProvider", (_e, input: SpeechProviderConfigUpdate) => {
+    const saved = saveSpeechProvider(input);
+    onConfigChanged();
+    return saved;
+  });
+  registerHandler("speech:savePreferences", (_e, patch: Partial<SpeechPreferences>) => {
+    const saved = saveSpeechPreferences(patch);
+    onConfigChanged();
+    return saved;
+  });
   registerHandler("speech:testProvider", (_e, req: SpeechTestRequest) =>
     testSpeechProvider(req)
   );

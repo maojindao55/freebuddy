@@ -41,9 +41,8 @@ import { SpeechProviderPanel } from "./SpeechProviderPanel";
 import { DASHSCOPE_ENDPOINT_ORIGINS, inferDashScopePresetFromUrl, inferLinkedSpeechKind, speechConnectionId } from "../../../electron/shared/speechCatalog";
 import { useSpeechStore } from "@/store/speechStore";
 
-const DASHSCOPE_NATIVE_PRESET: ProviderPreset = {
+const DASHSCOPE_NATIVE_PRESET: Omit<ProviderPreset, "name"> = {
   id: "dashscope-native",
-  name: "阿里百炼 (DashScope)",
   protocol: "openai-chat",
   baseUrl: `${DASHSCOPE_ENDPOINT_ORIGINS["payg-cn"]}/compatible-mode/v1`,
   consoleUrl: "https://bailian.console.aliyun.com/",
@@ -158,8 +157,9 @@ export function ProviderEditor({
 
   const preset = useMemo(
     () => initial || !presetId ? undefined : presetId === DASHSCOPE_NATIVE_PRESET.id
-      ? DASHSCOPE_NATIVE_PRESET : FREEBIE_BUNDLED_PROVIDERS.find((p) => p.id === presetId),
-    [initial, presetId],
+      ? { ...DASHSCOPE_NATIVE_PRESET, name: t("speech.providers.dashscope.name") }
+      : FREEBIE_BUNDLED_PROVIDERS.find((p) => p.id === presetId),
+    [initial, presetId, t],
   );
 
   const panelId = useId();

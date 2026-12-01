@@ -22,6 +22,118 @@ function importTranspiledTs(relPath) {
   return import(transpiledTsUrl(readRepoFile(relPath)));
 }
 
+test("microphone level test releases late streams and cancels a pending AudioContext resume", async () => {
+  const source = ts.transpileModule(readRepoFile("../src/services/speech/microphoneLevel.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let stops = 0;
+  let closes = 0;
+  const stream = { getTracks: () => [{ stop: () => stops++ }] };
+  const capture = Promise.withResolvers();
+  const resumed = Promise.withResolvers();
+  const resuming = Promise.withResolvers();
+  class AudioContext {
+    state = "suspended";
+    resume() { resuming.resolve(); return resumed.promise; }
+    async close() { closes++; this.state = "closed"; }
+  }
+  const moduleExports = {};
+  runInNewContext(source, {
+    exports: moduleExports,
+    navigator: { mediaDevices: { getUserMedia: () => capture.promise } },
+    window: { AudioContext, clearInterval },
+  });
+  const first = new AbortController();
+  const pending = moduleExports.monitorMicrophoneLevel("", first.signal, assert.fail);
+  first.abort();
+  capture.resolve(stream);
+  await pending;
+  assert.equal(stops, 1);
+  assert.equal(closes, 0);
+
+  const second = new AbortController();
+  const monitoring = moduleExports.monitorMicrophoneLevel("", second.signal, assert.fail);
+  await resuming.promise;
+  second.abort();
+  assert.equal(stops, 2);
+  assert.equal(closes, 1);
+  resumed.resolve();
+  await monitoring;
+});
+
+test("media permission callbacks accept only explicit audio checks and audio-only requests", () => {
+  const main = readRepoFile("../dist-electron/main.js");
+  const start = main.indexOf("function configureDefaultSessionPermissions()");
+  const end = main.indexOf("async function bootstrap()", start);
+  assert.ok(start >= 0 && end > start);
+  let check, request;
+  runInNewContext(main.slice(start, end) + "\nconfigureDefaultSessionPermissions();", {
+    session: { defaultSession: {
+      setPermissionCheckHandler(handler) { check = handler; },
+      setPermissionRequestHandler(handler) { request = handler; },
+    } },
+    isTrustedFreebuddyAppOrigin: () => true,
+    process: { platform: "win32" },
+  });
+  for (const mediaType of ["audio", "video", "unknown", undefined]) {
+    assert.equal(check(null, "media", "file://", { mediaType }), mediaType === "audio");
+  }
+  for (const mediaTypes of [["audio"], ["video"], ["audio", "video"], [], undefined]) {
+    let allowed;
+    request(null, "media", result => { allowed = result; }, { mediaTypes });
+    assert.equal(allowed, mediaTypes?.length === 1 && mediaTypes[0] === "audio");
+  }
+});
+
+test("independent players use unique IDs, report preview errors and handle prefetch failures during playback", async () => {
+  const source = ts.transpileModule(readRepoFile("../src/services/speech/player.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const audio = { audio: new Uint8Array([1]), mimeType: "audio/mpeg" };
+  const requestIds = [];
+  const playbackStarted = Promise.withResolvers();
+  let finishPlayback;
+  function createPlayer(chunks, synthesize, play) {
+    const moduleExports = {};
+    runInNewContext(source, {
+      exports: moduleExports, crypto, Blob, URL, Error,
+      Audio: class {
+        play() { return play(this); }
+        pause() {} removeAttribute() {} load() {}
+      },
+      require(id) {
+        if (id === "./client") return { speechClient: { synthesize, isAvailable: () => true } };
+        if (id.endsWith("/speechText")) return { cleanTextForSpeech: text => text, chunkTextForSpeech: () => chunks };
+        if (id === "i18next") return {};
+        throw new Error(id);
+      },
+    });
+    return moduleExports.speechPlayer;
+  }
+  async function synthesize({ requestId, text }) {
+    requestIds.push(requestId);
+    if (text === "second") throw new Error("prefetch failed");
+    return audio;
+  }
+  const reader = createPlayer(["first", "second"], synthesize, async element => {
+    finishPlayback = () => element.onended();
+    playbackStarted.resolve();
+  });
+  const other = createPlayer(["first"], synthesize, async element => {
+    queueMicrotask(() => element.onended());
+  });
+  const reading = reader.speakMessage("one", "text", {});
+  await playbackStarted.promise;
+  await other.speakMessage("two", "text", {});
+  assert.equal(new Set(requestIds).size, 3);
+  await new Promise(resolve => setImmediate(resolve));
+  finishPlayback();
+  await reading;
+  assert.equal(reader.getSnapshot().error, "prefetch failed");
+  const preview = createPlayer([], synthesize, async () => { throw new Error("decode failed"); });
+  await assert.rejects(preview.playPreview("preview", audio.audio, audio.mimeType), /decode failed/);
+});
+
 test("wavEncoder encodes valid 16-bit mono PCM WAV, downsamples, and computes RMS", async () => {
   const wavMod = await importTranspiledTs("../src/services/speech/wavEncoder.ts");
 
@@ -178,6 +290,8 @@ test("voice recorder previews only new audio, then flushes while releasing the m
 
 test("speechText strips code blocks & markdown, chunks long text, and builds silent WAV", async () => {
   const textMod = await import("../dist-electron/shared/speechText.js");
+  assert.equal(textMod.cleanTextForSpeech("See [guide](docs/a(b(c))) and ![plot](fig(1).png)."), "See guide and plot.");
+  assert.equal(textMod.cleanTextForSpeech("Unfinished [guide](draft and [ok](doc)"), "Unfinished [guide](draft and ok");
 
   const input = [
     "# 标题 Summary",

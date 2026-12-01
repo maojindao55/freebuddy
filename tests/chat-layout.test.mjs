@@ -209,7 +209,7 @@ test("new-task page keeps task controls in one toolbar and workspace context bel
   const toolbar = newTaskHome.slice(toolbarStart, contextStart);
   assert.match(toolbar, /onSelectAttachments/);
   assert.match(toolbar, /onMember/);
-  assert.match(toolbar, /onPermissionMode/);
+  assert.doesNotMatch(toolbar, /onPermissionMode/);
   assert.match(toolbar, /className="new-task-send/);
   assert.doesNotMatch(toolbar, /selectWorkspace/);
   assert.ok(contextStart > toolbarStart);
@@ -290,20 +290,27 @@ test("sidebar primary navigation exposes a clear current page in team and normal
   assert.match(stylesSource, /\.sidebar-primary-item:focus-visible\s*\{/);
 });
 
-test("new-task toolbar keeps agent compact and reuses the chat permission pill", () => {
+test("composer exposes approval in context and keeps the new-task agent and model in the toolbar", () => {
   const newTaskHome = chatViewSource.slice(
     chatViewSource.indexOf("function NewTaskHome")
   );
   const toolbarStart = newTaskHome.indexOf('className="new-task-toolbar"');
-  const toolbarEnd = newTaskHome.indexOf("new-task-warn", toolbarStart);
+  const toolbarEnd = newTaskHome.indexOf('data-testid="new-task-context-bar"', toolbarStart);
   const toolbar = newTaskHome.slice(toolbarStart, toolbarEnd);
+  const context = newTaskHome.slice(toolbarEnd, newTaskHome.indexOf("new-task-warn", toolbarEnd));
+  const chatContext = chatViewSource.slice(
+    chatViewSource.indexOf('className="composer-context-row"'),
+    chatViewSource.indexOf("{composerAccessory}")
+  );
 
   assert.match(toolbar, /<AgentPicker/);
   assert.match(toolbar, /groups=\{agentAvailability\}/);
   assert.doesNotMatch(toolbar, /<span>\{t\("chat\.agent"\)\}<\/span>/);
-  assert.match(toolbar, /className="composer-permission"/);
-  assert.match(toolbar, /className="composer-permission-label"/);
-  assert.match(toolbar, /className="composer-permission-select"/);
+  assert.match(toolbar, /<SessionConfigPicker/);
+  assert.doesNotMatch(toolbar, /<ComposerApprovalSelect/);
+  assert.match(context, /<ComposerApprovalSelect[^>]+onChange=\{onPermissionMode\}/);
+  assert.match(chatContext, /<ComposerApprovalSelect[\s\S]+setApprovalMode\(conv\.id, next\)/);
+  assert.match(stylesSource, /@container composer \(max-width: 540px\)/);
 });
 
 test("team picker keeps its accessible label without a visible prefix", () => {

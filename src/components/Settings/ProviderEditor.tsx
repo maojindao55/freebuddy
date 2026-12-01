@@ -22,6 +22,7 @@ import type {
   Provider,
   ProviderEndpointTestResult,
   ProviderModel,
+  ProviderPreset,
   ProviderProtocol,
 } from "@/services/providers/types";
 import {
@@ -36,6 +37,20 @@ import {
   inferModelGroup,
 } from "@/services/providers/modelUtils";
 import { ProviderBrandIcon } from "./ProviderBrandIcon";
+import { SpeechProviderPanel } from "./SpeechProviderPanel";
+import { DASHSCOPE_ENDPOINT_ORIGINS, inferDashScopePresetFromUrl, inferLinkedSpeechKind, speechConnectionId } from "../../../electron/shared/speechCatalog";
+import { useSpeechStore } from "@/store/speechStore";
+
+const DASHSCOPE_NATIVE_PRESET: Omit<ProviderPreset, "name"> = {
+  id: "dashscope-native",
+  protocol: "openai-chat",
+  baseUrl: `${DASHSCOPE_ENDPOINT_ORIGINS["payg-cn"]}/compatible-mode/v1`,
+  consoleUrl: "https://bailian.console.aliyun.com/",
+  icon: "qwen",
+  models: [],
+};
+
+type ProviderPanel = "models" | "connection" | "speech";
 
 const PROTOCOLS: ProviderProtocol[] = [
   "openai-chat",
@@ -71,6 +86,7 @@ const PROTOCOL_CONFIG: Record<
 };
 
 function detectConsoleUrl(baseUrl: string, presetId?: string): string | undefined {
+  if (inferLinkedSpeechKind(baseUrl) === "dashscope") return DASHSCOPE_NATIVE_PRESET.consoleUrl;
   if (presetId) {
     const p = FREEBIE_BUNDLED_PROVIDERS.find((x) => x.id === presetId);
     if (p?.consoleUrl) return p.consoleUrl;
@@ -122,6 +138,7 @@ export interface ProviderEditorProps {
   initial?: Provider;
   /** Bundled preset to prefill the "new provider" form with. */
   presetId?: string;
+  allowSpeech?: boolean;
   onSaved: (saved: Provider) => void;
   onDeleted?: (id: string) => void;
 }
@@ -129,6 +146,7 @@ export interface ProviderEditorProps {
 export function ProviderEditor({
   initial,
   presetId,
+  allowSpeech = false,
   onSaved,
   onDeleted,
 }: ProviderEditorProps) {
@@ -138,12 +156,21 @@ export function ProviderEditor({
   const applyHealth = useProviderStore((s) => s.applyHealth);
 
   const preset = useMemo(
-    () => (initial || !presetId ? undefined : FREEBIE_BUNDLED_PROVIDERS.find((p) => p.id === presetId)),
-    [initial, presetId],
+    () => initial || !presetId ? undefined : presetId === DASHSCOPE_NATIVE_PRESET.id
+      ? { ...DASHSCOPE_NATIVE_PRESET, name: t("speech.providers.dashscope.name") }
+      : FREEBIE_BUNDLED_PROVIDERS.find((p) => p.id === presetId),
+    [initial, presetId, t],
   );
 
   const panelId = useId();
-  const [activePanel, setActivePanel] = useState<"models" | "connection">(initial ? "models" : "connection");
+  const [requestedPanel, setActivePanel] = useState<ProviderPanel>(initial ? "models" : "connection");
+  const savedSpeechKind = useSpeechStore((state) =>
+    initial ? state.config?.providers[speechConnectionId("openai", initial.id)]?.kind : undefined);
+  const speechKind = allowSpeech && initial
+    ? savedSpeechKind ?? inferLinkedSpeechKind(initial.baseUrl) ?? "openai"
+    : null;
+  const panels: ProviderPanel[] = speechKind ? ["models", "connection", "speech"] : ["models", "connection"];
+  const activePanel = panels.includes(requestedPanel) ? requestedPanel : "connection";
   const [name, setName] = useState(initial?.name ?? preset?.name ?? "");
   const [selectedProtocols, setSelectedProtocols] = useState<ProviderProtocol[]>(
     () => {
@@ -631,6 +658,7 @@ export function ProviderEditor({
         </div>
 
         <div className="provider-detail-actions">
+          {activePanel !== "speech" && (
           <button
             type="button"
             className="provider-header-btn secondary"
@@ -641,6 +669,7 @@ export function ProviderEditor({
             <RefreshCw size={14} className={testing ? "spinning" : ""} />
             <span>{testing ? t("providers.testing") : t("providers.testConnection")}</span>
           </button>
+          )}
           {!initial ? (
             <button
               type="button"
@@ -674,21 +703,23 @@ export function ProviderEditor({
         onKeyDown={(event) => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
-          const next = event.key === "Home" ? "models" : event.key === "End" ? "connection" : activePanel === "models" ? "connection" : "models";
+          const offset = event.key === "ArrowLeft" ? -1 : 1;
+          const nextIndex = (panels.indexOf(activePanel) + offset + panels.length) % panels.length;
+          const next = event.key === "Home" ? panels[0] : event.key === "End" ? panels[panels.length - 1] : panels[nextIndex];
           setActivePanel(next);
           event.currentTarget.querySelector<HTMLButtonElement>(`[data-panel="${next}"]`)?.focus();
         }}>
-        {(["models", "connection"] as const).map((panel) => (
+        {panels.map((panel) => (
           <button key={panel} id={`${panelId}-${panel}-tab`} role="tab" type="button"
             data-panel={panel} aria-selected={activePanel === panel}
             aria-controls={`${panelId}-${panel}`} tabIndex={activePanel === panel ? 0 : -1}
             onClick={() => setActivePanel(panel)}>
-            {t(panel === "models" ? "providers.modelsTab" : "providers.connectionTab")}
+            {t(panel === "speech" ? "speech.capabilityTab" : panel === "models" ? "providers.modelsTab" : "providers.connectionTab")}
             {panel === "models" && <span className="provider-tab-count">{models.length}</span>}
           </button>
         ))}
       </div>
-      {(testResult || modelMessage) && (
+      {activePanel !== "speech" && (testResult || modelMessage) && (
         <div className="provider-feedback" role="status">
             {testResult ? (
               <div className="provider-test-result-wrap">
@@ -779,7 +810,7 @@ export function ProviderEditor({
         </div>
       )}
 
-      {/* Keep both panels mounted so switching tabs preserves form and filter state. */}
+      {/* Keep panels mounted so switching tabs preserves form and filter state. */}
       <div className="provider-editor-compact">
         <div className="provider-compact-config provider-panel" id={`${panelId}-connection`}
           role="tabpanel" aria-labelledby={`${panelId}-connection-tab`} hidden={activePanel !== "connection"} tabIndex={0}>
@@ -837,6 +868,29 @@ export function ProviderEditor({
 
           <div className="provider-compact-field provider-compact-url">
             <div className="provider-url-stack">
+              {allowSpeech && hasOpenAiEndpoint && (
+                initial?.presetId === DASHSCOPE_NATIVE_PRESET.id || preset?.id === DASHSCOPE_NATIVE_PRESET.id ||
+                inferLinkedSpeechKind(baseUrl) === "dashscope" || (initial && inferLinkedSpeechKind(initial.baseUrl) === "dashscope")
+              ) && (
+                <div className="speech-field">
+                  <label htmlFor={`${panelId}-dashscope-channel`}>{t("speech.dashscopeEndpoint")}</label>
+                  <select id={`${panelId}-dashscope-channel`}
+                    value={inferDashScopePresetFromUrl(baseUrl) ?? "custom"}
+                    onChange={(event) => {
+                      const origin = DASHSCOPE_ENDPOINT_ORIGINS[event.target.value as keyof typeof DASHSCOPE_ENDPOINT_ORIGINS];
+                      setBaseUrl(origin ? `${origin}/compatible-mode/v1` : "");
+                      if (origin && hasAnthropicEndpoint && inferLinkedSpeechKind(anthropicBaseUrl) === "dashscope") {
+                        setAnthropicBaseUrl(`${origin}/apps/anthropic`);
+                      }
+                    }}>
+                    <option value="payg-cn">{t("speech.dashscopePresetPaygCn")}</option>
+                    <option value="payg-intl">{t("speech.dashscopePresetPaygIntl")}</option>
+                    <option value="token-plan-cn">{t("speech.dashscopePresetTokenPlanCn")}</option>
+                    <option value="token-plan-intl">{t("speech.dashscopePresetTokenPlanIntl")}</option>
+                    <option value="custom">{t("speech.dashscopePresetCustom")}</option>
+                  </select>
+                </div>
+              )}
               {hasOpenAiEndpoint ? (
                 <div className="provider-url-item">
                   <div className="provider-url-label-row">
@@ -987,6 +1041,12 @@ export function ProviderEditor({
             }
           />
         </div>
+        {speechKind && initial && (
+          <div className="provider-panel" id={`${panelId}-speech`} role="tabpanel"
+            aria-labelledby={`${panelId}-speech-tab`} hidden={activePanel !== "speech"} tabIndex={0}>
+            <SpeechProviderPanel key={speechKind} kind={speechKind} connection={initial} active={activePanel === "speech"} />
+          </div>
+        )}
       </div>
     </div>
   );

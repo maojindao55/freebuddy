@@ -13,6 +13,8 @@ import { cliClient } from "@/services/cli/client";
 import { useCliExecutorStore } from "@/store/cliExecutorStore";
 import { useConversationStore } from "@/store/conversationStore";
 import { useSettingsStore } from "@/store/settingsStore";
+import { useProviderStore } from "@/store/providerStore";
+import { useSpeechStore } from "@/store/speechStore";
 
 const PET_CONVERSATION_SETTING = "butlerbuddy.petConversationId";
 const BUTLERBUDDY_AGENT_ID = "cli-butlerbuddy";
@@ -82,6 +84,21 @@ export function ButlerBuddyChat() {
   }, [initializeConversation]);
 
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
+
+  useEffect(() => {
+    if (!hasDesktopBridge) return;
+    const refreshSpeech = () => {
+      void useProviderStore.getState().refresh();
+      void useSpeechStore.getState().refresh();
+    };
+    refreshSpeech();
+    const unsubscribe = window.freebuddy?.speech?.onConfigChanged(refreshSpeech);
+    window.addEventListener("focus", refreshSpeech);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("focus", refreshSpeech);
+    };
+  }, [hasDesktopBridge]);
 
   useEffect(() => {
     void useSettingsStore.getState().load();

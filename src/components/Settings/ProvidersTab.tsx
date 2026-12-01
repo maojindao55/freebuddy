@@ -13,14 +13,21 @@ import {
   Zap,
 } from "lucide-react";
 import { useProviderStore } from "@/store/providerStore";
+import { useSpeechStore } from "@/store/speechStore";
 import { providersClient } from "@/services/providers/client";
 import type { Provider } from "@/services/providers/types";
+import { speechClient } from "@/services/speech/client";
+import { SPEECH_ONLY_PROVIDER_KINDS } from "../../../electron/shared/speechCatalog";
 import { ProviderEditor } from "./ProviderEditor";
 import { ProviderBrandIcon } from "./ProviderBrandIcon";
 import { ProviderPresetPicker } from "./ProviderPresetPicker";
+import { SPEECH_BRAND_ICONS, SpeechOnlyProviderEditor } from "./SpeechProviderPanel";
 import "./ProviderWorkspace.css";
 
-export function ProvidersTab() {
+export function ProvidersTab({ allowSpeech = false, openCatalog = false }: {
+  allowSpeech?: boolean;
+  openCatalog?: boolean;
+}) {
   const { t } = useTranslation();
   const providers = useProviderStore((s) => s.providers);
   const loaded = useProviderStore((s) => s.loaded);
@@ -30,8 +37,11 @@ export function ProvidersTab() {
   const storeError = useProviderStore((s) => s.error);
   const applyHealth = useProviderStore((s) => s.applyHealth);
   const reorder = useProviderStore((s) => s.reorder);
+  const speechConfig = useSpeechStore((state) => state.config);
+  const loadSpeech = useSpeechStore((state) => state.load);
+  const showSpeech = allowSpeech && speechClient.isAvailable();
 
-  const [selectedId, setSelectedId] = useState<string | "new" | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(openCatalog ? "new" : null);
   // undefined = preset catalog, null = custom form, string = chosen preset.
   const [pendingPresetId, setPendingPresetId] = useState<string | null | undefined>(undefined);
   const [searchText, setSearchText] = useState("");
@@ -46,6 +56,20 @@ export function ProvidersTab() {
   useEffect(() => {
     if (!loaded) void load();
   }, [loaded, load]);
+  useEffect(() => {
+    if (showSpeech) void loadSpeech();
+  }, [loadSpeech, showSpeech]);
+
+  const selectedSpeechKind = showSpeech
+    ? SPEECH_ONLY_PROVIDER_KINDS.find((kind) => selectedId === `speech:${kind}`)
+    : undefined;
+  const speechOnlyKinds = showSpeech ? SPEECH_ONLY_PROVIDER_KINDS.filter((kind) =>
+    Boolean(speechConfig?.providers[kind]?.updatedAt) || selectedSpeechKind === kind) : [];
+  const visibleSpeechOnlyKinds = speechOnlyKinds.filter((kind) => {
+    const name = t(`speech.providers.${kind}.name`);
+    return (!onlyEnabled || speechConfig?.providers[kind]?.enabled) &&
+      name.toLowerCase().includes(searchText.trim().toLowerCase());
+  });
 
   const sorted = useMemo(
     () => [...providers].sort((a, b) => (a.position ?? 100) - (b.position ?? 100)),
@@ -68,12 +92,12 @@ export function ProvidersTab() {
     return list;
   }, [sorted, searchText, onlyEnabled]);
 
-  // Auto-select first provider on initial load if none selected
+  const firstProviderId = sorted[0]?.id ?? (speechOnlyKinds[0] ? `speech:${speechOnlyKinds[0]}` : null);
   useEffect(() => {
-    if (selectedId === null && sorted.length > 0) {
-      setSelectedId(sorted[0].id);
+    if (selectedId === null && firstProviderId) {
+      setSelectedId(firstProviderId);
     }
-  }, [selectedId, sorted]);
+  }, [selectedId, firstProviderId]);
 
   const selectedProvider = useMemo(() => {
     if (selectedId === "new") return undefined;
@@ -159,6 +183,7 @@ export function ProvidersTab() {
 
   const renderList = () => {
     if (sorted.length === 0) {
+      if (speechOnlyKinds.length > 0) return null;
       return (
         <div className="providers-sidebar-empty">
           <p>{t("providers.empty")}</p>
@@ -166,6 +191,7 @@ export function ProvidersTab() {
       );
     }
     if (filtered.length === 0) {
+      if (visibleSpeechOnlyKinds.length > 0) return null;
       return (
         <div className="providers-sidebar-empty">
           <p>{t("providers.noMatch")}</p>
@@ -321,6 +347,18 @@ export function ProvidersTab() {
           {t("providers.customProviderShort")}
         </button>
       </div>
+      {showSpeech && (
+        <div className="speech-provider-additions">
+          <button type="button" className="speech-btn" onClick={() => onPickPreset("dashscope-native")}>
+            <Plus size={14} />{t("speech.providers.dashscope.name")}
+          </button>
+          {SPEECH_ONLY_PROVIDER_KINDS.map((kind) => (
+            <button key={kind} type="button" className="speech-btn" onClick={() => setSelectedId(`speech:${kind}`)}>
+              {t("speech.addSpeechOnly", { name: t(`speech.providers.${kind}.name`) })}
+            </button>
+          ))}
+        </div>
+      )}
       <ProviderPresetPicker onPick={onPickPreset} />
     </div>
   );
@@ -332,7 +370,7 @@ export function ProvidersTab() {
         <div className="providers-sidebar-header">
           <div className="providers-sidebar-title">
             <h4>{t("providers.providerList")}</h4>
-            <span className="providers-count-badge">{sorted.length}</span>
+            <span className="providers-count-badge">{sorted.length + speechOnlyKinds.length}</span>
           </div>
           <div className="providers-sidebar-actions">
             <button
@@ -348,7 +386,7 @@ export function ProvidersTab() {
           </div>
         </div>
 
-        {sorted.length > 0 ? (
+        {sorted.length + speechOnlyKinds.length > 0 ? (
           <div className="providers-sidebar-filter">
             <div className="providers-search-box">
               <Search size={12} />
@@ -398,17 +436,33 @@ export function ProvidersTab() {
 
         <div className="providers-nav-list" role="list" aria-label={t("providers.providerList")}>
           {renderList()}
+          {visibleSpeechOnlyKinds.map((kind) => (
+            <div role="listitem" key={kind} className={`providers-nav-item${selectedSpeechKind === kind ? " selected" : ""}`}>
+              <button type="button" className="provider-item-select"
+                aria-current={selectedSpeechKind === kind ? "true" : undefined}
+                onClick={() => setSelectedId(`speech:${kind}`)}>
+                <ProviderBrandIcon nameOrId={SPEECH_BRAND_ICONS[kind]} lobeIconId={SPEECH_BRAND_ICONS[kind]} size={28} />
+                <div className="provider-item-content">
+                  <strong className="provider-item-name">{t(`speech.providers.${kind}.name`)}</strong>
+                  <span className="provider-item-proto">{t("speech.speechOnly")}</span>
+                </div>
+              </button>
+            </div>
+          ))}
         </div>
       </aside>
 
       {/* Right Detail Pane */}
       <main className="providers-detail-pane">
-        {selectedId === "new" && pendingPresetId === undefined ? (
+        {selectedSpeechKind ? (
+          <SpeechOnlyProviderEditor key={selectedSpeechKind} kind={selectedSpeechKind} />
+        ) : selectedId === "new" && pendingPresetId === undefined ? (
           providerCatalog
         ) : selectedId === "new" ? (
           <ProviderEditor
             key={pendingPresetId ?? "custom"}
             presetId={pendingPresetId ?? undefined}
+            allowSpeech={showSpeech}
             onSaved={onSaved}
             onDeleted={onDeleted}
           />
@@ -416,6 +470,7 @@ export function ProvidersTab() {
           <ProviderEditor
             key={selectedProvider.id}
             initial={selectedProvider}
+            allowSpeech={showSpeech}
             onSaved={onSaved}
             onDeleted={onDeleted}
           />

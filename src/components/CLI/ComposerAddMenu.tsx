@@ -1,4 +1,4 @@
-import { ChevronRight, FileSpreadsheet, MessagesSquare, Package, Plus, Search, Sparkles, UploadCloud } from "lucide-react";
+import { ChevronRight, FileSpreadsheet, MessagesSquare, Package, Plus, Search, Server, Sparkles, UploadCloud } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -10,9 +10,11 @@ import type {
   NativePluginSnapshot
 } from "@/services/plugins/types";
 import type { SkillRecord } from "@/services/skills/types";
+import { useMcpServerStore } from "@/store/mcpServerStore";
 import { attachmentPreviewUrl } from "@/utils/chatAttachments";
+import { McpServerPicker, type McpServerPickerProps } from "./McpServerPicker";
 
-type ComposerAddPanel = "skills" | "plugins";
+type ComposerAddPanel = "skills" | "plugins" | "mcp";
 
 function PluginMenuIcon({ plugin }: { plugin: NativePluginRecord }) {
   const iconUrl = plugin.iconPath ? attachmentPreviewUrl(plugin.iconPath) : "";
@@ -43,6 +45,8 @@ export function ComposerAddMenu({
   selectedIds,
   requiredIds = [],
   pluginAgent,
+  mcp,
+  mcpUnavailable = false,
   onSkillsChange,
   onSelectPlugin,
   onSelectAttachments,
@@ -56,6 +60,8 @@ export function ComposerAddMenu({
   selectedIds: string[];
   requiredIds?: string[];
   pluginAgent?: NativePluginAgent;
+  mcp?: McpServerPickerProps;
+  mcpUnavailable?: boolean;
   onSkillsChange: (ids: string[]) => void;
   onSelectPlugin: (plugin: NativePluginRecord) => void;
   onSelectAttachments: () => void;
@@ -74,6 +80,11 @@ export function ComposerAddMenu({
   const [pluginSnapshot, setPluginSnapshot] = useState<NativePluginSnapshot>();
   const [pluginsLoading, setPluginsLoading] = useState(false);
   const [pluginsError, setPluginsError] = useState("");
+  const mcpServers = useMcpServerStore((s) => s.servers);
+  const canUseMcp = Boolean(mcp);
+  const mcpSelectedCount = mcpServers.filter(
+    (server) => server.enabled && mcp?.selectedIds.includes(server.id)
+  ).length;
   const available = useMemo(
     () => skills.filter((skill) => skill.enabled && skill.trusted),
     [skills]
@@ -102,8 +113,13 @@ export function ComposerAddMenu({
     (count, skill) => count + (selected.has(skill.id) ? 1 : 0),
     0
   );
-  const disabled =
-    attachmentDisabled && skillsDisabled && (!pluginAgent || pluginsDisabled) && (!onSelectConversationReference || referencesDisabled);
+  const disabled = attachmentDisabled && skillsDisabled &&
+    (!pluginAgent || pluginsDisabled) && (!onSelectConversationReference || referencesDisabled) &&
+    (!mcp || mcp.disabled) && !mcpUnavailable;
+
+  useEffect(() => {
+    if (canUseMcp) void useMcpServerStore.getState().load();
+  }, [canUseMcp]);
 
   useEffect(() => {
     let cancelled = false;
@@ -181,7 +197,9 @@ export function ComposerAddMenu({
       <button
         className={`composer-add-trigger${open ? " active" : ""}`}
         type="button"
-        aria-label={t("chat.addTools")}
+        aria-label={mcpSelectedCount > 0
+          ? `${t("chat.addTools")} · ${t("mcp.menuSummary", { count: mcpSelectedCount })}`
+          : t("chat.addTools")}
         aria-haspopup="menu"
         aria-expanded={open}
         title={t("chat.addTools")}
@@ -194,6 +212,7 @@ export function ComposerAddMenu({
         }}
       >
         <Plus aria-hidden="true" />
+        {mcpSelectedCount > 0 && <span className="mcp-picker-badge" aria-hidden="true">{mcpSelectedCount}</span>}
       </button>
 
       {open ? (
@@ -281,7 +300,40 @@ export function ComposerAddMenu({
                 <ChevronRight className="composer-add-menu-chevron" aria-hidden="true" />
               </button>
             ) : null}
+            {(mcp || mcpUnavailable) && (
+              <button
+                className={`composer-add-menu-item${activePanel === "mcp" ? " active" : ""}`}
+                type="button"
+                role="menuitem"
+                aria-haspopup={mcp ? true : undefined}
+                aria-expanded={mcp ? activePanel === "mcp" : undefined}
+                disabled={!mcp || mcp.disabled}
+                onMouseEnter={() => mcp && !mcp.disabled && setActivePanel("mcp")}
+                onFocus={() => setActivePanel("mcp")}
+                onClick={() => setActivePanel("mcp")}
+              >
+                <Server className="composer-add-menu-icon" aria-hidden="true" />
+                <span>{mcpUnavailable ? t("mcp.notAvailableRemote") : t("mcp.menuLabel")}</span>
+                {mcp && (
+                  <span className="composer-add-mcp-summary">
+                    {mcpSelectedCount > 0 && <span className="mcp-picker-badge" aria-hidden="true">{mcpSelectedCount}</span>}
+                    <ChevronRight className="composer-add-menu-chevron" aria-hidden="true" />
+                  </span>
+                )}
+              </button>
+            )}
           </div>
+
+          {activePanel === "mcp" && mcp && (
+            <McpServerPicker
+              {...mcp}
+              onOpenSettings={mcp.onOpenSettings && (() => {
+                setOpen(false);
+                setActivePanel(undefined);
+                mcp.onOpenSettings?.();
+              })}
+            />
+          )}
 
           {activePanel === "skills" ? (
             <div

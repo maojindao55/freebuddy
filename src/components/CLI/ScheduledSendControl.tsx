@@ -3,11 +3,10 @@ import {
   useId,
   useLayoutEffect,
   useRef,
-  useState,
-  type CSSProperties
+  useState
 } from "react";
 import { createPortal } from "react-dom";
-import { AlarmClock, X } from "lucide-react";
+import { AlarmClock, ArrowLeft, CalendarDays, ChevronRight, Clock4, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { cliClient } from "@/services/cli/client";
@@ -31,11 +30,12 @@ type PanelPosition = {
   bottom?: number;
   left: number;
   width: number;
+  maxHeight: number;
 };
 
 function computePanelPosition(trigger: HTMLElement): PanelPosition {
-  const width = 300;
-  const gap = 8;
+  const width = Math.min(284, window.innerWidth - 16);
+  const gap = 10;
   const rect = trigger.getBoundingClientRect();
   const left = Math.min(
     Math.max(8, rect.right - width),
@@ -43,10 +43,10 @@ function computePanelPosition(trigger: HTMLElement): PanelPosition {
   );
   const spaceAbove = rect.top - gap - 8;
   const spaceBelow = window.innerHeight - rect.bottom - gap - 8;
-  if (spaceAbove >= 260 || spaceAbove >= spaceBelow) {
-    return { bottom: window.innerHeight - rect.top + gap, left, width };
+  if (spaceAbove >= 340 || spaceAbove >= spaceBelow) {
+    return { bottom: window.innerHeight - rect.top + gap, left, width, maxHeight: spaceAbove };
   }
-  return { top: rect.bottom + gap, left, width };
+  return { top: rect.bottom + gap, left, width, maxHeight: spaceBelow };
 }
 
 type CodexResetState =
@@ -74,8 +74,11 @@ export function ScheduledSendControl({
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const customInputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<PanelPosition | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const [showCustom, setShowCustom] = useState(false);
   const [customValue, setCustomValue] = useState("");
   const [customError, setCustomError] = useState<string | null>(null);
   const [codexReset, setCodexReset] = useState<CodexResetState>({ kind: "idle" });
@@ -107,7 +110,10 @@ export function ScheduledSendControl({
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setOpen(false);
+      triggerRef.current?.focus();
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -118,15 +124,17 @@ export function ScheduledSendControl({
   }, [open]);
 
   useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
+    if (disabled || !canSchedule) setOpen(false);
+  }, [disabled, canSchedule]);
 
   useEffect(() => {
-    if (!open) {
-      setCustomError(null);
-      return;
-    }
-    setCustomValue(toDateTimeLocalInputValue(Date.now() + 60 * 60_000));
+    if (!open) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     if (!showCodexReset || !cliClient.isAvailable()) {
       setCodexReset({ kind: "idle" });
       return;
@@ -155,9 +163,10 @@ export function ScheduledSendControl({
   }, [open, showCodexReset]);
 
   const commit = (fireAt: number, triggerKind: ScheduledSendTriggerKind) => {
-    if (!canSchedule) return;
+    if (!canSchedule || disabled) return;
     onSchedule(fireAt, triggerKind);
     setOpen(false);
+    triggerRef.current?.focus();
   };
 
   const commitCustom = () => {
@@ -169,14 +178,14 @@ export function ScheduledSendControl({
     commit(fireAt, "schedule");
   };
 
-  const panelStyle: CSSProperties | undefined = position
-    ? {
-        top: position.top,
-        bottom: position.bottom,
-        left: position.left,
-        width: position.width
-      }
-    : undefined;
+  const panelVisible = canSchedule && !disabled && open && Boolean(position);
+  useEffect(() => {
+    if (!panelVisible) return;
+    if (showCustom) customInputRef.current?.focus();
+    else panelRef.current?.focus();
+  }, [panelVisible, showCustom]);
+
+  if (!canSchedule) return null;
 
   return (
     <div className="scheduled-send" ref={rootRef}>
@@ -187,96 +196,120 @@ export function ScheduledSendControl({
         title={t("scheduledSend.trigger")}
         aria-label={t("scheduledSend.trigger")}
         disabled={disabled}
-        aria-expanded={open}
-        aria-controls={panelId}
+        aria-expanded={panelVisible}
+        aria-controls={panelVisible ? panelId : undefined}
         aria-haspopup="dialog"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (!open) {
+            setNow(Date.now());
+            setShowCustom(false);
+            setCodexReset({ kind: "idle" });
+          }
+          setOpen(!open);
+        }}
       >
-        <AlarmClock aria-hidden="true" size={16} strokeWidth={1.8} />
+        <Clock4 aria-hidden="true" strokeWidth={1.8} />
       </button>
-      {open && position
+      {panelVisible
         ? createPortal(
             <div
               ref={panelRef}
               id={panelId}
               className="scheduled-send-panel"
               role="dialog"
-              aria-label={t("scheduledSend.trigger")}
-              style={panelStyle}
+              tabIndex={-1}
+              aria-label={showCustom ? t("scheduledSend.customLabel") : t("scheduledSend.trigger")}
+              style={position ?? undefined}
             >
-              <div className="scheduled-send-panel-title">
-                {t("scheduledSend.panelTitle")}
-              </div>
-              {!canSchedule ? (
-                <div className="scheduled-send-needs-draft">
-                  {t("scheduledSend.triggerNeedsDraft")}
-                </div>
-              ) : null}
-              <div className="scheduled-send-presets">
-                {SCHEDULED_SEND_PRESET_MINUTES.map((minutes) => (
+              {showCustom ? (
+                <>
+                  <div className="scheduled-send-panel-title">
+                    <button
+                      type="button"
+                      className="scheduled-send-back"
+                      aria-label={t("common.back")}
+                      onClick={() => setShowCustom(false)}
+                    >
+                      <ArrowLeft size={16} aria-hidden="true" />
+                    </button>
+                    {t("scheduledSend.customLabel")}
+                  </div>
+                  <form className="scheduled-send-custom" noValidate onSubmit={(event) => {
+                    event.preventDefault();
+                    commitCustom();
+                  }}>
+                    <input
+                      ref={customInputRef}
+                      type="datetime-local"
+                      className="scheduled-send-custom-input"
+                      aria-label={t("scheduledSend.customLabel")}
+                      aria-invalid={Boolean(customError)}
+                      value={customValue}
+                      min={toDateTimeLocalInputValue(now)}
+                      onChange={(event) => {
+                        setCustomValue(event.target.value);
+                        setCustomError(null);
+                      }}
+                    />
+                    {customError && <div className="scheduled-send-error" role="alert">{customError}</div>}
+                    <button type="submit" className="scheduled-send-custom-confirm">
+                      {t("scheduledSend.customConfirm")}
+                    </button>
+                  </form>
+                </>
+              ) : (
+                <>
+                  <div className="scheduled-send-panel-title">{t("scheduledSend.trigger")}</div>
+                  <div className="scheduled-send-presets">
+                    {SCHEDULED_SEND_PRESET_MINUTES.map((minutes) => {
+                      const fireAt = presetFireAt(minutes, now);
+                      return (
+                        <button
+                          key={minutes}
+                          type="button"
+                          className="scheduled-send-preset"
+                          onClick={() => commit(fireAt, "delay")}
+                        >
+                          <span>{minutes >= 60
+                            ? t("scheduledSend.presetHours", { count: minutes / 60 })
+                            : t("scheduledSend.presetMinutes", { count: minutes })}</span>
+                          <span className="scheduled-send-time">{formatScheduledFireTime(fireAt, now, i18n.language)}</span>
+                        </button>
+                      );
+                    })}
+                    {showCodexReset && (codexReset.kind === "loading" || codexReset.kind === "ready") && (
+                      <button
+                        type="button"
+                        className="scheduled-send-preset"
+                        disabled={codexReset.kind !== "ready"}
+                        onClick={() => {
+                          if (codexReset.kind === "ready") commit(codexReset.fireAt, "quota_reset");
+                        }}
+                      >
+                        <span>{codexReset.kind === "ready"
+                          ? t("scheduledSend.quotaReset")
+                          : t("scheduledSend.quotaResetLoading")}</span>
+                        {codexReset.kind === "ready" && (
+                          <span className="scheduled-send-time">{formatScheduledFireTime(codexReset.fireAt, now, i18n.language)}</span>
+                        )}
+                      </button>
+                    )}
+                  </div>
                   <button
-                    key={minutes}
                     type="button"
-                    className="scheduled-send-preset"
-                    disabled={!canSchedule}
-                    onClick={() => commit(presetFireAt(minutes), "delay")}
+                    className="scheduled-send-preset scheduled-send-custom-trigger"
+                    onClick={() => {
+                      setCustomValue(toDateTimeLocalInputValue(Date.now() + 60 * 60_000));
+                      setCustomError(null);
+                      setShowCustom(true);
+                    }}
                   >
-                    {minutes >= 60
-                      ? t("scheduledSend.presetHours", { count: minutes / 60 })
-                      : t("scheduledSend.presetMinutes", { count: minutes })}
+                    <CalendarDays size={16} aria-hidden="true" />
+                    <span>{t("scheduledSend.customLabel")}</span>
+                    <ChevronRight size={15} aria-hidden="true" />
                   </button>
-                ))}
-              </div>
-              {showCodexReset && codexReset.kind !== "unavailable" ? (
-                <button
-                  type="button"
-                  className="scheduled-send-preset scheduled-send-preset-reset"
-                  disabled={!canSchedule || codexReset.kind !== "ready"}
-                  onClick={() => {
-                    if (codexReset.kind === "ready") commit(codexReset.fireAt, "quota_reset");
-                  }}
-                >
-                  {codexReset.kind === "ready"
-                    ? t("scheduledSend.quotaResetAt", {
-                        time: formatScheduledFireTime(
-                          codexReset.fireAt,
-                          Date.now(),
-                          i18n.language
-                        )
-                      })
-                    : t("scheduledSend.quotaResetLoading")}
-                </button>
-              ) : null}
-              <div className="scheduled-send-custom">
-                <input
-                  type="datetime-local"
-                  className="scheduled-send-custom-input"
-                  aria-label={t("scheduledSend.customLabel")}
-                  value={customValue}
-                  min={toDateTimeLocalInputValue(Date.now())}
-                  onChange={(event) => {
-                    setCustomValue(event.target.value);
-                    setCustomError(null);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      commitCustom();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="scheduled-send-custom-confirm"
-                  disabled={!canSchedule}
-                  onClick={commitCustom}
-                >
-                  {t("scheduledSend.customConfirm")}
-                </button>
-              </div>
-              {customError ? (
-                <div className="scheduled-send-error">{customError}</div>
-              ) : null}
+                </>
+              )}
             </div>,
             document.body
           )

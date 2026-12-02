@@ -10,18 +10,25 @@
  */
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
-import { getAppSession } from "../../services/appSession";
+import { getAppSession, getSessionEpoch } from "../../services/appSession";
 import { createLoginController, type LoginController, type LoginPageData } from "./controller";
 
 type PageData = LoginPageData & {
   readonly tokenField: string;
   readonly hostIdInput: string;
+  readonly showManualHostId: boolean;
+  /** Non-secret flag only: the token itself never enters Page.data / the view layer. */
+  readonly devDesktopHasToken: boolean;
+  readonly devDesktopInputVisible: boolean;
 };
 
 Page({
   data: {
     tokenField: "",
     hostIdInput: "",
+    showManualHostId: false,
+    devDesktopHasToken: false,
+    devDesktopInputVisible: true,
     title: "",
     message: "",
     wechatActionLabel: "",
@@ -30,7 +37,11 @@ Page({
     canRefreshSession: false,
     hasCredential: false,
     credentialMode: "none",
+    credentialModeLabel: "未登录",
     environment: "",
+    environmentLabel: "",
+    selectedHostId: "",
+    hasHostId: false,
     banner: {
       status: "signedOut",
       tone: "neutral",
@@ -42,6 +53,7 @@ Page({
     },
     bannerDetail: "",
     devVisible: false,
+    devDesktopConnecting: false,
     devAvailable: false,
     devArmed: false,
     devBlockMessage: "",
@@ -55,40 +67,65 @@ Page({
     canConnect: false,
     canSignOut: false,
     canEnterConsole: false,
+    canPair: false,
     tokenFieldHint: ""
   } as PageData,
 
   controller: null as LoginController | null,
+  /** Logic-layer only. Never in `data`: a password input's raw value must not reach the view layer. */
+  devDesktopTokenRaw: "",
 
   onLoad() {
     const session = getAppSession();
+    let hadCredential = false;
     this.controller = createLoginController({
       connection: session.connection,
       dev: session.dev,
       auth: session.auth,
       runtime: getPageRuntime(),
       environmentName: session.environment.name,
-      setData: (data) => this.setData(data)
+      devDesktopVisible: session.api.getEnvVersion() === "develop",
+      getEpoch: getSessionEpoch,
+      setData: (data) => {
+        if (hadCredential && !data.hasCredential) {
+          hadCredential = false;
+          this.setData({ ...data, hostIdInput: "", tokenField: "", showManualHostId: false });
+          return;
+        }
+        hadCredential = data.hasCredential;
+        this.setData(data);
+      }
     });
   },
 
   onShow() {
+    this.setData({ devDesktopInputVisible: true });
+    const hostId = getAppSession().connection.getHostId();
+    if (hostId && !this.data.hostIdInput) {
+      this.setData({ hostIdInput: hostId });
+    }
     this.controller?.start();
   },
 
   onHide() {
     this.controller?.stop();
     // Never leave a typed credential in page data once the page is not visible.
-    this.setData({ tokenField: "" });
+    this.devDesktopTokenRaw = "";
+    this.setData({ tokenField: "", devDesktopHasToken: false, devDesktopInputVisible: false });
   },
 
   onUnload() {
     this.controller?.stop();
-    this.setData({ tokenField: "" });
+    this.devDesktopTokenRaw = "";
+    this.setData({ tokenField: "", devDesktopHasToken: false, devDesktopInputVisible: false });
   },
 
   onToggleArm(_event: DatasetEventLike) {
     this.controller?.toggleArm();
+  },
+
+  onToggleManualHostId(_event: DatasetEventLike) {
+    this.setData({ showManualHostId: !this.data.showManualHostId });
   },
 
   onHostIdInput(event: InputEventLike) {
@@ -115,6 +152,10 @@ Page({
     this.controller?.openHome();
   },
 
+  onOpenPairing(_event: DatasetEventLike) {
+    this.controller?.openPairing();
+  },
+
   onSignOut(_event: DatasetEventLike) {
     this.controller?.signOut();
   },
@@ -125,5 +166,23 @@ Page({
 
   onRefreshSession(_event: DatasetEventLike) {
     this.controller?.refreshSession();
+  },
+
+  onDevDesktopTokenInput(event: InputEventLike) {
+    const value = typeof event.detail.value === "string" ? event.detail.value : "";
+    // Keep the raw token on the page instance, never in `data`. `setData` would copy it into the
+    // view layer where diagnostics and page snapshots can read it. Only a boolean is published.
+    this.devDesktopTokenRaw = value;
+    this.setData({ devDesktopHasToken: value.length > 0 });
+  },
+
+  onConnectDevDesktop(_event: DatasetEventLike) {
+    // Clear the logic-layer copy first: the controller moves the value into a memory-only session.
+    const token = this.devDesktopTokenRaw;
+    this.devDesktopTokenRaw = "";
+    this.setData({ devDesktopHasToken: false, devDesktopInputVisible: false }, () => {
+      this.setData({ devDesktopInputVisible: true });
+    });
+    this.controller?.connectDevDesktop(token);
   }
 });

@@ -7,6 +7,7 @@ import {
   assertEnvironmentSafe,
   assertEnvironmentTable,
   getActiveEnvironment,
+  isLocalSendFixture,
   parseEndpoint,
   policyForEnvVersion,
   resetActiveEnvironment,
@@ -42,9 +43,13 @@ describe("environment resolution", () => {
     assert.equal(resolveEnvironment({ envVersion: "something-else" }).name, "prod");
   });
 
-  test("develop and trial default to dev", () => {
-    assert.equal(resolveEnvironment({ envVersion: "develop" }).name, "dev");
-    assert.equal(resolveEnvironment({ envVersion: "trial" }).name, "dev");
+  test("develop and trial default to the M4 device-test endpoints", () => {
+    for (const envVersion of ["develop", "trial"] as const) {
+      const resolved = resolveEnvironment({ envVersion });
+      assert.equal(resolved.name, "dev");
+      assert.equal(resolved.httpBaseUrl, "https://fb.okrd.cn");
+      assert.equal(resolved.wsBaseUrl, "wss://fb.okrd.cn");
+    }
   });
 
   test("non-release builds may pin another named environment", () => {
@@ -57,6 +62,19 @@ describe("environment resolution", () => {
   test("overrides can only select named environments", () => {
     const resolved = resolveEnvironment({ envVersion: "develop", override: "https://evil.example" });
     assert.equal(resolved.name, "dev");
+  });
+
+  test("only the develop build can opt into the fixed loopback send fixture", () => {
+    const override = "local-send";
+    const fixture = resolveEnvironment({ envVersion: "develop", override });
+    assert.equal(fixture.name, "local");
+    assert.equal(fixture.httpBaseUrl, "http://127.0.0.1:29081");
+    assert.equal(fixture.wsBaseUrl, "ws://127.0.0.1:29081");
+    assert.equal(fixture.source, "override");
+    assert.equal(isLocalSendFixture(fixture), true);
+    assert.equal(isLocalSendFixture(resolveEnvironment({ envVersion: "develop", override: "local" })), false);
+    assert.equal(resolveEnvironment({ envVersion: "trial", override }).name, "dev");
+    assert.equal(resolveEnvironment({ envVersion: "release", override }).name, "prod");
   });
 
   test("policies are pinned per build type", () => {

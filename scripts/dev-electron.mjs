@@ -1,12 +1,26 @@
 import spawn from "cross-spawn";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveElectronCommand } from "./electron-shell.mjs";
+import { createDevMiniClipboard } from "./dev-mini-clipboard.mjs";
+import { childExited, stopChild, waitForHttpOk } from "../electron/remote/electron-harness-lifecycle.mjs";
 
 const viteUrl = "http://127.0.0.1:5173";
+const miniProgramEnabled = process.argv.slice(2).includes("--mini-program");
+const miniRelayAddress = "127.0.0.1:29082";
+const miniHostId = "host_dev_desktop";
 const children = new Set();
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+let relay;
+let relayDirectory;
+let desktop;
+let shutdownInFlight;
+const miniClipboard = process.platform === "darwin" ? createDevMiniClipboard() : undefined;
 
 function run(command, args, options = {}) {
   const child = spawn(command, args, {
@@ -55,21 +69,78 @@ async function waitForVite(child) {
   throw new Error(`Vite dev server did not become ready at ${viteUrl}`);
 }
 
-function shutdown() {
-  for (const child of children) {
-    child.kill();
+async function startMiniRelay() {
+  const healthUrl = `http://${miniRelayAddress}/readyz`;
+  const existing = await fetch(healthUrl, { signal: AbortSignal.timeout(500) }).catch(() => null);
+  if (existing) {
+    await existing.body?.cancel();
+    throw new Error(`Local mini program port ${miniRelayAddress} is already in use`);
   }
+  relayDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "freebuddy-dev-mini-"));
+  const hostToken = randomBytes(32).toString("base64url");
+  const adminToken = randomBytes(32).toString("base64url");
+  const adminTokenPath = path.join(relayDirectory, "admin-token");
+  const relayBinary = path.join(relayDirectory, process.platform === "win32" ? "relay.exe" : "relay");
+  const buildRelay = run("go", ["build", "-o", relayBinary, "./cmd/relay"], {
+    cwd: path.join(rootDir, "services", "remote-relay")
+  });
+  await waitForExit(buildRelay, "build local mini program Relay");
+  relay = run(relayBinary, [], {
+    env: {
+      PATH: process.env.PATH,
+      SYSTEMROOT: process.env.SYSTEMROOT,
+      LISTEN_ADDR: miniRelayAddress,
+      SQLITE_PATH: path.join(relayDirectory, "relay.sqlite"),
+      DEV_AUTH_MODE: "true",
+      DEV_AUTH_HOST_ID: miniHostId,
+      DEV_AUTH_HOST_TOKEN: hostToken,
+      DEV_AUTH_ADMIN_TOKEN: adminToken,
+      LOG_LEVEL: "warn"
+    }
+  });
+  await once(relay, "spawn");
+  await waitForHttpOk(healthUrl, relay);
+  const health = await fetch(healthUrl, { signal: AbortSignal.timeout(1_000) }).then(response => response.json());
+  if (childExited(relay) || health.service !== "freebuddy-remote-relay" || health.database !== "ok") {
+    throw new Error(`Local mini program Relay is unavailable at ${miniRelayAddress}`);
+  }
+  return { hostToken, adminToken, adminTokenPath };
 }
 
-process.on("SIGINT", () => {
-  shutdown();
-  process.exit(0);
-});
+async function showMiniProgramConnection({ adminToken, adminTokenPath }) {
+  const copied = miniClipboard?.copyToken(adminToken) === true;
+  if (!copied) await fs.writeFile(adminTokenPath, adminToken, { mode: 0o600 });
+  const credentialHint = copied ? "临时令牌已复制到剪贴板。" : `临时令牌文件 ${adminTokenPath}`;
+  console.log(`[FreeBuddy dev] ${credentialHint} 桌面窗口打开后，在小程序里点「连接本机开发版」，粘贴令牌后连接。`);
+}
 
-process.on("SIGTERM", () => {
-  shutdown();
-  process.exit(0);
-});
+function shutdown() {
+  if (!shutdownInFlight) {
+    shutdownInFlight = (async () => {
+      miniClipboard?.clearToken();
+      for (const child of children) {
+        if (child !== desktop && child !== relay) child.kill();
+      }
+      const stopped = await Promise.allSettled([
+        desktop?.pid ? stopChild(desktop, { gracefulMs: 0 }) : undefined,
+        relay?.pid ? stopChild(relay, { gracefulMs: 0 }) : undefined
+      ]);
+      const failures = stopped.filter(result => result.status === "rejected");
+      if (failures.length) throw new AggregateError(failures.map(result => result.reason), "Could not stop the desktop or local Relay");
+      if (relayDirectory) await fs.rm(relayDirectory, { recursive: true, force: true });
+    })();
+  }
+  return shutdownInFlight;
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => {
+    void shutdown().then(() => process.exit(0), error => {
+      console.error(`[FreeBuddy dev] ${error.message}`);
+      process.exit(1);
+    });
+  });
+}
 
 // Vite is ready in ~100ms; tsc for electron takes multiple seconds. Launching
 // Electron before build:electron finishes loads half-written dist-electron
@@ -87,22 +158,33 @@ try {
 
   if (vite.exitCode !== null) throw new Error("Vite exited before startup; check whether port 5173 is already in use.");
 
-  const electronCommand = resolveElectronCommand(rootDir, path.join(rootDir, "dist-electron/main.js"));
-  const electron = run(electronCommand.command, electronCommand.args, {
-    env: {
-      ...process.env,
-      VITE_DEV_SERVER_URL: viteUrl
-    }
-  });
+  const mini = miniProgramEnabled ? await startMiniRelay() : null;
+  const entryPoint = path.join(rootDir, "dist-electron/main.js");
+  // Follow the actual Electron process on Windows so SIGTERM does not merely exit npm.cmd.
+  const electronCommand = mini && process.platform === "win32"
+    ? { command: (await import("electron")).default, args: [entryPoint] }
+    : resolveElectronCommand(rootDir, entryPoint);
+  const env = { ...process.env, VITE_DEV_SERVER_URL: viteUrl };
+  delete env.FB_REMOTE_DEV_DESKTOP;
+  if (mini) {
+    delete env.FB_REMOTE_READONLY_DEV;
+    env.FB_REMOTE_DEV_DESKTOP = "1";
+    env.FB_REMOTE_DEV_HOST_ID = miniHostId;
+    env.FB_REMOTE_DEV_ENDPOINT = `ws://${miniRelayAddress}/v1/ws/host`;
+    env.FB_REMOTE_DEV_HOST_TOKEN = mini.hostToken;
+  }
+  desktop = run(electronCommand.command, electronCommand.args, { env });
 
-  const exitCode = await new Promise((resolve, reject) => {
-    electron.once("error", reject);
-    electron.once("exit", (code) => resolve(code ?? 0));
-  });
-  shutdown();
-  process.exitCode = exitCode;
+  const exit = once(desktop, "exit");
+  if (mini) {
+    await Promise.race([once(desktop, "spawn"), exit]);
+    if (!childExited(desktop)) await showMiniProgramConnection(mini);
+  }
+  const [exitCode] = await exit;
+  await shutdown();
+  process.exitCode = exitCode ?? 0;
 } catch (error) {
-  shutdown();
   console.error(`[FreeBuddy dev] ${error instanceof Error ? error.message : String(error)}`);
+  await shutdown().catch(() => { console.error("[FreeBuddy dev] Could not finish cleaning up the local Relay."); });
   process.exitCode = 1;
 }

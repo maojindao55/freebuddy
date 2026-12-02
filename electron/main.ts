@@ -1,5 +1,5 @@
 import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, protocol, screen, shell } from "electron";
-import type { WebContents } from "electron";
+import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -79,7 +79,18 @@ import { seedBuiltinDelegationTeams } from "./cli/delegationTeams.js";
 import { seedBuiltinSkills } from "./cli/skills.js";
 import { initApplicationMenu, setupContextMenu } from "./menu.js";
 import { APP_NAME, APP_VERSION } from "./app-meta.js";
-import { startReadOnlyRemoteDevelopment } from "./remote/localDevelopment.js";
+import {
+  captureRemoteDevelopmentStartupConfiguration,
+  isCloudRemoteActionAllowed,
+  isCloudRemoteSettingsAvailable,
+  prepareDevDesktopRemoteOwner,
+  startDevDesktopRemoteDevelopment,
+  type DevDesktopRemoteConfiguration,
+  type ReadOnlyRemoteDevelopmentConfiguration,
+  startReadOnlyRemoteDevelopment,
+  shouldMergeLoginShellVariable
+} from "./remote/localDevelopment.js";
+import { CloudRemoteControl, type CloudRemoteStatus } from "./remote/cloudControl.js";
 import { initAutoUpdater, registerUpdaterIpc } from "./updater.js";
 import { initializeScheduledTaskScheduler } from "./cli/scheduledTasks.js";
 import { initializeTelemetry, shutdownTelemetry } from "./telemetry.js";
@@ -129,7 +140,16 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
-const readOnlyRemoteDevelopment = !app.isPackaged && process.env.FB_REMOTE_READONLY_DEV === "1";
+const remoteDevelopmentStartupConfiguration = captureRemoteDevelopmentStartupConfiguration({
+  isPackaged: app.isPackaged,
+  isDev,
+  environment: process.env
+});
+const readOnlyRemoteDevelopment = !app.isPackaged && remoteDevelopmentStartupConfiguration.readOnlyRequested;
+const devDesktopRemoteRequested = remoteDevelopmentStartupConfiguration.devDesktopRequested;
+const devDesktopRemoteConfiguration: DevDesktopRemoteConfiguration | undefined = remoteDevelopmentStartupConfiguration.devDesktop;
+const readOnlyRemoteDevelopmentConfiguration: ReadOnlyRemoteDevelopmentConfiguration | undefined = remoteDevelopmentStartupConfiguration.readOnly;
+const devDesktopRemoteEnabled = devDesktopRemoteConfiguration !== undefined;
 
 function readOnlyRemoteDevelopmentUserDataPath(): string {
   const repositoryRoot = fs.realpathSync(path.resolve(process.cwd()));
@@ -636,6 +656,7 @@ async function injectShellPath() {
   try {
     const env = await shellEnv();
     for (const [k, v] of Object.entries(env)) {
+      if (!shouldMergeLoginShellVariable(k)) continue;
       if (typeof v === "string" && !process.env[k]) {
         process.env[k] = v;
       }
@@ -1819,13 +1840,83 @@ function revealMainWindow() {
 }
 
 let appServicesShutdownPromise: Promise<void> | null = null;
+let appShutdownStarted = false;
 let readOnlyRemoteDevelopmentService: ReturnType<typeof startReadOnlyRemoteDevelopment>;
+let devDesktopRemoteDevelopmentService: ReturnType<typeof startDevDesktopRemoteDevelopment>;
+const cloudRemoteControl = new CloudRemoteControl();
+const DEV_DESKTOP_CLOUD_REMOTE_STATUS: CloudRemoteStatus = {
+  enabled: false,
+  endpoint: "",
+  hostId: null,
+  pendingPairingId: null,
+  state: "disabled",
+  recovery: "none"
+};
+
+function assertCloudRemoteSettingsAvailable(): void {
+  if (appShutdownStarted) {
+    throw new Error("Cloud remote settings are unavailable while the application is shutting down");
+  }
+  if (!isCloudRemoteActionAllowed({ devDesktopRemoteEnabled, appShutdownStarted })) {
+    throw new Error("Cloud pairing settings are unavailable in local DEV desktop mode");
+  }
+}
+
+function registerCloudRemoteIpc(): void {
+  const requireDesktopWindow = (event: IpcMainInvokeEvent) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) {
+      throw new Error("Cloud remote settings require the desktop owner window");
+    }
+  };
+  registerHandler("cloudRemote:status", event => {
+    requireDesktopWindow(event);
+    if (appShutdownStarted || !isCloudRemoteSettingsAvailable(devDesktopRemoteEnabled)) {
+      return { ...DEV_DESKTOP_CLOUD_REMOTE_STATUS };
+    }
+    return cloudRemoteControl.status();
+  });
+  registerHandler("cloudRemote:startPairing", (event, input: unknown) => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid pairing input");
+    const { endpoint, displayName } = input as Record<string, unknown>;
+    if (typeof endpoint !== "string" || typeof displayName !== "string") throw new Error("Invalid pairing input");
+    return cloudRemoteControl.startPairing(endpoint, displayName);
+  });
+  registerHandler("cloudRemote:cancelPairing", event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    return cloudRemoteControl.cancelPendingPairing();
+  });
+  registerHandler("cloudRemote:clearLocalCredentials", async event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    return (await cloudRemoteControl.clearLocalCredentials()).status;
+  });
+  registerHandler("cloudRemote:connect", event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    const { user } = ensureOwnerUser();
+    applyOwnerBackfill(user.id);
+    return cloudRemoteControl.connect();
+  });
+  registerHandler("cloudRemote:disconnect", event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    return cloudRemoteControl.disconnect();
+  });
+}
 
 function shutdownAppServices(): Promise<void> {
   if (!appServicesShutdownPromise) {
+    appShutdownStarted = true;
     appServicesShutdownPromise = (async () => {
       readOnlyRemoteDevelopmentService?.disable();
       readOnlyRemoteDevelopmentService = undefined;
+      devDesktopRemoteDevelopmentService?.disable();
+      devDesktopRemoteDevelopmentService = undefined;
+      cloudRemoteControl.shutdown();
       if (!telemetryShutdownStarted) {
         telemetryShutdownStarted = true;
         await shutdownTelemetry().catch(() => {});
@@ -2253,6 +2344,7 @@ async function bootstrap(): Promise<void> {
     arch: process.arch
   });
   await injectShellPath();
+  if (appShutdownStarted) return;
   void ensureManagedNodeRuntime(getDataDir()).catch(error => {
     logMain().error("managed-node", "Bundled Node preparation failed; tool operations will retry", { error: String(error) });
   });
@@ -2269,7 +2361,12 @@ async function bootstrap(): Promise<void> {
   getDb();
   // D4's only startup path is an explicit local-development opt-in. It is
   // independent from the legacy LAN WebUI switch and remains disabled by default.
-  readOnlyRemoteDevelopmentService = startReadOnlyRemoteDevelopment({ isPackaged: app.isPackaged });
+  readOnlyRemoteDevelopmentService = devDesktopRemoteRequested
+    ? undefined
+    : startReadOnlyRemoteDevelopment({
+        isPackaged: app.isPackaged,
+        configuration: readOnlyRemoteDevelopmentConfiguration
+      });
   migrateLegacyDocStudioConversations();
   const initialLaunchPaths = collectLaunchShellOpenPaths(process.argv);
   const initialDocPaths = initialLaunchPaths.filter(isDocStudioOpenableFile);
@@ -2303,9 +2400,13 @@ async function bootstrap(): Promise<void> {
     });
   });
   logAllCliRuntimes();
-  const existingOwner = getOwnerUser();
-  if (existingOwner) {
-    applyOwnerBackfill(existingOwner.id);
+  if (devDesktopRemoteEnabled) {
+    prepareDevDesktopRemoteOwner(true);
+  } else {
+    const existingOwner = getOwnerUser();
+    if (existingOwner) {
+      applyOwnerBackfill(existingOwner.id);
+    }
   }
   setLocalInvokeWindowGetter(() =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
@@ -2313,8 +2414,9 @@ async function bootstrap(): Promise<void> {
   setButlerAppWindowGetter(() =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
   );
-  const remoteEnabled =
-    getSetting("remote.enabled") === "1" || process.env.FB_REMOTE === "1";
+  const remoteEnabled = !devDesktopRemoteEnabled && (
+    getSetting("remote.enabled") === "1" || process.env.FB_REMOTE === "1"
+  );
   if (remoteEnabled) {
     const customPw = process.env.FB_REMOTE_PASSWORD;
     const { user, password } = ensureOwnerUser({
@@ -2329,9 +2431,13 @@ async function bootstrap(): Promise<void> {
       console.log("[FreeBuddy] Remote access enabled (owner already configured).");
     }
   }
+  devDesktopRemoteDevelopmentService = startDevDesktopRemoteDevelopment({
+    configuration: devDesktopRemoteConfiguration,
+    isShuttingDown: () => appShutdownStarted
+  });
   const distDir = path.join(__dirname, "..", "dist");
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  initRemoteControl({ distDir, devServerUrl });
+  initRemoteControl({ distDir, devServerUrl }, { forceLocalOnly: devDesktopRemoteEnabled });
   void startWebUIServer({
     allowRemote: remoteEnabled,
     bindMode: getConfiguredBindMode(),
@@ -2347,9 +2453,16 @@ async function bootstrap(): Promise<void> {
   seedBuiltinWorkflowTeams();
   seedBuiltinDelegationTeams();
   registerCliIpc();
+  registerCloudRemoteIpc();
+  if (!devDesktopRemoteEnabled && getSetting("cloudRemote.enabled.v1") === "1") {
+    const { user } = ensureOwnerUser();
+    applyOwnerBackfill(user.id);
+  }
+  if (!devDesktopRemoteEnabled) cloudRemoteControl.restore();
   registerTaskNotificationIpc();
   registerButlerBuddyWindowIpc();
   bindConversationNotifier((conversationId) => {
+    broadcastEvent("messages://changed", { conversationId });
     for (const win of BrowserWindow.getAllWindows()) {
       safeSendToWebContents(win.webContents, "messages://changed", { conversationId });
     }

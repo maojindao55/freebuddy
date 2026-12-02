@@ -16,6 +16,7 @@
  * outbound frames so the test can prove the formal access token (not a DEV token) was presented.
  */
 
+import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 
 import type {
@@ -42,6 +43,7 @@ export interface RealWechatApiOptions {
   readonly loginCode: () => string;
   readonly envVersion?: MiniProgramEnvVersion;
   readonly clientVersion?: string;
+  readonly disableRandomValues?: boolean;
 }
 
 export interface RealWechatApi extends WechatApi {
@@ -124,6 +126,11 @@ export function createRealWechatApi(options: RealWechatApiOptions): RealWechatAp
       return Promise.resolve({ code: loginCode() });
     },
 
+    scanCode(): Promise<{ result: string }> {
+      // The auth end-to-end fixture never pairs a host; refuse instead of pretending to scan.
+      return Promise.reject(new Error("scanCode is not used by the auth end-to-end fixture"));
+    },
+
     getStorageSync(key) {
       return storage.get(key);
     },
@@ -184,6 +191,17 @@ export function createRealWechatApi(options: RealWechatApiOptions): RealWechatAp
 
     getEnvVersion(): MiniProgramEnvVersion {
       return options.envVersion ?? "develop";
-    }
+    },
+
+    ...(options.disableRandomValues
+      ? {}
+      : {
+          getRandomValues({ length }) {
+            const bytes = randomBytes(length);
+            const copy = new Uint8Array(length);
+            copy.set(bytes);
+            return Promise.resolve({ randomValues: copy.buffer });
+          }
+        })
   };
 }

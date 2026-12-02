@@ -1,9 +1,44 @@
 import { randomBytes } from "node:crypto";
 import WebSocket from "ws";
-import { MAX_FRAME_BYTES, REMOTE_PROTOCOL_VERSION, parseRemoteFrame, type ChallengeFrame, type HostAuthFrame, type RemoteFrame } from "@freebuddy/protocol/remote";
+import {
+  MAX_FRAME_BYTES,
+  REMOTE_PROTOCOL_VERSION,
+  isRemoteErrorCode,
+  parseRemoteFrame,
+  type ChallengeFrame,
+  type HostAuthFrame,
+  type RemoteErrorCode,
+  type RemoteFrame
+} from "@freebuddy/protocol/remote";
 
-export type RelayClientState = "disabled" | "disconnected" | "connecting" | "authenticating" | "online" | "backoff" | "stopped" | "auth_failed";
-export interface RelayClientStatus { state: RelayClientState; detail?: string; attempt: number; }
+/**
+ * Local-only connection state. These values are never serialized on the
+ * remote protocol; error frames remain the protocol authority.
+ */
+export type RelayClientState =
+  | "disabled"
+  | "unpaired"
+  | "pairing"
+  | "disconnected"
+  | "connecting"
+  | "authenticating"
+  | "online"
+  | "backoff"
+  | "stopped"
+  | "revoked"
+  | "protocol_incompatible"
+  | "auth_failed";
+
+/** A renderer-safe instruction for the local settings surface; it contains no secrets. */
+export type RelayRecoveryAction = "none" | "start_pairing" | "complete_pairing" | "re_pair" | "upgrade_client" | "retry_backoff";
+
+export interface RelayClientStatus {
+  state: RelayClientState;
+  detail?: string;
+  attempt: number;
+  errorCode?: RemoteErrorCode;
+  recovery: RelayRecoveryAction;
+}
 export interface RelayClientOptions {
   endpoint: string;
   enabled?: boolean;
@@ -61,7 +96,7 @@ function validateInboundFrame(frame: RemoteFrame): boolean {
   }
   if (frame.type === "error") {
     return hasOnlyKeys(payload, ["code", "message", "retryable", "details"])
-      && typeof payload.code === "string" && typeof payload.message === "string" && payload.message.length >= 1 && payload.message.length <= 512
+      && isRemoteErrorCode(payload.code) && typeof payload.message === "string" && payload.message.length >= 1 && payload.message.length <= 512
       && typeof payload.retryable === "boolean";
   }
   if (frame.type === "ping") return hasOnlyKeys(payload, ["nonce"]) && (payload.nonce === undefined || (typeof payload.nonce === "string" && payload.nonce.length >= 1 && payload.nonce.length <= 64));
@@ -105,6 +140,12 @@ export class RelayClient {
   private queue: string[] = [];
   private stopped = false;
   private authenticated = false;
+  private challengeConnectionId: string | undefined;
+  /** Remains true across a reconnect in the same local service lifetime. */
+  private wasAuthenticated = false;
+  private detail: string | undefined;
+  private errorCode: RemoteErrorCode | undefined;
+  private recovery: RelayRecoveryAction = "none";
   private readonly now: () => number;
   private readonly random: () => number;
 
@@ -112,10 +153,20 @@ export class RelayClient {
     this.now = options.now ?? Date.now;
     this.random = options.random ?? Math.random;
   }
-  getStatus(): RelayClientStatus { return { state: this.state, attempt: this.attempt }; }
+  getStatus(): RelayClientStatus {
+    return {
+      state: this.state,
+      attempt: this.attempt,
+      ...(this.detail ? { detail: this.detail } : {}),
+      ...(this.errorCode ? { errorCode: this.errorCode } : {}),
+      recovery: this.recovery
+    };
+  }
   start(): void {
     if (!this.options.enabled) return this.transition("disabled");
     this.stopped = false;
+    this.authenticated = false;
+    this.wasAuthenticated = false;
     this.transition("disconnected");
     this.connect();
   }
@@ -123,8 +174,11 @@ export class RelayClient {
     this.stopped = true;
     this.clearTimers();
     this.queue = [];
-    this.socket?.close();
+    this.challengeConnectionId = undefined;
+    this.authenticated = false;
+    const socket = this.socket;
     this.socket = undefined;
+    socket?.close();
     this.transition("stopped");
   }
   send(frame: RemoteFrame): boolean {
@@ -137,49 +191,97 @@ export class RelayClient {
   }
   private connect(): void {
     if (this.stopped) return;
-    let endpoint: URL;
-    try { endpoint = validateRelayEndpoint(this.options.endpoint, !!this.options.development?.enabled); }
-    catch (error) { this.transition("auth_failed", error instanceof Error ? error.message : "invalid endpoint"); return; }
-    const dev = this.options.development;
-    if (endpoint.protocol === "ws:" && (!dev?.enabled || !dev.hostToken || !dev.hostId)) {
-      this.transition("auth_failed", "loopback development requires an explicit host token and host ID"); return;
+    const configuredDevelopment = this.options.development;
+    const development = configuredDevelopment?.enabled === true ? configuredDevelopment : undefined;
+    if (configuredDevelopment && (!development || !development.hostToken || !development.hostId)) {
+      this.failClosed("auth_failed", "development relay requires an explicit host token and host ID");
+      return;
     }
-    if (!dev?.enabled && !this.options.trustedHostId) {
-      this.transition("auth_failed", "production relay requires a trusted local host ID"); return;
+    // A development bearer token is only valid on the explicit loopback DEV
+    // path. It must never be combined with a production credential signer or
+    // trusted production host identity.
+    if (development && (this.options.trustedHostId !== undefined || this.options.onChallenge !== undefined)) {
+      this.failClosed("auth_failed", "development relay configuration cannot include production credentials");
+      return;
+    }
+    let endpoint: URL;
+    try { endpoint = validateRelayEndpoint(this.options.endpoint, !!development); }
+    catch (error) { this.transition("auth_failed", error instanceof Error ? error.message : "invalid endpoint"); return; }
+    if (!development && (!this.options.trustedHostId || !this.options.onChallenge)) {
+      this.transition("unpaired", "production relay requires a paired local host credential", {
+        recovery: "start_pairing"
+      });
+      return;
     }
     this.transition("connecting");
-    const headers = dev ? { Authorization: `Bearer ${dev.hostToken}`, "X-Host-Id": dev.hostId } : undefined;
+    this.challengeConnectionId = undefined;
+    const headers = development ? { Authorization: `Bearer ${development.hostToken}`, "X-Host-Id": development.hostId } : undefined;
     const factory = this.options.webSocketFactory ?? ((url, wsOptions) => new WebSocket(url, wsOptions));
     const socket = factory(endpoint.toString(), { headers, maxPayload: MAX_FRAME_BYTES, rejectUnauthorized: true, followRedirects: false });
     this.socket = socket;
-    socket.once("open", () => { this.transition("authenticating"); this.startAuthTimeout(); });
-    socket.on("message", data => this.onMessage(data));
+    socket.once("open", () => {
+      if (this.socket !== socket) return;
+      this.transition("authenticating");
+      if (this.socket === socket) this.startAuthTimeout();
+    });
+    socket.on("message", data => this.onMessage(socket, data));
     socket.once("error", () => undefined);
-    socket.once("close", (_code, reason) => this.onClose(reason.toString()));
+    socket.once("close", (_code, reason) => {
+      if (this.socket === socket) this.onClose(reason.toString());
+    });
   }
-  private onMessage(data: WebSocket.RawData): void {
+  private isCurrentOpenSocket(socket: WebSocket): boolean {
+    return this.socket === socket && socket.readyState === WebSocket.OPEN;
+  }
+  private onMessage(socket: WebSocket, data: WebSocket.RawData): void {
+    if (!this.isCurrentOpenSocket(socket)) return;
     const text = data.toString();
     if (Buffer.byteLength(text) > MAX_FRAME_BYTES) { this.rejectInbound("relay frame exceeds maximum size"); return; }
     let raw: unknown;
     try { raw = JSON.parse(text); } catch { this.rejectInbound("invalid relay frame"); return; }
     const parsed = parseRemoteFrame(raw);
-    if (!parsed.ok) { this.rejectInbound(parsed.error.code === "unsupported_version" ? "unsupported relay protocol version" : "invalid relay frame"); return; }
+    if (!parsed.ok) {
+      if (parsed.error.code === "unsupported_version") {
+        this.failClosed("protocol_incompatible", "unsupported relay protocol version", {
+          errorCode: "unsupported_version",
+          recovery: "upgrade_client"
+        });
+      } else {
+        this.rejectInbound("invalid relay frame");
+      }
+      return;
+    }
     const frame = parsed.value;
     if (!validateInboundFrame(frame)) { this.rejectInbound("invalid relay frame"); return; }
     if (frame.hostId !== undefined && frame.hostId !== this.expectedHostId()) { this.rejectInbound("relay host identity changed"); return; }
     if (!this.authenticated && !["challenge", "auth.ok", "error"].includes(frame.type)) { this.rejectInbound("relay sent traffic before authentication"); return; }
-    if (frame.type === "error" && (frame.payload.code === "unauthorized" || frame.payload.code === "forbidden" || frame.payload.code === "unsupported_version")) {
-      this.rejectInbound(frame.payload.code); return;
+    if (frame.type === "error") {
+      this.handleRelayError(frame.payload.code);
+      return;
     }
     if (frame.type === "auth.ok") {
       if (this.authenticated) { this.rejectInbound("duplicate relay authentication result"); return; }
+      if (this.state !== "authenticating") { this.rejectInbound("unexpected relay authentication result"); return; }
+      // Local DEV Relay authenticates during HTTP upgrade. A paired production
+      // host must instead prove possession of its safeStorage key first.
+      if (!this.options.development?.enabled && frame.payload.connectionId !== this.challengeConnectionId) {
+        this.rejectInbound("relay host authentication does not match the signed challenge"); return;
+      }
       if (frame.payload.role !== "host" || frame.payload.hostId !== this.expectedHostId()) { this.rejectInbound("relay authenticated an unexpected host"); return; }
-      this.authenticated = true; this.clearAuthTimeout(); this.attempt = 0; this.transition("online"); this.flush(); this.startHeartbeat(frame.payload.limits.heartbeatIntervalMs); return;
+      this.authenticated = true; this.wasAuthenticated = true; this.clearAuthTimeout(); this.attempt = 0; this.transition("online");
+      if (!this.isCurrentOpenSocket(socket)) return;
+      this.flush(); this.startHeartbeat(frame.payload.limits.heartbeatIntervalMs); return;
     }
     if (frame.type === "challenge") {
-      if (this.authenticated || !this.options.onChallenge) { this.rejectInbound("unexpected relay challenge"); return; }
-      try { this.sendAuthentication(this.options.onChallenge(frame.payload)); }
-      catch { this.rejectInbound("host challenge signing failed"); }
+      if (this.authenticated || this.challengeConnectionId || !this.options.onChallenge) { this.rejectInbound("unexpected relay challenge"); return; }
+      try {
+        const authentication = this.options.onChallenge(frame.payload);
+        if (!this.isCurrentOpenSocket(socket)) return;
+        this.sendAuthentication(socket, authentication);
+        if (this.isCurrentOpenSocket(socket)) this.challengeConnectionId = frame.payload.connectionId;
+      } catch {
+        if (this.isCurrentOpenSocket(socket)) this.rejectInbound("host challenge signing failed");
+      }
       return;
     }
     if (frame.type === "ping") this.send({ v: REMOTE_PROTOCOL_VERSION, type: "pong", id: `msg_${randomBytes(12).toString("base64url")}`, sentAt: new Date(this.now()).toISOString(), payload: { nonce: frame.payload.nonce, serverTime: new Date(this.now()).toISOString() } });
@@ -191,11 +293,14 @@ export class RelayClient {
   }
   private onClose(reason: string): void {
     this.clearHeartbeatTimers(); this.clearAuthTimeout(); this.socket = undefined;
-    if (this.stopped || this.state === "auth_failed") return;
-    this.authenticated = false; this.scheduleBackoff(reason || "connection closed");
+    this.challengeConnectionId = undefined;
+    this.authenticated = false;
+    if (this.stopped || this.isTerminalState()) return;
+    this.scheduleBackoff(reason || "connection closed");
   }
   private scheduleBackoff(detail: string): void {
-    this.attempt += 1; this.transition("backoff", detail);
+    this.attempt += 1; this.transition("backoff", detail, { recovery: "retry_backoff" });
+    if (this.stopped) return;
     const delay = calculateReconnectDelay(this.attempt, this.random);
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
   }
@@ -208,20 +313,89 @@ export class RelayClient {
       this.heartbeatDeadline = setTimeout(() => this.socket?.close(), this.options.heartbeatTimeoutMs ?? 10_000);
     }, safeInterval);
   }
-  private expectedHostId(): string | undefined { return this.options.development?.hostId ?? this.options.trustedHostId; }
-  private sendAuthentication(frame: HostAuthFrame): void {
+  private expectedHostId(): string | undefined { return this.options.development?.enabled ? this.options.development.hostId : this.options.trustedHostId; }
+  private sendAuthentication(socket: WebSocket, frame: HostAuthFrame): void {
     if (frame.hostId !== this.expectedHostId() && this.expectedHostId() !== undefined) throw new Error("host credential identity mismatch");
     const parsed = parseRemoteFrame(frame);
     if (!parsed.ok || frame.type !== "host.auth" || frame.payload.hostId !== frame.hostId) throw new Error("invalid host authentication frame");
-    if (this.socket?.readyState !== WebSocket.OPEN) throw new Error("relay socket is not open");
-    this.socket.send(JSON.stringify(frame));
+    const serialized = JSON.stringify(frame);
+    if (this.isCurrentOpenSocket(socket)) socket.send(serialized);
   }
   private flush(): void { while (this.queue.length && this.socket?.readyState === WebSocket.OPEN && this.authenticated) this.socket.send(this.queue.shift()!); }
   private startAuthTimeout(): void { this.clearAuthTimeout(); this.authTimer = setTimeout(() => this.rejectInbound("relay authentication timed out"), this.options.authTimeoutMs ?? DEFAULT_AUTH_TIMEOUT_MS); }
   private clearAuthTimeout(): void { if (this.authTimer) clearTimeout(this.authTimer); this.authTimer = undefined; }
-  private rejectInbound(detail: string): void { this.authenticated = false; this.clearAuthTimeout(); this.clearHeartbeatTimers(); this.queue = []; this.transition("auth_failed", detail); this.socket?.close(); }
+  private handleRelayError(code: RemoteErrorCode): void {
+    if (code === "unsupported_version") {
+      this.failClosed("protocol_incompatible", "relay protocol version is incompatible", {
+        errorCode: code,
+        recovery: "upgrade_client"
+      });
+      return;
+    }
+    if (!this.options.development?.enabled && code === "forbidden") {
+      // Relay uses forbidden for an explicitly revoked host. It is terminal
+      // even before this process observes a successful authentication.
+      this.failClosed("revoked", "paired host has been revoked; pair this host again", {
+        errorCode: code,
+        recovery: "re_pair"
+      });
+      return;
+    }
+    if (!this.options.development?.enabled && code === "unauthorized") {
+      // v1 intentionally does not distinguish an unclaimed host from a
+      // revoked/rotated credential. We can only show `revoked` after this
+      // process has previously authenticated the same local credential.
+      const previouslyPaired = this.wasAuthenticated;
+      this.failClosed(previouslyPaired ? "revoked" : "unpaired", previouslyPaired
+        ? "paired host credentials were rejected; pair this host again"
+        : "host credentials were rejected; complete or start pairing again", {
+        errorCode: code,
+        recovery: previouslyPaired ? "re_pair" : "start_pairing"
+      });
+      return;
+    }
+    // Connection-level error frames are terminal. Retrying an ambiguous
+    // authentication failure can leak a DEV token or turn a user action into
+    // an uncontrolled reconnect loop.
+    this.failClosed("auth_failed", `relay error: ${code}`, { errorCode: code });
+  }
+  private rejectInbound(detail: string): void { this.failClosed("auth_failed", detail); }
+  private failClosed(
+    state: Extract<RelayClientState, "unpaired" | "revoked" | "protocol_incompatible" | "auth_failed">,
+    detail: string,
+    status: { errorCode?: RemoteErrorCode; recovery?: RelayRecoveryAction } = {}
+  ): void {
+    this.authenticated = false;
+    this.challengeConnectionId = undefined;
+    this.clearAuthTimeout();
+    this.clearHeartbeatTimers();
+    this.queue = [];
+    const socket = this.socket;
+    this.socket = undefined;
+    this.transition(state, detail, status);
+    socket?.close();
+  }
+  private isTerminalState(): boolean {
+    return this.state === "unpaired" || this.state === "revoked" || this.state === "protocol_incompatible" || this.state === "auth_failed";
+  }
   private clearHeartbeatDeadline(): void { if (this.heartbeatDeadline) clearTimeout(this.heartbeatDeadline); this.heartbeatDeadline = undefined; }
   private clearHeartbeatTimers(): void { if (this.heartbeatTimer) clearInterval(this.heartbeatTimer); this.heartbeatTimer = undefined; this.clearHeartbeatDeadline(); }
   private clearTimers(): void { if (this.reconnectTimer) clearTimeout(this.reconnectTimer); this.reconnectTimer = undefined; this.clearHeartbeatTimers(); this.clearAuthTimeout(); }
-  private transition(state: RelayClientState, detail?: string): void { this.state = state; this.options.onStatus?.({ state, detail, attempt: this.attempt }); }
+  private transition(
+    state: RelayClientState,
+    detail?: string,
+    status: { errorCode?: RemoteErrorCode; recovery?: RelayRecoveryAction } = {}
+  ): void {
+    this.state = state;
+    this.detail = detail;
+    this.errorCode = status.errorCode;
+    this.recovery = status.recovery ?? "none";
+    this.options.onStatus?.({
+      state,
+      detail,
+      attempt: this.attempt,
+      ...(this.errorCode ? { errorCode: this.errorCode } : {}),
+      recovery: this.recovery
+    });
+  }
 }

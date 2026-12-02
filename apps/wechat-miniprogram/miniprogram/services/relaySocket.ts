@@ -71,6 +71,12 @@ export interface ConnectionSnapshot {
   readonly violations: number;
   readonly droppedFrames: number;
   readonly heartbeatMissed: number;
+  /**
+   * True only for a `signedOut` that was reached because a reconnect attempt found no usable
+   * credential. An explicit close/sign-out/dispose never sets it, so a later credential refresh
+   * can tell the two apart without parsing a redacted reason string.
+   */
+  readonly signedOutForMissingCredential?: boolean;
 }
 
 export interface RelaySocketHandlers {
@@ -158,6 +164,7 @@ export function createRelaySocket(options: RelaySocketOptions): RelaySocket {
   let droppedFrames = 0;
   let heartbeatMissed = 0;
   let expectedHostId: string | null = null;
+  let signedOutForMissingCredential = false;
 
   let generation = 0;
   let socket: SocketTaskLike | null = null;
@@ -183,7 +190,8 @@ export function createRelaySocket(options: RelaySocketOptions): RelaySocket {
       suspended,
       violations,
       droppedFrames,
-      heartbeatMissed
+      heartbeatMissed,
+      signedOutForMissingCredential
     };
   }
 
@@ -195,10 +203,18 @@ export function createRelaySocket(options: RelaySocketOptions): RelaySocket {
     }
   }
 
-  function setStatus(next: ConnectionStatus, code: RemoteErrorCode | null, message: string): void {
+  function setStatus(
+    next: ConnectionStatus,
+    code: RemoteErrorCode | null,
+    message: string,
+    missingCredential = false
+  ): void {
     status = next;
     reasonCode = code;
     reasonMessage = safeMessage(message);
+    // Every transition except the "no credential" one clears the flag, so an explicit close can
+    // never be mistaken for a connection that failed to dial for lack of a credential.
+    signedOutForMissingCredential = missingCredential;
     publish();
   }
 
@@ -475,7 +491,7 @@ export function createRelaySocket(options: RelaySocketOptions): RelaySocket {
 
     const token = options.getAccessToken();
     if (!token) {
-      setStatus("signedOut", null, `${reason}：缺少管理员凭证`);
+      setStatus("signedOut", null, `${reason}：缺少管理员凭证`, true);
       return;
     }
 

@@ -6,6 +6,7 @@ import type {
   NetworkStatus,
   RequestOptions,
   RequestResult,
+  ScanCodeResult,
   SocketTaskLike,
   WechatApi
 } from "../../miniprogram/platform/wechatApi";
@@ -14,6 +15,9 @@ export interface FakeWechatApiOptions {
   readonly envVersion?: MiniProgramEnvVersion;
   readonly storage?: Readonly<Record<string, unknown>>;
   readonly failWith?: string;
+  /** Text the scanner returns; `scanError` takes precedence and simulates a cancel/failure. */
+  readonly scanResult?: string;
+  readonly scanError?: string;
 }
 
 export interface RecordingWechatApi extends WechatApi {
@@ -43,6 +47,14 @@ export function createFakeWechatApi(options: FakeWechatApiOptions = {}): Recordi
     login() {
       guard("login");
       return Promise.resolve({ code: "fake-code" });
+    },
+
+    scanCode() {
+      guard("scanCode");
+      if (options.scanError !== undefined) {
+        return Promise.reject(new Error(options.scanError));
+      }
+      return Promise.resolve<ScanCodeResult>({ result: options.scanResult ?? "" });
     },
 
     getStorageSync(key) {

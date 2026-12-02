@@ -1,3 +1,35 @@
-.row {
-  display: block;
+.loading-bar {
+  margin-top: 16rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 12rpx;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.loading-bar .muted {
+  margin-top: 0;
+}
+
+.conv-list {
+  margin-top: 12rpx;
+}
+
+.conv-title-line {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.conv-title-line .row__title {
+  flex: 1;
+}
+
+.conv-archived {
+  padding: 2rpx 12rpx;
+  font-size: 20rpx;
+  flex-shrink: 0;
+}
+
+.list-end {
+  margin-top: 20rpx;
+  text-align: center;
 }

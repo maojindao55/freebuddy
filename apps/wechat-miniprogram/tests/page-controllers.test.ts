@@ -32,6 +32,7 @@ import { AUTH_PATHS, authResponse, createFakeAuthApi, tokenPair } from "./helper
 import {
   PAGE_HOST,
   PAGE_HOST_2,
+  PAGE_TOKEN,
   createPageHarness,
   paramsOf,
   settle,
@@ -39,9 +40,12 @@ import {
 } from "./helpers/pageHarness";
 import {
   conversationSummary,
+  errorFrame,
   eventFrame,
   messageSummary,
+  requestErrorFrame,
   rpcResponseFrame,
+  snapshotFrame,
   snapshotPayload
 } from "./helpers/fakeTransport";
 
@@ -107,6 +111,7 @@ function loginFixture(envVersion: MiniProgramEnvVersion = "develop", envName: En
     auth,
     runtime,
     environmentName: envName,
+    devDesktopVisible: envVersion === "develop",
     setData: (data) => renders.all.push(data)
   });
   return { h, dev, auth, authApi, runtime, controller, renders };
@@ -228,6 +233,77 @@ describe("connect page controller", () => {
     assert.ok(runtime.toasts.some((toast) => /主机 ID/.test(toast)));
   });
 
+  test("the pairing entry requires a WeChat credential and opens the fixed route", async () => {
+    const { controller, renders, runtime, authApi } = loginFixture();
+    controller.start();
+    assert.equal(renders.last().canPair, false, "无凭证时不得出现配对入口");
+
+    // A DEV operator token is not a WeChat credential and cannot claim a pairing.
+    controller.toggleArm();
+    controller.setHostId(PAGE_HOST);
+    controller.commitToken(TOKEN);
+    assert.equal(renders.last().hasCredential, true);
+    assert.equal(renders.last().canPair, false);
+
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("pair", 600, 3_600) });
+    controller.wechatLogin();
+    await settle();
+    assert.equal(renders.last().canPair, true);
+
+    controller.openPairing();
+    assert.deepEqual(runtime.navigations, [ROUTES.pairing]);
+  });
+
+  test("selecting a host via connection (such as pairing) enables entering the console", async () => {
+    const { controller, renders, h, authApi } = loginFixture();
+    controller.start();
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("console", 600, 3_600) });
+    controller.wechatLogin();
+    await settle();
+    assert.equal(renders.last().canEnterConsole, false);
+
+    h.connection.setHostId(PAGE_HOST);
+    controller.render();
+    assert.equal(renders.last().hasHostId, true);
+    assert.equal(renders.last().selectedHostId, PAGE_HOST);
+    assert.equal(renders.last().canEnterConsole, true);
+  });
+
+  test("wechatLogin and refreshSession recover from sticky forbidden status", async () => {
+    const { controller, renders, h, authApi } = loginFixture();
+    controller.start();
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("first", 600, 3_600) });
+    controller.wechatLogin();
+    await settle();
+    assert.equal(h.hub.tasks.length, 1);
+
+    // Put the socket into sticky `forbidden` while the refresh endpoint also fails offline.
+    authApi.route(AUTH_PATHS.refresh, { networkError: "request:fail offline" });
+    h.hub.last().fireOpen();
+    h.hub.deliver(errorFrame("unauthorized"));
+    await settle();
+    assert.equal(h.connection.getSnapshot().status, "forbidden");
+
+    // Refreshing the session recovers and dials a new socket.
+    authApi.route(AUTH_PATHS.refresh, { statusCode: 200, data: authResponse("rotated", 600, 3_600) });
+    controller.refreshSession();
+    await settle();
+    assert.equal(h.hub.tasks.length, 2);
+    assert.equal(renders.last().banner.status, "connecting");
+
+    // Re-logging in via WeChat while forbidden also replaces the socket cleanly.
+    h.hub.last().fireOpen();
+    h.hub.deliver(errorFrame("forbidden"));
+    await settle();
+    assert.equal(h.connection.getSnapshot().status, "forbidden");
+
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("second", 600, 3_600) });
+    controller.wechatLogin();
+    await settle();
+    assert.equal(h.hub.tasks.length, 3);
+    assert.equal(renders.last().banner.status, "connecting");
+  });
+
   test("entering the console navigates to the fixed home route", () => {
     const { controller, runtime } = loginFixture();
     controller.start();
@@ -276,8 +352,7 @@ describe("connect page controller", () => {
 });
 
 describe("home page controller", () => {
-  async function homeFixture() {
-    const h = await connectedConversations();
+  function homeControllerFor(h: PageHarness) {
     const dev = devFor(h);
     const authApi = createFakeAuthApi();
     const auth: AuthSession = createAuthSession({
@@ -289,15 +364,38 @@ describe("home page controller", () => {
     });
     const runtime = createRecordingPageRuntime();
     const renders = recorder<HomePageData>();
+    const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
     const controller = createHomeController({
       connection: h.connection,
       dev,
       auth,
       runtime,
       environmentName: "local",
+      api: authApi,
+      environment,
       setData: (data) => renders.all.push(data)
     });
     return { h, dev, auth, runtime, controller, renders };
+  }
+
+  async function homeFixture() {
+    return homeControllerFor(await connectedConversations());
+  }
+
+  /** A valid `host.status` result newer than the snapshot's `serverTime`. */
+  function onlineHostStatus() {
+    return {
+      hostId: PAGE_HOST,
+      displayName: "FreeBuddy 主机",
+      online: true,
+      appVersion: "0.9.10",
+      protocolVersion: 1,
+      remoteEnabled: true,
+      activeRunCount: 2,
+      pendingDecisionCount: 1,
+      activeTerminalCount: 0,
+      serverTime: "2026-09-14T10:00:05.000Z"
+    };
   }
 
   test("the snapshot fills the host card and a host.status read refreshes the counters", async () => {
@@ -313,11 +411,232 @@ describe("home page controller", () => {
     assert.equal(running?.value, "2");
   });
 
+  /** Cold start where both the snapshot and `host.status` encounter the desktop still coming up. */
+  async function coldStartRace() {
+    const h = createPageHarness();
+    const fixture = homeControllerFor(h);
+    h.connection.setToken(PAGE_TOKEN);
+    h.connection.setHostId(PAGE_HOST);
+    h.connection.connect("test");
+    fixture.controller.start();
+    h.open();
+    const snapshotId = h.requests("sync.snapshot")[0].id as string;
+    const statusId = h.requests("host.status")[0].id as string;
+    assert.ok(snapshotId, "cold start must ask for an authoritative snapshot");
+    assert.ok(statusId, "going online must refresh host status");
+    return { ...fixture, snapshotId, statusId };
+  }
+
+  test("a late host_offline cannot overwrite a valid same-host online snapshot", async () => {
+    const { h, snapshotId, statusId, renders } = await coldStartRace();
+
+    // The retried snapshot proves the same target host online first.
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, snapshotId, snapshotPayload(PAGE_HOST, 7, { conversations: [] }))
+    );
+    await settle();
+    // The Relay's earlier rejection for `host.status` lands afterwards. Ordering alone cannot
+    // say whether that verdict predates the snapshot, so it is kept and confirmed exactly once.
+    h.hub.deliver(requestErrorFrame(statusId, "host_offline", PAGE_HOST));
+    await settle();
+
+    const confirmations = h.requests("host.status");
+    assert.equal(confirmations.length, 2, "the conflict must trigger exactly one confirming read");
+    assert.notEqual(renders.last().hostStatusError, null, "the offline verdict is kept while confirming");
+    assert.equal(renders.last().hostTone, "warn", "an unconfirmed offline verdict is not shown as online");
+
+    // The confirming read proves the host stayed online; that online answer clears the error.
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, confirmations[1].id as string, onlineHostStatus())
+    );
+    await settle();
+
+    assert.equal(h.stores.host.getState().host?.online, true);
+    assert.equal(renders.last().hostTone, "ok");
+    assert.equal(renders.last().hostStatusError, null);
+    assert.equal(h.requests("host.status").length, 2, "a successful confirmation starts no further read");
+  });
+
+  test("a host_offline that races with an online snapshot is kept when the confirmation is still offline", async () => {
+    const { h, snapshotId, statusId, renders } = await coldStartRace();
+
+    // The snapshot is stale: the desktop disconnected after it was produced and before the
+    // in-flight `host.status` could answer.
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, snapshotId, snapshotPayload(PAGE_HOST, 7, { conversations: [] }))
+    );
+    await settle();
+    h.hub.deliver(requestErrorFrame(statusId, "host_offline", PAGE_HOST));
+    await settle();
+
+    const confirmations = h.requests("host.status");
+    assert.equal(confirmations.length, 2, "the conflict must be confirmed exactly once");
+    assert.notEqual(renders.last().hostStatusError, null);
+
+    // The confirming read reports the same real offline state. It is final: no more reads.
+    h.hub.deliver(requestErrorFrame(confirmations[1].id as string, "host_offline", PAGE_HOST));
+    await settle();
+
+    assert.equal(h.stores.host.getState().host?.online, true, "the mirror still holds the stale snapshot");
+    assert.notEqual(renders.last().hostStatusError, null, "the confirmed offline verdict is kept");
+    assert.equal(renders.last().hostTone, "warn", "the confirmed offline verdict must not be shown online");
+    assert.match(renders.last().hostSubtitle, /离线/, "Home derives the offline label without touching the store");
+    assert.equal(h.requests("host.status").length, 2, "a second offline must not start a confirmation loop");
+  });
+
+  test("a timed-out confirmation keeps the known offline verdict instead of reviving the old snapshot", async () => {
+    const { h, controller, snapshotId, statusId, renders } = await coldStartRace();
+
+    // The same-host online snapshot lands first, then the Relay's earlier `host_offline`.
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, snapshotId, snapshotPayload(PAGE_HOST, 7, { conversations: [] }))
+    );
+    await settle();
+    h.hub.deliver(requestErrorFrame(statusId, "host_offline", PAGE_HOST));
+    await settle();
+
+    const confirmations = h.requests("host.status");
+    assert.equal(confirmations.length, 2, "the conflict must be confirmed exactly once");
+
+    // The single confirmation times out. A timeout is not evidence of being online: it must not
+    // replace the offline verdict, nor let the old online snapshot paint the card as healthy.
+    h.hub.deliver(requestErrorFrame(confirmations[1].id as string, "rpc_timeout", PAGE_HOST));
+    await settle();
+
+    assert.equal(h.requests("host.status").length, 2, "a timeout must not start another read");
+    assert.equal(h.stores.host.getState().host?.online, true, "the mirror still holds the stale snapshot");
+    assert.notEqual(renders.last().hostStatusError, null, "the timeout did not erase the offline verdict");
+    assert.equal(renders.last().hostTone, "warn", "the known offline verdict must not be shown online");
+    assert.match(renders.last().hostSubtitle, /离线/, "Home still derives the offline label");
+
+    controller.reloadStatus();
+    const manualRead = h.requests("host.status").at(-1);
+    assert.ok(manualRead);
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, manualRead.id as string, { online: true }));
+    await settle();
+    assert.equal(h.requests("host.status").length, 3, "only the explicit refresh adds a read");
+    assert.notEqual(renders.last().hostStatusError, null, "an unusable status result cannot clear the verdict");
+    assert.equal(renders.last().hostTone, "warn");
+
+    // Only a genuinely later accepted online snapshot clears the verdict; the one that existed
+    // when the offline answer arrived does not.
+    h.hub.deliver(snapshotFrame(PAGE_HOST, 8));
+    await settle();
+
+    assert.equal(renders.last().hostTone, "ok");
+    assert.equal(renders.last().hostStatusError, null);
+  });
+
+  test("an online same-host snapshot clears a host_offline recorded before it landed", async () => {
+    const { h, snapshotId, statusId, renders } = await coldStartRace();
+
+    h.hub.deliver(requestErrorFrame(statusId, "host_offline", PAGE_HOST));
+    await settle();
+    assert.notEqual(renders.last().hostStatusError, null, "the genuine offline read is shown");
+    assert.equal(h.requests("host.status").length, 1, "no online snapshot has conflicted yet");
+
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, snapshotId, snapshotPayload(PAGE_HOST, 7, { conversations: [] }))
+    );
+    await settle();
+
+    assert.equal(h.stores.host.getState().host?.online, true);
+    assert.equal(renders.last().hostTone, "ok");
+    assert.equal(renders.last().hostStatusError, null);
+  });
+
+  test("a non-offline read failure is kept and never triggers an offline confirmation", async () => {
+    const { h, controller, renders } = await homeFixture();
+    controller.start();
+    await h.pump();
+    const before = h.requests("host.status").length;
+
+    controller.refresh();
+    const pending = h.unanswered("host.status");
+    assert.equal(pending.length, 1);
+    h.hub.deliver(requestErrorFrame(pending[0].id as string, "rpc_timeout", PAGE_HOST));
+    await settle();
+
+    assert.notEqual(renders.last().hostStatusError, null, "a genuine non-offline failure is kept");
+    assert.equal(h.requests("host.status").length, before + 1, "only offline conflicts get a follow-up");
+  });
+
+  test("hiding the page during the conflicting read suppresses the confirmation", async () => {
+    const { h, controller, snapshotId, statusId, renders } = await coldStartRace();
+
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, snapshotId, snapshotPayload(PAGE_HOST, 7, { conversations: [] }))
+    );
+    await settle();
+    controller.stop();
+    const afterStop = renders.count();
+
+    h.hub.deliver(requestErrorFrame(statusId, "host_offline", PAGE_HOST));
+    await settle();
+
+    assert.equal(h.requests("host.status").length, 1, "an unmounted page must not confirm");
+    assert.equal(renders.count(), afterStop, "an unmounted page must not render");
+  });
+
+  test("a recorded host verdict is dropped when the target is switched", async () => {
+    const { h, statusId, renders } = await coldStartRace();
+
+    h.hub.deliver(requestErrorFrame(statusId, "host_offline", PAGE_HOST));
+    await settle();
+    assert.notEqual(renders.last().hostStatusError, null);
+
+    h.connection.setHostId(PAGE_HOST_2);
+    await settle();
+
+    assert.equal(renders.last().hostStatusError, null, "a verdict for the previous target must not paint the new one");
+  });
+
+  test("switching the target during the conflicting read suppresses the confirmation", async () => {
+    const { h, snapshotId, statusId, renders } = await coldStartRace();
+
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, snapshotId, snapshotPayload(PAGE_HOST, 7, { conversations: [] }))
+    );
+    await settle();
+    h.connection.setHostId(PAGE_HOST_2);
+    await settle();
+    const statusReads = h.requests("host.status").length;
+
+    h.hub.deliver(requestErrorFrame(statusId, "host_offline", PAGE_HOST));
+    await settle();
+
+    assert.equal(h.requests("host.status").length, statusReads, "the previous host's verdict must not confirm");
+    assert.equal(renders.last().hostStatusError, null, "the previous host's verdict must not be shown");
+  });
+
   test("openConversations navigates to the fixed conversations route", async () => {
     const { controller, runtime } = await homeFixture();
     controller.start();
     controller.openConversations();
     assert.deepEqual(runtime.navigations, [ROUTES.conversations]);
+  });
+
+  test("openPairing navigates to pairing and openLogin relaunches connect", async () => {
+    const { controller, runtime } = await homeFixture();
+    controller.start();
+    controller.openPairing();
+    controller.openLogin();
+    assert.deepEqual(runtime.navigations, [ROUTES.pairing]);
+    assert.deepEqual(runtime.relaunches, [ROUTES.login]);
+  });
+
+  test("refresh reloads host status and stops pull-down refresh", async () => {
+    const { h, controller, runtime } = await homeFixture();
+    controller.start();
+    await h.pump();
+    const before = h.requests("host.status").length;
+
+    controller.refresh();
+    await h.pump();
+    await settle();
+
+    assert.equal(h.requests("host.status").length, before + 1);
+    assert.equal(runtime.pullDownStops(), 1);
   });
 
   test("reconnect asks the transport for a new attempt", async () => {

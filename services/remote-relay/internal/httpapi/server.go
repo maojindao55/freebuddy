@@ -26,6 +26,7 @@ type Server struct {
 	registry     *registry.Registry
 	router       *router.Router
 	sessionStore store.SessionStore
+	pairingStore store.PairingStore
 	authService  *auth.Service
 	httpServer   *http.Server
 	mux          *http.ServeMux
@@ -43,9 +44,12 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	rtr := router.New(cfg, reg, logger, auditLogger)
 
 	var sessionStore store.SessionStore
+	var pairingStore store.PairingStore
 	if db != nil && db.DB != nil {
 		sessionStore = store.NewSessionStore(db.DB)
+		pairingStore = store.NewPairingStore(db.DB)
 	}
+	rtr.SetHostStore(pairingStore)
 	authService := auth.NewService(cfg, sessionStore, nil, logger, auditLogger)
 
 	mux := http.NewServeMux()
@@ -56,12 +60,18 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 
 	// Register HTTP Auth endpoints (protocol/remote/v1/http.schema.json)
 	mux.HandleFunc("/v1/auth/wechat", WeChatAuthHandler(authService, cfg, logger, auditLogger))
-	mux.HandleFunc("/v1/auth/refresh", RefreshAuthHandler(authService, cfg, logger, auditLogger))
-	mux.HandleFunc("/v1/sessions/logout", LogoutHandler(authService, reg, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/auth/refresh", RefreshAuthHandlerWithLifecycle(authService, reg, rtr, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/sessions/logout", LogoutHandlerWithRouter(authService, reg, rtr, cfg, logger, auditLogger))
+
+	// Register Pairing endpoints (protocol/remote/v1/http.schema.json)
+	mux.HandleFunc("/v1/pairings/start", PairingStartHandler(pairingStore, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/pairings/claim", PairingClaimHandlerWithRegistry(pairingStore, sessionStore, reg, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/pairings/cancel", PairingCancelHandler(pairingStore, logger, auditLogger))
+	mux.HandleFunc("/v1/hosts/revoke", HostRevokeHandler(pairingStore, sessionStore, reg, rtr, cfg, auditLogger))
 
 	// Register WebSocket endpoints
 	mux.HandleFunc("/v1/ws/admin", AdminWSHandler(rtr, reg, sessionStore, cfg, logger, auditLogger))
-	mux.HandleFunc("/v1/ws/host", HostWSHandler(rtr, reg, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/ws/host", HostWSHandler(rtr, reg, pairingStore, cfg, logger, auditLogger))
 
 	// Compose middleware chain
 	var handler http.Handler = mux
@@ -87,11 +97,17 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 		registry:     reg,
 		router:       rtr,
 		sessionStore: sessionStore,
+		pairingStore: pairingStore,
 		authService:  authService,
 		httpServer:   httpServer,
 		mux:          mux,
 		handler:      handler,
 	}
+}
+
+// PairingStore returns the pairing store.
+func (s *Server) PairingStore() store.PairingStore {
+	return s.pairingStore
 }
 
 // AuthService returns the authentication service.

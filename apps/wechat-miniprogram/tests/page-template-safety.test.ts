@@ -71,6 +71,7 @@ describe("declared pages are complete", () => {
     assert.equal(PAGES[0], "pages/index/index");
     for (const expected of [
       "pages/home/home",
+      "pages/pairing/pairing",
       "pages/conversations/conversations",
       "pages/chat/chat"
     ]) {
@@ -98,15 +99,45 @@ describe("templates have no HTML or scheme execution surface", () => {
     }
   });
 
-  test("the chat page has no input, send or stop affordance", () => {
+  test("the pairing template keeps the secret inside a password input only", () => {
+    const wxml = read(join(MP_ROOT, "pages", "pairing", "pairing.wxml"));
+    assert.ok(wxml.includes('password="{{true}}"'), "secret 输入必须使用 password");
+    const textNodes = [...wxml.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)]
+      .map((match) => match[1])
+      .join("\n");
+    assert.equal(/\{\{\s*secretField/.test(textNodes), false, "secret 不得作为文本渲染");
+  });
+
+  test("the chat page keeps its single plain-text send behind the write gate", () => {
     const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
-    for (const token of ["<input", "<textarea", "发送", "停止", "decision", "终端", "bindconfirm"]) {
+    for (const token of ["<textarea", "终端", "terminal", "<web-view", "<rich-text"]) {
       assert.ok(!wxml.includes(token), `chat.wxml 不得包含 ${token}`);
     }
-    // The only button is the read-only "load older history" control.
-    const buttons = wxml.match(/<button/g) ?? [];
-    assert.equal(buttons.length, 1);
+    const composer = wxml.match(/<view class="composer" wx:if="\{\{canSend\}\}">([\s\S]*?)<\/view>/)?.[1];
+    assert.ok(composer);
+    assert.match(composer, /<input\s[^>]*type="text"/);
+    assert.match(composer, /<button\s[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
+    assert.equal((wxml.match(/<input\b/g) ?? []).length, 1);
+    assert.equal((wxml.match(/bindtap="onSend"/g) ?? []).length, 1);
     assert.ok(wxml.includes("加载更早消息"));
+  });
+
+  test("M5 run controls render only behind the write gate and bind fixed handlers", () => {
+    const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
+    const handlers = ["onStopRun", "onConfirmStop", "onApproveDecision", "onDenyDecision", "onConfirmDecision"];
+    for (const handler of handlers) {
+      const buttons = [...wxml.matchAll(new RegExp(`<button\\b[^>]*bindtap="${handler}"[^>]*>`, "g"))];
+      assert.equal(buttons.length, 1, `${handler} 必须恰好绑定一次`);
+      assert.match(buttons[0][0], /wx:if="\{\{canSend && /, `${handler} 必须受 canSend 门控`);
+    }
+    // Every bindtap names a fixed page handler; nothing is dispatched by a template string.
+    for (const match of wxml.matchAll(/bindtap="([^"]*)"/g)) {
+      assert.match(match[1], /^on[A-Z][A-Za-z]+$/, `bindtap 必须是固定处理函数：${match[1]}`);
+    }
+    // Decision buttons carry only an id and a kind; the controller re-validates both.
+    for (const match of wxml.matchAll(/data-([a-z-]+)=/g)) {
+      assert.ok(["id", "kind", "key"].includes(match[1]), `chat.wxml 不得携带 data-${match[1]}`);
+    }
   });
 
   test("the chat controller renders text only", () => {

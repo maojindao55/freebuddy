@@ -109,7 +109,15 @@ describe("handshake", () => {
     assert.match(h.socket.getSnapshot().reasonMessage, /缺少管理员凭证/);
   });
 
-  test("the socket connects exactly once and authenticates with the real admin.auth frame", () => {
+  test("the socket connects once and authenticates with admin.auth without TextEncoder", (t) => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "TextEncoder");
+    assert.equal(Reflect.deleteProperty(globalThis, "TextEncoder"), true);
+    if (original) {
+      t.after(() => {
+        Object.defineProperty(globalThis, "TextEncoder", original);
+      });
+    }
+
     const h = harness();
     h.socket.connect("test");
     h.socket.connect("again while connecting");

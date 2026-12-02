@@ -103,6 +103,8 @@ export interface DevConnectOptions {
   readonly envVersion: MiniProgramEnvVersion;
   readonly httpBaseUrl: string;
   readonly wsBaseUrl: string;
+  /** Fixed target for the local desktop session: the legacy host input must not change it. */
+  readonly lockedHostId?: RemoteId;
 }
 
 export const DEV_CONNECTION_NOTICE =
@@ -121,8 +123,8 @@ export function createDevConnectController(options: DevConnectOptions): DevConne
       armed: false,
       blockReason: null,
       blockMessage: "",
-      hostId: "",
-      hasHostId: false,
+      hostId: options.lockedHostId ?? "",
+      hasHostId: options.lockedHostId !== undefined,
       hasToken: target.hasToken(),
       tokenMask: target.hasToken() ? maskSecret() : null,
       socketUrl: `${options.wsBaseUrl}/v1/ws/admin`,
@@ -202,6 +204,13 @@ export function createDevConnectController(options: DevConnectOptions): DevConne
     },
 
     setHostId(raw) {
+      if (options.lockedHostId !== undefined) {
+        return {
+          accepted: false,
+          hostId: options.lockedHostId,
+          reason: "本机开发版的主机标识由配置固定，不可修改"
+        };
+      }
       const value = typeof raw === "string" ? raw.trim() : "";
       if (value.length === 0) {
         target.setHostId(null);

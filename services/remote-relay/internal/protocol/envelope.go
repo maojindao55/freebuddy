@@ -12,6 +12,9 @@ import (
 	"time"
 )
 
+// ErrUnsupportedVersion indicates a frame or auth payload specified an unsupported protocol major version.
+var ErrUnsupportedVersion = errors.New("unsupported protocol version")
+
 var (
 	remoteIDRegex         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 	idempotencyKeyRegex   = regexp.MustCompile(`^[A-Za-z0-9_-]{22,128}$`)
@@ -2383,6 +2386,10 @@ func DecodeEnvelope(data []byte) (*Envelope, error) {
 		return nil, fmt.Errorf("invalid envelope JSON: %w", err)
 	}
 
+	if err := checkRawProtocolVersion(raw, "v", "envelope"); err != nil {
+		return nil, err
+	}
+
 	for k, v := range raw {
 		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return nil, fmt.Errorf("envelope field %q must not be null", k)
@@ -2421,7 +2428,7 @@ func ValidateEnvelope(env *Envelope) error {
 
 	// 1. Version check
 	if env.V != ProtocolVersion {
-		return fmt.Errorf("unsupported protocol version %d (expected %d)", env.V, ProtocolVersion)
+		return fmt.Errorf("%w: %d (expected %d)", ErrUnsupportedVersion, env.V, ProtocolVersion)
 	}
 
 	// 2. Type check
@@ -2512,6 +2519,13 @@ func ValidateEnvelope(env *Envelope) error {
 			return errors.New("seq is not permitted on host.auth frame")
 		}
 
+		var rawPayload map[string]json.RawMessage
+		if err := unmarshalStrict(env.Payload, &rawPayload); err == nil {
+			if err := checkRawProtocolVersion(rawPayload, "protocolVersion", "host.auth"); err != nil {
+				return err
+			}
+		}
+
 		var p HostAuthPayload
 		if err := unmarshalStrict(env.Payload, &p); err != nil {
 			return fmt.Errorf("invalid host.auth payload: %w", err)
@@ -2547,6 +2561,13 @@ func ValidateEnvelope(env *Envelope) error {
 		}
 		if env.Seq != nil {
 			return errors.New("seq is not permitted on admin.auth frame")
+		}
+
+		var rawPayload map[string]json.RawMessage
+		if err := unmarshalStrict(env.Payload, &rawPayload); err == nil {
+			if err := checkRawProtocolVersion(rawPayload, "protocolVersion", "admin.auth"); err != nil {
+				return err
+			}
 		}
 
 		var p AdminAuthPayload
@@ -2833,6 +2854,25 @@ func EncodeEnvelope(env *Envelope) ([]byte, error) {
 		return nil, fmt.Errorf("encoded frame size %d exceeds limit of %d bytes", len(data), MaxAllowedFrameBytes)
 	}
 	return data, nil
+}
+
+func checkRawProtocolVersion(raw map[string]json.RawMessage, field, scope string) error {
+	rawVer, ok := raw[field]
+	if !ok {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(rawVer)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var version int
+	if err := unmarshalStrict(trimmed, &version); err != nil {
+		return nil
+	}
+	if version != ProtocolVersion {
+		return fmt.Errorf("%w: %s %s %d (expected %d)", ErrUnsupportedVersion, scope, field, version, ProtocolVersion)
+	}
+	return nil
 }
 
 func unmarshalStrict(data []byte, v interface{}) error {

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { MAX_CHUNK_BYTES, REMOTE_PROTOCOL_VERSION, type EventFrame, type RemoteEventName } from "@freebuddy/protocol/remote";
+import { MAX_FRAME_BYTES, REMOTE_PROTOCOL_VERSION, type EventFrame, type RemoteEventName } from "@freebuddy/protocol/remote";
 
 export interface RemoteEventInput { name: RemoteEventName; data: Record<string, unknown>; }
 
@@ -9,13 +9,22 @@ export class EventRingBuffer {
   private nextSeq = 0;
   constructor(private readonly hostId: string, private readonly maxEntries = 2048, private readonly maxAgeMs = 600_000, private readonly now: () => number = Date.now) {}
   publish(input: RemoteEventInput): EventFrame[] {
-    const text = JSON.stringify(input.data);
-    // v1 event variants do not carry a generic chunk envelope. Oversized
-    // domain updates are omitted; the next resume receives a full snapshot.
-    if (Buffer.byteLength(text) > MAX_CHUNK_BYTES) return [];
-    const chunks = [input.data];
-    const frames = chunks.map(data => ({ v: REMOTE_PROTOCOL_VERSION, type: "event" as const, id: `msg_${randomBytes(12).toString("base64url")}`, hostId: this.hostId, sentAt: new Date(this.now()).toISOString(), seq: this.nextSeq++, payload: { name: input.name, data } } as unknown as EventFrame));
-    this.entries.push(...frames); this.prune(); return frames;
+    const candidate = {
+      v: REMOTE_PROTOCOL_VERSION,
+      type: "event" as const,
+      id: `msg_${randomBytes(12).toString("base64url")}`,
+      hostId: this.hostId,
+      sentAt: new Date(this.now()).toISOString(),
+      seq: this.nextSeq,
+      payload: { name: input.name, data: input.data }
+    } as unknown as EventFrame;
+    // Enforce the protocol's 256 KiB frame limit on the serialized envelope;
+    // chunk-level 32 KiB bounds are enforced by stream projection before publish.
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") > MAX_FRAME_BYTES) return [];
+    this.nextSeq += 1;
+    this.entries.push(candidate);
+    this.prune();
+    return [candidate];
   }
   resume(afterSeq: number): EventFrame[] | null {
     this.prune();

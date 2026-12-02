@@ -1,5 +1,5 @@
 {
-  "navigationBarTitleText": "消息（只读）",
+  "navigationBarTitleText": "会话消息",
   "enablePullDownRefresh": true,
   "usingComponents": {}
 }

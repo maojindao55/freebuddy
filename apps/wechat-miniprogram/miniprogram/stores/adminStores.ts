@@ -15,12 +15,14 @@ import { createConnectionStore, type ConnectionStore } from "./connectionStore";
 import { createConversationStore, type ConversationStore } from "./conversationStore";
 import { createHostStore, type HostStore } from "./hostStore";
 import { createMessageStore, type MessageStore } from "./messageStore";
+import { createRunStore, type RunStore } from "./runStore";
 
 export interface AdminStores {
   readonly host: HostStore;
   readonly conversations: ConversationStore;
   readonly messages: MessageStore;
   readonly connection: ConnectionStore;
+  readonly runs: RunStore;
 }
 
 export function createAdminStores(): AdminStores {
@@ -28,7 +30,8 @@ export function createAdminStores(): AdminStores {
     host: createHostStore(),
     conversations: createConversationStore(),
     messages: createMessageStore(),
-    connection: createConnectionStore()
+    connection: createConnectionStore(),
+    runs: createRunStore()
   };
 }
 

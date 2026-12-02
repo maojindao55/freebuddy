@@ -25,14 +25,17 @@
  */
 
 import { describeErrorCode } from "../stores/connectionStore";
+import { pickConversation, pickHostStatus, pickMessage } from "../stores/entityFields";
 import { createRemoteStateApplier } from "../stores/remoteStateApplier";
 import type { AdminStores } from "../stores/adminStores";
 import type { ReadRpcApi } from "./readRpc";
 import type { ResumeManager } from "./resumeManager";
 import type { RpcResult } from "./rpcClient";
 import type {
+  ConversationSummary,
   EventFrame,
   HostStatus,
+  MessageSummary,
   RemoteErrorCode,
   RemoteId,
   SnapshotFrame,
@@ -64,6 +67,7 @@ export interface AdminStateOptions {
    */
   readonly canSend: () => boolean;
   readonly nowMs: () => number;
+  readonly onSnapshotError?: (code: RemoteErrorCode) => void;
 }
 
 export interface AdminState {
@@ -108,8 +112,9 @@ export function createAdminState(options: AdminStateOptions): AdminState {
    * a cursor) that were already discarded, so it is dropped instead.
    */
   let stateGeneration = 0;
-  /** Applied events since process start; used to detect a read that raced with live events. */
-  let appliedEvents = 0;
+  /** Applied per-domain events since process start; detects reads racing with store-mutating events. */
+  let appliedConversationEvents = 0;
+  let appliedMessageEvents = 0;
 
   function diagnostic(scope: string, message: string): void {
     stores.connection.pushDiagnostic(scope, message, options.nowMs());
@@ -184,6 +189,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
       if (!result.ok) {
         diagnostic("snapshot", `${reason}：${describeErrorCode(result.error.code) || result.error.message}`);
         mirror();
+        options.onSnapshotError?.(result.error.code);
         return false;
       }
       acceptSnapshot(hostId, result.value, "sync.snapshot");
@@ -209,11 +215,20 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     }
     const observation = resume.observe(hostId, frame.seq);
     switch (observation.kind) {
-      case "applied":
-        if (applier.applyEvent(frame)) {
-          appliedEvents += 1;
+      case "applied": {
+        const eventName = frame.payload?.name;
+        const isConversationEvent = eventName === "conversation.updated";
+        const isMessageEvent = eventName === "message.created" || eventName === "message.updated";
+        // Bump before notifying subscribers so a reaction (e.g. reloading messages on run.finished)
+        // does not treat its own triggering event as having arrived while the read was in flight.
+        if (isConversationEvent) appliedConversationEvents += 1;
+        if (isMessageEvent) appliedMessageEvents += 1;
+        if (!applier.applyEvent(frame)) {
+          if (isConversationEvent) appliedConversationEvents -= 1;
+          if (isMessageEvent) appliedMessageEvents -= 1;
         }
         break;
+      }
       case "duplicate":
         // Idempotent by definition: the host may resend after a resume.
         break;
@@ -303,7 +318,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     }
     const store = stores.conversations;
     const fetchSeq = store.beginFetch(refresh);
-    const eventsAtStart = appliedEvents;
+    const eventsAtStart = appliedConversationEvents;
     const generationAtStart = stateGeneration;
     const cursor = refresh ? null : store.getState().cursor;
     const result = await reads.listConversations({
@@ -311,6 +326,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
       limit: CONVERSATION_PAGE_SIZE
     });
     if (stateGeneration !== generationAtStart || options.getHostId() !== hostId) {
+      store.cancelFetch(fetchSeq);
       return errorOutcome("dropped", "主机或权威快照已变化，分页结果已丢弃");
     }
     if (!result.ok) {
@@ -318,11 +334,19 @@ export function createAdminState(options: AdminStateOptions): AdminState {
       store.fail(fetchSeq, message);
       return errorOutcome("rpc_error", message);
     }
+    // Whitelist every paged item before storing so unknown/token-shaped fields cannot leak in.
+    const cleanItems = (Array.isArray(result.value.items) ? result.value.items : [])
+      .map(pickConversation)
+      .filter((item): item is ConversationSummary => item !== null);
     // `applyPage` drops the page itself when a newer fetch superseded this one, and merges by
     // `updatedAt`, so a slow page cannot overwrite an event that arrived while it was in flight.
     // A refresh that raced with live events merges instead of replacing for the same reason: the
     // page was read before the event, and a replace would silently lose it.
-    store.applyPage(fetchSeq, result.value, refresh && appliedEvents === eventsAtStart);
+    store.applyPage(
+      fetchSeq,
+      { items: cleanItems, nextCursor: result.value.nextCursor },
+      refresh && appliedConversationEvents === eventsAtStart
+    );
     return { ok: true };
   }
 
@@ -334,7 +358,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     const store = stores.messages;
     const thread = store.thread(conversationId);
     const fetchSeq = store.beginFetch(conversationId, refresh);
-    const eventsAtStart = appliedEvents;
+    const eventsAtStart = appliedMessageEvents;
     const generationAtStart = stateGeneration;
     const cursor = refresh ? null : thread.cursor;
     const result = await reads.listMessages(conversationId, {
@@ -342,6 +366,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
       limit: MESSAGE_PAGE_SIZE
     });
     if (stateGeneration !== generationAtStart || options.getHostId() !== hostId) {
+      store.cancelFetch(conversationId, fetchSeq);
       return errorOutcome("dropped", "主机或权威快照已变化，分页结果已丢弃");
     }
     if (!result.ok) {
@@ -349,11 +374,14 @@ export function createAdminState(options: AdminStateOptions): AdminState {
       store.fail(conversationId, fetchSeq, message);
       return errorOutcome("rpc_error", message);
     }
+    const cleanItems = (Array.isArray(result.value.items) ? result.value.items : [])
+      .map(pickMessage)
+      .filter((item): item is MessageSummary => item !== null);
     store.applyPage(
       conversationId,
       fetchSeq,
-      result.value,
-      refresh && appliedEvents === eventsAtStart
+      { items: cleanItems, nextCursor: result.value.nextCursor },
+      refresh && appliedMessageEvents === eventsAtStart
     );
     return { ok: true };
   }
@@ -365,7 +393,12 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     // A status read that raced with a snapshot, a host switch or a sign-out must not write into
     // the mirror it was measured against.
     if (result.ok && stateGeneration === generationAtStart && options.getHostId() === hostId) {
-      stores.host.setHostStatus(result.value, options.nowMs());
+      const clean = pickHostStatus(result.value);
+      if (clean !== null) {
+        stores.host.setHostStatus(clean, options.nowMs());
+      } else {
+        diagnostic("host", "host.status 响应实体不合法，已忽略");
+      }
     }
     return result;
   }

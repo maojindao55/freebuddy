@@ -1,18 +1,69 @@
-/* The connect page relies on the shared classes in app.wxss; only the login message needs a tone,
-   using the same palette as the connection banner so "refused" and "retryable" are distinguishable. */
-
-.message--ok {
-  color: #7ddb9a;
+.brand-head {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
 }
 
-.message--warn {
-  color: #e6c26a;
+.brand-mark {
+  width: 76rpx;
+  height: 76rpx;
+  border-radius: 18rpx;
+  background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 8rpx 20rpx rgba(16, 185, 129, 0.28);
 }
 
-.message--error {
-  color: #f08c8c;
+.brand-mark__text {
+  font-size: 32rpx;
+  font-weight: 800;
+  letter-spacing: 1rpx;
+  color: #06131c;
 }
 
-.message--neutral {
-  color: #a8adb5;
+.brand-head__copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.message-text {
+  display: block;
+  line-height: 1.55;
+}
+
+.host-selected {
+  margin-top: 16rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 14rpx;
+  background: rgba(11, 18, 32, 0.8);
+  border: 1rpx solid rgba(16, 185, 129, 0.22);
+}
+
+.host-selected__id {
+  margin-top: 10rpx;
+}
+
+.manual-host {
+  margin-top: 22rpx;
+  padding-top: 18rpx;
+  border-top: 1rpx solid rgba(148, 163, 184, 0.12);
+}
+
+.dev-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.dev-notice {
+  margin-top: 16rpx;
+}
+
+.dev-endpoint {
+  margin-top: 10rpx;
+}
+
+.dev-ready {
+  margin-top: 12rpx;
 }

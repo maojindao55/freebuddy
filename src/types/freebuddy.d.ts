@@ -1097,6 +1097,33 @@ declare global {
     listAuditLog(limit?: number): Promise<RemoteAuditEntry[]>;
   }
 
+  interface CloudRemoteStatus {
+    enabled: boolean;
+    endpoint: string;
+    hostId: string | null;
+    pendingPairingId: string | null;
+    state: "disabled" | "unpaired" | "pairing" | "disconnected" | "connecting" | "authenticating" | "online" | "backoff" | "stopped" | "revoked" | "protocol_incompatible" | "auth_failed";
+    detail?: string;
+    errorCode?: import("@freebuddy/protocol/remote").RemoteErrorCode;
+    recovery: "none" | "start_pairing" | "complete_pairing" | "connect_paired" | "re_pair" | "upgrade_client" | "retry_backoff";
+  }
+
+  interface CloudRemotePairing {
+    pairingId: string;
+    displayCode: string;
+    expiresAt: string;
+    qrPayload: string;
+  }
+
+  interface FreebuddyCloudRemote {
+    status(): Promise<CloudRemoteStatus>;
+    startPairing(input: { endpoint: string; displayName: string }): Promise<CloudRemotePairing | null>;
+    cancelPairing(): Promise<CloudRemoteStatus>;
+    clearLocalCredentials(): Promise<CloudRemoteStatus>;
+    connect(): Promise<CloudRemoteStatus>;
+    disconnect(): Promise<CloudRemoteStatus>;
+  }
+
   interface FreebuddyMcpServers {
     list(): Promise<{
       servers: import("@/services/cli/types").UserMcpServer[];
@@ -1151,6 +1178,7 @@ declare global {
     debugLogs: FreebuddyDebugLogs;
     shell: FreebuddyShell;
     remote: FreebuddyRemote;
+    cloudRemote: FreebuddyCloudRemote;
     butlerBuddy: FreebuddyButlerBuddy;
     game: FreebuddyGame;
     docStudio: FreebuddyDocStudio;

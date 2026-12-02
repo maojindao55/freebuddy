@@ -12,6 +12,7 @@ import type {
   DecisionSummary,
   HostStatus,
   ProjectSummary,
+  RemoteId,
   RunSummary,
   SnapshotPayload,
   TaskSummary
@@ -35,6 +36,11 @@ export interface HostState {
 export interface HostStore extends Store<HostState> {
   replaceFromSnapshot(payload: SnapshotPayload, nowMs: number): void;
   setHostStatus(status: HostStatus, nowMs: number): boolean;
+  upsertActiveRun(run: RunSummary): void;
+  removeActiveRun(runId: RemoteId): void;
+  upsertPendingDecision(decision: DecisionSummary): void;
+  removePendingDecision(decisionId: RemoteId): void;
+  upsertActiveTask(task: TaskSummary): void;
   clear(): void;
 }
 
@@ -86,6 +92,72 @@ export function createHostStore(): HostStore {
         revision: previous.revision + 1
       }));
       return true;
+    },
+
+    upsertActiveRun(run) {
+      store.setState((previous) => {
+        const filtered = previous.activeRuns.filter((item) => item.runId !== run.runId);
+        const activeRuns = run.status === "running" ? [run, ...filtered].slice(0, 50) : filtered;
+        return {
+          ...previous,
+          activeRuns,
+          host: previous.host ? { ...previous.host, activeRunCount: activeRuns.length } : null,
+          revision: previous.revision + 1
+        };
+      });
+    },
+
+    removeActiveRun(runId) {
+      store.setState((previous) => {
+        const activeRuns = previous.activeRuns.filter((item) => item.runId !== runId);
+        if (activeRuns.length === previous.activeRuns.length) return previous;
+        return {
+          ...previous,
+          activeRuns,
+          host: previous.host ? { ...previous.host, activeRunCount: activeRuns.length } : null,
+          revision: previous.revision + 1
+        };
+      });
+    },
+
+    upsertPendingDecision(decision) {
+      store.setState((previous) => {
+        const pendingDecisions = [
+          decision,
+          ...previous.pendingDecisions.filter((item) => item.decisionId !== decision.decisionId)
+        ].slice(0, 50);
+        return {
+          ...previous,
+          pendingDecisions,
+          host: previous.host ? { ...previous.host, pendingDecisionCount: pendingDecisions.length } : null,
+          revision: previous.revision + 1
+        };
+      });
+    },
+
+    removePendingDecision(decisionId) {
+      store.setState((previous) => {
+        const pendingDecisions = previous.pendingDecisions.filter((item) => item.decisionId !== decisionId);
+        if (pendingDecisions.length === previous.pendingDecisions.length) return previous;
+        return {
+          ...previous,
+          pendingDecisions,
+          host: previous.host ? { ...previous.host, pendingDecisionCount: pendingDecisions.length } : null,
+          revision: previous.revision + 1
+        };
+      });
+    },
+
+    upsertActiveTask(task) {
+      store.setState((previous) => {
+        const filtered = previous.activeTasks.filter((item) => item.taskId !== task.taskId);
+        const activeTasks = task.status === "running" ? [task, ...filtered].slice(0, 50) : filtered;
+        return {
+          ...previous,
+          activeTasks,
+          revision: previous.revision + 1
+        };
+      });
     },
 
     clear() {

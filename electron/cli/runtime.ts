@@ -41,16 +41,21 @@ import { getToolSession } from "./store.js";
 import {
   appendLog,
   channelName,
+  failTaskAfterStartupError,
   hasActiveRunsForAdapter,
   insertTask,
   markAdapterRunActive,
   setTaskPid,
   unmarkAdapterRunActive,
   updateTaskStatus,
+  waitForCliRunCompletion,
+  retryStartupTaskFailure,
   type CliEvent,
+  type CliEventSink,
   type CliRunArgs,
   type Running
 } from "./runtimeShared.js";
+import { retainHeadlessConversationSendRecovery } from "./messageQueue.js";
 import { getActiveAccountContext } from "./accounts/accountContext.js";
 import { getConversationMcpServerIds } from "./conversations.js";
 import { mcpConfigFingerprint } from "./mcpServers.js";
@@ -82,7 +87,7 @@ import { resolveAntigravitySession } from "./antigravitySessions.js";
 import { isAntigravityBridgeBinary } from "../shared/antigravity.js";
 
 export { hasActiveRunsForAdapter };
-export type { CliEvent, CliRunArgs } from "./runtimeShared.js";
+export type { CliEvent, CliEventSink, CliRunArgs } from "./runtimeShared.js";
 
 const running = new Map<string, Running>();
 const capturedSessions = new Map<string, string>();
@@ -202,14 +207,31 @@ export function mergeBuiltEnv(
 }
 
 export async function cliRun(
-  webContents: WebContents,
+  webContents: WebContents | null | undefined,
   args: CliRunArgs,
-  onEvent?: (e: CliEvent) => void
+  onEvent?: CliEventSink,
+  retainStartupTaskRecovery?: (recover: () => boolean) => void
 ): Promise<void> {
   const channel = channelName(args.sessionId);
   const send = createItemsBatchingEmit((e) => {
-    if (onEvent) onEvent(e);
-    safeSendToWebContents(webContents, channel, e);
+    const notifySink = () => {
+      try {
+        onEvent?.(e);
+      } catch (error) {
+        logMain().error("runtime", "CLI event sink failed", {
+          sessionId: args.sessionId,
+          error: error instanceof Error ? error.message : String(error)
+        });
+      }
+    };
+    if (e.type === "error" || e.type === "done") {
+      // A terminal sink may synchronously release its claim and clear the owner.
+      safeSendToWebContents(webContents, channel, e);
+      notifySink();
+    } else {
+      notifySink();
+      safeSendToWebContents(webContents, channel, e);
+    }
   });
   const metrics = new RunMetricsCollector(args.sessionId, (runMetrics) => {
     send({ type: "items", items: [{ kind: "usage", runId: args.sessionId, runMetrics }] });
@@ -225,23 +247,48 @@ export async function cliRun(
   };
   metrics.emit();
   try {
-    await runCliAgent(webContents, args, emit, metrics);
+    await runCliAgent(webContents, args, emit, metrics, retainStartupTaskRecovery);
   } catch (error) {
     metrics.error();
     metrics.finish("failed");
     send.flush();
+    const active = running.get(args.sessionId);
+    const processActive = Boolean(active && active.child.pid && active.child.exitCode == null && active.child.signalCode == null);
+    try {
+      failTaskAfterStartupError(args.sessionId, error instanceof Error ? error.message : String(error), processActive);
+    } catch {
+      if (!processActive) {
+        const message = error instanceof Error ? error.message : String(error);
+        try { retainStartupTaskRecovery?.(() => retryStartupTaskFailure(args.sessionId, message)); }
+        catch { /* the shared accepted claim remains the fail-closed lock */ }
+      }
+    }
+    if (!processActive) clearSessionOwner(args.sessionId);
     throw error;
   }
 }
 
+/** Headless variant waits for ACP and legacy runs to emit their terminal event. */
+export function cliRunHeadless(args: CliRunArgs, onEvent: CliEventSink): Promise<void> {
+  const retainTaskRecovery = args.conversationId
+    ? (recover: () => boolean) => retainHeadlessConversationSendRecovery(
+      { conversationId: args.conversationId!, sessionId: args.sessionId }, recover
+    )
+    : undefined;
+  return waitForCliRunCompletion((sink) => cliRun(undefined, args, sink, retainTaskRecovery), onEvent);
+}
+
 async function runCliAgent(
-  webContents: WebContents,
+  webContents: WebContents | null | undefined,
   args: CliRunArgs,
   emit: (event: CliEvent) => void,
-  metrics: RunMetricsCollector
+  metrics: RunMetricsCollector,
+  retainStartupTaskRecovery?: (recover: () => boolean) => void
 ): Promise<void> {
   markAdapterRunActive(args.sessionId, args.adapter);
   let delegatedRunCleanupToChild = false;
+  let startupProcessStillActive = false;
+  let spawnedChild: ChildProcessByStdio<Writable, Readable, Readable> | undefined;
   try {
   const activeAccount = getActiveAccountContext(args.adapter) ?? { revision: 0 };
   const logFile = path.join(getLogDir(), `${args.sessionId}.jsonl`);
@@ -496,7 +543,7 @@ async function runCliAgent(
   }
 
   if (built.protocol !== "acp" && !built.promptViaStdin) metrics.promptSubmitted();
-  const warmKey = built.protocol === "acp" && args.adapter === "agy-acp" && args.conversationId &&
+  const warmKey = webContents && built.protocol === "acp" && args.adapter === "agy-acp" && args.conversationId &&
       !processSandboxed && !remoteIsolated && !args.delegation && !userControlsResume
     ? JSON.stringify([getCallerUserId(), webContents.id, args.conversationId, args.agentId, toolSessionScope]) : undefined;
   const mcpServerIds = args.conversationId ? getConversationMcpServerIds(args.conversationId) : [];
@@ -525,6 +572,7 @@ async function runCliAgent(
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: process.platform === "win32"
   }) as ChildProcessByStdio<Writable, Readable, Readable>;
+  spawnedChild = child;
   const attachSandboxStdin = (
     target: ChildProcessByStdio<Writable, Readable, Readable>,
     reset = false
@@ -539,6 +587,7 @@ async function runCliAgent(
   if (!reused) attachSandboxStdin(child);
 
   let resolved = false;
+  let spawnFailure: Error | undefined;
   await new Promise<void>((resolve) => {
     const done = () => {
       if (!resolved) {
@@ -547,26 +596,55 @@ async function runCliAgent(
       }
     };
     if (reused) { done(); return; }
-    const spawnError = (err: Error) => {
-      const msg = `spawn failed: ${err.message}`;
-      appendLog(logStream, "system", msg);
-      emit({ type: "error", message: msg });
-      emit({ type: "done", exitCode: -1 });
-      clearSessionOwner(args.sessionId);
-      updateTaskStatus(args.sessionId, "failed", -1, msg);
-      updateRuntimeRun(args.adapter, msg);
-      logStream?.end();
+    const spawned = () => {
+      child.off("error", spawnErrorListener);
       done();
     };
-    child.once("spawn", () => { child.off("error", spawnError); done(); });
-    child.once("error", spawnError);
+    const spawnErrorListener = (error: Error) => {
+      spawnFailure = error;
+      child.off("spawn", spawned);
+      done();
+    };
+    child.once("spawn", spawned);
+    child.once("error", spawnErrorListener);
   });
+
+  if (spawnFailure) {
+    const message = `spawn failed: ${spawnFailure.message}`;
+    try { appendLog(logStream, "system", message); } catch { /* best-effort log write */ }
+    try {
+      failTaskAfterStartupError(args.sessionId, message, false);
+    } catch {
+      try {
+        retainStartupTaskRecovery?.(() => retryStartupTaskFailure(args.sessionId, message));
+      } catch {
+        /* The shared accepted claim remains the fail-closed lock. */
+      }
+    }
+    try { updateRuntimeRun(args.adapter, message); } catch { /* task/message recovery owns persistence */ }
+    try {
+      emit({ type: "error", message });
+      emit({ type: "done", exitCode: -1 });
+    } finally {
+      // WebUI session routing needs the owner while the standard channel is broadcast.
+      try { clearSessionOwner(args.sessionId); } catch { /* no process owner remains */ }
+    }
+    try { logStream?.end(); } catch { /* best-effort log close */ }
+    if (processSandboxed) {
+      try { cleanupSandboxCommand(); } catch { /* best-effort sandbox cleanup */ }
+    }
+    return;
+  }
 
   const pid = child.pid ?? 0;
   if (!pid) {
     if (processSandboxed) cleanupSandboxCommand();
     return;
   }
+  // Track the spawned child before ACP setup performs more asynchronous work.
+  // If that setup throws, startup recovery can distinguish a lost process
+  // from a process that is still alive.
+  running.set(args.sessionId, { child, pid });
   setTaskPid(args.sessionId, pid);
   emit({ type: "started", pid });
 
@@ -652,10 +730,36 @@ async function runCliAgent(
     capturedSessions,
     emit,
     metrics,
-    resumed: Boolean(toolSessionId) || userControlsResume
+    resumed: Boolean(toolSessionId) || userControlsResume,
+    retainTaskRecovery: retainStartupTaskRecovery
   });
+  } catch (error) {
+    const active = running.get(args.sessionId);
+    if (spawnedChild && active?.child === spawnedChild) {
+      if (spawnedChild.exitCode == null && spawnedChild.signalCode == null) {
+        try { killProcessTree(spawnedChild, "term"); } catch { /* already closed */ }
+        await waitForCliProcessExit(spawnedChild, 2_000);
+      }
+      if (spawnedChild.exitCode != null || spawnedChild.signalCode != null) running.delete(args.sessionId);
+      else {
+        startupProcessStillActive = true;
+        spawnedChild.once("close", () => {
+          if (running.get(args.sessionId)?.child === spawnedChild) running.delete(args.sessionId);
+          try {
+            failTaskAfterStartupError(args.sessionId, error instanceof Error ? error.message : String(error), false);
+          } catch {
+            const message = error instanceof Error ? error.message : String(error);
+            try { retainStartupTaskRecovery?.(() => retryStartupTaskFailure(args.sessionId, message)); }
+            catch { /* the shared accepted claim remains the fail-closed lock */ }
+          }
+          clearSessionOwner(args.sessionId);
+          unmarkAdapterRunActive(args.sessionId);
+        });
+      }
+    }
+    throw error;
   } finally {
-    if (!delegatedRunCleanupToChild) {
+    if (!delegatedRunCleanupToChild && !startupProcessStillActive) {
       unmarkAdapterRunActive(args.sessionId);
     }
   }

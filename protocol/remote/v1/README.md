@@ -94,9 +94,19 @@ See [`errors.json`](./errors.json). `message` is a UI/developer hint and must no
 
 ## HTTP companion
 
-[`http.schema.json`](./http.schema.json) freezes JSON bodies for `/v1/auth/wechat`, `/v1/auth/refresh`, `/v1/sessions/logout`, `/v1/pairings/start`, and `/v1/pairings/claim`. Path strings live in the Relay plan; bodies must not drift from these schemas. HTTP JSON bodies reject unknown fields (`additionalProperties: false`) except the shared extensible error `details` object.
+[`http.schema.json`](./http.schema.json) freezes JSON bodies. [`http.paths.json`](./http.paths.json) freezes method, path, and auth for the same v1 companion HTTP surface. Relay must not invent additional general APIs (no host CRUD, no IPC/shell, no arbitrary query-string credentials). HTTP JSON bodies reject unknown fields (`additionalProperties: false`) except the shared extensible error `details` object. Errors use the existing `HttpError` / `StructuredError` schema.
 
-Recommended HTTP JSON body limit is the same **256 KiB** UTF-8 cap as WebSocket frames.
+| Method | Path | Auth | Request | Response |
+| --- | --- | --- | --- | --- |
+| POST | `/v1/auth/wechat` | WeChat login `code` | `WeChatAuthRequest` | `WeChatAuthResponse` |
+| POST | `/v1/auth/refresh` | refresh token in JSON | `RefreshRequest` | `RefreshResponse` |
+| POST | `/v1/sessions/logout` | unique admin Bearer | `LogoutRequest` | (no frozen success body) |
+| POST | `/v1/pairings/start` | host Ed25519 `proof` | `PairingStartRequest` | `PairingStartResponse` |
+| POST | `/v1/pairings/claim` | unique admin Bearer | `PairingClaimRequest` | `PairingClaimResponse` |
+| POST | `/v1/pairings/cancel` | host Ed25519 `proof` | `PairingCancelRequest` | `PairingCancelResponse` |
+| POST | `/v1/hosts/revoke` | unique admin Bearer | `HostRevokeRequest` | `HostRevokeResponse` |
+
+`adminBearer` is `Authorization: Bearer <accessToken>`. Access tokens must not appear in JSON bodies. Recommended HTTP JSON body limit is the same **256 KiB** UTF-8 cap as WebSocket frames.
 
 ### One-time pairing
 
@@ -114,15 +124,30 @@ freebuddy-remote://pair/v1?pairingId=<pairingId>&secret=<secret>
 ```
 
 5. `POST /v1/pairings/claim` (admin access token) **must** send `pairingId` + `secret`. Relay hashes `secret` with the same SHA-256 rule and compares it to the stored hash. Re-claim, expiry, and collision fail.
-6. `displayCode` is a caption-only locator (`[A-Z0-9]{8,12}`). It is **not** a claim field and must not replace `secret`. Claim bodies that send `code` or `displayCode` are invalid.
+6. `displayCode` is a caption-only locator (`[A-Z0-9]{8,12}`). It is **not** a claim or cancel field and must not replace `secret`. Claim bodies that send `code` or `displayCode` are invalid.
+7. `POST /v1/pairings/cancel` (unclaimed pairing only) **must** send `hostId`, `pairingId`, `secretHash`, and a new Ed25519 `proof` over the pairing-cancel canonical payload. It must **not** send `secret` or `publicKey`. See [`signing/pairing-cancel.md`](./signing/pairing-cancel.md). Relay verifies with the public key stored at start. Cancel of a claimed pairing returns `conflict`. Replay of a valid cancel while the row is retained **and** `expiresAt > serverTime` is idempotent (`cancelled: true`). Concurrent cancel and claim serialize on the pairing row: exactly one succeeds.
+8. Pairing TTL is **logical**. If `expiresAt <= serverTime`, `claim` and `cancel` return `not_found` (`retryable: false`) even when the row has not been garbage-collected. Missing, cancelled-then-claim, and TTL-purged rows also return `not_found`. Pairing HTTP **must not** use `request_expired` (`request_expired` is only for write RPC `expiresAt`).
+9. `POST /v1/hosts/revoke` (bound host) requires the unique admin Bearer token and an explicit `hostId` in the JSON body. Path, query, and token claims are not substitutes. Replay of a valid revoke is idempotent (`revoked: true`). Unknown `hostId` returns `not_found`. This is not a generic host update API. Revoke does **not** revoke the admin access token (that is `POST /v1/sessions/logout`).
 
-Relay **must not** persist or log pairing secret plaintext, tokens, or AppSecret. After start, the durable pairing secret material is `secretHash`. `proof` is verified at start and must not be logged; keeping it in the pairing row is optional and not required for claim.
+### Bound-host revoke: connection eviction
 
-Golden HTTP bodies live in `fixtures/http/valid` and `fixtures/http/invalid` (listed as `httpValid` / `httpInvalid` in [`fixtures/manifest.json`](./fixtures/manifest.json)). Pairing-start hash/canonical/proof goldens are `fixtures/signing/pairing-start-canonical.json`.
+On a successful `HostRevokeResponse`, Relay must make the previous binding unusable before the HTTP response is observable as success (same transaction as persisting `revoked_at`, then evict):
+
+1. If a host WebSocket for that `hostId` is connected, send one `error` frame with `code: "forbidden"` and `retryable: false`, then close that socket. Do **not** send `server.draining` (that would tell the host to reconnect with backoff).
+2. Later `host.auth` for that `hostId` returns the same `forbidden` / `retryable: false` error frame until a new successful `pairings/claim` re-binds the host. Desktop maps this to the revoked state and must not fast-retry.
+3. The unique admin WebSocket may stay up. In-flight or later RPCs whose `hostId` is the revoked host return `not_found` / `retryable: false`. They **must not** return `host_offline` (that code is retryable and would queue writes).
+4. The host MUST close all remote terminal sessions for this `hostId` when it receives that `forbidden` frame or the following socket close. Relay does not originate `terminal.close` and must not persist terminal contents.
+5. Old pairing secrets and the revoked host key cannot regain control until a new start+claim. The same `hostId` MAY be re-bound by a later successful claim.
+
+Golden eviction and expiry outcomes live in `fixtures/http/runtime` (listed as `httpRuntime` in [`fixtures/manifest.json`](./fixtures/manifest.json)).
+
+Relay **must not** persist or log pairing secret plaintext, tokens, proofs, or AppSecret. After start, the durable pairing secret material is `secretHash`. Start and cancel `proof` values are verified and must not be logged; keeping the start proof in the pairing row is optional and not required for claim or cancel.
+
+Golden HTTP bodies live in `fixtures/http/valid` and `fixtures/http/invalid` (listed as `httpValid` / `httpInvalid` in [`fixtures/manifest.json`](./fixtures/manifest.json)). Pairing-start hash/canonical/proof goldens are `fixtures/signing/pairing-start-canonical.json`. Pairing-cancel canonical/proof goldens are `fixtures/signing/pairing-cancel-canonical.json`.
 
 ## Signing
 
-See [`signing/canonical.md`](./signing/canonical.md) for `host.auth` and [`signing/pairing-start.md`](./signing/pairing-start.md) for pairing `proof`. Golden files are in [`fixtures/signing/`](./fixtures/signing/). Canonical byte goldens use the camelCase fields **`canonicalUtf8`** and **`canonicalHex`**. Do not read or write `canonical.utf8` / `canonical.hex`.
+See [`signing/canonical.md`](./signing/canonical.md) for `host.auth`, [`signing/pairing-start.md`](./signing/pairing-start.md) for pairing-start `proof`, and [`signing/pairing-cancel.md`](./signing/pairing-cancel.md) for pairing-cancel `proof`. Golden files are in [`fixtures/signing/`](./fixtures/signing/). Canonical byte goldens use the camelCase fields **`canonicalUtf8`** and **`canonicalHex`**. Do not read or write `canonical.utf8` / `canonical.hex`.
 
 ## Fixtures
 
@@ -132,7 +157,8 @@ See [`signing/canonical.md`](./signing/canonical.md) for `host.auth` and [`signi
 | `fixtures/invalid/*.json` | `{ "reason", "reject", "frame" }` objects that must fail |
 | `fixtures/http/valid/*.json` | `{ "def", "body" }` HTTP companion bodies that must schema-validate and parse |
 | `fixtures/http/invalid/*.json` | `{ "reason", "reject", "def", "body" }` HTTP bodies that must fail |
-| `fixtures/signing/*` | Ed25519 canonical bytes (`canonicalUtf8` / `canonicalHex`) and verify/fail cases, including pairing-start |
+| `fixtures/http/runtime/*` | HTTP companion races, pairing TTL, and host-revoke eviction outcomes (`manifest.httpRuntime`) |
+| `fixtures/signing/*` | Ed25519 canonical bytes (`canonicalUtf8` / `canonicalHex`) and verify/fail cases, including pairing-start and pairing-cancel |
 | `fixtures/runtime/*` | Multi-frame host/runtime scenarios (write idempotency replay) |
 | `fixtures/manifest.json` | File list for language-agnostic loaders |
 
@@ -149,6 +175,7 @@ manifest := mustReadJSON(filepath.Join(root, "fixtures", "manifest.json"))
 // invalid:     root/fixtures/invalid/<file>
 // httpValid:   root/fixtures/http/valid/<file>     // {def, body}
 // httpInvalid: root/fixtures/http/invalid/<file>   // {reason, reject, def, body}
+// httpRuntime: root/fixtures/http/runtime/<file>   // pairing TTL / cancel-claim / host revoke eviction
 // signing:     root/fixtures/signing/<file>
 // runtime:     root/fixtures/runtime/<file>
 // schemas:     root/schema-manifest.json lists every schema file
@@ -156,7 +183,7 @@ manifest := mustReadJSON(filepath.Join(root, "fixtures", "manifest.json"))
 
 Validate valid envelopes against `envelope.schema.json` after loading every schema `$id` from `schema-manifest.json`. For invalid fixtures with `"reject": "schema"` or `"parse"`, the envelope must fail. For `"reject": "runtime"`, the envelope is schema-valid and the host/relay must still refuse it (expired writes). For `"reject": "signature"`, use the signing fixtures. For `manifest.runtime`, schema-validate every nested envelope; a replay must return one of `allowedOutcomes` (`original_result` or `duplicate_request`) and must not match `forbiddenOutcomes` (`re_execute`).
 
-Validate `manifest.httpValid` bodies against `http.schema.json#/$defs/<def>`. For `manifest.httpInvalid` with `"reject": "schema"`, the body must fail that `$def`. Pairing-start goldens in `fixtures/signing/pairing-start-canonical.json` must produce the same `secretHash` / `canonicalUtf8` / `proof` in Go and TypeScript.
+Validate `manifest.httpValid` bodies against `http.schema.json#/$defs/<def>`. For `manifest.httpInvalid` with `"reject": "schema"`, the body must fail that `$def`. Pairing-start goldens in `fixtures/signing/pairing-start-canonical.json` must produce the same `secretHash` / `canonicalUtf8` / `proof` in Go and TypeScript. Pairing-cancel goldens in `fixtures/signing/pairing-cancel-canonical.json` must produce the same `canonicalUtf8` / `proof`. `http.paths.json` must match the TypeScript `REMOTE_HTTP_ENDPOINTS` binding. For `manifest.httpRuntime`, schema-validate every nested HTTP body and envelope; pairing TTL cases must use `not_found` (never `request_expired`); host revoke must evict with `forbidden` and fail later admin RPCs with `not_found` (never `host_offline` or `server.draining`).
 
 JSON Schema dialect is **2020-12**. Go may use any maintained 2020-12 validator. TypeScript tests use Ajv 8 (already in the monorepo).
 
@@ -168,12 +195,16 @@ import {
   parseHttpBody,
   parsePairingStartRequest,
   parsePairingClaimRequest,
+  parsePairingCancelRequest,
+  parseHostRevokeRequest,
+  REMOTE_HTTP_ENDPOINTS,
   REMOTE_METHODS,
   REMOTE_METHOD_SPECS,
   getMethodSpec,
   exceedsChunkLimit,
   exceedsFrameLimit,
   buildPairingStartCanonicalPayload,
+  buildPairingCancelCanonicalPayload,
   buildPairingQrPayload,
   type RemoteMethodParamsMap,
   type RemoteMethodResultMap

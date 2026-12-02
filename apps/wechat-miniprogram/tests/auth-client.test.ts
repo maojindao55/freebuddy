@@ -28,7 +28,7 @@ function client(api = createFakeAuthApi(), environment: ResolvedEnvironment = DE
 describe("endpoint hardening", () => {
   test("the base URL comes from the environment table and has no setter", () => {
     const { auth } = client();
-    assert.equal(auth.httpBaseUrl, "https://relay-dev.example.com");
+    assert.equal(auth.httpBaseUrl, DEV_ENV.httpBaseUrl);
     assert.equal(
       Object.values(auth).some((value) => typeof value === "function" && /endpoint/i.test(String(value))),
       false
@@ -74,7 +74,7 @@ describe("POST /v1/auth/wechat", () => {
     assert.equal(outcome.ok, true);
     assert.equal(api.requests.length, 1);
     const request = api.requests[0];
-    assert.equal(request.url, "https://relay-dev.example.com/v1/auth/wechat");
+    assert.equal(request.url, `${DEV_ENV.httpBaseUrl}/v1/auth/wechat`);
     assert.equal(request.method, "POST");
     assert.equal(request.header?.["Content-Type"], "application/json");
     assert.equal(request.timeout, AUTH_REQUEST_TIMEOUT_MS);
@@ -239,7 +239,7 @@ describe("refresh and logout", () => {
     });
     const outcome = await auth.refresh(tokenPair("old").refreshToken);
     assert.equal(outcome.ok, true);
-    assert.equal(api.requests[0].url, "https://relay-dev.example.com/v1/auth/refresh");
+    assert.equal(api.requests[0].url, `${DEV_ENV.httpBaseUrl}/v1/auth/refresh`);
     assert.deepEqual(api.requests[0].data, { refreshToken: tokenPair("old").refreshToken });
   });
 
@@ -251,7 +251,7 @@ describe("refresh and logout", () => {
     const outcome = await auth.logout(access);
     assert.equal(outcome.ok, true);
     const request = api.requests[0];
-    assert.equal(request.url, "https://relay-dev.example.com/v1/sessions/logout");
+    assert.equal(request.url, `${DEV_ENV.httpBaseUrl}/v1/sessions/logout`);
     assert.equal(request.header?.Authorization, `Bearer ${access}`);
     assert.deepEqual(request.data, {});
     assert.ok(!request.url.includes(access), "令牌不得出现在 URL 中");

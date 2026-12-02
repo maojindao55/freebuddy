@@ -24,6 +24,11 @@ func BuildPairingStartCanonicalPayload(hostID, keyID, publicKey, secretHash stri
 	)
 }
 
+// BuildPairingCancelCanonicalPayload matches signing/pairing-cancel.md.
+func BuildPairingCancelCanonicalPayload(hostID, pairingID, secretHash string) string {
+	return fmt.Sprintf("freebuddy-remote-pairing-cancel-v1\nhostId:%s\npairingId:%s\nsecretHash:%s\n", hostID, pairingID, secretHash)
+}
+
 // ComputePairingSecretHash computes SHA-256 over wire secret bytes and encodes as base64url unpadded.
 func ComputePairingSecretHash(secret string) string {
 	h := sha256.Sum256([]byte(secret))

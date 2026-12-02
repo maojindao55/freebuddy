@@ -211,14 +211,27 @@ const DESKTOP_HOST_SCRIPT = join(
 const DESKTOP_OUTPUT = join(REPO_ROOT, "dist-electron");
 const ELECTRON_PACKAGE = join(REPO_ROOT, "node_modules", "electron");
 
+/**
+ * Resolve the Electron binary the same way the `electron` npm package does: the platform
+ * executable path comes from `path.txt`, and `ELECTRON_OVERRIDE_DIST_PATH` (when set) replaces
+ * `node_modules/electron/dist` as the dist root. This keeps the three-end test a real integration
+ * test — it never lowers its assertions to a skip when the bundled dist happens to be unusable on
+ * this machine; point it at any known-good Electron dist instead.
+ */
 function resolveElectronBinary(): string | null {
+  let relative: string | undefined;
   try {
-    const relative = readFileSync(join(ELECTRON_PACKAGE, "path.txt"), "utf8").trim();
-    const binary = join(ELECTRON_PACKAGE, "dist", relative);
-    return existsSync(binary) ? binary : null;
+    relative = readFileSync(join(ELECTRON_PACKAGE, "path.txt"), "utf8").trim() || undefined;
   } catch {
-    return null;
+    // The npm package falls back to the literal `electron` name when `path.txt` is absent.
   }
+  const override = process.env.ELECTRON_OVERRIDE_DIST_PATH;
+  const binary = override
+    ? join(override, relative ?? "electron")
+    : relative !== undefined
+      ? join(ELECTRON_PACKAGE, "dist", relative)
+      : null;
+  return binary !== null && existsSync(binary) ? binary : null;
 }
 
 function hasGoToolchain(): boolean {
@@ -237,7 +250,7 @@ function describeMissingPrerequisite(): string | null {
     return `desktop host harness is missing at ${DESKTOP_HOST_SCRIPT}`;
   }
   if (resolveElectronBinary() === null) {
-    return "the electron package is not installed; run `npm install` at the repository root";
+    return "no usable Electron dist: run `npm install` at the repository root, or set ELECTRON_OVERRIDE_DIST_PATH to a dist containing the platform binary (see the README)";
   }
   if (!hasGoToolchain()) {
     return "the go toolchain is not on PATH; the Relay is built from services/remote-relay";
@@ -658,6 +671,8 @@ describe("three-end acceptance: mini program against a real Relay and a real des
           auth: session.auth,
           runtime,
           environmentName: "local",
+          api: session.api,
+          environment: session.environment,
           setData: (data) => homeRenders.push(data)
         });
         home.start();
@@ -1062,6 +1077,8 @@ describe("three-end acceptance: mini program against a real Relay and a real des
           auth: session.auth,
           runtime,
           environmentName: "local",
+          api: session.api,
+          environment: session.environment,
           setData: (data) => homeRenders.push(data)
         });
         home.start();

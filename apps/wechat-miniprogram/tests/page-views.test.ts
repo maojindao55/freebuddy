@@ -133,7 +133,8 @@ describe("home view", () => {
       connection: connectionState("online"),
       host: host.getState(),
       environmentName: "local",
-      credentialSource: "dev_operator_token"
+      credentialSource: "dev_operator_token",
+      selectedHostId: "host-1"
     });
 
     assert.equal(view.hasHost, true);
@@ -150,6 +151,10 @@ describe("home view", () => {
     assert.match(view.credentialNotice, /DEV/);
     assert.match(view.credentialNotice, /非微信管理员登录|不是微信管理员登录/);
     assert.equal(view.environment, "local");
+    // The emergency revoke action belongs to the WeChat administrator only.
+    assert.equal(view.selectedHostId, "host-1");
+    assert.equal(view.canRevokeHost, false);
+    assert.match(view.revokeHint, /重新扫码配对/);
   });
 
   test("without a snapshot the home view says so instead of inventing a host", () => {
@@ -157,7 +162,8 @@ describe("home view", () => {
       connection: connectionState("offline"),
       host: createHostStore().getState(),
       environmentName: "dev",
-      credentialSource: "none"
+      credentialSource: "none",
+      selectedHostId: null
     });
     assert.equal(view.hasHost, false);
     assert.equal(view.hostTone, "neutral");
@@ -165,6 +171,37 @@ describe("home view", () => {
     assert.equal(view.isDevConnection, false);
     assert.match(view.credentialNotice, /只读/);
     assert.equal(view.banner.tone, "error");
+    assert.equal(view.canRevokeHost, false);
+  });
+
+  test("offers revoke only to the WeChat administrator and only with a selected host", () => {
+    const host = createHostStore();
+    const payload = pickSnapshotPayload(snapshotPayload("host-1", 3));
+    assert.ok(payload !== null);
+    host.replaceFromSnapshot(payload, 1_000);
+
+    const base = {
+      connection: connectionState("online"),
+      host: host.getState(),
+      environmentName: "prod"
+    } as const;
+
+    const admin = buildHomeView({ ...base, credentialSource: "wechat_code", selectedHostId: "host-1" });
+    assert.equal(admin.canRevokeHost, true);
+    assert.equal(admin.canOpenPairing, true);
+    assert.equal(admin.selectedHostId, "host-1");
+
+    const noHost = buildHomeView({ ...base, credentialSource: "wechat_code", selectedHostId: null });
+    assert.equal(noHost.canRevokeHost, false, "a host must be selected before revoke is offered");
+    assert.equal(noHost.canOpenPairing, true, "pairing remains reachable after revoking a host");
+
+    const dev = buildHomeView({ ...base, credentialSource: "dev_operator_token", selectedHostId: "host-1" });
+    assert.equal(dev.canRevokeHost, false, "a DEV token is not the unique administrator");
+    assert.equal(dev.canOpenPairing, false);
+
+    const none = buildHomeView({ ...base, credentialSource: "none", selectedHostId: "host-1" });
+    assert.equal(none.canRevokeHost, false);
+    assert.equal(none.canOpenPairing, false);
   });
 });
 
@@ -319,6 +356,7 @@ describe("chat view", () => {
 describe("routes", () => {
   test("every route is a fixed constant path", () => {
     assert.equal(ROUTES.login, "/pages/index/index");
+    assert.equal(ROUTES.pairing, "/pages/pairing/pairing");
     assert.equal(ROUTES.home, "/pages/home/home");
     assert.equal(ROUTES.conversations, "/pages/conversations/conversations");
     assert.equal(ROUTES.chat, "/pages/chat/chat");

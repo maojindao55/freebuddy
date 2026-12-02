@@ -4,7 +4,7 @@ import { listProjects } from "../cli/projects.js";
 import { listTasks, readTaskLog } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
-import { MAX_CHUNK_BYTES, type HostStatus, type RemoteMethodResultMap } from "@freebuddy/protocol/remote";
+import { MAX_CHUNK_BYTES, type DecisionSummary, type HostStatus, type RemoteMethodResultMap, type RunSummary } from "@freebuddy/protocol/remote";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
 
 const PAGE_MAX = 100;
@@ -110,14 +110,34 @@ function page<T>(items: T[], cursor?: string, limit?: number) { const start = cu
 /** Host-local state deliberately excludes Relay time. Snapshot output owns it. */
 export type HostStatusSource = Omit<HostStatus, "serverTime"> & { serverTime?: unknown };
 
+export interface SnapshotRuntimeState {
+  activeRuns?: () => RunSummary[];
+  pendingDecisions?: () => DecisionSummary[];
+}
+
 export class SnapshotService {
   constructor(
     private readonly status: () => HostStatusSource,
     private readonly baseSeq: () => number,
-    private readonly now: () => number = Date.now
+    private readonly now: () => number = Date.now,
+    private readonly runtimeState?: SnapshotRuntimeState
   ) {}
   snapshot(conversationLimit = 50): RemoteMethodResultMap["sync.snapshot"] {
-    return { baseSeq: this.baseSeq(), host: this.currentHostStatus(), projects: this.projects(), agents: this.agents(), conversations: this.conversations().slice(0, Math.min(PAGE_MAX, conversationLimit)), activeRuns: [], pendingDecisions: [], activeWorkflows: [], activeDelegations: [], activeTasks: this.tasks().filter(x => x.status === "running"), activeTerminals: [] };
+    const activeRuns = (this.runtimeState?.activeRuns?.() ?? []).slice(0, 50);
+    const pendingDecisions = (this.runtimeState?.pendingDecisions?.() ?? []).slice(0, 50);
+    return {
+      baseSeq: this.baseSeq(),
+      host: this.currentHostStatus(activeRuns.length, pendingDecisions.length),
+      projects: this.projects(),
+      agents: this.agents(),
+      conversations: this.conversations().slice(0, Math.min(PAGE_MAX, conversationLimit)),
+      activeRuns,
+      pendingDecisions,
+      activeWorkflows: [],
+      activeDelegations: [],
+      activeTasks: this.tasks().filter(x => x.status === "running"),
+      activeTerminals: []
+    };
   }
   /**
    * `serverTime` is a host-generated protocol field, never a value copied
@@ -125,11 +145,29 @@ export class SnapshotService {
    * snapshots schema-complete even if an older caller omits, nulls, or
    * corrupts its cached time.
    */
-  private currentHostStatus(): HostStatus {
+  private currentHostStatus(
+    liveRunCount = this.runtimeState?.activeRuns?.().length ?? 0,
+    liveDecisionCount = this.runtimeState?.pendingDecisions?.().length ?? 0
+  ): HostStatus {
     const raw = this.status();
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("host status source is invalid");
     const { serverTime: _ignoredSourceTime, ...localStatus } = raw;
-    return validateHostStatus(localStatus as HostStatusInput, new Date(this.now()).toISOString());
+    const activeRunCount =
+      typeof localStatus.activeRunCount === "number" &&
+      Number.isSafeInteger(localStatus.activeRunCount) &&
+      localStatus.activeRunCount >= 0
+        ? Math.max(localStatus.activeRunCount, liveRunCount)
+        : localStatus.activeRunCount;
+    const pendingDecisionCount =
+      typeof localStatus.pendingDecisionCount === "number" &&
+      Number.isSafeInteger(localStatus.pendingDecisionCount) &&
+      localStatus.pendingDecisionCount >= 0
+        ? Math.max(localStatus.pendingDecisionCount, liveDecisionCount)
+        : localStatus.pendingDecisionCount;
+    return validateHostStatus(
+      { ...localStatus, activeRunCount, pendingDecisionCount } as HostStatusInput,
+      new Date(this.now()).toISOString()
+    );
   }
   projects() { return listProjects().map(p => ({ projectId: p.id, name: safeText(p.name, 120), updatedAt: p.updatedAt })); }
   project(id: string) { return this.projects().find(project => project.projectId === id); }
@@ -139,10 +177,12 @@ export class SnapshotService {
   messages(conversationId: string) {
     return listMessages(conversationId).map(m => {
       const projected = projectMessageContent(m.role, m.content);
+      const runId = this.validId(m.taskId) ? m.taskId : undefined;
       return {
         messageId: m.id,
         conversationId: m.conversationId,
         role: m.role,
+        ...(runId ? { runId } : {}),
         content: projected.content,
         ...(projected.truncated ? { truncated: true } : {}),
         createdAt: m.createdAt
@@ -158,5 +198,9 @@ export class SnapshotService {
   paged<T>(items: T[], cursor?: string, limit?: number) { return page(items, cursor, limit); }
   validId(value: unknown): value is string { return typeof value === "string" && ID.test(value); }
 }
-function normalizeTaskStatus(value: string): "pending" | "running" | "blocked" | "completed" | "failed" | "cancelled" { return (["pending", "running", "blocked", "completed", "failed", "cancelled"] as const).includes(value as any) ? value as any : "failed"; }
+function normalizeTaskStatus(value: string): "pending" | "running" | "blocked" | "completed" | "failed" | "cancelled" {
+  if (value === "done") return "completed";
+  if (value === "killed") return "cancelled";
+  return (["pending", "running", "blocked", "completed", "failed", "cancelled"] as const).includes(value as any) ? value as any : "failed";
+}
 function normalizeFlowStatus(value: unknown): "idle" | "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" { return (["idle", "running", "paused", "blocked", "completed", "failed", "stopped"] as const).includes(value as any) ? value as any : "failed"; }

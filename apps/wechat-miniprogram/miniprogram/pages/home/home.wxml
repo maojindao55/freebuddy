@@ -1,60 +1,233 @@
 <view class="page">
   <view class="banner banner--{{banner.tone}}">
-    <text class="banner__label">{{banner.label}}</text>
-    <text class="banner__detail">{{banner.detail}}</text>
-    <button class="button button--ghost" wx:if="{{banner.canReconnect}}" bindtap="onReconnect">
+    <view class="banner__body">
+      <view class="banner__head">
+        <view class="dot dot--{{banner.tone}}"></view>
+        <text class="banner__label">{{banner.label}}</text>
+      </view>
+      <text class="banner__detail">{{banner.detail}}</text>
+    </view>
+    <button
+      class="btn btn--secondary btn--sm"
+      hover-class="btn--hover"
+      wx:if="{{banner.canReconnect}}"
+      bindtap="onReconnect"
+    >
       立即重连
     </button>
   </view>
 
-  <view class="card">
-    <text class="title">{{hostTitle}}</text>
-    <text class="subtitle">{{hostSubtitle}}</text>
-    <view class="metrics" wx:if="{{hasHost}}">
-      <view class="metric" wx:for="{{metrics}}" wx:key="label">
-        <text class="metric__value">{{item.value}}</text>
-        <text class="metric__label">{{item.label}}</text>
+  <view class="card {{hasHost ? 'card--accent' : ''}}">
+    <view class="section-header">
+      <view class="host-head">
+        <text class="title">{{hostTitle}}</text>
+        <text class="subtitle">{{hostSubtitle}}</text>
+      </view>
+      <view class="pill pill--{{hostTone}}" wx:if="{{hasHost}}">
+        <view class="dot dot--{{hostTone}}"></view>
+        <text>{{hostTone === 'ok' ? '在线' : '离线'}}</text>
       </view>
     </view>
-    <text class="notice" wx:if="{{hasHost && !remoteEnabled}}">
-      主机当前关闭了远程控制开关，只读数据可能不是最新的。
-    </text>
-    <text class="error" wx:if="{{hostStatusError}}">主机状态读取失败：{{hostStatusError}}</text>
+
+    <view class="metrics" wx:if="{{hasHost}}">
+      <view
+        class="metric-tile {{item.active ? 'metric-tile--active' : ''}}"
+        wx:for="{{metrics}}"
+        wx:key="label"
+      >
+        <text class="metric-tile__value mono">{{item.value}}</text>
+        <text class="metric-tile__label">{{item.label}}</text>
+      </view>
+    </view>
+
+    <view class="callout callout--warn" wx:if="{{hasHost && !remoteEnabled}}">
+      <text>主机当前关闭了远程控制开关，只读数据可能不是最新的。</text>
+    </view>
+
+    <view class="callout callout--error" wx:if="{{hostStatusError}}">
+      <text>主机状态读取失败：{{hostStatusError}}</text>
+    </view>
+
+    <view class="empty-box" wx:if="{{!hasHost}}">
+      <text class="empty-box__title">尚未收到主机快照</text>
+      <text class="empty-box__desc">
+        {{canOpenPairing ? "请先扫码配对一台桌面主机，或等待已选主机的快照同步完成。" : "连接成功后会自动获取主机快照；若长时间为空，请返回连接页检查主机 ID。"}}
+      </text>
+    </view>
+
+    <button
+      class="btn btn--primary"
+      hover-class="btn--hover"
+      wx:if="{{hasHost}}"
+      bindtap="onOpenConversations"
+    >
+      浏览会话
+    </button>
+
+    <button
+      class="btn btn--primary"
+      hover-class="btn--hover"
+      wx:elif="{{canOpenPairing}}"
+      bindtap="onOpenPairing"
+    >
+      扫码配对主机
+    </button>
+
+    <view class="btn-row">
+      <button
+        class="btn btn--secondary"
+        hover-class="btn--hover"
+        wx:if="{{hasHost && canOpenPairing}}"
+        bindtap="onOpenPairing"
+      >
+        配对新主机
+      </button>
+      <button
+        class="btn btn--secondary"
+        hover-class="btn--hover"
+        wx:elif="{{!hasHost}}"
+        bindtap="onOpenConversations"
+      >
+        浏览会话
+      </button>
+      <button
+        class="btn btn--secondary"
+        hover-class="btn--hover"
+        bindtap="onOpenLogin"
+      >
+        连接与账号
+      </button>
+    </view>
   </view>
 
-  <view class="card">
-    <text class="text">环境 {{environment}}</text>
-    <text class="notice">{{credentialNotice}}</text>
+  <view class="card" wx:if="{{activeRuns.length}}">
+    <view class="section-header">
+      <text class="section-title">运行中</text>
+      <view class="pill pill--brand">{{activeRuns.length}}</view>
+    </view>
+    <view
+      class="row row--tappable {{index === 0 ? 'row--first' : ''}}"
+      wx:for="{{activeRuns}}"
+      wx:key="id"
+      data-conversation-id="{{item.conversationId}}"
+      bindtap="onOpenRun"
+    >
+      <view class="row__main">
+        <text class="row__title">{{item.title}}</text>
+        <text class="row__sub mono">{{item.subtitle}}</text>
+      </view>
+    </view>
   </view>
 
-  <view class="card" wx:if="{{hasPendingDecisions}}">
-    <text class="title">待处理决策（只读）</text>
-    <view class="row" wx:for="{{pendingDecisions}}" wx:key="id">
-      <text class="text">{{item.title}}</text>
-      <text class="muted">{{item.subtitle}}</text>
+  <view class="card card--warn" wx:if="{{hasPendingDecisions}}">
+    <view class="section-header">
+      <text class="section-title">{{canWrite ? '待处理决策' : '待处理决策（只读）'}}</text>
+      <view class="pill pill--warn">{{pendingDecisions.length}}</view>
+    </view>
+    <view class="row decision-row {{index === 0 ? 'row--first' : ''}}" wx:for="{{pendingDecisions}}" wx:key="id">
+      <view class="row__main">
+        <text class="row__title">{{item.title}}</text>
+        <text class="row__sub mono">{{item.subtitle}}</text>
+        <view class="decision-actions" wx:if="{{canWrite}}">
+          <button
+            class="btn btn--primary btn--sm"
+            hover-class="btn--hover"
+            disabled="{{!item.canRespond}}"
+            data-id="{{item.id}}"
+            data-kind="{{item.kind}}"
+            bindtap="onApproveDecision"
+          >允许</button>
+          <button
+            class="btn btn--secondary btn--sm"
+            hover-class="btn--hover"
+            disabled="{{!item.canRespond}}"
+            data-id="{{item.id}}"
+            data-kind="{{item.kind}}"
+            bindtap="onDenyDecision"
+          >拒绝</button>
+          <button
+            class="btn btn--secondary btn--sm"
+            hover-class="btn--hover"
+            wx:if="{{item.canConfirm}}"
+            data-id="{{item.id}}"
+            bindtap="onConfirmDecision"
+          >确认结果</button>
+        </view>
+        <text class="decision-hint" wx:if="{{canWrite && item.actionHint}}">{{item.actionHint}}</text>
+      </view>
     </view>
   </view>
 
   <view class="card" wx:if="{{activeTasks.length}}">
-    <text class="title">进行中的任务</text>
-    <view class="row" wx:for="{{activeTasks}}" wx:key="id">
-      <text class="text">{{item.title}}</text>
-      <text class="muted">{{item.subtitle}}</text>
+    <view class="section-header">
+      <text class="section-title">进行中的任务</text>
+      <view class="pill pill--brand">{{activeTasks.length}}</view>
+    </view>
+    <view class="row {{index === 0 ? 'row--first' : ''}}" wx:for="{{activeTasks}}" wx:key="id">
+      <view class="row__main">
+        <text class="row__title">{{item.title}}</text>
+        <text class="row__sub mono">{{item.subtitle}}</text>
+      </view>
     </view>
   </view>
 
   <view class="card" wx:if="{{projects.length}}">
-    <text class="title">项目</text>
-    <view class="row" wx:for="{{projects}}" wx:key="id">
-      <text class="text">{{item.title}}</text>
-      <text class="muted">{{item.subtitle}}</text>
+    <view class="section-header">
+      <text class="section-title">项目</text>
+      <view class="pill pill--neutral">{{projects.length}}</view>
+    </view>
+    <view class="row {{index === 0 ? 'row--first' : ''}}" wx:for="{{projects}}" wx:key="id">
+      <view class="row__main">
+        <text class="row__title">{{item.title}}</text>
+        <text class="row__sub mono">{{item.subtitle}}</text>
+      </view>
     </view>
   </view>
 
-  <view class="card" wx:if="{{!hasHost}}">
-    <text class="empty">尚未收到主机快照。连接成功后会自动获取；若长时间为空，请检查连接页填写的主机 ID。</text>
+  <view class="card card--subtle">
+    <view class="section-header">
+      <text class="section-title">会话说明</text>
+      <view class="pill {{isDevConnection ? 'pill--warn' : 'pill--neutral'}}">
+        环境 {{environment}}
+      </view>
+    </view>
+    <view class="callout {{isDevConnection ? 'callout--warn' : 'callout--neutral'}}">
+      <text>{{credentialNotice}}</text>
+    </view>
   </view>
 
-  <button class="button" bindtap="onOpenConversations">浏览会话</button>
-  <button class="button button--danger" bindtap="onLogout">断开并清除凭证</button>
+  <view class="card card--danger" wx:if="{{canRevokeHost || revokeNotice || revokeError}}">
+    <view class="section-header">
+      <text class="section-title">紧急撤销主机</text>
+      <view class="pill pill--error">高风险</view>
+    </view>
+    <text class="muted" wx:if="{{canRevokeHost}}">{{revokeHint}}</text>
+    <view class="revoke-target" wx:if="{{canRevokeHost}}">
+      <text class="muted">目标主机</text>
+      <text class="mono-tag">{{selectedHostId}}</text>
+    </view>
+    <button
+      class="btn btn--danger"
+      hover-class="btn--hover"
+      wx:if="{{canRevokeHost}}"
+      disabled="{{revokeInFlight}}"
+      bindtap="onRevokeHost"
+    >
+      {{revokeInFlight ? '正在撤销…' : '紧急撤销该主机'}}
+    </button>
+    <view class="callout callout--ok" wx:if="{{revokeNotice}}">
+      <text>{{revokeNotice}}</text>
+    </view>
+    <view class="callout callout--error" wx:if="{{revokeError}}">
+      <text>{{revokeError}}</text>
+    </view>
+  </view>
+
+  <button
+    class="btn btn--ghost"
+    hover-class="btn--hover"
+    bindtap="onLogout"
+  >
+    断开并清除凭证
+  </button>
 </view>

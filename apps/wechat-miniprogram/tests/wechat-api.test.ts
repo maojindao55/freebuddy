@@ -24,6 +24,24 @@ describe("createWechatApi", () => {
     });
   });
 
+  test("scanCode resolves with the raw text and asks only for a QR code", async () => {
+    const host = createFakeWechatHost({ scanResult: "freebuddy-remote://pair/v1?pairingId=p&secret=s" });
+    const result = await createWechatApi(host).scanCode();
+    assert.equal(result.result, "freebuddy-remote://pair/v1?pairingId=p&secret=s");
+    const call = host.calls.find((entry) => entry.method === "scanCode");
+    assert.ok(call !== undefined);
+    assert.deepEqual((call.args[0] as { scanType?: readonly string[] }).scanType, ["qrCode"]);
+  });
+
+  test("scanCode failures reject with a redacted message", async () => {
+    const host = createFakeWechatHost({ scanError: { errMsg: "scanCode:fail secret=abcdef123456" } });
+    await assert.rejects(createWechatApi(host).scanCode(), (error: Error) => {
+      assert.match(error.message, /\[redacted\]/);
+      assert.doesNotMatch(error.message, /abcdef123456/);
+      return true;
+    });
+  });
+
   test("storage round-trips through the host", () => {
     const host = createFakeWechatHost();
     const api = createWechatApi(host);

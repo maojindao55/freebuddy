@@ -287,20 +287,23 @@ export interface BuildRpcRequestInput<M extends RemoteMethod> {
   readonly method: M;
   readonly params: RemoteMethodParamsMap[M];
   readonly expiresAt?: RemoteTimestamp;
+  /** Only present on write RPCs; the caller generates one cryptographically random key per send. */
+  readonly idempotencyKey?: string;
 }
 
 export function buildRpcRequestFrame<M extends RemoteMethod>(
   input: BuildRpcRequestInput<M>
 ): RpcRequestFrame<M> {
-  const frame: RpcRequestFrame<M> = {
+  return {
     v: 1,
     id: input.id,
     type: "rpc.request",
     sentAt: input.sentAt,
     hostId: input.hostId,
-    payload: { method: input.method, params: input.params }
+    payload: { method: input.method, params: input.params },
+    ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+    ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey })
   };
-  return input.expiresAt === undefined ? frame : { ...frame, expiresAt: input.expiresAt };
 }
 
 export interface BuildResumeInput {

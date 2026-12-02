@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import Database from "better-sqlite3";
+import Ajv2020 from "ajv/dist/2020.js";
 
 import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
 import { projectMessageContent, SnapshotService } from "../../dist-electron/remote/snapshotService.js";
@@ -9,6 +12,11 @@ import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
 import { createProject } from "../../dist-electron/cli/projects.js";
 import { createUser } from "../../dist-electron/cli/users.js";
 import { broadcastEvent } from "../../dist-electron/eventBus.js";
+
+const commonSchema = JSON.parse(readFileSync(path.join(process.cwd(), "protocol/remote/v1/common.schema.json"), "utf8"));
+const validator = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
+validator.addSchema(commonSchema);
+const validateMessageSummary = validator.compile({ $ref: `${commonSchema.$id}#/$defs/MessageSummary` });
 
 const hostId = "host_projection";
 const status = () => ({
@@ -39,6 +47,10 @@ function withStore(run) {
 
 function addMessage(id, role, content) {
   appendMessage({ id, conversationId: "conv_projection", role, status: "done", content });
+}
+
+function addTaskMessage(id, runId, content) {
+  appendMessage({ id, conversationId: "conv_projection", role: "assistant", status: "done", content, taskId: runId });
 }
 
 test("assistant metadata-only streams never become MessageSummary content", () => {
@@ -172,5 +184,36 @@ test("message.list, SnapshotService reads, and live message.updated events share
     assert.doesNotMatch(sent[0].payload.data.content, /session_hidden|hidden thought|private-token|Alice|secret\.txt|server|秘密 文件|v1/);
   } finally {
     detach();
+  }
+}));
+
+test("message summaries preserve stored message IDs and expose the linked run ID", () => withStore(() => {
+  const messageId = "r_message_fixture";
+  const runId = "r_run_fixture";
+  addTaskMessage(messageId, runId, JSON.stringify([{ kind: "text", role: "assistant", content: "done" }]));
+
+  const [summary] = new SnapshotService(status, () => 0).messages("conv_projection");
+  assert.equal(summary.messageId, messageId);
+  assert.equal(summary.runId, runId);
+  assert.equal(validateMessageSummary(summary), true, JSON.stringify(validateMessageSummary.errors));
+}));
+
+test("message.list omits invalid legacy task IDs without dropping message content", () => withStore(() => {
+  const content = JSON.stringify([{ kind: "text", role: "assistant", content: "legacy message content" }]);
+  const fixtures = [
+    ["r_message_old_dash", "-legacy-run"],
+    ["r_message_old_underscore", "_legacy-run"],
+    ["r_message_too_long", `r${"x".repeat(128)}`],
+    ["r_message_bad_format", "legacy run id"]
+  ];
+  for (const [messageId, taskId] of fixtures) addTaskMessage(messageId, taskId, content);
+  addMessage("r_message_without_task", "assistant", content);
+
+  const summaries = new SnapshotService(status, () => 0).messages("conv_projection");
+  assert.equal(summaries.length, fixtures.length + 1);
+  for (const summary of summaries) {
+    assert.equal(validateMessageSummary(summary), true, JSON.stringify(validateMessageSummary.errors));
+    assert.equal(summary.content, "legacy message content");
+    assert.equal(Object.hasOwn(summary, "runId"), false);
   }
 }));

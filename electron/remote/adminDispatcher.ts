@@ -24,16 +24,21 @@ export class AdminDispatcher {
     const request = frame as RpcRequestFrame;
     if (request.hostId !== this.hostId || !isRemoteMethod(request.payload.method) || !allowed.has(request.payload.method)) return this.fail(request, "method_not_allowed", "This host permits read methods only");
     if (!this.validParams(request.payload.method, request.payload.params)) return this.fail(request, "invalid_request", "Parameters do not match protocol/remote/v1");
-    const owner = getOwnerUser();
-    const hasEnabledOwner = !!owner && !owner.disabled && owner.isOwner;
-    if (!hasEnabledOwner && !this.canReadEmptyDevelopmentDatabase()) {
-      return this.fail(request, "internal_error", "Local owner administrator is unavailable");
-    }
     try {
       const invoke = () => this.invoke(request.payload.method, request.payload.params as Record<string, unknown>);
-      const result = hasEnabledOwner ? await runAsCaller(owner!.id, invoke, true) : await invoke();
+      const result = await this.runAsLocalOwner(invoke);
       return this.ok(request, result);
-    } catch (error) { return this.fail(request, error instanceof NotFound ? "not_found" : "internal_error", error instanceof NotFound ? "Resource was not found" : "Read request failed"); }
+    } catch (error) {
+      if (error instanceof LocalOwnerUnavailable) return this.fail(request, "internal_error", "Local owner administrator is unavailable");
+      return this.fail(request, error instanceof NotFound ? "not_found" : "internal_error", error instanceof NotFound ? "Resource was not found" : "Read request failed");
+    }
+  }
+  /** Runs every remote read path under the same local owner/admin context. */
+  runAsLocalOwner<T>(action: () => T): T {
+    const owner = getOwnerUser();
+    if (owner && !owner.disabled && owner.isOwner) return runAsCaller(owner.id, action, true);
+    if (this.canReadEmptyDevelopmentDatabase()) return action();
+    throw new LocalOwnerUnavailable();
   }
   private canReadEmptyDevelopmentDatabase(): boolean {
     return this.options.allowEmptyDatabaseReadOnly === true && listUsers().length === 0;
@@ -88,3 +93,4 @@ export class AdminDispatcher {
   private fail(request: RpcRequestFrame, code: ErrorCode, message: string): RpcResponseFrame { return { v: REMOTE_PROTOCOL_VERSION, type: "rpc.response", id: `msg_${randomBytes(12).toString("base64url")}`, hostId: this.hostId, sentAt: new Date(this.now()).toISOString(), payload: { requestId: request.id, ok: false, error: { code, message, retryable: false } } }; }
 }
 class NotFound extends Error {}
+class LocalOwnerUnavailable extends Error {}

@@ -17,6 +17,7 @@ import { ReadOnlyRemoteService } from "../../dist-electron/remote/readOnlyServic
 import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
 import { EventRingBuffer } from "../../dist-electron/remote/eventRingBuffer.js";
 import { SnapshotService } from "../../dist-electron/remote/snapshotService.js";
+import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
 import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
 import { createUser } from "../../dist-electron/cli/users.js";
 import { createProject } from "../../dist-electron/cli/projects.js";
@@ -236,6 +237,39 @@ test("D4 empty isolated development database serves reads only with explicit opt
 
     createUser({ username: "viewer", password: "password123", isOwner: false });
     assert.equal((await dispatcher.dispatch({ ...request, id: "msg_nonowner" })).payload.ok, false);
+  } finally { database.close(); setDbForTest(null); }
+});
+
+test("D4 resume and live events require an enabled local owner", async () => {
+  const database = new Database(":memory:"); migrate(database); setDbForTest(database);
+  try {
+    const { user } = createUser({ username: "viewer", password: "password123", isOwner: false });
+    const project = createProject({ name: "Unowned remote project", folders: [os.tmpdir()], primaryPath: os.tmpdir() });
+    createConversation({ id: "conv_no_owner", title: "Private conversation", agentId: "agent_d4", agentName: "Agent", adapter: "codex", projectId: project.id, ownerId: user.id });
+    const hostId = "host_no_owner";
+    const status = () => ({ hostId, online: true, appVersion: "test", protocolVersion: 1, remoteEnabled: true, activeRunCount: 0, pendingDecisionCount: 0, activeTerminalCount: 0 });
+    const host = createReadonlyRemoteHost({ hostId, status });
+    const sent = [];
+    const relay = { send: frame => { sent.push(frame); return true; } };
+    host.ring.publish({ name: "conversation.updated", data: { conversationId: "conv_no_owner", title: "Private conversation", archived: false, updatedAt: "2026-09-01T10:00:00.000Z" } });
+    host.ring.publish({ name: "conversation.updated", data: { conversationId: "conv_no_owner", title: "Private conversation", archived: false, updatedAt: "2026-09-01T10:00:01.000Z" } });
+    const detach = host.attachEvents(relay);
+    try {
+      broadcastEvent("conversations://changed", { conversationId: "conv_no_owner" });
+      assert.deepEqual(sent, [], "live event publication must stop when the local owner is unavailable");
+
+      host.onFrame({ v: 1, type: "resume", id: "msg_replay_no_owner", hostId, sentAt: new Date().toISOString(), payload: { resumeFrom: 0 } }, relay);
+      host.onFrame({ v: 1, type: "resume", id: "msg_snapshot_no_owner", hostId, sentAt: new Date().toISOString(), payload: { resumeFrom: 99 } }, relay);
+      assert.deepEqual(sent, [], "neither replay events nor fallback snapshots may bypass owner authorization");
+
+      host.onFrame({ v: 1, type: "rpc.request", id: "msg_rpc_no_owner", hostId, sentAt: new Date().toISOString(), payload: { method: "sync.snapshot", params: {} } }, relay);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].type, "rpc.response");
+      assert.equal(sent[0].payload.ok, false);
+      assert.equal(sent[0].payload.error.code, "internal_error");
+      assert.equal(sent[0].payload.result, undefined);
+    } finally { detach(); }
   } finally { database.close(); setDbForTest(null); }
 });
 

@@ -18,6 +18,11 @@ export interface LoginTicket {
   readonly code: string;
 }
 
+export interface ScanCodeResult {
+  /** Raw scanned text. W4 admits it only through `parsePairingQrPayload`. */
+  readonly result: string;
+}
+
 export interface RequestOptions {
   readonly url: string;
   readonly method: HttpMethod;
@@ -101,10 +106,17 @@ export interface ClientInfo {
 
 export type MiniProgramEnvVersion = "develop" | "trial" | "release";
 
+/** Result of `wx.getRandomValues` (base library >= 2.15.0). Only the bytes are used. */
+export interface RandomValuesResult {
+  readonly randomValues: ArrayBuffer;
+}
+
 export interface WechatApi {
   /** Identifier of the implementation; useful in diagnostics and test assertions. */
   readonly kind: string;
   login(): Promise<LoginTicket>;
+  /** Opens the WeChat scanner. The returned text is untrusted input, not a credential. */
+  scanCode(): Promise<ScanCodeResult>;
   getStorageSync(key: string): unknown;
   setStorageSync(key: string, value: unknown): void;
   removeStorageSync(key: string): void;
@@ -113,12 +125,138 @@ export interface WechatApi {
   onNetworkStatusChange(listener: (status: NetworkStatus) => void): () => void;
   getClientInfo(): ClientInfo;
   getEnvVersion(): MiniProgramEnvVersion;
+  /**
+   * Cryptographically secure entropy from the WeChat SDK. Absent on old base libraries or in
+   * tests that deliberately model "no secure entropy": the write seam then refuses to send.
+   */
+  getRandomValues?(options: { readonly length: number }):
+    | Promise<RandomValuesResult>
+    | RandomValuesResult
+    | undefined;
+}
+
+function isArrayBufferLike(value: unknown): value is ArrayBuffer {
+  return (
+    value instanceof ArrayBuffer ||
+    Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+  );
+}
+
+function invokeWxRandomValues(
+  fn: (options: {
+    readonly length: number;
+    readonly success?: (result: unknown) => void;
+    readonly fail?: (error: unknown) => void;
+  }) => unknown,
+  length: number
+): Promise<RandomValuesResult> {
+  return new Promise<RandomValuesResult>((resolve, reject) => {
+    let settled = false;
+    const succeed = (value: unknown): void => {
+      if (settled) return;
+      if (value !== null && typeof value === "object" && "randomValues" in value) {
+        const bytes = (value as RandomValuesResult).randomValues;
+        if (isArrayBufferLike(bytes) && bytes.byteLength === length) {
+          settled = true;
+          resolve({ randomValues: bytes });
+          return;
+        }
+      }
+      settled = true;
+      reject(new Error("wx.getRandomValues returned no ArrayBuffer"));
+    };
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      reject(toError(error));
+    };
+
+    let ret: unknown;
+    try {
+      ret = fn({ length, success: succeed, fail });
+    } catch (error) {
+      fail(error);
+      return;
+    }
+
+    if (ret !== null && ret !== undefined && typeof (ret as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(ret).then(
+        (value) => {
+          if (!settled) succeed(value);
+        },
+        (error) => {
+          if (!settled) fail(error);
+        }
+      );
+    }
+  });
+}
+
+/**
+ * Production CSPRNG adapter: tries `wx.getRandomValues` (callback or Promise),
+ * then `wx.getUserCryptoManager().getRandomValues`, then Web Crypto `crypto.getRandomValues`
+ * (e.g. DevTools simulator). Never falls back to `Math.random`.
+ */
+export function getWechatRandomValues(
+  wxLike: {
+    getRandomValues?: (options: {
+      readonly length: number;
+      readonly success?: (result: unknown) => void;
+      readonly fail?: (error: unknown) => void;
+    }) => unknown;
+    getUserCryptoManager?: () => {
+      getRandomValues?: (options: {
+        readonly length: number;
+        readonly success?: (result: unknown) => void;
+        readonly fail?: (error: unknown) => void;
+      }) => unknown;
+    };
+  }
+): ((options: { readonly length: number }) => Promise<RandomValuesResult>) | undefined {
+  const hasWxRandom = typeof wxLike.getRandomValues === "function";
+  const hasCryptoManager = typeof wxLike.getUserCryptoManager === "function";
+  const webCrypto = (globalThis as { crypto?: { getRandomValues?: (view: Uint8Array) => Uint8Array } }).crypto;
+  const hasWebCrypto = typeof webCrypto?.getRandomValues === "function";
+  if (!hasWxRandom && !hasCryptoManager && !hasWebCrypto) {
+    return undefined;
+  }
+
+  return async (options) => {
+    if (typeof wxLike.getRandomValues === "function") {
+      try {
+        return await invokeWxRandomValues(wxLike.getRandomValues.bind(wxLike), options.length);
+      } catch {
+        // Fall through to UserCryptoManager / WebCrypto when DevTools simulator omits wx.getRandomValues.
+      }
+    }
+    if (typeof wxLike.getUserCryptoManager === "function") {
+      try {
+        const manager = wxLike.getUserCryptoManager();
+        if (manager && typeof manager.getRandomValues === "function") {
+          return await invokeWxRandomValues(manager.getRandomValues.bind(manager), options.length);
+        }
+      } catch {
+        // Fall through to WebCrypto if available.
+      }
+    }
+    if (webCrypto && typeof webCrypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(options.length);
+      webCrypto.getRandomValues(bytes);
+      return { randomValues: bytes.buffer };
+    }
+    throw new Error("wx.getRandomValues returned no ArrayBuffer");
+  };
 }
 
 /** Structural subset of the global `wx` object this adapter actually calls. */
 export interface WechatLike {
   login(option: {
     success?: (result: { code: string }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  scanCode(option: {
+    scanType?: readonly string[];
+    success?: (result: { result: string }) => void;
     fail?: (error: { errMsg: string }) => void;
   }): void;
   getStorageSync(key: string): unknown;
@@ -138,6 +276,8 @@ export interface WechatLike {
   offNetworkStatusChange(listener: (status: NetworkStatus) => void): void;
   getAppBaseInfo(): ClientInfo;
   getAccountInfoSync(): { miniProgram?: { envVersion?: string } };
+  /** Optional on old base libraries; typed from the WeChat SDK. */
+  getRandomValues?(option: { length: number }): unknown;
 }
 
 function toError(cause: unknown): Error {
@@ -231,6 +371,23 @@ export function createWechatApi(host: WechatLike): WechatApi {
       });
     },
 
+    scanCode() {
+      return new Promise<ScanCodeResult>((resolve, reject) => {
+        host.scanCode({
+          // Only a QR code can carry a pairing payload; a barcode or a photo is not a credential.
+          scanType: ["qrCode"],
+          success: (result) => {
+            if (typeof result?.result !== "string") {
+              reject(new Error("scanCode returned no text"));
+              return;
+            }
+            resolve({ result: result.result });
+          },
+          fail: (error) => reject(toError(error))
+        });
+      });
+    },
+
     getStorageSync(key) {
       try {
         return host.getStorageSync(key);
@@ -288,6 +445,8 @@ export function createWechatApi(host: WechatLike): WechatApi {
     getEnvVersion() {
       const envVersion = host.getAccountInfoSync()?.miniProgram?.envVersion;
       return envVersion === "develop" || envVersion === "trial" ? envVersion : "release";
-    }
+    },
+
+    getRandomValues: getWechatRandomValues(host)
   };
 }

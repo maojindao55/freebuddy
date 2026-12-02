@@ -30,7 +30,7 @@
       "retryable": false,
       "http": [403],
       "ws": true,
-      "clientAction": "Stop. The caller is not the unique admin or the host rejected the action."
+      "clientAction": "Stop. The caller is not the unique admin, the host binding is revoked, or the host rejected the action. After host revoke, do not reconnect with backoff."
     },
     {
       "code": "host_offline",
@@ -51,7 +51,7 @@
       "retryable": false,
       "http": [408],
       "ws": true,
-      "clientAction": "Do not reuse the expired frame. Query state, then send a new write with a new expiresAt and the same idempotencyKey only if the original never executed."
+      "clientAction": "Do not reuse the expired write RPC frame. Query state, then send a new write with a new expiresAt and the same idempotencyKey only if the original never executed. Pairing HTTP TTL is not this code; expired pairings return not_found."
     },
     {
       "code": "duplicate_request",
@@ -86,7 +86,7 @@
       "retryable": false,
       "http": [404],
       "ws": true,
-      "clientAction": "Remove stale UI state and resync."
+      "clientAction": "Remove stale UI state and resync. Includes unknown, expired, or purged pairings and admin RPCs whose hostId has been revoked."
     },
     {
       "code": "internal_error",

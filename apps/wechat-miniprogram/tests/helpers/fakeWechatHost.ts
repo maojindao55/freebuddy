@@ -18,6 +18,8 @@ export interface HostCall {
 export interface FakeWechatHostOptions {
   readonly loginCode?: string;
   readonly loginError?: { errMsg: string };
+  readonly scanResult?: string;
+  readonly scanError?: { errMsg: string };
   readonly requestResult?: { statusCode: number; data: unknown };
   readonly requestError?: { errMsg: string };
   readonly envVersion?: string;
@@ -62,6 +64,15 @@ export function createFakeWechatHost(options: FakeWechatHostOptions = {}): FakeW
         return;
       }
       option.success?.({ code: options.loginCode ?? "fake-login-code" });
+    },
+
+    scanCode(option) {
+      record("scanCode", [option]);
+      if (options.scanError) {
+        option.fail?.(options.scanError);
+        return;
+      }
+      option.success?.({ result: options.scanResult ?? "" });
     },
 
     getStorageSync(key) {

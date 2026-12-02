@@ -6,6 +6,7 @@ export const DEFAULT_WRITE_TIMEOUT_MS = 30_000;
 export const CHALLENGE_TTL_MS = 60_000;
 export const HOST_AUTH_CANONICAL_PREFIX = "freebuddy-remote-host-auth-v1";
 export const PAIRING_START_CANONICAL_PREFIX = "freebuddy-remote-pairing-start-v1";
+export const PAIRING_CANCEL_CANONICAL_PREFIX = "freebuddy-remote-pairing-cancel-v1";
 export const PAIRING_TTL_MS = 300_000;
 export const PAIRING_SECRET_MIN_BYTES = 32;
 export const HTTP_SCHEMA_ID = "https://freebuddy.dev/protocol/remote/v1/http.schema.json";
@@ -840,12 +841,50 @@ export function buildHostAuthCanonicalPayload(input: HostAuthCanonicalInput): st
   ].join("\n");
 }
 
-export function encodeUtf8(text: string): Uint8Array {
-  return new TextEncoder().encode(text);
+export function utf8ByteLength(text: string): number {
+  // Some mini-program runtimes provide typed arrays but lack TextEncoder.
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const point = text.codePointAt(index)!;
+    if (point < 0x80) {
+      bytes += 1;
+    } else if (point < 0x800) {
+      bytes += 2;
+    } else if (point <= 0xffff) {
+      bytes += 3;
+    } else {
+      bytes += 4;
+      index += 1; // A supplementary code point consumes two UTF-16 code units.
+    }
+  }
+  return bytes;
 }
 
-export function utf8ByteLength(text: string): number {
-  return encodeUtf8(text).byteLength;
+export function encodeUtf8(text: string): Uint8Array {
+  const bytes = new Uint8Array(utf8ByteLength(text));
+  let offset = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    let point = text.codePointAt(index)!;
+    // Match TextEncoder for an unpaired UTF-16 surrogate.
+    if (point >= 0xd800 && point <= 0xdfff) point = 0xfffd;
+    if (point < 0x80) {
+      bytes[offset++] = point;
+    } else if (point < 0x800) {
+      bytes[offset++] = 0xc0 | (point >> 6);
+      bytes[offset++] = 0x80 | (point & 0x3f);
+    } else if (point <= 0xffff) {
+      bytes[offset++] = 0xe0 | (point >> 12);
+      bytes[offset++] = 0x80 | ((point >> 6) & 0x3f);
+      bytes[offset++] = 0x80 | (point & 0x3f);
+    } else {
+      bytes[offset++] = 0xf0 | (point >> 18);
+      bytes[offset++] = 0x80 | ((point >> 12) & 0x3f);
+      bytes[offset++] = 0x80 | ((point >> 6) & 0x3f);
+      bytes[offset++] = 0x80 | (point & 0x3f);
+      index += 1;
+    }
+  }
+  return bytes;
 }
 
 /** UTF-8 byte length of a `ChunkText` value. Transport and stream producers must enforce this; `parseRemoteFrame` does not. */
@@ -869,8 +908,74 @@ export const HTTP_BODY_KINDS = [
   "PairingStartResponse",
   "PairingClaimRequest",
   "PairingClaimResponse",
+  "PairingCancelRequest",
+  "PairingCancelResponse",
+  "HostRevokeRequest",
+  "HostRevokeResponse",
   "HttpError"
 ] as const;
+
+export const REMOTE_HTTP_AUTH_KINDS = [
+  "wechatLoginCode",
+  "refreshToken",
+  "adminBearer",
+  "hostPairingProof"
+] as const;
+
+export type RemoteHttpAuthKind = (typeof REMOTE_HTTP_AUTH_KINDS)[number];
+
+export const REMOTE_HTTP_ENDPOINTS = [
+  {
+    method: "POST",
+    path: "/v1/auth/wechat",
+    auth: "wechatLoginCode",
+    request: "WeChatAuthRequest",
+    response: "WeChatAuthResponse"
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/refresh",
+    auth: "refreshToken",
+    request: "RefreshRequest",
+    response: "RefreshResponse"
+  },
+  {
+    method: "POST",
+    path: "/v1/sessions/logout",
+    auth: "adminBearer",
+    request: "LogoutRequest"
+  },
+  {
+    method: "POST",
+    path: "/v1/pairings/start",
+    auth: "hostPairingProof",
+    request: "PairingStartRequest",
+    response: "PairingStartResponse"
+  },
+  {
+    method: "POST",
+    path: "/v1/pairings/claim",
+    auth: "adminBearer",
+    request: "PairingClaimRequest",
+    response: "PairingClaimResponse"
+  },
+  {
+    method: "POST",
+    path: "/v1/pairings/cancel",
+    auth: "hostPairingProof",
+    request: "PairingCancelRequest",
+    response: "PairingCancelResponse"
+  },
+  {
+    method: "POST",
+    path: "/v1/hosts/revoke",
+    auth: "adminBearer",
+    request: "HostRevokeRequest",
+    response: "HostRevokeResponse"
+  }
+] as const;
+
+export type RemoteHttpEndpoint = (typeof REMOTE_HTTP_ENDPOINTS)[number];
 
 export type HttpBodyKind = (typeof HTTP_BODY_KINDS)[number];
 
@@ -918,6 +1023,27 @@ export interface PairingClaimResponse {
   displayName: string;
 }
 
+export interface PairingCancelRequest {
+  hostId: RemoteId;
+  pairingId: RemoteId;
+  secretHash: string;
+  proof: string;
+}
+
+export interface PairingCancelResponse {
+  pairingId: RemoteId;
+  cancelled: true;
+}
+
+export interface HostRevokeRequest {
+  hostId: RemoteId;
+}
+
+export interface HostRevokeResponse {
+  hostId: RemoteId;
+  revoked: true;
+}
+
 export interface HttpBodyMap {
   WeChatAuthRequest: WeChatAuthRequest;
   WeChatAuthResponse: WeChatAuthResponse;
@@ -928,6 +1054,10 @@ export interface HttpBodyMap {
   PairingStartResponse: PairingStartResponse;
   PairingClaimRequest: PairingClaimRequest;
   PairingClaimResponse: PairingClaimResponse;
+  PairingCancelRequest: PairingCancelRequest;
+  PairingCancelResponse: PairingCancelResponse;
+  HostRevokeRequest: HostRevokeRequest;
+  HostRevokeResponse: HostRevokeResponse;
   HttpError: HttpError;
 }
 
@@ -935,6 +1065,12 @@ export interface PairingStartCanonicalInput {
   hostId: string;
   keyId: string;
   publicKey: string;
+  secretHash: string;
+}
+
+export interface PairingCancelCanonicalInput {
+  hostId: string;
+  pairingId: string;
   secretHash: string;
 }
 
@@ -958,6 +1094,10 @@ const HTTP_ALLOWED_KEYS: { [K in HttpBodyKind]: ReadonlySet<string> } = {
   PairingStartResponse: new Set(["pairingId", "displayCode", "expiresAt"]),
   PairingClaimRequest: new Set(["pairingId", "secret"]),
   PairingClaimResponse: new Set(["hostId", "keyId", "displayName"]),
+  PairingCancelRequest: new Set(["hostId", "pairingId", "secretHash", "proof"]),
+  PairingCancelResponse: new Set(["pairingId", "cancelled"]),
+  HostRevokeRequest: new Set(["hostId"]),
+  HostRevokeResponse: new Set(["hostId", "revoked"]),
   HttpError: new Set(["code", "message", "retryable", "details"])
 };
 
@@ -971,6 +1111,16 @@ export function buildPairingStartCanonicalPayload(input: PairingStartCanonicalIn
     `hostId:${input.hostId}`,
     `keyId:${input.keyId}`,
     `publicKey:${input.publicKey}`,
+    `secretHash:${input.secretHash}`,
+    ""
+  ].join("\n");
+}
+
+export function buildPairingCancelCanonicalPayload(input: PairingCancelCanonicalInput): string {
+  return [
+    PAIRING_CANCEL_CANONICAL_PREFIX,
+    `hostId:${input.hostId}`,
+    `pairingId:${input.pairingId}`,
     `secretHash:${input.secretHash}`,
     ""
   ].join("\n");
@@ -1007,6 +1157,22 @@ export function parsePairingClaimRequest(value: unknown): ParseResult<PairingCla
 
 export function parsePairingClaimResponse(value: unknown): ParseResult<PairingClaimResponse> {
   return parseHttpBody("PairingClaimResponse", value);
+}
+
+export function parsePairingCancelRequest(value: unknown): ParseResult<PairingCancelRequest> {
+  return parseHttpBody("PairingCancelRequest", value);
+}
+
+export function parsePairingCancelResponse(value: unknown): ParseResult<PairingCancelResponse> {
+  return parseHttpBody("PairingCancelResponse", value);
+}
+
+export function parseHostRevokeRequest(value: unknown): ParseResult<HostRevokeRequest> {
+  return parseHttpBody("HostRevokeRequest", value);
+}
+
+export function parseHostRevokeResponse(value: unknown): ParseResult<HostRevokeResponse> {
+  return parseHttpBody("HostRevokeResponse", value);
 }
 
 export function parseHttpBody<K extends HttpBodyKind>(
@@ -1106,6 +1272,41 @@ export function parseHttpBody<K extends HttpBodyKind>(
     }
     if (value.keyId !== undefined && !isRemoteId(value.keyId)) {
       return fail("invalid_request", "keyId is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "PairingCancelRequest") {
+    if (
+      !isRemoteId(value.hostId) ||
+      !isRemoteId(value.pairingId) ||
+      typeof value.secretHash !== "string" ||
+      !PAIRING_SECRET_HASH_RE.test(value.secretHash) ||
+      typeof value.proof !== "string" ||
+      !ED25519_SIGNATURE_RE.test(value.proof)
+    ) {
+      return fail("invalid_request", "PairingCancelRequest is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "PairingCancelResponse") {
+    if (!isRemoteId(value.pairingId) || value.cancelled !== true) {
+      return fail("invalid_request", "PairingCancelResponse is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "HostRevokeRequest") {
+    if (!isRemoteId(value.hostId)) {
+      return fail("invalid_request", "HostRevokeRequest is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "HostRevokeResponse") {
+    if (!isRemoteId(value.hostId) || value.revoked !== true) {
+      return fail("invalid_request", "HostRevokeResponse is invalid");
     }
     return { ok: true, value: value as HttpBodyMap[K] };
   }

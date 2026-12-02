@@ -89,10 +89,18 @@ export interface AuthSession {
   needsRefresh(): boolean;
   /** Single-flight rotation. Resolves true when a fresh access token is stored. */
   refreshNow(): Promise<boolean>;
+  /** Wait for a rotation already sent to the server without starting another one. */
+  pendingRefresh(): Promise<boolean> | null;
   handleAuthRejected(code: RemoteErrorCode | null): Promise<boolean>;
   logout(): Promise<LogoutOutcome>;
   getAccessToken(): string | null;
   hasCredential(): boolean;
+  /**
+   * Cancel in-flight login/refresh work without clearing the persisted session. Used when the app
+   * switches to the isolated local desktop session: a login that started before the switch must
+   * not write a credential or wake the old socket after the switch.
+   */
+  invalidate(): void;
   dispose(): void;
 }
 
@@ -107,6 +115,12 @@ export interface AuthSessionOptions {
   readonly nowMs?: () => number;
   /** Optional non-sensitive device label for the auth request. Never WeChat-derived. */
   readonly deviceLabel?: string;
+  /**
+   * Notified once, after a successful rotation has persisted the new credential. The transport
+   * uses this to resume a foreground connection that stalled without a token; this callback never
+   * starts a refresh itself.
+   */
+  readonly onCredentialRefreshed?: () => void;
 }
 
 /** `WeChatAuthRequest.clientVersion` is 1..64 chars; the platform value is trimmed to fit. */
@@ -139,18 +153,32 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     lastError: ""
   });
 
+  function record(): AuthSessionRecord | null {
+    return tokenStore.read();
+  }
+
+  function initialStatus(): AuthStatus {
+    if (devSession.hasToken()) {
+      return "signedIn";
+    }
+    const existing = record();
+    if (existing === null) {
+      return "signedOut";
+    }
+    return nowMs() < existing.accessExpiresAtMs ? "signedIn" : "expired";
+  }
+
   // Explicit flow status; `mode`/`hasCredential`/expiry flags are derived so they can never
   // disagree with what is actually persisted.
-  let status: AuthStatus = "signedOut";
+  let status: AuthStatus = initialStatus();
   let lastErrorKind: AuthFailureKind | null = null;
   let lastError = "";
 
   let refreshInFlight: Promise<boolean> | null = null;
   let loginInFlight: Promise<LoginOutcome> | null = null;
-
-  function record(): AuthSessionRecord | null {
-    return tokenStore.read();
-  }
+  // Incremented on sign-out, disposal, and credential replacement so a slow in-flight login or
+  // refresh can never resurrect a cleared session or overwrite a newer login.
+  let authEpoch = 0;
 
   function mode(): AuthMode {
     if (devSession.hasToken()) {
@@ -224,6 +252,7 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
 
   /** Drops every local credential (WeChat session and DEV token). Explicit sign-out only. */
   function clearLocal(reason: string, nextStatus: AuthStatus = "signedOut"): void {
+    authEpoch += 1;
     tokenStore.clear();
     devSession.clear();
     status = nextStatus;
@@ -254,6 +283,7 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
   }
 
   async function login(): Promise<LoginOutcome> {
+    const startEpoch = authEpoch;
     status = "authenticating";
     lastErrorKind = null;
     lastError = "";
@@ -264,9 +294,16 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       const ticket = await api.login();
       code = ticket.code;
     } catch (error) {
+      if (authEpoch !== startEpoch) {
+        return { ok: false, kind: "unauthorized", message: "登录已取消。" };
+      }
       // The code never leaves this scope, and the platform message is redacted before display.
       fail("network", safeMessage(error));
       return { ok: false, kind: "network", message: lastError };
+    }
+
+    if (authEpoch !== startEpoch) {
+      return { ok: false, kind: "unauthorized", message: "登录已取消。" };
     }
 
     const outcome = await authClient.requestWeChatAuth({
@@ -274,6 +311,10 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       clientVersion,
       deviceLabel: options.deviceLabel
     });
+
+    if (authEpoch !== startEpoch) {
+      return { ok: false, kind: "unauthorized", message: "登录已取消。" };
+    }
 
     if (!outcome.ok) {
       const { failure } = outcome;
@@ -286,6 +327,8 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       return { ok: false, kind: failure.kind, message: lastError };
     }
 
+    // Supersede any concurrent refresh that started before this login completed.
+    authEpoch += 1;
     const persisted = tokenStore.write(recordFromAuthResponse(outcome.value, nowMs()));
     if (!persisted) {
       // We deliberately keep no in-memory copy, so a session that cannot be persisted is not a
@@ -350,10 +393,15 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       return false;
     }
 
+    const startEpoch = authEpoch;
     status = "refreshing";
     publish();
 
     const outcome = await authClient.refresh(current.refreshToken);
+    if (authEpoch !== startEpoch) {
+      // Logout, disposal, or a newer login invalidated this rotation while it was in flight.
+      return false;
+    }
     if (outcome.ok) {
       const next: AuthSessionRecord = recordFromAuthResponse(outcome.value, nowMs());
       if (!tokenStore.write(next)) {
@@ -366,6 +414,9 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
       lastErrorKind = null;
       lastError = "";
       publish();
+      // The new pair is already persisted; let the transport resume a connection that stalled
+      // while this rotation was in flight. No further HTTP call is involved.
+      options.onCredentialRefreshed?.();
       return true;
     }
 
@@ -407,6 +458,7 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
   }
 
   async function logout(): Promise<LogoutOutcome> {
+    authEpoch += 1;
     const current = record();
     let revoked: LogoutOutcome["revoked"] = "skipped";
     if (current) {
@@ -433,11 +485,20 @@ export function createAuthSession(options: AuthSessionOptions): AuthSession {
     loginWithWeChat,
     needsRefresh,
     refreshNow,
+    pendingRefresh: () => refreshInFlight,
     handleAuthRejected,
     logout,
     getAccessToken,
     hasCredential: () => getAccessToken() !== null,
+    invalidate() {
+      // The epoch check inside `login()`/`refresh()` drops any result that lands after this, so no
+      // late credential write and no late `onCredentialRefreshed` reconnect can happen.
+      authEpoch += 1;
+      loginInFlight = null;
+      refreshInFlight = null;
+    },
     dispose() {
+      authEpoch += 1;
       loginInFlight = null;
       refreshInFlight = null;
     }

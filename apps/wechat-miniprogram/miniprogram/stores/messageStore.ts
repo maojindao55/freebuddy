@@ -51,6 +51,7 @@ export interface MessageStore extends Store<MessageStoreState> {
     refresh: boolean
   ): void;
   fail(conversationId: RemoteId, fetchSeq: number, message: string): void;
+  cancelFetch(conversationId: RemoteId, fetchSeq: number): void;
   upsert(message: MessageSummary): void;
   clearThread(conversationId: RemoteId): void;
   /** Drops every thread that is not in `conversationIds`; a snapshot owns the full list. */
@@ -137,10 +138,14 @@ export function createMessageStore(): MessageStore {
         const index = merged.findIndex((item) => item.messageId === candidate.messageId);
         if (index === -1) {
           merged.push(candidate);
-        } else if (isNewerTimestamp(candidate.createdAt, merged[index].createdAt)) {
+        } else if (
+          isNewerTimestamp(candidate.createdAt, merged[index].createdAt) ||
+          (merged[index].content.length === 0 && candidate.content.length > 0)
+        ) {
           // A message we already hold came back from a page. `message.updated` is the live,
           // authoritative channel and `createdAt` never changes for an existing message, so the
-          // page must not roll the cached one back — that is exactly the "stale page wins" bug.
+          // page must not roll a non-empty cached message back — while an empty streaming
+          // placeholder may still be promoted to the persisted content.
           merged[index] = candidate;
         }
       }
@@ -167,6 +172,14 @@ export function createMessageStore(): MessageStore {
         return;
       }
       writeThread(conversationId, { loading: false, error: message });
+    },
+
+    cancelFetch(conversationId, fetchSeq) {
+      const current = store.getState().threads[conversationId];
+      if (!current || current.fetchSeq !== fetchSeq || !current.loading) {
+        return;
+      }
+      writeThread(conversationId, { loading: false });
     },
 
     upsert(message) {

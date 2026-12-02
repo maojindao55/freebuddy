@@ -1,21 +1,112 @@
-import { RelayClient, type RelayClientOptions } from "./relayClient.js";
+import { RelayClient, validateRelayEndpoint, type RelayClientOptions } from "./relayClient.js";
 import { createReadonlyRemoteHost } from "./readonlyHost.js";
-import type { HostStatusSource } from "./snapshotService.js";
+import { createHostChallengeResponder, type HostCredentialRecord, type SafeStoragePort } from "./credentials.js";
+import type { HostStatusSource, SnapshotRuntimeState } from "./snapshotService.js";
+import type { DevConversationSendHandler } from "./devConversationSend.js";
+import { createTurnWriteDispatcher, type TurnWriteDispatcher } from "./turnWriteDispatcher.js";
+import { remoteTurnCoordinator } from "./turnCoordinator.js";
+
+export type PairedReadOnlyRelayOptions = Omit<
+  RelayClientOptions,
+  "enabled" | "development" | "trustedHostId" | "onChallenge" | "onFrame"
+>;
+
+export type DevelopmentReadOnlyRelayOptions = Omit<
+  RelayClientOptions,
+  "enabled" | "onFrame" | "trustedHostId" | "onChallenge"
+> & { development: { enabled: true; hostToken: string; hostId: string } };
 
 /** Main-process-only, explicit local enablement point. It starts disabled. */
 export class ReadOnlyRemoteService {
   private relay: RelayClient | undefined;
   private detachEvents: (() => void) | undefined;
-  private readonly host;
-  constructor(private readonly input: { hostId: string; status: () => HostStatusSource; allowEmptyDatabaseReadOnly?: boolean }) { this.host = createReadonlyRemoteHost(input); }
+  constructor(private readonly input: {
+    hostId: string;
+    status: () => HostStatusSource;
+    allowEmptyDatabaseReadOnly?: boolean;
+    /** Explicit receipt of the local-only, non-packaged D4/D6 startup gate. */
+    isPackaged?: boolean;
+    allowDevConversationSend?: boolean;
+    runtimeState?: SnapshotRuntimeState;
+  }) {}
   get enabled(): boolean { return !!this.relay; }
   enable(options: Omit<RelayClientOptions, "enabled" | "onFrame">): void {
-    if (this.relay) return;
-    let relay: RelayClient;
-    relay = new RelayClient({ ...options, enabled: true, onFrame: frame => this.host.onFrame(frame, relay) });
-    this.relay = relay;
-    this.detachEvents = this.host.attachEvents(relay);
-    relay.start();
+    this.start(options);
+  }
+  /** DEV-only constructor for the single v1 conversation.send slice. */
+  enableDevelopment(options: DevelopmentReadOnlyRelayOptions, send: DevConversationSendHandler): void {
+    this.validateDevelopmentOptions(options);
+    this.start(options, { devConversationSend: send });
+  }
+  /** DEV-only constructor wired to the full M5 turn write dispatcher. */
+  enableDevelopmentWrites(options: DevelopmentReadOnlyRelayOptions, writeDispatcher: TurnWriteDispatcher): void {
+    this.validateDevelopmentOptions(options);
+    this.start(options, { writeDispatcher });
+  }
+  private validateDevelopmentOptions(options: DevelopmentReadOnlyRelayOptions): void {
+    if (this.input.isPackaged !== false || this.input.allowDevConversationSend !== true ||
+        options.development?.enabled !== true || options.development.hostId !== this.input.hostId) {
+      throw new Error("Development remote authentication is unavailable");
+    }
+    validateRelayEndpoint(options.endpoint, true);
+  }
+  /**
+   * Production-only connection constructor. It binds the WSS challenge to the
+   * safeStorage-protected local key and never accepts a DEV bearer-token path.
+   */
+  enablePaired(
+    credentials: HostCredentialRecord,
+    storage: SafeStoragePort,
+    options: PairedReadOnlyRelayOptions,
+    writeDispatcher?: TurnWriteDispatcher | null
+  ): void {
+    if (credentials.hostId !== this.input.hostId) {
+      throw new Error("Remote credential host identity does not match the read-only host");
+    }
+    const unsafe = options as Record<string, unknown>;
+    if ("development" in unsafe || "trustedHostId" in unsafe || "onChallenge" in unsafe || "onFrame" in unsafe) {
+      throw new Error("Paired remote service does not accept caller-controlled authentication options");
+    }
+    const resolvedWriteDispatcher = writeDispatcher === undefined
+      ? createTurnWriteDispatcher({
+          hostId: credentials.hostId,
+          authenticatedAdminId: `paired-admin:${credentials.hostId}`,
+          coordinator: remoteTurnCoordinator
+        })
+      : writeDispatcher ?? undefined;
+    const runtimeState = this.input.runtimeState ?? {
+      activeRuns: () => remoteTurnCoordinator.activeRuns(),
+      pendingDecisions: () => remoteTurnCoordinator.pendingDecisions()
+    };
+    this.start({
+      ...options,
+      trustedHostId: credentials.hostId,
+      onChallenge: createHostChallengeResponder(storage, credentials)
+    }, { writeDispatcher: resolvedWriteDispatcher, runtimeState });
   }
   disable(): void { this.detachEvents?.(); this.detachEvents = undefined; this.relay?.stop(); this.relay = undefined; }
+
+  private start(
+    options: Omit<RelayClientOptions, "enabled" | "onFrame">,
+    handlers?: {
+      devConversationSend?: DevConversationSendHandler;
+      writeDispatcher?: TurnWriteDispatcher;
+      runtimeState?: SnapshotRuntimeState;
+    }
+  ): void {
+    if (this.relay) return;
+    const host = createReadonlyRemoteHost({
+      hostId: this.input.hostId,
+      status: this.input.status,
+      allowEmptyDatabaseReadOnly: this.input.allowEmptyDatabaseReadOnly,
+      devConversationSend: handlers?.devConversationSend,
+      writeDispatcher: handlers?.writeDispatcher,
+      runtimeState: handlers?.runtimeState ?? this.input.runtimeState
+    });
+    let relay: RelayClient;
+    relay = new RelayClient({ ...options, enabled: true, onFrame: frame => host.onFrame(frame, relay) });
+    this.relay = relay;
+    this.detachEvents = host.attachEvents(relay);
+    relay.start();
+  }
 }

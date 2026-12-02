@@ -1,4 +1,5 @@
 {
   "navigationBarTitleText": "FreeBuddy 主机",
+  "enablePullDownRefresh": true,
   "usingComponents": {}
 }

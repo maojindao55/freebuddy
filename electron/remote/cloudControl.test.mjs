@@ -1,0 +1,484 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { CloudRemoteControl } from "../../dist-electron/remote/cloudControl.js";
+import { RemotePairingError } from "../../dist-electron/remote/pairing.js";
+
+class MemoryStorage {
+  isEncryptionAvailable() { return true; }
+  encryptString(value) { return Buffer.from(value); }
+  decryptString(value) { return value.toString(); }
+}
+
+function createControl(options = {}) {
+  const values = new Map();
+  const timers = new Set();
+  let credentials;
+  let now = Date.parse("2026-09-01T10:00:00.000Z");
+  const store = {
+    load: () => credentials,
+    save: value => { credentials = value; },
+    clear: () => { credentials = undefined; }
+  };
+  const dependencies = {
+    storage: new MemoryStorage(),
+    credentialStore: store,
+    getSetting: key => values.get(key) ?? null,
+    setSetting: (key, value) => values.set(key, value),
+    now: () => now,
+    schedule: (callback, delay) => {
+      const timer = { callback, due: now + delay };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+    postStart: async () => ({
+      pairingId: "pair_test_001",
+      displayCode: "AB12CD34",
+      expiresAt: new Date(now + 5 * 60_000).toISOString()
+    }),
+    postCancel: async (_url, body) => ({ pairingId: body.pairingId, cancelled: true }),
+    createService: () => ({
+      enabled: false,
+      enablePaired() {},
+      disable() {}
+    }),
+    ...options
+  };
+  const control = new CloudRemoteControl(dependencies);
+  return {
+    control,
+    store,
+    restart: () => new CloudRemoteControl(dependencies),
+    enabledSetting: () => values.get("cloudRemote.enabled.v1"),
+    advance(ms) {
+      const until = now + ms;
+      for (;;) {
+        const next = [...timers].filter(timer => timer.due <= until).sort((a, b) => a.due - b.due)[0];
+        if (!next) break;
+        timers.delete(next);
+        now = Math.max(now, next.due);
+        next.callback();
+      }
+      now = until;
+    },
+    get now() { return now; },
+    set now(value) { now = value; }
+  };
+}
+
+function recordPairingConnections(options = {}) {
+  const connections = [];
+  const fixture = createControl({
+    ...options,
+    createService: () => {
+      const entry = { enabled: false };
+      connections.push(entry);
+      return {
+        get enabled() { return entry.enabled; },
+        enablePaired(credentials, _storage, relay) {
+          entry.credentials = credentials;
+          entry.relay = relay;
+          entry.enabled = true;
+        },
+        disable() { entry.enabled = false; }
+      };
+    }
+  });
+  return { fixture, connections };
+}
+
+const PAIRING_RELAY = "wss://relay.example/v1/ws/host";
+
+test("a desktop waits for an authenticated pairing, then promotes the same live connection", async () => {
+  const { fixture, connections } = recordPairingConnections();
+  fixture.control.restore();
+  fixture.advance(10_000);
+  assert.equal(connections.length, 0);
+  const material = await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+
+  fixture.advance(4_000);
+  assert.equal(connections.length, 1);
+  const first = connections[0];
+  assert.equal(first.relay.endpoint, PAIRING_RELAY);
+  assert.equal(first.credentials, fixture.store.load());
+  assert.equal(fixture.control.status().state, "pairing");
+  assert.equal(fixture.control.status().pendingPairingId, material.pairingId);
+  assert.equal(fixture.control.status().enabled, false);
+  assert.notEqual(fixture.enabledSetting(), "1");
+  first.relay.onStatus({ state: "unpaired", errorCode: "unauthorized", attempt: 0, recovery: "start_pairing" });
+  assert.equal(first.enabled, false);
+  fixture.advance(3_999);
+  assert.equal(connections.length, 1);
+  fixture.advance(1);
+  const current = connections[1];
+  assert.ok(current);
+
+  first.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().enabled, false);
+  current.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().state, "online");
+  assert.equal(fixture.control.status().enabled, true);
+  assert.equal(fixture.control.status().pendingPairingId, null);
+  assert.equal(fixture.enabledSetting(), "1");
+  fixture.advance(5 * 60_000);
+  assert.equal(connections.length, 2);
+  assert.equal(current.enabled, true);
+});
+
+test("manual connection cannot bypass pending pairing or persist enablement before auth.ok", async () => {
+  const { fixture, connections } = recordPairingConnections();
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  assert.throws(() => fixture.control.connect(), /Wait for WeChat pairing confirmation/);
+  fixture.advance(4_000);
+  assert.throws(() => fixture.control.connect(), /Wait for WeChat pairing confirmation/);
+  assert.equal(fixture.control.status().enabled, false);
+  assert.notEqual(fixture.enabledSetting(), "1");
+
+  fixture.control.shutdown();
+  const restarted = fixture.restart();
+  restarted.connect();
+  const manuallyConnected = connections[1];
+  manuallyConnected.relay.onStatus({ state: "authenticating", attempt: 0, recovery: "none" });
+  assert.notEqual(fixture.enabledSetting(), "1");
+  manuallyConnected.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.enabledSetting(), "1");
+  assert.equal(restarted.status().state, "online");
+});
+
+test("stalled upgrades and authentication each time out and retry within the QR deadline", async () => {
+  const { fixture, connections } = recordPairingConnections();
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  const stalledUpgrade = connections[0];
+  fixture.advance(7_999);
+  assert.equal(stalledUpgrade.enabled, true);
+  fixture.advance(1);
+  assert.equal(stalledUpgrade.enabled, false);
+  fixture.advance(4_000);
+  const stalledAuth = connections[1];
+  stalledAuth.relay.onStatus({ state: "authenticating", attempt: 0, recovery: "none" });
+  fixture.advance(8_000);
+  assert.equal(stalledAuth.enabled, false);
+  assert.equal(fixture.control.status().state, "pairing");
+  assert.notEqual(fixture.enabledSetting(), "1");
+  fixture.advance(4_000);
+  assert.equal(connections.length, 3);
+  stalledAuth.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.notEqual(fixture.enabledSetting(), "1");
+  connections[2].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.enabledSetting(), "1");
+});
+
+test("an auth.ok at the attempt deadline cannot promote the connection before its timeout runs", async () => {
+  const { fixture, connections } = recordPairingConnections();
+  const material = await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  const expired = connections[0];
+
+  // Advance the clock without dispatching the attempt's timer.
+  fixture.now += 8_000;
+  expired.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(expired.enabled, false);
+  assert.equal(fixture.control.status().state, "pairing");
+  assert.equal(fixture.control.status().enabled, false);
+  assert.equal(fixture.control.status().pendingPairingId, material.pairingId);
+  assert.notEqual(fixture.enabledSetting(), "1");
+
+  fixture.advance(3_999);
+  assert.equal(connections.length, 1);
+  fixture.advance(1);
+  assert.equal(connections.length, 2);
+  connections[1].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().state, "online");
+  assert.equal(fixture.enabledSetting(), "1");
+});
+
+test("cancellation, disconnect and shutdown discard pending automatic connection callbacks", async () => {
+  for (const stop of ["cancelPendingPairing", "disconnect", "clearLocalCredentials", "shutdown"]) {
+    const { fixture, connections } = recordPairingConnections();
+    await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+    fixture.advance(4_000);
+    await fixture.control[stop]();
+    connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    fixture.restart().restore();
+    fixture.advance(5 * 60_000);
+    assert.equal(connections.length, 1, stop);
+    assert.equal(connections[0].enabled, false, stop);
+    assert.equal(fixture.control.status().enabled, false, stop);
+    assert.notEqual(fixture.enabledSetting(), "1", stop);
+  }
+});
+
+test("late Relay cancellation replies preserve explicit disconnect or shutdown", async () => {
+  for (const [stop, state] of [["disconnect", "disabled"], ["shutdown", "stopped"]]) {
+    for (const reply of ["confirmed", "claimed", "timeout"]) {
+      let receive;
+      const { fixture, connections } = recordPairingConnections({
+        postCancel: (_url, body) => new Promise((resolve, reject) => {
+          receive = () => {
+            if (reply === "confirmed") {
+              resolve({ pairingId: body.pairingId, cancelled: true });
+            } else if (reply === "claimed") {
+              reject(new RemotePairingError("already claimed", "conflict", 409, "cancel"));
+            } else {
+              reject(new RemotePairingError("request timed out"));
+            }
+          };
+        })
+      });
+      await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+      fixture.advance(4_000);
+      const cancelling = fixture.control.cancelPendingPairing();
+      fixture.control[stop]();
+      receive();
+      assert.equal((await cancelling).state, state, `${stop} / ${reply}`);
+      fixture.advance(30_000);
+      assert.equal(connections.length, 1);
+      assert.equal(fixture.control.status().state, state);
+      assert.notEqual(fixture.enabledSetting(), "1");
+    }
+  }
+});
+
+test("an expired approval or revoked host cannot automatically come online", async () => {
+  const expired = recordPairingConnections();
+  await expired.fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  expired.fixture.advance(4_000);
+  expired.fixture.now += 5 * 60_000 - 4_000;
+  expired.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(expired.fixture.control.status().state, "unpaired");
+  assert.equal(expired.fixture.control.status().pendingPairingId, null);
+  assert.notEqual(expired.fixture.enabledSetting(), "1");
+  assert.equal(expired.connections[0].enabled, false);
+
+  const revoked = recordPairingConnections();
+  await revoked.fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  revoked.fixture.advance(4_000);
+  revoked.connections[0].relay.onStatus({ state: "revoked", errorCode: "forbidden", attempt: 0, recovery: "re_pair" });
+  revoked.fixture.advance(30_000);
+  assert.equal(revoked.connections.length, 1);
+  assert.equal(revoked.fixture.control.status().state, "revoked");
+  assert.notEqual(revoked.fixture.enabledSetting(), "1");
+});
+
+test("cloud status switches to starting a new pairing at the expiry boundary", async () => {
+  const fixture = createControl();
+  await fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop");
+
+  fixture.now += 5 * 60_000 - 1;
+  const valid = fixture.control.status();
+  assert.equal(valid.pendingPairingId, "pair_test_001");
+  assert.equal(valid.state, "pairing");
+  assert.equal(valid.recovery, "complete_pairing");
+
+  fixture.now += 1;
+  const expired = fixture.control.status();
+  assert.equal(expired.pendingPairingId, null);
+  assert.equal(expired.state, "unpaired");
+  assert.equal(expired.recovery, "start_pairing");
+});
+
+test("pending pairing expiry preserves the current Relay authentication state", async () => {
+  const fixture = createControl({
+    createService: () => ({
+      enabled: true,
+      enablePaired(_credentials, _storage, { onStatus }) {
+        onStatus({ state: "authenticating", attempt: 0, recovery: "none" });
+      },
+      disable() {}
+    })
+  });
+  await fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop");
+  fixture.control.disconnect();
+  fixture.control.connect();
+
+  fixture.now += 5 * 60_000;
+  const status = fixture.control.status();
+  assert.equal(status.pendingPairingId, null);
+  assert.equal(status.state, "authenticating");
+  assert.equal(status.recovery, "none");
+});
+
+test("concurrent pairing actions and local credential clearing cannot race a start", async () => {
+  let finishStart;
+  const deferred = new Promise(resolve => { finishStart = resolve; });
+  const fixture = createControl({ postStart: () => deferred });
+  const starting = fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop");
+
+  await assert.rejects(
+    fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop"),
+    /Pairing start is already in progress/
+  );
+  await assert.rejects(fixture.control.cancelPendingPairing(), /Pairing start is already in progress/);
+  assert.throws(() => fixture.control.clearLocalCredentials(), /Wait for the pairing operation to finish/);
+  assert.ok(fixture.store.load(), "a rejected concurrent clear must keep the local key intact");
+
+  finishStart({
+    pairingId: "pair_test_001",
+    displayCode: "AB12CD34",
+    expiresAt: new Date(fixture.now + 5 * 60_000).toISOString()
+  });
+  await starting;
+});
+
+test("cancel releases the pairing lock when credential lookup fails", async () => {
+  const fixture = createControl();
+  await fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop");
+  const load = fixture.store.load;
+  fixture.store.load = () => { throw new Error("credential store unavailable"); };
+  await assert.rejects(fixture.control.cancelPendingPairing(), /credential store unavailable/);
+
+  fixture.store.load = load;
+  const status = await fixture.control.cancelPendingPairing();
+  assert.equal(status.pendingPairingId, null, "a later cancel must acquire the released operation lock");
+});
+
+test("claimed pairing cleanup stays distinct from local credential deletion", async () => {
+  let cancelCalls = 0;
+  let serviceOptions;
+  let enabled = false;
+  const fixture = createControl({
+    postCancel: async () => {
+      cancelCalls += 1;
+      throw new RemotePairingError("claimed", "conflict", 409);
+    },
+    createService: () => ({
+      get enabled() { return enabled; },
+      enablePaired(_credentials, _storage, options) {
+        serviceOptions = options;
+        enabled = true;
+        options.onStatus({ state: "online", attempt: 0, recovery: "none" });
+      },
+      disable() { enabled = false; }
+    })
+  });
+  await fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop");
+
+  await assert.rejects(fixture.control.cancelPendingPairing(), /already claimed/);
+  assert.equal(cancelCalls, 1);
+  assert.equal(fixture.control.status().pendingPairingId, null);
+  assert.equal(fixture.control.status().state, "disconnected");
+
+  const connected = fixture.control.connect();
+  assert.equal(connected.enabled, true);
+  assert.equal(fixture.control.status().pendingPairingId, null, "host authentication clears the claimed pairing handle");
+  assert.ok(serviceOptions);
+
+  const cleared = fixture.control.clearLocalCredentials();
+  assert.equal(cleared.localCredentialsCleared, true);
+  assert.equal(cleared.relayBinding, "unknown");
+  assert.equal(cleared.status.hostId, null);
+  assert.equal(cleared.status.pendingPairingId, null);
+  assert.equal(cancelCalls, 1, "local key deletion must not call an administrator revoke or claim to revoke Relay state");
+});
+
+test("an already paired saved Relay offers connection with the existing host key", async () => {
+  let starts = 0;
+  let connectedCredentials;
+  const fixture = createControl({
+    postStart: async () => {
+      starts += 1;
+      if (starts > 1) throw new RemotePairingError("host already paired", "conflict", 409, "start");
+      return {
+        pairingId: "pair_test_001",
+        displayCode: "AB12CD34",
+        expiresAt: new Date(fixture.now + 5 * 60_000).toISOString()
+      };
+    },
+    createService: () => ({
+      enabled: true,
+      enablePaired(credentials, _storage, { onStatus }) {
+        connectedCredentials = credentials;
+        onStatus({ state: "online", attempt: 0, recovery: "none" });
+      },
+      disable() {}
+    })
+  });
+  const endpoint = "wss://relay.example/v1/ws/host";
+  await fixture.control.startPairing(endpoint, "Test desktop");
+  const credentials = fixture.store.load();
+  const restarted = fixture.restart();
+
+  assert.equal(await restarted.startPairing(endpoint, "Test desktop"), null);
+  const status = restarted.status();
+  assert.equal(status.state, "disconnected");
+  assert.equal(status.recovery, "connect_paired");
+  assert.equal(status.endpoint, endpoint);
+  assert.equal(status.pendingPairingId, null);
+  assert.equal(restarted.connect().state, "online");
+  assert.equal(connectedCredentials, credentials);
+});
+
+test("refreshing a claimed code offers connection and clears the old QR", async () => {
+  const fixture = createControl({
+    postCancel: async () => { throw new RemotePairingError("already claimed", "conflict", 409, "cancel"); }
+  });
+  const endpoint = "wss://relay.example/v1/ws/host";
+  const pairing = await fixture.control.startPairing(endpoint, "Test desktop");
+  const credentials = fixture.store.load();
+  assert.equal(fixture.control.status().pendingPairingId, pairing.pairingId);
+
+  assert.equal(await fixture.control.startPairing(endpoint, "Test desktop"), null);
+  const status = fixture.control.status();
+  assert.equal(status.pendingPairingId, null);
+  assert.equal(status.state, "disconnected");
+  assert.equal(status.recovery, "connect_paired");
+  assert.equal(fixture.store.load(), credentials);
+});
+
+test("start conflict is visible, and a cancel conflict cannot overwrite a live online state", async () => {
+  const rejectedStart = createControl({
+    postStart: async () => { throw new RemotePairingError("conflict", "conflict", 409, "start"); }
+  });
+  await assert.rejects(rejectedStart.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop"), /conflict/);
+  assert.equal(rejectedStart.control.status().state, "auth_failed");
+  assert.equal(rejectedStart.control.status().errorCode, "conflict");
+  assert.equal(rejectedStart.control.status().pendingPairingId, null);
+
+  let rejectCancel;
+  let relayOptions;
+  let enabled = false;
+  const fixture = createControl({
+    postCancel: () => new Promise((_resolve, reject) => { rejectCancel = reject; }),
+    createService: () => ({
+      get enabled() { return enabled; },
+      enablePaired(_credentials, _storage, options) { enabled = true; relayOptions = options; },
+      disable() { enabled = false; }
+    })
+  });
+  await fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop");
+  fixture.control.disconnect();
+  fixture.control.connect();
+  const cancelling = fixture.control.cancelPendingPairing();
+  relayOptions.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  rejectCancel(new RemotePairingError("claimed", "conflict", 409, "cancel"));
+  await assert.rejects(cancelling, /already claimed/);
+  assert.equal(fixture.control.status().enabled, true);
+  assert.equal(fixture.control.status().state, "online");
+  assert.equal(fixture.control.status().pendingPairingId, null);
+});
+
+test("a cancellation timeout cannot overwrite an established online state", async () => {
+  let rejectCancel;
+  let relayOptions;
+  let enabled = false;
+  const fixture = createControl({
+    postCancel: () => new Promise((_resolve, reject) => { rejectCancel = reject; }),
+    createService: () => ({
+      get enabled() { return enabled; },
+      enablePaired(_credentials, _storage, options) { enabled = true; relayOptions = options; },
+      disable() { enabled = false; }
+    })
+  });
+  await fixture.control.startPairing("wss://relay.example/v1/ws/host", "Test desktop");
+  fixture.control.disconnect();
+  fixture.control.connect();
+  const cancelling = fixture.control.cancelPendingPairing();
+  relayOptions.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  rejectCancel(new RemotePairingError("Relay pairing cancel timed out", undefined, undefined, "cancel"));
+
+  await assert.rejects(cancelling, /timed out/);
+  assert.equal(fixture.control.status().enabled, true);
+  assert.equal(fixture.control.status().state, "online");
+  assert.equal(fixture.control.status().pendingPairingId, null);
+});

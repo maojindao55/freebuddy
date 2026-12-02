@@ -26,9 +26,16 @@ import type { AdminStores } from "./adminStores";
 import {
   pickConversation,
   pickConversationId,
+  pickDecision,
+  pickDecisionResolved,
   pickHostStatus,
   pickMessage,
-  pickSnapshotPayload
+  pickRunFailed,
+  pickRunStarted,
+  pickRunStream,
+  pickRunTerminal,
+  pickSnapshotPayload,
+  pickTask
 } from "./entityFields";
 import type { EventFrame, RemoteId, SnapshotPayload } from "../protocol/remote.generated";
 
@@ -60,6 +67,7 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
       stores.host.replaceFromSnapshot(clean, nowMs);
       stores.conversations.replaceFromSnapshot(clean.conversations ?? []);
       stores.messages.retainOnly((clean.conversations ?? []).map((item) => item.conversationId));
+      stores.runs.replaceFromSnapshot(clean);
       return true;
     },
 
@@ -102,6 +110,84 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
           stores.messages.upsert(message);
           return true;
         }
+        case "run.started": {
+          const started = pickRunStarted(data);
+          if (started === null) {
+            return false;
+          }
+          stores.runs.onRunStarted(started);
+          stores.host.upsertActiveRun({
+            runId: started.runId,
+            conversationId: started.conversationId,
+            ...(started.agentId === undefined ? {} : { agentId: started.agentId }),
+            status: "running",
+            startedAt: frame.sentAt
+          });
+          return true;
+        }
+        case "run.stream": {
+          const streamed = pickRunStream(data);
+          if (streamed === null) {
+            return false;
+          }
+          stores.runs.onRunStream(streamed);
+          return true;
+        }
+        case "run.finished": {
+          const finished = pickRunTerminal(data);
+          if (finished === null) {
+            return false;
+          }
+          stores.runs.onRunFinished(finished);
+          stores.host.removeActiveRun(finished.runId);
+          return true;
+        }
+        case "run.failed": {
+          const failed = pickRunFailed(data);
+          if (failed === null) {
+            return false;
+          }
+          stores.runs.onRunFailed(failed);
+          stores.host.removeActiveRun(failed.runId);
+          return true;
+        }
+        case "run.stopped": {
+          const stopped = pickRunTerminal(data);
+          if (stopped === null) {
+            return false;
+          }
+          stores.runs.onRunStopped(stopped);
+          stores.host.removeActiveRun(stopped.runId);
+          return true;
+        }
+        case "permission.requested":
+        case "authentication.requested": {
+          const decision = pickDecision(data);
+          if (decision === null) {
+            return false;
+          }
+          stores.runs.onDecisionRequested(decision);
+          stores.host.upsertPendingDecision(decision);
+          return true;
+        }
+        case "permission.resolved":
+        case "authentication.resolved": {
+          const resolved = pickDecisionResolved(data);
+          if (resolved === null) {
+            return false;
+          }
+          stores.runs.onDecisionResolved(resolved.decisionId, resolved.allow);
+          stores.host.removePendingDecision(resolved.decisionId);
+          return true;
+        }
+        case "task.updated": {
+          const task = pickTask(data);
+          if (task === null) {
+            return false;
+          }
+          stores.host.upsertActiveTask(task);
+          return true;
+        }
         default:
           // Known to the protocol but not owned by this stage: never fabricated, never cached.
           return false;
@@ -112,6 +198,7 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
       stores.host.clear();
       stores.conversations.reset();
       stores.messages.reset();
+      stores.runs.reset();
     }
   };
 }

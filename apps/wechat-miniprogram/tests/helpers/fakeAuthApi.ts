@@ -93,6 +93,11 @@ export function createFakeAuthApi(
       return Promise.resolve({ code: loginOutcome.code });
     },
 
+    scanCode(): Promise<{ result: string }> {
+      // Pairing is not part of the auth fixture; scanning is never expected here.
+      return Promise.reject(new Error("scanCode is not scripted in the auth fixture"));
+    },
+
     getStorageSync(key) {
       return storage.get(key);
     },

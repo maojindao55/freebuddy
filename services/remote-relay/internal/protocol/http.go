@@ -1,9 +1,18 @@
 package protocol
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
+)
+
+var (
+	pairingSecretRegex      = regexp.MustCompile(`^[A-Za-z0-9_-]{43,86}$`)
+	pairingSecretHashRegex  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+	pairingDisplayCodeRegex = regexp.MustCompile(`^[A-Z0-9]{8,12}$`)
 )
 
 // WeChatAuthRequest represents the companion HTTP request body for POST /v1/auth/wechat.
@@ -75,6 +84,171 @@ type RefreshResponse = WeChatAuthResponse
 // LogoutRequest represents the companion HTTP request body for POST /v1/sessions/logout.
 // Corresponds to #/$defs/LogoutRequest in protocol/remote/v1/http.schema.json.
 type LogoutRequest struct{}
+
+// PairingStartRequest represents the companion HTTP request body for POST /v1/pairings/start.
+// Corresponds to #/$defs/PairingStartRequest in protocol/remote/v1/http.schema.json.
+type PairingStartRequest struct {
+	HostID      string `json:"hostId"`
+	KeyID       string `json:"keyId"`
+	PublicKey   string `json:"publicKey"`
+	DisplayName string `json:"displayName"`
+	SecretHash  string `json:"secretHash"`
+	Proof       string `json:"proof"`
+}
+
+// Validate validates PairingStartRequest against http.schema.json constraints.
+func (r *PairingStartRequest) Validate() error {
+	if !remoteIDRegex.MatchString(r.HostID) {
+		return fmt.Errorf("invalid hostId %q: must match RemoteId pattern", r.HostID)
+	}
+	if !remoteIDRegex.MatchString(r.KeyID) {
+		return fmt.Errorf("invalid keyId %q: must match RemoteId pattern", r.KeyID)
+	}
+	if !ed25519PublicKeyRegex.MatchString(r.PublicKey) {
+		return fmt.Errorf("invalid publicKey: must be 43 base64url characters")
+	}
+	if len(r.DisplayName) < 1 || len(r.DisplayName) > 120 {
+		return fmt.Errorf("displayName length %d out of bounds [1, 120]", len(r.DisplayName))
+	}
+	if !pairingSecretHashRegex.MatchString(r.SecretHash) {
+		return fmt.Errorf("invalid secretHash: must be 43 base64url characters")
+	}
+	if !ed25519SignatureRegex.MatchString(r.Proof) {
+		return fmt.Errorf("invalid proof: must be 86 base64url characters")
+	}
+	return nil
+}
+
+// PairingStartResponse represents the companion HTTP response body for POST /v1/pairings/start.
+// Corresponds to #/$defs/PairingStartResponse in protocol/remote/v1/http.schema.json.
+type PairingStartResponse struct {
+	PairingID   string `json:"pairingId"`
+	DisplayCode string `json:"displayCode"`
+	ExpiresAt   string `json:"expiresAt"`
+}
+
+// Validate validates PairingStartResponse against http.schema.json constraints.
+func (r *PairingStartResponse) Validate() error {
+	if !remoteIDRegex.MatchString(r.PairingID) {
+		return fmt.Errorf("invalid pairingId %q: must match RemoteId pattern", r.PairingID)
+	}
+	if !pairingDisplayCodeRegex.MatchString(r.DisplayCode) {
+		return fmt.Errorf("invalid displayCode %q: must match PairingDisplayCode pattern", r.DisplayCode)
+	}
+	if !timestampRegex.MatchString(r.ExpiresAt) {
+		return fmt.Errorf("invalid expiresAt %q: must match Timestamp pattern", r.ExpiresAt)
+	}
+	return nil
+}
+
+// PairingClaimRequest represents the companion HTTP request body for POST /v1/pairings/claim.
+// Corresponds to #/$defs/PairingClaimRequest in protocol/remote/v1/http.schema.json.
+type PairingClaimRequest struct {
+	PairingID string `json:"pairingId"`
+	Secret    string `json:"secret"`
+}
+
+// Validate validates PairingClaimRequest against http.schema.json constraints.
+func (r *PairingClaimRequest) Validate() error {
+	if !remoteIDRegex.MatchString(r.PairingID) {
+		return fmt.Errorf("invalid pairingId %q: must match RemoteId pattern", r.PairingID)
+	}
+	if !pairingSecretRegex.MatchString(r.Secret) {
+		return fmt.Errorf("invalid secret: must be 43-86 base64url characters")
+	}
+	return nil
+}
+
+// PairingClaimResponse represents the companion HTTP response body for POST /v1/pairings/claim.
+// Corresponds to #/$defs/PairingClaimResponse in protocol/remote/v1/http.schema.json.
+type PairingClaimResponse struct {
+	HostID      string `json:"hostId"`
+	KeyID       string `json:"keyId,omitempty"`
+	DisplayName string `json:"displayName"`
+}
+
+// PairingCancelRequest is the frozen /v1/pairings/cancel HTTP body.
+type PairingCancelRequest struct {
+	HostID     string `json:"hostId"`
+	PairingID  string `json:"pairingId"`
+	SecretHash string `json:"secretHash"`
+	Proof      string `json:"proof"`
+}
+
+func (r *PairingCancelRequest) Validate() error {
+	if !remoteIDRegex.MatchString(r.HostID) || !remoteIDRegex.MatchString(r.PairingID) ||
+		!pairingSecretHashRegex.MatchString(r.SecretHash) || !ed25519SignatureRegex.MatchString(r.Proof) {
+		return fmt.Errorf("invalid pairing cancellation")
+	}
+	return nil
+}
+
+type PairingCancelResponse struct {
+	PairingID string `json:"pairingId"`
+	Cancelled bool   `json:"cancelled"`
+}
+
+func (r *PairingCancelResponse) Validate() error {
+	if !remoteIDRegex.MatchString(r.PairingID) || !r.Cancelled {
+		return fmt.Errorf("invalid pairing cancel response")
+	}
+	return nil
+}
+
+type HostRevokeRequest struct {
+	HostID string `json:"hostId"`
+}
+
+func (r *HostRevokeRequest) Validate() error {
+	if !remoteIDRegex.MatchString(r.HostID) {
+		return fmt.Errorf("invalid hostId")
+	}
+	return nil
+}
+
+type HostRevokeResponse struct {
+	HostID  string `json:"hostId"`
+	Revoked bool   `json:"revoked"`
+}
+
+func (r *HostRevokeResponse) Validate() error {
+	if !remoteIDRegex.MatchString(r.HostID) || !r.Revoked {
+		return fmt.Errorf("invalid host revoke response")
+	}
+	return nil
+}
+
+// Validate validates PairingClaimResponse against http.schema.json constraints.
+func (r *PairingClaimResponse) Validate() error {
+	if !remoteIDRegex.MatchString(r.HostID) {
+		return fmt.Errorf("invalid hostId %q: must match RemoteId pattern", r.HostID)
+	}
+	if r.KeyID != "" && !remoteIDRegex.MatchString(r.KeyID) {
+		return fmt.Errorf("invalid keyId %q: must match RemoteId pattern", r.KeyID)
+	}
+	if len(r.DisplayName) < 1 || len(r.DisplayName) > 120 {
+		return fmt.Errorf("displayName length %d out of bounds [1, 120]", len(r.DisplayName))
+	}
+	return nil
+}
+
+// GeneratePairingID generates a random pairing ID matching RemoteId.
+func GeneratePairingID() string {
+	var buf [16]byte
+	_, _ = rand.Read(buf[:])
+	return "pair_" + hex.EncodeToString(buf[:])
+}
+
+// GenerateDisplayCode generates a caption-only locator matching PairingDisplayCode ([A-Z0-9]{8,12}).
+func GenerateDisplayCode() string {
+	const charset = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	for i := range buf {
+		buf[i] = charset[int(buf[i])%len(charset)]
+	}
+	return string(buf[:])
+}
 
 // DecodeHTTPJSONBody decodes JSON strictly, disallowing unknown fields and verifying EOF.
 func DecodeHTTPJSONBody(r io.Reader, v interface{}) error {

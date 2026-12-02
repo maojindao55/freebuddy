@@ -94,6 +94,7 @@ func TestStore_PersistenceAcrossRestart(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	sess := &AdminSession{
 		ID:               "sess_persist_123",
+		AdminSubject:     "subj_persist_123",
 		TokenHash:        "thash_persist_123",
 		RefreshHash:      "rhash_persist_123",
 		TokenFamilyID:    "fam_persist_123",
@@ -106,6 +107,32 @@ func TestStore_PersistenceAcrossRestart(t *testing.T) {
 	if err := sessionStore1.CreateSession(ctx, sess); err != nil {
 		_ = db1.Close()
 		t.Fatalf("CreateSession failed: %v", err)
+	}
+
+	// Create and claim a pairing to verify host & pairing persistence across restart
+	pStore1 := NewPairingStore(db1.DB)
+	pairing1 := &Pairing{
+		ID:          "pair_persist_123",
+		HostID:      "host_persist_123",
+		KeyID:       "key_persist_123",
+		PublicKey:   "lOhSPcVH0HCbHmoHOAIYvjzEOt2BRSwiZcnwdrE8w3o",
+		DisplayName: "Persisted Host",
+		SecretHash:  "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}
+	if err := pStore1.CreatePairing(ctx, pairing1); err != nil {
+		_ = db1.Close()
+		t.Fatalf("CreatePairing failed: %v", err)
+	}
+	claimedHost, err := pStore1.ClaimPairing(ctx, pairing1.ID, pairing1.SecretHash, now.Add(2*time.Second))
+	if err != nil {
+		_ = db1.Close()
+		t.Fatalf("ClaimPairing failed: %v", err)
+	}
+	if claimedHost == nil || claimedHost.ID != pairing1.HostID {
+		_ = db1.Close()
+		t.Fatalf("unexpected claimed host: %+v", claimedHost)
 	}
 
 	// Verify session is active before restart
@@ -139,8 +166,8 @@ func TestStore_PersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAppliedMigrations after restart failed: %v", err)
 	}
-	if len(migrations) != 1 || migrations[0].Version != 1 {
-		t.Fatalf("expected 1 migration with version 1, got %+v", migrations)
+	if len(migrations) != 5 || migrations[0].Version != 1 || migrations[1].Version != 2 || migrations[2].Version != 3 || migrations[3].Version != 4 || migrations[4].Version != 5 {
+		t.Fatalf("expected 5 migrations with versions 1..5, got %+v", migrations)
 	}
 
 	// 4. Verify identity session metadata persisted across restart
@@ -151,6 +178,9 @@ func TestStore_PersistenceAcrossRestart(t *testing.T) {
 	}
 	if got2.ID != sess.ID {
 		t.Errorf("expected session ID %q, got %q", sess.ID, got2.ID)
+	}
+	if got2.AdminSubject != sess.AdminSubject {
+		t.Errorf("expected admin subject %q after restart, got %q", sess.AdminSubject, got2.AdminSubject)
 	}
 	if got2.TokenHash != sess.TokenHash || got2.RefreshHash != sess.RefreshHash {
 		t.Errorf("token hash or refresh hash mismatch after restart")
@@ -165,10 +195,32 @@ func TestStore_PersistenceAcrossRestart(t *testing.T) {
 		t.Fatalf("TouchSession after restart failed: %v", err)
 	}
 
-	// 6. Verify all expected metadata tables exist and are queryable.
-	// Note: At M2, this test specifically proves admin_sessions row-level persistence
-	// and schema existence for hosts/pairings/audit_events. It does not prove row persistence
-	// for hosts or pairings, which belong to M3/M4.
+	// 6. Verify pairing and host rows persisted across restart
+	pStore2 := NewPairingStore(db2.DB)
+	persistedPairing, err := pStore2.GetPairing(ctx, "pair_persist_123")
+	if err != nil {
+		t.Fatalf("GetPairing after restart failed: %v", err)
+	}
+	if persistedPairing.HostID != "host_persist_123" || persistedPairing.KeyID != "key_persist_123" {
+		t.Errorf("persisted pairing fields mismatch: %+v", persistedPairing)
+	}
+	if persistedPairing.ClaimedAt == nil {
+		t.Errorf("expected ClaimedAt to be set on persisted pairing")
+	}
+
+	persistedHost, err := pStore2.GetHost(ctx, "host_persist_123")
+	if err != nil {
+		t.Fatalf("GetHost after restart failed: %v", err)
+	}
+	if persistedHost.KeyID != "key_persist_123" || persistedHost.DisplayName != "Persisted Host" {
+		t.Errorf("persisted host fields mismatch: %+v", persistedHost)
+	}
+	isActive, err := pStore2.IsHostActive(ctx, "host_persist_123")
+	if err != nil || !isActive {
+		t.Errorf("expected host to be active after restart, err: %v", err)
+	}
+
+	// 7. Verify all expected metadata tables exist and are queryable.
 	for _, tbl := range []string{"admin_sessions", "hosts", "pairings", "audit_events"} {
 		var count int
 		if err := db2.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+tbl).Scan(&count); err != nil {

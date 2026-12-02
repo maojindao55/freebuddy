@@ -727,4 +727,87 @@ describe("cached entity whitelist", () => {
     assert.equal(h.stores.conversations.getState().items.length, 0);
     assert.equal(h.connection.resume.state(HOST_ID).lastSeq, 8, "游标仍然前进：事件已被完整应用");
   });
+
+  test("loadConversations, loadMessages and loadHostStatus apply field whitelists", async () => {
+    const h = harness();
+    await booted(h, 7);
+
+    const statusPending = h.connection.state.loadHostStatus();
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, h.lastRequest("host.status").id as string, {
+        hostId: HOST_ID,
+        online: true,
+        appVersion: "0.9.10",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: 1,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0,
+        serverTime: "2026-09-14T12:00:00.000Z",
+        accessToken: "leaked-host-token",
+        bogus: true
+      })
+    );
+    assert.equal((await statusPending).ok, true);
+    assert.equal(
+      JSON.stringify(h.stores.host.getState().host).includes("leaked-host-token"),
+      false
+    );
+
+    const convPending = h.connection.state.loadConversations(true);
+    h.answerPage(
+      "conversation.list",
+      [
+        conversationSummary({ conversationId: "c1", accessToken: "leaked-conv-token" }),
+        { conversationId: "bad-conv" }
+      ],
+      null
+    );
+    assert.equal((await convPending).ok, true);
+    assert.equal(h.stores.conversations.getState().items.length, 1);
+    assert.equal(
+      JSON.stringify(h.stores.conversations.getState().items).includes("leaked-conv-token"),
+      false
+    );
+
+    const msgPending = h.connection.state.loadMessages("c1", true);
+    h.answerPage(
+      "message.list",
+      [
+        messageSummary({ messageId: "m1", refreshToken: "leaked-msg-token" }),
+        { messageId: "bad-msg" }
+      ],
+      null
+    );
+    assert.equal((await msgPending).ok, true);
+    assert.equal(h.stores.messages.thread("c1").items.length, 1);
+    assert.equal(
+      JSON.stringify(h.stores.messages.thread("c1").items).includes("leaked-msg-token"),
+      false
+    );
+  });
+
+  test("a dropped message page resets loading instead of leaving the thread spinning", async () => {
+    const h = harness();
+    await booted(h, 7, { conversations: [conversationSummary({ conversationId: "c1" })] });
+
+    const pending = h.connection.state.loadMessages("c1", true);
+    const request = h.lastRequest("message.list");
+    assert.equal(h.stores.messages.thread("c1").loading, true);
+
+    h.hub.deliver(
+      snapshotFrame(HOST_ID, 20, { conversations: [conversationSummary({ conversationId: "c1" })] })
+    );
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, request.id as string, {
+        items: [messageSummary({ messageId: "stale" })],
+        nextCursor: null
+      })
+    );
+
+    const outcome = await pending;
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.ok === false && outcome.reason, "dropped");
+    assert.equal(h.stores.messages.thread("c1").loading, false);
+  });
 });

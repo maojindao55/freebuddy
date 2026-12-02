@@ -1,3 +1,71 @@
-.card .button {
-  margin-top: 24rpx;
+.host-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14rpx;
+  margin-top: 22rpx;
+}
+
+.metric-tile {
+  width: calc((100% - 28rpx) / 3);
+  box-sizing: border-box;
+  padding: 18rpx 16rpx;
+  border-radius: 14rpx;
+  background: #0b1220;
+  border: 1rpx solid rgba(148, 163, 184, 0.14);
+}
+
+.metric-tile--active {
+  background: rgba(16, 185, 129, 0.10);
+  border-color: rgba(16, 185, 129, 0.34);
+}
+
+.metric-tile__value {
+  display: block;
+  font-size: 36rpx;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #f8fafc;
+}
+
+.metric-tile--active .metric-tile__value {
+  color: #34d399;
+}
+
+.metric-tile__label {
+  display: block;
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #94a3b8;
+}
+
+.revoke-target {
+  margin-top: 14rpx;
+}
+
+.revoke-target .mono-tag {
+  margin-top: 8rpx;
+}
+
+.row--tappable {
+  cursor: pointer;
+}
+
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+  margin-top: 14rpx;
+}
+
+.decision-hint {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 22rpx;
+  color: #fcd34d;
+  line-height: 1.6;
 }

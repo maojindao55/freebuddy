@@ -1,0 +1,7 @@
+{
+  "def": "HostRevokeResponse",
+  "body": {
+    "hostId": "host_fixture_001",
+    "revoked": true
+  }
+}

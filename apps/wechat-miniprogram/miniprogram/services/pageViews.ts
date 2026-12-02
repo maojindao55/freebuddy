@@ -13,22 +13,31 @@
  *    WXML only ever binds it through `<text>` interpolation. There is therefore no HTML/JS
  *    execution surface and no scheme (web-view, http link, file path) that a host could smuggle
  *    into a page.
- * 2. **No write surface exists.** `ChatView.canSend` is the literal `false` and the chat view has
- *    no decision/terminal fields, so a page cannot render an action the protocol cannot serve in
- *    this stage.
+ * 2. **The only write surface is one gated plain-text composer.** `ChatView.canSend` is derived
+ *    from the App-owned write gate, never from a page-local flag, and the view still has no
+ *    decision/terminal fields.
  */
 
 import type { ConversationListState } from "../stores/conversationStore";
 import type { ConnectionState } from "../stores/connectionStore";
 import type { HostState } from "../stores/hostStore";
 import type { MessageThreadState } from "../stores/messageStore";
-import type { ConversationSummary, MessageSummary, RemoteId } from "../protocol/remote.generated";
+import type { TrackedDecision, TrackedRun } from "../stores/runStore";
+import type {
+  ConversationSummary,
+  MessageSummary,
+  RemoteId,
+  RemoteStreamItem
+} from "../protocol/remote.generated";
 import type { ConnectionStatus } from "../services/relaySocket";
+import type { SendPhase, SendState } from "../services/sendFlow";
+import type { DecisionActionState, StopActionState } from "../services/actionFlow";
 import { formatClock, previewText, shortId, type Tone } from "../utils/view";
 
 /** Routes are constants so a page cannot navigate to an arbitrary path. */
 export const ROUTES = {
   login: "/pages/index/index",
+  pairing: "/pages/pairing/pairing",
   home: "/pages/home/home",
   conversations: "/pages/conversations/conversations",
   chat: "/pages/chat/chat"
@@ -135,12 +144,29 @@ export function buildConnectionBanner(state: ConnectionState): ConnectionBanner 
 export interface HomeMetricView {
   readonly label: string;
   readonly value: string;
+  readonly active?: boolean;
 }
 
 export interface HomeRowView {
   readonly id: string;
   readonly title: string;
   readonly subtitle: string;
+}
+
+/** A pending decision row; the action fields are inert unless `HomeView.canWrite` is true. */
+export interface HomeDecisionRowView extends HomeRowView {
+  readonly kind: "permission" | "authentication";
+  readonly conversationId: string;
+  readonly canRespond: boolean;
+  readonly canConfirm: boolean;
+  readonly submitting: boolean;
+  readonly unknown: boolean;
+  readonly actionHint: string;
+}
+
+export interface HomeRunRowView extends HomeRowView {
+  readonly conversationId: string;
+  readonly route: string;
 }
 
 export interface HomeView {
@@ -153,11 +179,24 @@ export interface HomeView {
   readonly remoteEnabled: boolean;
   readonly metrics: readonly HomeMetricView[];
   readonly projects: readonly HomeRowView[];
-  readonly pendingDecisions: readonly HomeRowView[];
+  readonly pendingDecisions: readonly HomeDecisionRowView[];
   readonly activeTasks: readonly HomeRowView[];
+  readonly activeRuns: readonly HomeRunRowView[];
   readonly hasPendingDecisions: boolean;
+  /** True only when the App write gate is open (signed-in WeChat admin or local-send DEV). */
+  readonly canWrite: boolean;
   readonly credentialNotice: string;
   readonly isDevConnection: boolean;
+  /** The host the operator selected (pairing claim or explicit DEV target); empty when none. */
+  readonly selectedHostId: string;
+  /** WeChat administrators can always jump to pairing when unlinked or switching hosts. */
+  readonly canOpenPairing: boolean;
+  /**
+   * The narrow emergency revoke action is offered only to the WeChat-authenticated unique
+   * administrator for a selected host. DEV operation tokens are not administrator identities.
+   */
+  readonly canRevokeHost: boolean;
+  readonly revokeHint: string;
 }
 
 export interface HomeViewInput {
@@ -166,10 +205,38 @@ export interface HomeViewInput {
   readonly environmentName: string;
   /** Where the current credential came from; DEV is never presented as a WeChat login. */
   readonly credentialSource: "wechat_code" | "dev_operator_token" | "none";
+  /** `AdminConnection.getHostId()`: the selected target, not the snapshot's echoed host. */
+  readonly selectedHostId: RemoteId | null;
+  /** App write gate; omitted means read-only. */
+  readonly canWrite?: boolean;
+  /** Per-decision action state from the App-owned action flow. */
+  readonly decisionState?: (decisionId: RemoteId) => DecisionActionState | null;
 }
 
 export const READ_ONLY_NOTICE =
   "只读视图：本阶段不提供发送消息、停止运行、响应决策或终端操作。";
+
+export const ADMIN_CONTROL_NOTICE =
+  "已通过微信管理员登录：可发送消息、查看实时流、停止运行并处理权限或认证请求（不含远程终端）。";
+
+export function decisionHintOf(state: DecisionActionState | null): string {
+  if (state === null) return "";
+  switch (state.phase) {
+    case "submitting":
+      return "正在提交…请勿重复点击。";
+    case "done":
+      return state.message;
+    case "error":
+      return state.message;
+    case "unknown":
+      return "提交结果未知，请点「确认结果」同步；不会生成新的幂等键。";
+    default:
+      return "";
+  }
+}
+
+export const REVOKE_HOST_HINT =
+  "紧急撤销会解除该主机与当前微信管理员的绑定并立即断开连接；必须重新扫码配对才能恢复。";
 
 export function buildHomeView(input: HomeViewInput): HomeView {
   const { connection, host } = input;
@@ -178,8 +245,8 @@ export function buildHomeView(input: HomeViewInput): HomeView {
 
   const metrics: HomeMetricView[] = hasHost
     ? [
-        { label: "运行中", value: String(status.activeRunCount) },
-        { label: "待决策", value: String(status.pendingDecisionCount) },
+        { label: "运行中", value: String(status.activeRunCount), active: status.activeRunCount > 0 },
+        { label: "待决策", value: String(status.pendingDecisionCount), active: status.pendingDecisionCount > 0 },
         { label: "终端", value: String(status.activeTerminalCount) },
         { label: "项目", value: String(host.projects.length) },
         { label: "Agent", value: String(host.agents.length) }
@@ -192,10 +259,31 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     subtitle: shortId(project.projectId)
   }));
 
-  const pendingDecisions: HomeRowView[] = host.pendingDecisions.map((decision) => ({
-    id: decision.decisionId,
-    title: previewText(decision.summary, 120),
-    subtitle: `${decision.kind === "permission" ? "权限" : "认证"} · ${shortId(decision.runId)}`
+  const canWrite = input.canWrite === true;
+  const readable = canReadConnection(connection.status);
+  const pendingDecisions: HomeDecisionRowView[] = host.pendingDecisions.map((decision) => {
+    const action = input.decisionState?.(decision.decisionId) ?? null;
+    const locked = action?.phase === "submitting" || action?.phase === "unknown";
+    return {
+      id: decision.decisionId,
+      title: previewText(decision.summary, 120),
+      subtitle: `${decision.kind === "permission" ? "权限" : "认证"} · ${shortId(decision.runId)}`,
+      kind: decision.kind,
+      conversationId: decision.conversationId,
+      canRespond: canWrite && readable && !locked,
+      canConfirm: canWrite && readable && action?.phase === "unknown",
+      submitting: action?.phase === "submitting",
+      unknown: action?.phase === "unknown",
+      actionHint: decisionHintOf(action)
+    };
+  });
+
+  const activeRuns: HomeRunRowView[] = host.activeRuns.map((run) => ({
+    id: run.runId,
+    conversationId: run.conversationId,
+    title: `运行 ${shortId(run.runId)}`,
+    subtitle: `会话 ${shortId(run.conversationId)}${run.startedAt ? ` · ${formatClock(run.startedAt)}` : ""}`,
+    route: chatRoute(run.conversationId)
   }));
 
   const activeTasks: HomeRowView[] = host.activeTasks.map((task) => ({
@@ -205,6 +293,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   }));
 
   const isDevConnection = input.credentialSource === "dev_operator_token";
+  const selectedHostId = input.selectedHostId ?? null;
 
   return {
     banner: buildConnectionBanner(connection),
@@ -220,11 +309,20 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     projects,
     pendingDecisions,
     activeTasks,
+    activeRuns,
     hasPendingDecisions: pendingDecisions.length > 0,
+    canWrite,
     credentialNotice: isDevConnection
-      ? `环境 ${input.environmentName}：本地 DEV 直连，非微信管理员登录。${READ_ONLY_NOTICE}`
-      : `${READ_ONLY_NOTICE}`,
-    isDevConnection
+      ? `环境 ${input.environmentName}：本地 DEV 直连，非微信管理员登录。${canWrite ? DEV_SEND_NOTICE : READ_ONLY_NOTICE}`
+      : canWrite
+        ? ADMIN_CONTROL_NOTICE
+        : `${READ_ONLY_NOTICE}`,
+    isDevConnection,
+    selectedHostId: selectedHostId ?? "",
+    canOpenPairing: input.credentialSource === "wechat_code",
+    // Only a WeChat-authenticated administrator may revoke, and only for a selected host.
+    canRevokeHost: input.credentialSource === "wechat_code" && selectedHostId !== null,
+    revokeHint: REVOKE_HOST_HINT
   };
 }
 
@@ -307,8 +405,99 @@ export interface ChatView {
   readonly emptyMessage: string;
   readonly loadOlderEnabled: boolean;
   readonly readonlyNotice: string;
-  /** Literal `false`: this stage has no send path, and the view says so at the type level. */
-  readonly canSend: false;
+  /** True only when the local-DEV write gate, an online socket and a selected host all agree. */
+  readonly canSend: boolean;
+  /** The current plain-text draft, owned by the App so it survives page navigation. */
+  readonly draft: string;
+  /** The one supported write's phase, or null when nothing has been typed or sent. */
+  readonly sendPhase: SendPhase | null;
+  /** Explicit status text for sending / submitted / error / unknown — never a text-based match. */
+  readonly sendHint: string;
+  /** False while sending or while the outcome is unknown, so a second tap cannot start a send. */
+  readonly canSubmit: boolean;
+  /** Header pill: 只读 / 本地 DEV / 管理员控制. */
+  readonly modeLabel: string;
+  /** The conversation's latest tracked run (live or just ended), or null. */
+  readonly activeRun: ChatRunView | null;
+  /** Pending decisions for this conversation, plus any with a visible action outcome. */
+  readonly decisions: readonly ChatDecisionView[];
+}
+
+export interface ChatStreamItemView {
+  readonly key: string;
+  readonly kind: RemoteStreamItem["kind"];
+  readonly badge: string;
+  readonly title: string;
+  readonly body: string;
+  readonly collapsible: boolean;
+  readonly collapsed: boolean;
+  readonly thinkingKey: string;
+  readonly tone: "neutral" | "error" | "ok" | "muted";
+}
+
+export interface ChatRunView {
+  readonly runId: string;
+  readonly status: TrackedRun["status"];
+  readonly statusLabel: string;
+  readonly isRunning: boolean;
+  readonly items: readonly ChatStreamItemView[];
+  readonly errorMessage: string;
+  readonly canStop: boolean;
+  readonly canConfirmStop: boolean;
+  readonly stopping: boolean;
+  readonly stopHint: string;
+}
+
+export interface ChatDecisionView {
+  readonly decisionId: string;
+  readonly kind: "permission" | "authentication";
+  readonly kindLabel: string;
+  readonly summary: string;
+  readonly tool: string;
+  readonly status: "pending" | "resolved";
+  readonly canRespond: boolean;
+  readonly canConfirm: boolean;
+  readonly submitting: boolean;
+  readonly hint: string;
+}
+
+export interface ChatRuntimeContext {
+  readonly run: TrackedRun | null;
+  readonly decisions: readonly TrackedDecision[];
+  readonly stopState: StopActionState | null;
+  readonly decisionState: (decisionId: RemoteId) => DecisionActionState | null;
+  readonly expandedThinkingIds?: ReadonlySet<string>;
+  readonly isWechatAdmin?: boolean;
+}
+
+export interface ChatSendContext {
+  readonly enabled: boolean;
+  readonly draft: string;
+  readonly state: SendState | null;
+}
+
+/**
+ * Human-readable status derived only from the authoritative pending state. An unknown outcome is
+ * never described as success: the operator is told to refresh and check the message list.
+ */
+export function sendHintOf(state: SendState | null): string {
+  if (state === null) {
+    return "";
+  }
+  switch (state.phase) {
+    case "draft":
+      return "";
+    case "sending":
+      return "正在发送…请勿重复点击。";
+    case "submitted":
+      return "服务端已确认消息与运行 ID，正在同步消息列表。";
+    case "error":
+      return state.errorMessage;
+    case "unknown":
+      return "发送结果未知，请刷新并按服务端 ID 核对；不会自动重发或重新生成幂等键。";
+    default:
+      return "";
+  }
 }
 
 export const EMPTY_MESSAGES_OFFLINE = "主机离线时无法加载消息。";
@@ -344,24 +533,235 @@ export function roleLabelOf(role: MessageSummary["role"]): string {
   }
 }
 
+export const DEV_SEND_NOTICE = "本地 DEV 直连：可发送纯文本；消息与运行结果以服务端为准。";
+export const ADMIN_CHAT_NOTICE = "微信管理员控制：可发送纯文本、停止运行并响应审批；结果以主机确认为准。";
+
+const THINKING_PREVIEW_CHARS = 120;
+
+function runStatusLabel(status: TrackedRun["status"]): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "finished":
+      return "已完成";
+    case "failed":
+      return "失败";
+    case "stopped":
+      return "已停止";
+    default:
+      return "未知";
+  }
+}
+
+function stopHintOf(state: StopActionState | null): string {
+  if (state === null) return "";
+  switch (state.phase) {
+    case "submitting":
+      return "正在停止…请勿重复点击。";
+    case "unknown":
+      return "停止结果未知，请点「确认结果」同步；不会生成新的幂等键。";
+    default:
+      return state.message;
+  }
+}
+
+function formatUsage(item: Extract<RemoteStreamItem, { kind: "usage" }>): string {
+  const parts: string[] = [];
+  if (item.inputTokens !== undefined) parts.push(`输入 ${item.inputTokens}`);
+  if (item.outputTokens !== undefined) parts.push(`输出 ${item.outputTokens}`);
+  if (item.totalTokens !== undefined) parts.push(`合计 ${item.totalTokens}`);
+  if (item.totalCost !== undefined) parts.push(`费用 ${item.totalCost}`);
+  return parts.length > 0 ? parts.join(" · ") : "无用量数据";
+}
+
+/**
+ * Plain-text projection of one stream item. Every string goes through `renderMessageText`; nothing
+ * is interpreted as markup, a link or an executable surface.
+ */
+export function buildStreamItemView(
+  item: RemoteStreamItem,
+  key: string,
+  expandedThinkingIds?: ReadonlySet<string>
+): ChatStreamItemView {
+  const base = { key, kind: item.kind, collapsible: false, collapsed: false, thinkingKey: "", tone: "neutral" as const };
+  switch (item.kind) {
+    case "text":
+      return {
+        ...base,
+        badge: item.role === "user" ? "我" : item.role === "system" ? "系统" : "助手",
+        title: "",
+        body: renderMessageText(item.content)
+      };
+    case "thinking": {
+      const expanded = expandedThinkingIds?.has(key) === true;
+      const full = renderMessageText(item.content);
+      return {
+        ...base,
+        badge: "思考",
+        title: expanded ? "点击收起" : "点击展开",
+        body: expanded ? full : renderMessageText(item.content, THINKING_PREVIEW_CHARS),
+        collapsible: true,
+        collapsed: !expanded,
+        thinkingKey: key,
+        tone: "muted"
+      };
+    }
+    case "tool-call": {
+      const meta = [item.toolKind, item.status].filter((part) => part !== undefined).join(" · ");
+      return {
+        ...base,
+        badge: "工具调用",
+        title: `${renderMessageText(item.tool, 128)}${meta ? ` · ${meta}` : ""}`,
+        body: item.inputPreview === undefined ? "" : renderMessageText(item.inputPreview, 600),
+        tone: item.status === "failed" ? "error" : item.status === "completed" ? "ok" : "neutral"
+      };
+    }
+    case "tool-result":
+      return {
+        ...base,
+        badge: "工具结果",
+        title: renderMessageText(item.tool, 128),
+        body: renderMessageText(item.content, 1_200),
+        tone: item.isError === true ? "error" : "neutral"
+      };
+    case "command":
+      return { ...base, badge: "命令", title: "", body: renderMessageText(item.command, 600) };
+    case "command-output":
+      return {
+        ...base,
+        badge: item.stream === "stderr" ? "输出·stderr" : "输出",
+        title: "",
+        body: renderMessageText(item.content, 1_200),
+        tone: item.stream === "stderr" ? "error" : "neutral"
+      };
+    case "file-edit":
+      return {
+        ...base,
+        badge: `文件·${item.action}`,
+        title: renderMessageText(item.path, 300),
+        body: item.patch === undefined ? "" : renderMessageText(item.patch, 1_200)
+      };
+    case "usage":
+      return { ...base, badge: "用量", title: "", body: formatUsage(item), tone: "muted" };
+    case "error":
+      return { ...base, badge: "错误", title: "", body: renderMessageText(item.message, 512), tone: "error" };
+    case "done":
+      return {
+        ...base,
+        badge: "完成",
+        title: "",
+        body: item.exitCode === undefined ? "" : `退出码 ${item.exitCode}`,
+        tone: item.exitCode === undefined || item.exitCode === 0 ? "ok" : "error"
+      };
+    default:
+      return { ...base, badge: "未知", title: "", body: "", tone: "muted" };
+  }
+}
+
+function buildRunView(
+  run: TrackedRun,
+  thread: MessageThreadState,
+  runtime: ChatRuntimeContext,
+  writable: boolean
+): ChatRunView | null {
+  const persistedNonEmpty = new Set(
+    thread.items.filter((message) => message.content.trim().length > 0).map((message) => message.messageId)
+  );
+  const persistedRunAssistant = thread.items.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.runId === run.runId &&
+      message.content.trim().length > 0
+  );
+  const items: ChatStreamItemView[] = [];
+  run.items.forEach((item, index) => {
+    // The persisted transcript already shows this message: do not echo it twice.
+    if (item.kind === "text" && item.messageId !== undefined && persistedNonEmpty.has(item.messageId)) {
+      return;
+    }
+    // A finished run's assistant text is in the transcript once authoritative readback lands.
+    if (item.kind === "text" && run.status === "finished" && item.role === "assistant" && persistedRunAssistant) {
+      return;
+    }
+    items.push(buildStreamItemView(item, `${run.runId}:${index}`, runtime.expandedThinkingIds));
+  });
+  if (run.status === "finished" && items.length === 0) {
+    return null;
+  }
+  const stop = runtime.stopState;
+  const locked = stop?.phase === "submitting" || stop?.phase === "unknown";
+  return {
+    runId: run.runId,
+    status: run.status,
+    statusLabel: runStatusLabel(run.status),
+    isRunning: run.status === "running",
+    items,
+    errorMessage: run.errorMessage === null ? "" : renderMessageText(run.errorMessage, 512),
+    canStop: writable && run.status === "running" && !locked,
+    canConfirmStop: writable && stop?.phase === "unknown",
+    stopping: stop?.phase === "submitting",
+    stopHint: stopHintOf(stop)
+  };
+}
+
+function buildDecisionViews(runtime: ChatRuntimeContext, writable: boolean): ChatDecisionView[] {
+  const views: ChatDecisionView[] = [];
+  for (const decision of runtime.decisions) {
+    const action = runtime.decisionState(decision.decisionId);
+    const visibleOutcome = action !== null && (action.phase === "error" || action.phase === "unknown" || action.phase === "submitting");
+    if (decision.status !== "pending" && !visibleOutcome) {
+      continue;
+    }
+    const locked = action?.phase === "submitting" || action?.phase === "unknown";
+    views.push({
+      decisionId: decision.decisionId,
+      kind: decision.kind,
+      kindLabel: decision.kind === "permission" ? "权限审批" : "认证请求",
+      summary: renderMessageText(decision.summary, 600),
+      tool: decision.tool === undefined ? "" : renderMessageText(decision.tool, 128),
+      status: decision.status,
+      canRespond: writable && decision.status === "pending" && !locked,
+      canConfirm: writable && action?.phase === "unknown",
+      submitting: action?.phase === "submitting",
+      hint: decisionHintOf(action)
+    });
+  }
+  return views;
+}
+
 export function buildChatView(
   conversationId: RemoteId,
   conversationTitle: string | null,
   thread: MessageThreadState,
-  connection: ConnectionState
+  connection: ConnectionState,
+  send?: ChatSendContext,
+  runtime?: ChatRuntimeContext
 ): ChatView {
   const banner = buildConnectionBanner(connection);
   const readable = canReadConnection(connection.status);
+  const writable = send?.enabled === true && readable;
+  const isAdmin = runtime?.isWechatAdmin === true;
 
-  const messages: ChatMessageView[] = thread.items.map((message) => ({
-    id: message.messageId,
-    role: message.role,
-    roleLabel: roleLabelOf(message.role),
-    // Never the raw value: control characters are removed and the length is bounded.
-    text: renderMessageText(message.content),
-    truncated: message.truncated === true,
-    at: formatClock(message.createdAt)
-  }));
+  const messages: ChatMessageView[] = thread.items
+    .filter(
+      (message) =>
+        !(
+          message.role === "assistant" &&
+          message.content.length === 0 &&
+          message.truncated !== true &&
+          runtime?.run?.status === "running" &&
+          message.runId === runtime.run.runId
+        )
+    )
+    .map((message) => ({
+      id: message.messageId,
+      role: message.role,
+      roleLabel: roleLabelOf(message.role),
+      // Never the raw value: control characters are removed and the length is bounded.
+      text: renderMessageText(message.content),
+      truncated: message.truncated === true,
+      at: formatClock(message.createdAt)
+    }));
 
   return {
     banner,
@@ -377,7 +777,22 @@ export function buildChatView(
     empty: thread.loaded && messages.length === 0 && !thread.loading && thread.error === null,
     emptyMessage: readable ? EMPTY_MESSAGES_NONE : EMPTY_MESSAGES_OFFLINE,
     loadOlderEnabled: readable && thread.hasMore && !thread.loading,
-    readonlyNotice: READ_ONLY_NOTICE,
-    canSend: false
+    readonlyNotice: send?.enabled === true ? (isAdmin ? ADMIN_CHAT_NOTICE : DEV_SEND_NOTICE) : READ_ONLY_NOTICE,
+    canSend: send?.enabled === true,
+    // Plain text only: the draft is bound as text, never interpreted as markup or a scheme.
+    draft: send?.draft ?? "",
+    sendPhase: send?.state?.phase ?? null,
+    sendHint: sendHintOf(send?.state ?? null),
+    canSubmit:
+      send?.enabled === true &&
+      (send.state?.phase === undefined ||
+        (send.state.phase !== "sending" && send.state.phase !== "unknown")) &&
+      (send.draft ?? "").trim().length > 0,
+    modeLabel: send?.enabled === true ? (isAdmin ? "管理员控制" : "本地 DEV") : "只读",
+    activeRun:
+      runtime?.run === null || runtime?.run === undefined
+        ? null
+        : buildRunView(runtime.run, thread, runtime, writable),
+    decisions: runtime === undefined ? [] : buildDecisionViews(runtime, writable)
   };
 }

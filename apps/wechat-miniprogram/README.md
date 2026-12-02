@@ -2,18 +2,17 @@
 
 原生 TypeScript 微信小程序，属于总控方案
 [`docs/plans/2026-09-01-001-remote-admin-control-master-plan.md`](../../../docs/plans/2026-09-01-001-remote-admin-control-master-plan.md)
-的 M4 方向（[小程序实施方案](../../../docs/plans/2026-09-01-005-remote-admin-wechat-miniprogram-plan.md)
-的 W1/W2/W3 纯 TS 基础层 + 只读页面单元）。
+的 M4/M5 方向（[小程序实施方案](../../../docs/plans/2026-09-01-005-remote-admin-wechat-miniprogram-plan.md)
+的 W1–W5 纯 TS 基础层、配对与会话控制页面）。
 
-**当前是只读阶段**：不发送消息、不停止运行、不响应决策、不开终端。它消费已冻结的
-`protocol/remote/v1`，可以连本机 DEV Relay 读取主机快照、会话与消息；微信管理员登录
-（`wx.login` → `POST /v1/auth/wechat` → access/refresh 轮换）已在客户端实现、单测覆盖，
-并已通过**本机正式认证跨端联调**（真实 Relay 的正式 HTTP/WS handler + 临时 SQLite + 注入的本地假
-`code2Session`，见「微信管理员登录」与「M4 正式认证跨端联调」）。仍未验证的是**部署后的
-Relay / 合法域名 / 真实 TLS 证书链 / 真机**，详见「微信管理员登录」。默认主机仍是 Relay 的
-DEV 直连令牌，UI 明确标注「不是微信管理员登录」。
+**当前处于 M5（W1–W5）阶段**：消费已冻结的 `protocol/remote/v1`，支持微信管理员登录
+（`wx.login` → `POST /v1/auth/wechat` → access/refresh 轮换）、一次性扫码配对与紧急撤销、
+主机快照与会话浏览，以及仅在 M5 写门控开放时可用的 4 个受控写操作（`conversation.send`、
+`run.stop`、`permission.respond`、`authentication.respond`）、实时流式输出与未知结果同步确认；
+**不开放任务/工作流/委托控制（W6）与受约束终端（W7）**。本地与集成链路均已在本机通过验证；
+仍未验证的是**部署后的云端 Relay / 合法域名 / 真实 TLS 证书链 / 真机**，详见下文与「微信管理员登录」。
 
-## 当前范围（W1 + W2 transport + W3 resume/stores + W3 页面单元，仍为只读）
+## 当前范围（W1–W5：连接/恢复/配对/会话写与流式控制）
 
 W1 已实现（脚手架与环境）：
 
@@ -45,7 +44,7 @@ W2 纯 TS transport 已实现并单测覆盖（**没有新增 page**）：
 
 W2 明确未做：
 
-- 没有 host 发现：Relay 没有 `/v1/hosts`，`hostId` 只能显式配置到 claim 结果产出为止。
+- 没有 host 发现：Relay 没有 `/v1/hosts`，`hostId` 由 W4 的 claim 结果或 DEV 操作员显式填写。
 - 微信管理员登录的**服务端联调与真机验证**尚未进行（客户端已实现，见下节）。
 
 W3 第一单元（resume + stores 接线，**仍然没有新增 page**）：
@@ -83,7 +82,7 @@ W3 第二单元（home / conversations / chat 只读页面 + App 单例接线）
 - `services/pageViews.ts`：纯视图构建器——连接横幅（online/connecting/authenticating/backoff/
   offline/signedOut/forbidden/incompatible）、home/conversations/chat 三种视图、以及
   `renderMessageText`（纯文本：去控制字符、保留换行、限长 4000；不解析 HTML/Markdown/scheme）。
-  `ChatView.canSend` 是字面量 `false`，类型层面就不存在发送口。
+  W3 阶段 `ChatView.canSend` 曾固定为 `false`（W5 起按写门控受控开放）。
 - `pages/index`（连接页）、`pages/home`、`pages/conversations`、`pages/chat`：每页一个
   controller（`pages/*/controller.ts`，纯逻辑、可单测）+ 一个极薄 `.ts` 适配 `Page({...})` 与
   `setData`。`onShow` 订阅、`onHide`/`onUnload` 退订；退订后任何晚到响应都不会写页面
@@ -93,19 +92,104 @@ W3 第二单元（home / conversations / chat 只读页面 + App 单例接线）
 - `adminConnection` 增加一处接线：把 socket 状态镜像进 `stores.connection`，页面只订阅一个
   连接状态源（状态/原因/limits + resync/诊断）。
 
-W3 明确未做：
+W3 阶段保留的边界（已由 W4/W5 接替或仍待后续单元）：
 
-- **没有写方法**：不提供 `conversation.send` / `run.stop` / 决策响应 / 终端；chat 页面没有
-  输入框、发送或停止按钮。
-- 微信登录已接入客户端（见「微信管理员登录」），但 DEV 直连仍是本机联调的默认凭证，且页面上
-  始终明确标注「不是微信管理员登录」。
-- 增量 `run.*`、`permission.*`、`task.*`、`workflow.*`、`delegation.*`、`terminal.*` 实体尚无
-  对应 store，快照会接收它们的数组但增量事件只记录为「已忽略」，等 W5–W7 各自的 store 落地。
-- home 的待处理决策只做只读展示，没有响应按钮。
+- W3 当时未开放写方法与 `RunStore`；W5 已落地 `conversation.send` / `run.stop` /
+  `permission.respond` / `authentication.respond` 与 `stores/runStore.ts`。
+- 微信登录已接入客户端与本机跨端联调，真机合法域名/TLS/弱网回归仍属 W8 验收。
+- `workflow.*` / `delegation.*` 写动作（W6）与 `terminal.*`（W7）仍未开放。
+
+W4 配对（扫码 / 手动输入 + one-time claim）已实现：
+
+- 新页面 `pages/pairing/pairing`（`app.json` 第二个路由，连接页仍是启动页）。入口只在**微信管理员
+  登录后**出现（`canPair`）；DEV 操作令牌不是微信凭证，不显示配对入口，也不能用于 claim。
+- **扫码**走 `platform/wechatApi.ts` 新增的 `scanCode()` seam（`scanType: ["qrCode"]`），页面不直接
+  调用 `wx.scanCode`。扫码文本只经生成绑定的 `parsePairingQrPayload` 准入：必须是
+  `freebuddy-remote://pair/v1?pairingId=…&secret=…`，scheme/version/参数顺序/长度（`pairingId` ≤128、
+  secret 43–86）全部由协议绑定决定；另加 512 字符上限，超长内容在正则前拒绝。附加 `relay=`、
+  `http(s)://`、错误版本或短 secret 一律失败，因此二维码无法把请求指向别的 Relay。
+- **手动输入**是「配对 ID + 高熵 secret」，提交前用 `parsePairingClaimRequest` 校验；协议明确
+  `displayCode` 只是 caption、不是 claim 字段（invalid fixture `pairing-claim-code-only.json` 已冻结），
+  页面文案也说明短码只能人工核对，不能代替 pairingId + secret。
+- `services/pairingClient.ts` 固定在 **环境表决定的 `<httpBaseUrl>/v1/pairings/claim`** 上 POST，
+  没有 endpoint setter；body 恰为 `{pairingId, secret}`，access token 只进 `Authorization: Bearer`。
+  响应经 `parseHttpBody("PairingClaimResponse")` 校验；错误分为 `expired / already_claimed / not_found /
+  non_admin / unauthorized / invalid_request / missing_credential / network / invalid_response /
+  rate_limited / server_error`，每种都有独立、固定、脱敏的提示。
+- secret 只存在于页面控制器的闭包中：**不进入页面 state、WXML 文本、存储或日志**；页面输入框是
+  `password`，被接受后立即清空。成功、过期/已领取/不存在/非管理员等终态、reset 与 `onUnload`
+  都会丢弃它；只有网络类可重试失败会保留到重试（仍然不回显）。
+- claim 是单飞：按钮双击只发一次请求。成功后立即通过 `setHostId(hostId)` 保存 claim 返回的主机 ID，
+  小程序重新打开时会恢复该选择。点「进入只读主控台」后连接并跳转到主机首页，快照沿用现有的 `adminState` 恢复逻辑。
+- `tests/pairing-client.test.ts` 与 `tests/pairing.test.ts` 覆盖：只提交到配置 Relay、body 精确、
+  QR 非法 scheme/version/长度/夹带 `relay=`、短 secret、display code 拒绝、错误分类、单飞、
+  secret 不出现在页面数据、成功选主机后真实 `AdminConnection` 发出 `sync.snapshot`。
+
+W4 管理员紧急撤销（`POST /v1/hosts/revoke`）已实现：
+
+- **入口只在 home 页**，且必须同时满足：微信管理员登录（`credentialSource === "wechat_code"`）
+  与已选择主机（`AdminConnection.getHostId()` 非空）。DEV 操作令牌不是管理员身份，既不显示按钮，
+  调用控制器也会拒绝；没有主机选择时不发请求。没有新增任何页面或通用主机管理 API。
+- `services/hostRevokeClient.ts` 固定在 **环境表决定的 `<httpBaseUrl>/v1/hosts/revoke`** 上 POST，
+  没有 endpoint setter；body 恰为生成绑定校验过的 `{hostId}`（`parseHostRevokeRequest`），access
+  token 只进 `Authorization: Bearer`，**不进入 URL、body、页面 state、确认弹窗文本或日志**。
+  响应经 `parseHostRevokeResponse` 校验，且必须回显同一个 `hostId`，否则按 `invalid_response`
+  拒绝，避免代理或漂移让客户端清错主机。
+- **危险动作必须确认**：每次点击都先 `showConfirm`，说明“解除绑定 + 立即断开 + 只有重新扫码
+  配对才能恢复”；取消或弹窗失败不发请求。请求单飞，双击只发一次。
+- 成功后按顺序 `setHostId(null)`（清空主机选择与该主机的缓存/游标）与 `close()`（断开 socket），
+  home 立即变为“尚未获取主机状态 + 未连接”，不会继续显示在线；失败则保留原选择与连接。
+- 失败提示区分 **401（登录失效）/ 404（主机不存在或已解除绑定）/ 网络不可用**，以及 403
+  非管理员、400 非法主机标识、429 限流、500 服务端错误；消息固定、脱敏，不含 token。
+- `tests/host-revoke-client.test.ts` 与 `tests/home-revoke.test.ts` 覆盖：固定端点与精确 body、
+  token 只在 Authorization 头、非法 hostId 不发请求、401/404/网络/403/429/500 分类、响应回显
+  另一个 host 被拒、确认取消不发请求、成功后清空选择/断开/不再 online、失败保留绑定、单飞、
+  token 不出现在页面数据或确认文本。
+
+W4 明确未做 / 已知协议与跨组件缺口（未改协议、未越权改 Relay）：
+
+- **确认页无法显示「主机名称 + 配对到期时间」**：`expiresAt` 只在主机侧
+  `PairingStartResponse` 中返回，而小程序收到的是只有 `pairingId` + `secret` 的二维码；
+  `PairingClaimResponse` 只有 `hostId/keyId/displayName`，没有 `expiresAt`。因此页面只能显示
+  「默认 5 分钟有效」的固定提示，主机名称在 claim 成功后才出现；没有新增协议字段。
+- **`displayCode` 不能用于 claim**：协议要求 `pairingId` + `secret`，claim body 出现 `code` /
+  `displayCode` 是非法请求。手动路径因此要求配对 ID，而不是 8–12 位短码。
+- **本轮没有真实跨端 claim/revoke 验收**：客户端合同由 fake HTTP 单测验证；Relay 端 handler 由
+  协调者并行实现，真实 Relay 上的 pair/revoke 端到端验收待统一记录，本文不把 fake HTTP 结果
+  当作跨端通过。
+- 本轮小程序测试使用模拟微信上游与本地 Relay。真机登录、扫码、非管理员拒绝和只读浏览仍是 M4 的验收条件。发布前的弱网回归和隐私检查属于 W8。
+
+W5（M5 会话写入、实时流、停止运行与决策审批）已实现：
+
+- **白名单 typed write seam（`services/writeRpc.ts`）**：`services/rpcClient.ts` 由组合根显式
+  配置 `M5_WRITE_ALLOWLIST`（仅 `conversation.send`、`run.stop`、`permission.respond`、
+  `authentication.respond`），不暴露通用 `call(method, params)`。每次用户确认动作必须从
+  `wx.getRandomValues`（`SecureEntropy`）生成 128-bit base64url 幂等键并附带 `expiresAt`；
+  缺少安全随机源、写门控关闭或未选定主机时在构帧前本地拒绝。
+- **App 级写入与未知结果恢复（`services/sendFlow.ts`、`services/actionFlow.ts`）**：状态挂在
+  App 会话上，切页/卸载不丢在途状态与幂等键；发送或停止/审批期间双击锁定；断线或超时进入
+  `unknown` 态并保留原凭据（`retryReceipt`），显式确认遵循「先刷新消息/快照确认主机真值 →
+  仅在主机仍未落账时用同一幂等键重放，绝不重造新键」；切换主机或注销立即丢弃全部在途状态。
+- **实时运行与流式存储（`stores/runStore.ts`、`stores/remoteStateApplier.ts`、`stores/hostStore.ts`）**：
+  消费 `sync.snapshot` 的 `activeRuns`/`pendingDecisions` 与增量事件 `run.started` / `run.stream` /
+  `run.finished` / `run.failed` / `run.stopped` / `permission.{requested,resolved}` /
+  `authentication.{requested,resolved}` / `task.updated`。流式项按窗口有界保留（每运行 80 项、
+  单项 16000 字符），按 `index` 幂等合并文本增量与 `tool-call` 就地更新。
+- **页面控制（`pages/chat` 与 `pages/home`）**：仅当 `canWrite`（微信管理员已登录、本机 DEV
+  直连会话或开启写开关的 `local-send` fixture，且 socket 在线 + 已选主机）为真时展示纯文本
+  输入发送区、停止运行/确认结果按钮与权限/认证审批按钮；`thinking` 流式块默认折叠并支持展开，
+  运行结束时自动回读 `message.list` 将占位气泡平滑交接给持久化消息（`services/pageViews.ts`、
+  `miniprogram/services/adminState.ts`、`miniprogram/stores/messageStore.ts`）；首页展示运行中
+  会话跳转入口与待处理决策卡片。
+- **测试覆盖**：`tests/w5-run-controls.test.ts`（单测 + 组合层 + Chat/Home 控制器）与
+  `tests/m5-three-end.integration.test.ts`（小程序生产会话 ⇄ 真实 Go Relay ⇄ 真实隐藏窗口
+  Electron 主机三端 M5 验收，覆盖发消息、ACP 认证/权限审批、隐藏窗口+中途断网完成持久化与
+  重连恢复、双击 `run.stop` 单飞及 Relay 零泄露断言）。
 
 明确未实现（后续单元）：
 
-- 配对扫码、会话流、任务、终端、业务页面（W4–W7）。
+- 任务/工作流/委托控制页面与写动作（W6）。
+- 项目级受约束终端（W7）。
 - 合法域名、TLS、隐私说明、真机与弱网回归、发布加固（W8）。
 
 ## 目录结构
@@ -117,12 +201,12 @@ apps/wechat-miniprogram/
 │   ├── config/                  # 环境表与环境解析
 │   ├── platform/                # wx adapter / 页面导航 seam 与注入点
 │   ├── protocol/                # 协议消费入口（生成文件在此目录）
-│   ├── services/                # 与页面解耦的纯逻辑（transport / RPC / 组合层 / 视图模型）
-│   ├── stores/                  # 可重建缓存（W3 已接入并有单测）
+│   ├── services/                # transport / RPC / 写流(writeRpc/sendFlow/actionFlow) / 视图 / 配对
+│   ├── stores/                  # 可重建缓存（connection / host / conversation / message / runStore）
 │   ├── utils/                   # 错误边界、脱敏、定时器 seam、展示 helper
-│   └── pages/                   # index（连接页）/ home / conversations / chat（只读）
+│   └── pages/                   # index（连接页）/ pairing（W4）/ home / conversations / chat
 │       └── <page>/              # <page>.ts 只是适配层，逻辑在同目录 controller.ts
-├── tests/                       # Node 单测（永不进入小程序包）
+├── tests/                       # Node 单测与跨端集成测试（永不进入小程序包）
 │   └── helpers/                 # fake wx api / fake wx host / fake page runtime / 假 socket
 ├── scripts/                     # 协议同步、测试运行、emit 校验与开发者工具入口
 ├── project.config.json
@@ -147,7 +231,7 @@ npm run build             # sync:protocol + typecheck + emit:check + test
 **`npm run build` 不是小程序产物。** 它保证协议一致性、类型、JS 可输出性与单测；
 真正被打包/预览/上传的 JS 由微信开发者工具的 `typescript` 编译插件生成。
 `emit:check` 是两者之间的桥：它把同一批 `miniprogram/**` 源码 emit 到 `.tmp-js/`，
-断言 `app.js` 注册了 `App(`、四个页面各自注册了 `Page(`，并断言 emit 出的每个相对 `require` 都指向
+断言 `app.js` 注册了 `App(`、五个页面各自注册了 `Page(`，并断言 emit 出的每个相对 `require` 都指向
 **显式文件**（按微信加载器只追加 `.js`、不做目录 `index` 回退的规则严格解析，因此
 `import ... from "./protocol"` 这类目录导入会在这里失败），然后**删除**输出。
 因此 `miniprogramRoot` 内永远不会出现手工构建的陈旧 JS。
@@ -239,6 +323,9 @@ npm run devtools          # 等价于 cli open --project <本目录>
 - `PairingStartRequest` 属于桌面端→Relay 的主机侧请求；小程序只消费 `PairingClaim*` 与
   `PairingStartResponse`（确认页展示主机与到期时间）。
 - `buildPairingStartCanonicalPayload` 与签名 canonical 属于桌面端和 Relay，小程序不调用。
+- 管理员紧急撤销消费冻结的 `HostRevokeRequest` / `HostRevokeResponse` 与
+  `parseHostRevokeRequest` / `parseHostRevokeResponse`；`/v1/hosts/revoke` 只接受
+  `adminBearer`，body 只能是 `hostId`，不存在路径/查询参数替代形式。
 
 `tests/protocol-fixtures.test.ts` 直接用 `protocol/remote/v1/fixtures` 验证绑定与冻结 fixture
 一致；`oversized-chunk.json` 这类字节上限 fixture 由传输层（W2）用
@@ -288,6 +375,14 @@ npm run devtools          # 等价于 cli open --project <本目录>
 `createAuthClient` / `tokenStore` 与生产 transport。**仍未验证（不计入通过）**：部署到 CVM 后的
 Relay、微信公众平台 request/socket 合法域名、真实 TLS 证书链、真机登录与非管理员拒绝、
 前后台/弱网真机回归。本次验证范围不含这些外部环境项。
+
+## 用现有桌面会话测试发消息
+
+1. 退出当前的 `npm run dev`，在仓库根目录运行 `npm run dev -- --mini-program`。这会启动普通开发版及随它退出的本机 Relay，需要本机安装 Go。
+2. 在微信开发者工具打开小程序，点首页的「连接本机开发版」，粘贴桌面启动时生成的临时令牌并连接。macOS 会自动把令牌复制到剪贴板，其他环境可从终端提示的私有文件复制。
+3. 打开已有会话，发一条消息并查看回复。消息会写入开发版现有会话，使用该会话已配置的 Agent 和工作区。
+
+本测试只供同一台机器上的开发者工具使用，Relay 监听 `127.0.0.1:29082`。
 
 ## 本地 DEV 直连入口（本地联调用凭证）
 
@@ -386,7 +481,7 @@ resume 基线 sync.snapshot 未 materialize
 **小程序**
 
 - `npm run prepare:devtools`：实测通过（协议绑定生成 + 页面文件齐全 + typecheck，
-  4 个页面 `pages/index|home|conversations|chat`）。
+  4 个页面 `pages/index|home|conversations|chat`，当时 W4 尚未实现）。
 - 生产 `createAppSession` 对真实 Relay 实测（2026-09-16 21:09–21:11，探针在 `/tmp`，不落仓库）：
   `setHostId`/`setToken`/`connect` 均受理，状态 `online`、`violations=0`、
   limits `maxFrameBytes=262144`；**持续 75 030 ms（≥2 个 30 s 心跳周期，15 次采样）状态恒为 `online`**，
@@ -443,7 +538,8 @@ Page pages/index/index has not been registered yet
 
 ## 测试
 
-`npm test` 当前为 **401 个测试 / 79 个 suite**。覆盖内容：
+`npm test` 覆盖所有纯 TS 单元、页面控制器、静态安全扫描与本机跨端集成测试（具体总数以每次实跑
+输出为准）。主要覆盖内容：
 
 - 协议帧：21 个 valid fixture 全部解析通过；12 个 invalid fixture 按 `schema` / `parse` /
   `runtime` 分类断言（10 个被 `parseRemoteFrame` 拒绝、1 个由主机在运行时拒绝、
@@ -451,6 +547,15 @@ Page pages/index/index has not been registered yet
 - 一次性配对 HTTP：4 个 valid / 8 个 invalid fixture 由 `parseHttpBody` 按 `def` 驱动校验，
   另外覆盖 PairingStart/Claim 类型与运行时解析一致、32 字节高熵 secret 下限、
   二维码往返与「二维码不能夹带 Relay 端点」。
+- W4 配对（`tests/pairing-client.test.ts`、`tests/pairing.test.ts`）：请求只到环境表 Relay 的
+  `/v1/pairings/claim`、body 恰为 `pairingId + secret`、display code 与短 secret 在本地被拒；
+  401/403/404/408/409/426/429/500 与网络失败各自映射；QR 错误 scheme/version/长度/`relay=`
+  全部拒绝；claim 单飞；secret 永远不出现在页面数据；网络失败可重试且不泄漏、终态清理；
+  成功 claim 后只选返回的 host，并由真实 `AdminConnection` 走 `auth.ok` → `sync.snapshot`。
+- W4 紧急撤销（`tests/host-revoke-client.test.ts`、`tests/home-revoke.test.ts`）：固定端点
+  `/v1/hosts/revoke`、body 恰为 `{hostId}`、token 只在 Authorization 头；401/404/网络/403/429/500
+  分类与明确文案；响应回显另一个 host 被拒；确认取消不发请求；成功后清空选择、断开 socket、
+  不再 online；失败保留绑定；双击只发一次；token 不出现在页面数据或确认文本。
 - 生成绑定：头部四行模板与源文件 sha256 契约、生成文件等于「头部 + 未改动源文件」
   （篡改生成文件会直接失败）、绑定版本与冻结 README 一致。
 - 环境：发布包固定 prod 且忽略覆盖、覆盖白名单、prod 传输与调试约束、端点注入防护、
@@ -463,7 +568,7 @@ Page pages/index/index has not been registered yet
   立即返回，而不是等到本地 15s 超时；Relay 的 `rpc_timeout` 才算 unknown）。
 - DEV 闸门与令牌（`tests/dev-access.test.ts`）：release / 非 local / 非字面 loopback / 未开启
   全部拒绝；令牌只进内存（exploding fake wx api 零调用）、setToken 结果不含原值、注销后不可复用。
-- adapter：login / 存储 / request / connectSocket / 网络监听的成败路径、脱敏错误、
+- adapter：login / scanCode（仅 qrCode、失败脱敏）/ 存储 / request / connectSocket / 网络监听的成败路径、脱敏错误、
   注入与重置、无 `wx` 时显式报错。
 - 错误边界：绝不二次抛出、脱敏、截断、丢弃堆栈、sink 异常不影响调用方。
 - 登录占位：按钮禁用、视图无凭据、构造过程完全不触碰微信 API（注入即抛的 fake）。
@@ -478,10 +583,14 @@ Page pages/index/index has not been registered yet
   白名单不缓存 token 形字段。
   竞态回归：快照帧取代在途 `sync.snapshot`（游标不回退）、快照取代在途分页（结果丢弃）、
   注销后到达的快照不得重建缓存与游标。
+- W5 运行控制与流式交互（`tests/w5-run-controls.test.ts`）：`writeRpc` 门控/熵校验/ACK 校验/同键
+  `retryReceipt` 恢复、`runStore` 合并与去重窗口、`actionFlow` 单飞/未知态锁定/先快照再重放、
+  生产 `AdminConnection` 上的 `run.stop`/`permission.respond` 组合流程，以及 Chat/Home 控制器
+  的按钮锁定、伪造 `kind`/ID 拒绝与运行结束回读交接。
 - 只读页面视图模型（`tests/page-views.test.ts`）：连接横幅八种状态各自的 tone/是否可重连/
   是否需要凭证/是否终态；home 的主机卡与计数、无快照时不臆造主机、DEV 会话必须标注为非微信登录；
   会话列表的 loading/empty/offline/truncated/error 与 `loadMoreEnabled` 门控（离线、在途、
-  无游标三种拒绝）；chat 的角色标签、空态文案随连接变化、`canSend` 恒为 `false`、
+  无游标三种拒绝）；chat 的角色标签、空态文案随连接变化、
   `renderMessageText` 去控制字符/保留换行/限长 4000/HTML 与 scheme 保持惰性纯文本；
   路由常量与 `chatRoute`/`readConversationId` 的编码与越界拒绝。
 - 页面控制器（`tests/page-controllers.test.ts`，production connection + fake page runtime）：
@@ -500,7 +609,7 @@ Page pages/index/index has not been registered yet
   `getAppSession` 单例与 `resetAppSession` 重建。
 - 静态边界扫描（`tests/page-template-safety.test.ts`）：`app.json` 声明的页面文件齐全、
   启动页是连接页；模板不含 `rich-text`/`web-view`/`href=`/`srcdoc` 等 HTML 或跳转逃逸；
-  chat 模板没有 input/textarea/发送/停止且只有一个「加载更早消息」按钮；
+  chat 模板只保留受 `canSend` 门控的单行纯文本输入与固定 M5 控制按钮（不含 `<textarea`/终端/HTML）；
   整个 `miniprogram/`（除生成绑定）不出现 `wx.login(` / `wx.request(` / `wx.connectSocket(`；
   页面面上不出现写方法名、不直接 import `rpcClient`/`readRpc`、不出现 `ipc`。
 
@@ -542,7 +651,17 @@ pending 立即以 `unknownOutcome` 清理、注销后凭证不可复用、临时
 → 真实 Go Relay → 临时 Electron Node 进程里的真实 `ReadOnlyRemoteService`（读真实文件型
 SQLite），并断言操作员看到的 home/conversations/chat 数据就是 Desktop 数据库里的数据、
 分页由 Desktop 的 `AdminDispatcher` 提供、实时事件与 resume/snapshot 回退走完整条链路。
-它需要 `dist-electron/`、本地 `electron` 包和 `go`，缺任一项时整组 skip（不会静默降低断言）。
+它需要 `dist-electron/`、可用的 Electron dist 和 `go`，缺任一项时整组 skip（不会静默降低断言）。
+Electron 二进制的解析遵循 `electron` npm 包的规则：平台可执行文件取自 `node_modules/electron/path.txt`，
+设置 `ELECTRON_OVERRIDE_DIST_PATH` 时用它替换 `node_modules/electron/dist` 作为 dist 根目录。
+因此当本机默认 dist 不可用（例如缺少 `libffmpeg.dylib`）时，可以指向任意已知可用的 dist 来跑**真集成**，
+而不是把测试改成 skip：
+
+```bash
+cd apps/wechat-miniprogram
+ELECTRON_OVERRIDE_DIST_PATH=/path/to/known-good/dist npm test
+```
+
 它走的是 DEV 操作令牌，**不是** `wx.login`/`code2Session` 管理员会话；后者见下一节。
 
 `tests/auth-e2e.integration.test.ts` 是 **M4 正式认证跨端联调**（`go` 可用时；否则整组 skip）：
@@ -563,19 +682,29 @@ SQLite），并断言操作员看到的 home/conversations/chat 数据就是 Des
   主机需要 `dist-electron`，属三端验收那条链路）。未验证项仍是部署后的 Relay、已备案域名、
   真实 TLS 与真机。
 
-### 与 Relay 的精确接口差异（本轮实测，未改 Go/协议）
+`tests/m5-three-end.integration.test.ts` 是 **M5 三端写入与隐藏窗口恢复验收**（需要 `dist-electron/`、
+可用的 GUI Electron 二进制与 `go`，缺任一项时 skip）：
+
+- 客户端是正式微信管理员登录（`POST /v1/auth/wechat`）后的生产 `AppSession` + `HomeController` +
+  `ChatController`，经真实 `services/remote-relay` 连接到运行 `electron/remote/electron-m5-turn-harness.mjs`
+  的真实 Electron 主进程（含真实隐藏 `BrowserWindow`、`TurnWriteDispatcher`、`RemoteTurnCoordinator`
+  与 SQLite `host_idempotency_keys`）。
+- 覆盖：从 `ChatController` 发送 ACP 会话消息并在 `HomeController`/`ChatController` 远端完成认证与
+  权限审批直至持久化落库；隐藏桌面窗口且小程序在运行中途断开连接后，桌面端继续完成运行并持久化，
+  小程序重连恢复最终结果；双击停止仅发出一帧带 128-bit 幂等键的 `run.stop`；同时校验 Relay 日志与
+  SQLite 不含会话原文与任何密钥。
+
+### 登录集成测试与正式 Relay 的边界
 
 1. **生产配置下无法注入 `WECHAT_API_BASE_URL`。** `internal/config` 在 `DEV_AUTH_MODE=false`
    时禁止把 `WECHAT_API_BASE_URL` 指向官方 HTTPS 之外的地址，且 `cmd/relay` 走
-   `LoadFromEnv`→`Validate`。Relay 自己的 Go 单测是直接构造 `config.Config`（不调用
-   `Validate`）才得以注入 `httptest` 地址。因此**黑盒跨端**的假 `code2Session` 只能用
-   `DEV_AUTH_MODE=true`（即任务允许的 DEV loopback）；要跑生产配置的黑盒认证测试，Relay 需要
-   一个自有的 test-only seam（属 Relay/协议决策，本轮未改）。
-2. **`/v1/ws/host` 仅 DEV 可用。** 非 `DEV_AUTH_MODE` 或 host 令牌缺失一律 fail-closed，所以
-   跨端测试里的“真实只读 RPC”由 DEV 主机 stand-in 应答 `host.status`，并非生产主机配对链路。
+   `LoadFromEnv`→`Validate`。小程序的黑盒集成测试用 `DEV_AUTH_MODE=true` 连本地假
+   `code2Session`。Relay 的 Go 集成测试则在验证正式配置后，通过测试入口注入模拟微信上游，覆盖正式会话与文件型 SQLite 重启。
+2. **主机认证路径。** 该登录测试用 DEV 主机模拟器应答 `host.status`。正式主机通过配对绑定公钥，再在
+   `/v1/ws/host` 上完成 Ed25519 challenge-response，使用 Relay 的独立集成测试验证。
 3. **DEV 模式下正式令牌与 DEV 令牌共用 `/v1/ws/admin`。** handler 先比 DEV 令牌、否则查会话表；
    测试因此额外断言上线的 access token 与 `DEV_AUTH_ADMIN_TOKEN` 不同、与签发的 access token 相同。
 4. **refresh 重放无独立错误码。** `/v1/auth/refresh` 对重放统一返回 HTTP 401 +
    `StructuredError.code=unauthorized`；family 撤销只能通过“随后用被轮换的 refresh 令牌同样 401”
    观测（测试已断言）。
-5. **admin `auth.ok` 仍不带 `hostId`**（与 W2 结论一致），`hostId` 仍只能由操作员显式配置。
+5. **admin `auth.ok` 不带 `hostId`。** 小程序使用配对成功后选定的主机，DEV 流程也支持操作员显式选择。

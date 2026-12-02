@@ -1,0 +1,8 @@
+{
+  "reason": "host revoke hostId must be a RemoteId, not an empty string",
+  "reject": "schema",
+  "def": "HostRevokeRequest",
+  "body": {
+    "hostId": ""
+  }
+}

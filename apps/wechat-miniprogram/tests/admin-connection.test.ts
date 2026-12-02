@@ -12,6 +12,7 @@ import {
   createManualScheduler,
   createSocketHub,
   createTestIdFactory,
+  errorFrame,
   eventFrame,
   framesOfMethod,
   requestErrorFrame,
@@ -32,9 +33,11 @@ interface Harness {
   advance(ms: number): void;
 }
 
-function harness(): Harness {
+function harness(lockHostId = false): Harness {
   const hub = createSocketHub();
   const scheduler = createManualScheduler();
+  const hostTarget = createHostTargetRegistry();
+  if (lockHostId) hostTarget.setHostId(HOST_ID);
   const connection = createAdminConnection({
     adminSocketUrl: URL,
     clientVersion: "0.0.0",
@@ -44,10 +47,48 @@ function harness(): Harness {
     nextId: createTestIdFactory(),
     random: () => 0.5,
     tokenSession: createOperatorTokenSession(),
-    hostTarget: createHostTargetRegistry()
+    hostTarget,
+    lockHostId
   });
   return { connection, hub, advance: (ms) => scheduler.advance(ms) };
 }
+
+describe("fixed development desktop baseline", () => {
+  async function beginWithOfflineHost(h: Harness): Promise<void> {
+    h.connection.setToken(TOKEN);
+    h.connection.connect("test");
+    h.hub.last().fireOpen();
+    h.hub.deliver(adminAuthOkFrame());
+    const [request] = framesOfMethod(h.hub.last(), "sync.snapshot");
+    assert.ok(request);
+    h.hub.deliver(requestErrorFrame(request.id as string, "host_offline", HOST_ID));
+    await new Promise(resolve => setImmediate(resolve));
+  }
+
+  test("retries only the snapshot after host startup, then stops once it has a baseline", async () => {
+    const h = harness(true);
+    await beginWithOfflineHost(h);
+    h.advance(249);
+    assert.equal(framesOfMethod(h.hub.last(), "sync.snapshot").length, 1);
+    h.advance(1);
+    const snapshots = framesOfMethod(h.hub.last(), "sync.snapshot");
+    assert.equal(snapshots.length, 2);
+    h.hub.deliver(rpcResponseFrame(HOST_ID, snapshots[1].id as string, snapshotPayload(HOST_ID, 0)));
+    await new Promise(resolve => setImmediate(resolve));
+    h.advance(7_000);
+    assert.equal(h.connection.resume.state(HOST_ID).materialized, true);
+    assert.equal(framesOfMethod(h.hub.last(), "sync.snapshot").length, 2);
+    assert.equal(framesOfMethod(h.hub.last(), "conversation.send").length, 0);
+  });
+
+  test("backgrounding cancels the scheduled development snapshot retry", async () => {
+    const h = harness(true);
+    await beginWithOfflineHost(h);
+    h.connection.notifyBackground();
+    h.advance(250);
+    assert.equal(framesOfMethod(h.hub.last(), "sync.snapshot").length, 1);
+  });
+});
 
 /**
  * Brings the socket online and, when a host is configured, answers the baseline `sync.snapshot`
@@ -96,6 +137,20 @@ describe("credential lifecycle", () => {
     h.connection.connect("reconnect after sign-out");
     assert.equal(h.hub.tasks.length, 1, "no new socket without a credential");
     assert.equal(h.connection.getSnapshot().status, "signedOut");
+  });
+
+  test("replacing a DEV token clears sticky forbidden so reconnect can dial", () => {
+    const h = harness();
+    h.connection.setToken(TOKEN);
+    h.connection.connect("test");
+    h.hub.last().fireOpen();
+    h.hub.deliver(errorFrame("forbidden"));
+    assert.equal(h.connection.getSnapshot().status, "forbidden");
+
+    assert.equal(h.connection.setToken("replacement-dev-token").accepted, true);
+    assert.equal(h.connection.getSnapshot().status, "signedOut");
+    h.connection.connect("with replacement token");
+    assert.equal(h.hub.tasks.length, 2);
   });
 });
 

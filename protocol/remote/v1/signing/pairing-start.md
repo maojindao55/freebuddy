@@ -41,8 +41,9 @@ Substitutions are literal. Do not quote values. Do not add spaces around `:`.
 2. Rebuild the canonical string from the request fields in the template order.
 3. Verify Ed25519 `proof` over those UTF-8 bytes using `publicKey`.
 4. Persist `secretHash`, `publicKey`, `displayName`, `pairingId`, and expiry. After verification, Relay **must not** persist or log `secret` (it is not in this request). Relay **must not** log `proof`. Keeping `proof` in the pairing row is optional and not required for claim.
-5. Default pairing TTL is **5 minutes**. Claim after expiry, after a successful claim, or against a colliding `hostId` must fail.
-6. On `POST /v1/pairings/claim`, require `pairingId` + `secret`. Hash the presented `secret` with the same SHA-256/UTF-8/base64url rule and compare to the stored `secretHash`. Do not accept `displayCode` or any short code as the secret.
+5. Default pairing TTL is **5 minutes**. Compare `expiresAt` to Relay `serverTime`. If `expiresAt <= serverTime`, `POST /v1/pairings/claim` and `POST /v1/pairings/cancel` return `not_found` (`retryable: false`) even when the pairing row has not been garbage-collected. Missing and TTL-purged rows use the same code. Pairing HTTP must **not** return `request_expired`. Claim after a successful claim, or against a colliding active `hostId`, must fail (`conflict` when the pairing is already claimed or the host is already bound; `not_found` when the pairing is gone or expired).
+6. On `POST /v1/pairings/claim`, require `pairingId` + `secret`. Hash the presented `secret` with the same SHA-256/UTF-8/base64url rule and compare to the stored `secretHash`. Do not accept `displayCode` or any short code as the secret. Apply the expiry `not_found` rule before treating the secret as a live credential.
+7. Unclaimed pairing cancel is a separate signature over `freebuddy-remote-pairing-cancel-v1`. See [`pairing-cancel.md`](./pairing-cancel.md). A start `proof` must not verify as a cancel `proof`.
 
 ## Host-local QR payload
 

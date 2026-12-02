@@ -17,7 +17,9 @@
 import type { AdminConnection } from "../../services/adminConnection";
 import type { AuthSession } from "../../services/authSession";
 import type { DevConnectController } from "../../services/devConnect";
-import { buildConnectionBanner, type ConnectionBanner } from "../../services/pageViews";
+import { activateDevDesktop } from "../../services/appSession";
+import { DEV_DESKTOP_NOTICE } from "../../config/devDesktop";
+import { buildConnectionBanner, ROUTES, type ConnectionBanner } from "../../services/pageViews";
 import type { PageRuntime } from "../../platform/pageRuntime";
 import { describeWeChatLogin, type LoginTone } from "../../services/loginView";
 import { maskSecret } from "../../utils/view";
@@ -33,7 +35,11 @@ export interface LoginPageData {
   /** True while a credential (DEV or WeChat) is usable. */
   readonly hasCredential: boolean;
   readonly credentialMode: string;
+  readonly credentialModeLabel: string;
   readonly environment: string;
+  readonly environmentLabel: string;
+  readonly selectedHostId: string;
+  readonly hasHostId: boolean;
   readonly banner: ConnectionBanner;
   readonly bannerDetail: string;
   readonly devVisible: boolean;
@@ -52,8 +58,15 @@ export interface LoginPageData {
   readonly canConnect: boolean;
   readonly canSignOut: boolean;
   readonly canEnterConsole: boolean;
+  /** Pairing needs the WeChat-issued administrator credential; a DEV token cannot claim. */
+  readonly canPair: boolean;
   /** Reminds the operator to clear the token field after typing. */
   readonly tokenFieldHint: string;
+  /** Develop-only shortcut to the fixed local `npm run dev` desktop. Never true in trial/release. */
+  readonly devDesktopVisible: boolean;
+  readonly devDesktopConnecting: boolean;
+  /** Must be rendered with the shortcut: DEV token, not a WeChat administrator identity. */
+  readonly devDesktopNotice: string;
 }
 
 export const TOKEN_FIELD_HINT = "输入后立即写入内存，输入框会清空，页面不保留原值。";
@@ -64,6 +77,10 @@ export interface LoginControllerOptions {
   readonly auth: AuthSession;
   readonly runtime: PageRuntime;
   readonly environmentName: string;
+  /** Derived from `wx.getAccountInfoSync().miniProgram.envVersion`, never from UI state. */
+  readonly devDesktopVisible: boolean;
+  /** Session generation: an async login that lands after a switch must not dial the old socket. */
+  readonly getEpoch?: () => number;
   readonly setData: (data: LoginPageData) => void;
 }
 
@@ -77,15 +94,48 @@ export interface LoginController {
   connect(): void;
   signOut(): void;
   openHome(): void;
+  /** Opens the W4 pairing flow. Only meaningful with a WeChat administrator credential. */
+  openPairing(): void;
   /** Starts a WeChat administrator login. Single-flight inside the auth session. */
   wechatLogin(): void;
   /** Rotates the stored session in place; only offered when a stored pair exists. */
   refreshSession(): void;
+  /**
+   * Develop-only fixed-target connect: paste the startup token, switch to an isolated in-memory
+   * app-owned session (one socket) and go straight to home. No arming, no host id, no save step.
+   */
+  connectDevDesktop(rawToken: string): void;
+}
+
+function formatCredentialMode(mode: string): string {
+  switch (mode) {
+    case "wechat":
+      return "微信管理员";
+    case "dev":
+      return "本地 DEV（非微信登录）";
+    default:
+      return "未登录";
+  }
+}
+
+function formatEnvironmentName(name: string): string {
+  switch (name) {
+    case "local":
+      return "本机 local";
+    case "dev":
+      return "联调 dev";
+    case "prod":
+      return "正式 prod";
+    default:
+      return name;
+  }
 }
 
 export function createLoginController(options: LoginControllerOptions): LoginController {
   const { connection, dev, auth, runtime } = options;
   let started = false;
+  let viewEpoch = 0;
+  let devDesktopConnecting = false;
   let unsubscribeDev: (() => void) | null = null;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeAuth: (() => void) | null = null;
@@ -96,7 +146,8 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
     const devState = dev.getState();
     const authState = auth.getState();
     const hasCredential = connection.hasCredential();
-    const hasHostId = devState.hasHostId;
+    const selectedHostId = connection.getHostId() ?? (devState.hasHostId ? devState.hostId : null);
+    const hasHostId = selectedHostId !== null && selectedHostId.length > 0;
     return {
       title: login.title,
       message: login.message,
@@ -106,7 +157,11 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       canRefreshSession: login.canRefresh,
       hasCredential,
       credentialMode: authState.mode,
+      credentialModeLabel: formatCredentialMode(authState.mode),
       environment: options.environmentName,
+      environmentLabel: formatEnvironmentName(options.environmentName),
+      selectedHostId: selectedHostId ?? "",
+      hasHostId,
       banner: buildConnectionBanner(connectionState),
       bannerDetail: devState.blockMessage,
       devVisible: devState.visible,
@@ -123,7 +178,11 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       canConnect: devState.available && devState.hasHostId && devState.hasToken,
       canSignOut: hasCredential,
       canEnterConsole: hasCredential && hasHostId,
-      tokenFieldHint: TOKEN_FIELD_HINT
+      canPair: authState.mode === "wechat" && authState.hasCredential,
+      tokenFieldHint: TOKEN_FIELD_HINT,
+      devDesktopVisible: options.devDesktopVisible,
+      devDesktopConnecting,
+      devDesktopNotice: DEV_DESKTOP_NOTICE
     };
   }
 
@@ -149,6 +208,8 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
 
     stop() {
       started = false;
+      viewEpoch += 1;
+      devDesktopConnecting = false;
       unsubscribeDev?.();
       unsubscribeDev = null;
       unsubscribeConnection?.();
@@ -206,6 +267,8 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
           if (!confirmed) {
             return;
           }
+          viewEpoch += 1;
+          devDesktopConnecting = false;
           // Best-effort server revocation first, then unconditional local isolation. The DEV
           // controller's sign-out runs through the connection, which clears the credential store
           // (WeChat session included), the host target, the caches and the persisted cursors, so
@@ -221,12 +284,26 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       runtime.navigateTo("/pages/home/home");
     },
 
+    openPairing() {
+      // The QR carries a one-time secret; it is never accepted on this page, only on the pairing
+      // page whose controller keeps it out of page data.
+      runtime.navigateTo(ROUTES.pairing);
+    },
+
     wechatLogin() {
       // Single-flight inside the auth session, so a double tap cannot spend two login codes.
+      const epoch = options.getEpoch?.() ?? 0;
       void auth.loginWithWeChat().then((outcome) => {
+        if (options.getEpoch !== undefined && options.getEpoch() !== epoch) {
+          // The operator switched to the local desktop while this login was in flight.
+          return;
+        }
         if (outcome.ok) {
           runtime.showToast({ title: "微信登录成功", icon: "success" });
-          // The credential now exists; the socket can authenticate.
+          // Clear any sticky `forbidden` or prior DEV socket so the fresh WeChat credential dials cleanly.
+          if (connection.getSnapshot().status !== "signedOut") {
+            connection.close("已获取新微信凭证");
+          }
           connection.connect("微信管理员登录");
         } else {
           // The message is already redacted by the auth session; the view renders it too.
@@ -237,7 +314,50 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
     },
 
     refreshSession() {
-      void auth.refreshNow().then(() => render());
+      const epoch = options.getEpoch?.() ?? 0;
+      void auth.refreshNow().then((refreshed) => {
+        if (options.getEpoch !== undefined && options.getEpoch() !== epoch) {
+          return;
+        }
+        if (refreshed) {
+          runtime.showToast({ title: "登录状态已刷新", icon: "success" });
+          const status = connection.getSnapshot().status;
+          if (status === "forbidden") {
+            connection.close("凭证已刷新");
+          }
+          if (status !== "online") {
+            connection.connect("刷新登录状态");
+          }
+        } else {
+          const error = auth.getState().lastError;
+          runtime.showToast({ title: error || "刷新失败，请重新登录" });
+        }
+        render();
+      });
+    },
+
+    connectDevDesktop(rawToken) {
+      if (!started || devDesktopConnecting) return;
+      const epoch = viewEpoch;
+      const isRequested = () => started && epoch === viewEpoch;
+      devDesktopConnecting = true;
+      render();
+      void activateDevDesktop(rawToken, isRequested).then(result => {
+        if (!isRequested()) return;
+        devDesktopConnecting = false;
+        if (!result.ok) {
+          runtime.showToast({ title: result.reason ?? "无法连接本机开发版" });
+          render();
+          return;
+        }
+        runtime.showToast({ title: "正在连接本机开发版", icon: "none" });
+        runtime.reLaunch(ROUTES.home);
+      }).catch(() => {
+        if (!isRequested()) return;
+        devDesktopConnecting = false;
+        runtime.showToast({ title: "无法连接本机开发版" });
+        render();
+      });
     }
   };
 }

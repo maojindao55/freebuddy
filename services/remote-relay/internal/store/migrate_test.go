@@ -60,8 +60,227 @@ func TestRunMigrations_Idempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get applied migrations: %v", err)
 	}
-	if len(records) != 1 {
-		t.Fatalf("expected exactly 1 migration record, got %d", len(records))
+	if len(records) != 5 {
+		t.Fatalf("expected exactly 5 migration records, got %d", len(records))
+	}
+}
+
+func TestRunMigrations_003To004_PreservesActiveAndRevokedHostsWithEpoch1(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("failed to open in-memory db: %v", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	initTableSQL := `
+	CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL,
+		applied_at TEXT NOT NULL
+	);`
+	if _, err := db.ExecContext(ctx, initTableSQL); err != nil {
+		t.Fatalf("failed to create schema_migrations: %v", err)
+	}
+
+	files, err := loadMigrationFiles()
+	if err != nil {
+		t.Fatalf("failed to load migration files: %v", err)
+	}
+	for _, m := range files {
+		if m.version <= 3 {
+			if err := applyMigration(ctx, db.DB, m); err != nil {
+				t.Fatalf("failed to apply migration %d: %v", m.version, err)
+			}
+		}
+	}
+
+	// Verify 003 schema has no binding_epoch column yet.
+	var epochColCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('hosts') WHERE name = 'binding_epoch'`).Scan(&epochColCount); err != nil {
+		t.Fatalf("failed to inspect hosts columns: %v", err)
+	}
+	if epochColCount != 0 {
+		t.Fatalf("expected binding_epoch column absent at 003, got %d", epochColCount)
+	}
+
+	pairedAt := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	revokedAt := time.Date(2026, 11, 2, 12, 30, 0, 0, time.UTC)
+	const activeHostID = "host_migr_active_01"
+	const revokedHostID = "host_migr_revoked_01"
+
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO hosts (id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
+		activeHostID, "key_active_01", "pub_active_01", "Active Host", pairedAt.Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("failed to insert active host at 003: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO hosts (id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at) VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+		revokedHostID, "key_revoked_01", "pub_revoked_01", "Revoked Host", pairedAt.Format(time.RFC3339Nano), revokedAt.Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("failed to insert revoked host at 003: %v", err)
+	}
+
+	// Run 003 -> 004 migration.
+	if err := RunMigrations(ctx, db.DB); err != nil {
+		t.Fatalf("RunMigrations 003->004 failed: %v", err)
+	}
+
+	records, err := GetAppliedMigrations(ctx, db.DB)
+	if err != nil {
+		t.Fatalf("GetAppliedMigrations failed: %v", err)
+	}
+	if len(records) != 5 || records[3].Version != 4 || records[4].Version != 5 {
+		t.Fatalf("expected migrations 1..5 applied, got %+v", records)
+	}
+
+	pStore := NewPairingStore(db.DB)
+
+	activeHost, err := pStore.GetHost(ctx, activeHostID)
+	if err != nil {
+		t.Fatalf("GetHost active failed: %v", err)
+	}
+	if activeHost.RevokedAt != nil {
+		t.Fatalf("expected active host RevokedAt nil, got %v", activeHost.RevokedAt)
+	}
+	if activeHost.BindingEpoch != 1 {
+		t.Fatalf("expected active host BindingEpoch=1, got %d", activeHost.BindingEpoch)
+	}
+	if activeHost.KeyID != "key_active_01" || activeHost.PublicKey != "pub_active_01" || activeHost.DisplayName != "Active Host" || !activeHost.PairedAt.Equal(pairedAt) {
+		t.Fatalf("active host fields altered during migration: %+v", activeHost)
+	}
+	if active, err := pStore.IsHostActive(ctx, activeHostID); err != nil || !active {
+		t.Fatalf("expected migrated active host active=true, got active=%t err=%v", active, err)
+	}
+
+	revokedHost, err := pStore.GetHost(ctx, revokedHostID)
+	if err != nil {
+		t.Fatalf("GetHost revoked failed: %v", err)
+	}
+	if revokedHost.RevokedAt == nil || !revokedHost.RevokedAt.Equal(revokedAt) {
+		t.Fatalf("expected revoked host RevokedAt=%v, got %v", revokedAt, revokedHost.RevokedAt)
+	}
+	if revokedHost.BindingEpoch != 1 {
+		t.Fatalf("expected revoked host BindingEpoch=1, got %d", revokedHost.BindingEpoch)
+	}
+	if revokedHost.KeyID != "key_revoked_01" || revokedHost.PublicKey != "pub_revoked_01" || revokedHost.DisplayName != "Revoked Host" || !revokedHost.PairedAt.Equal(pairedAt) {
+		t.Fatalf("revoked host fields altered during migration: %+v", revokedHost)
+	}
+	if active, err := pStore.IsHostActive(ctx, revokedHostID); err != nil || active {
+		t.Fatalf("expected migrated revoked host active=false, got active=%t err=%v", active, err)
+	}
+
+	// Post-migration operations on migrated rows work and advance epoch on re-claim.
+	now := time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC)
+	if err := pStore.RevokeHost(ctx, activeHostID, now); err != nil {
+		t.Fatalf("RevokeHost on migrated active host failed: %v", err)
+	}
+	afterRevoke, err := pStore.GetHost(ctx, activeHostID)
+	if err != nil || afterRevoke.RevokedAt == nil || afterRevoke.BindingEpoch != 1 {
+		t.Fatalf("expected migrated active host revoked with epoch=1, got %+v err=%v", afterRevoke, err)
+	}
+
+	rebind := &Pairing{
+		ID:          "pair_rebind_migr_01",
+		HostID:      revokedHostID,
+		KeyID:       "key_revoked_02",
+		PublicKey:   "pub_revoked_02",
+		DisplayName: "Rebound Host",
+		SecretHash:  "hash_rebind_migr_01",
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}
+	if err := pStore.CreatePairing(ctx, rebind); err != nil {
+		t.Fatalf("CreatePairing for migrated revoked host failed: %v", err)
+	}
+	reclaimed, err := pStore.ClaimPairing(ctx, rebind.ID, rebind.SecretHash, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("ClaimPairing for migrated revoked host failed: %v", err)
+	}
+	if reclaimed.BindingEpoch != 2 || reclaimed.RevokedAt != nil {
+		t.Fatalf("expected re-claimed migrated host epoch=2 and active, got %+v", reclaimed)
+	}
+}
+
+func TestRunMigrations_004To005_PreservesLegacyEmptyAdminSubjectWithoutBackfill(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("failed to open in-memory db: %v", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	initTableSQL := `
+	CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL,
+		applied_at TEXT NOT NULL
+	);`
+	if _, err := db.ExecContext(ctx, initTableSQL); err != nil {
+		t.Fatalf("failed to create schema_migrations: %v", err)
+	}
+
+	files, err := loadMigrationFiles()
+	if err != nil {
+		t.Fatalf("failed to load migration files: %v", err)
+	}
+	for _, m := range files {
+		if m.version <= 4 {
+			if err := applyMigration(ctx, db.DB, m); err != nil {
+				t.Fatalf("failed to apply migration %d: %v", m.version, err)
+			}
+		}
+	}
+
+	var colCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('admin_sessions') WHERE name = 'admin_subject'`).Scan(&colCount); err != nil {
+		t.Fatalf("failed to inspect admin_sessions columns: %v", err)
+	}
+	if colCount != 0 {
+		t.Fatalf("expected admin_subject column absent at 004, got %d", colCount)
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO admin_sessions (id, token_hash, refresh_hash, token_family_id, device_label, created_at, last_used_at, expires_at, refresh_expires_at, revoked_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+		"sess_legacy_004",
+		"thash_legacy_004",
+		"rhash_legacy_004",
+		"fam_legacy_004",
+		"Legacy Phone",
+		now.Format(time.RFC3339Nano),
+		now.Format(time.RFC3339Nano),
+		now.Add(time.Hour).Format(time.RFC3339Nano),
+		now.Add(24*time.Hour).Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("failed to insert legacy admin_sessions row at 004: %v", err)
+	}
+
+	if err := RunMigrations(ctx, db.DB); err != nil {
+		t.Fatalf("RunMigrations 004->005 failed: %v", err)
+	}
+
+	records, err := GetAppliedMigrations(ctx, db.DB)
+	if err != nil {
+		t.Fatalf("GetAppliedMigrations failed: %v", err)
+	}
+	if len(records) != 5 || records[4].Version != 5 {
+		t.Fatalf("expected migrations 1..5 applied, got %+v", records)
+	}
+
+	sStore := NewSessionStore(db.DB)
+	legacySess, err := sStore.GetActiveSessionByTokenHash(ctx, "thash_legacy_004")
+	if err != nil {
+		t.Fatalf("expected legacy row still readable at store layer, got %v", err)
+	}
+	if legacySess.AdminSubject != "" {
+		t.Fatalf("expected legacy admin_subject to remain empty (no backfill), got %q", legacySess.AdminSubject)
 	}
 }
 
@@ -82,17 +301,17 @@ func TestSchema_TablesAndColumns_StrictDataBoundary(t *testing.T) {
 	// Expected tables
 	expectedTables := map[string][]string{
 		"admin_sessions": {
-			"id", "token_hash", "refresh_hash", "token_family_id",
+			"id", "admin_subject", "token_hash", "refresh_hash", "token_family_id",
 			"device_label", "created_at", "last_used_at", "expires_at",
 			"refresh_expires_at", "revoked_at",
 		},
 		"hosts": {
 			"id", "public_key", "display_name", "paired_at",
-			"last_seen_at", "revoked_at",
+			"last_seen_at", "revoked_at", "key_id", "binding_epoch",
 		},
 		"pairings": {
 			"id", "secret_hash", "public_key", "display_name",
-			"created_at", "expires_at", "claimed_at",
+			"created_at", "expires_at", "claimed_at", "host_id", "key_id",
 		},
 		"audit_events": {
 			"id", "occurred_at", "actor_type", "actor_id",

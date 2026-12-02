@@ -11,12 +11,20 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
-import { createWechatApi, type WechatApi } from "../miniprogram/platform/wechatApi";
+import { HOST_TARGET_STORAGE_KEY } from "../miniprogram/config/hostTarget";
+import { createPairingController } from "../miniprogram/pages/pairing/controller";
+import {
+  createWechatApi,
+  type RequestOptions,
+  type RequestResult,
+  type WechatApi
+} from "../miniprogram/platform/wechatApi";
 import { resetWechatApi, setWechatApi } from "../miniprogram/platform/wechatApiProvider";
 import { createAppSession, getAppSession, resetAppSession } from "../miniprogram/services/appSession";
 import { AUTH_SESSION_STORAGE_KEY, type AuthSessionRecord } from "../miniprogram/services/tokenStore";
-import { createManualScheduler, createSocketHub, sentFrames } from "./helpers/fakeTransport";
+import { adminAuthOkFrame, createManualScheduler, createSocketHub, sentFrames } from "./helpers/fakeTransport";
 import { AUTH_PATHS, authResponse, createFakeAuthApi, tokenPair } from "./helpers/fakeAuthApi";
+import { createRecordingPageRuntime } from "./helpers/fakePageRuntime";
 import { createFakeWechatHost } from "./helpers/fakeWechatHost";
 
 const TOKEN = "dev-operator-token-abcdefghijklmnop";
@@ -297,6 +305,290 @@ describe("wechat credential wiring", () => {
     assert.equal(session.auth.getAccessToken(), null);
     assert.equal(session.connection.hasCredential(), false);
     session.dispose();
+  });
+
+  test("onHide cancels a background reconnect that was waiting on foreground refresh", async () => {
+    const pair = tokenPair("seeded");
+    const now = Date.now();
+    const baseApi = createFakeAuthApi({
+      storage: {
+        [AUTH_SESSION_STORAGE_KEY]: {
+          accessToken: pair.accessToken,
+          refreshToken: pair.refreshToken,
+          accessExpiresAtMs: now - 1_000,
+          refreshExpiresAtMs: now + 7_200_000
+        } satisfies AuthSessionRecord
+      }
+    });
+    const gate: { release?: () => void } = {};
+    const hub = createSocketHub();
+    const wired: WechatApi = {
+      ...baseApi,
+      request<T>(req: RequestOptions): Promise<RequestResult<T>> {
+        if (req.url.endsWith(AUTH_PATHS.refresh)) {
+          return new Promise<RequestResult<T>>((resolve) => {
+            gate.release = () =>
+              resolve({ statusCode: 200, data: authResponse("rotated", 600, 7_200) as T });
+          });
+        }
+        return baseApi.request<T>(req);
+      },
+      connectSocket: (socketOptions) => hub.createSocket(socketOptions.url)
+    };
+    const session = createAppSession({
+      api: wired,
+      environment: resolveEnvironment({ envVersion: "develop", override: "dev" }),
+      clientVersion: "0.9.10",
+      scheduler: createManualScheduler()
+    });
+
+    session.onShow();
+    session.onHide();
+    gate.release?.();
+    await settle();
+
+    assert.equal(hub.tasks.length, 0, "切后台后不得在刷新完成时偷偷建连");
+    session.dispose();
+  });
+
+  test("restores the claimed host after restart without opening the console first", async () => {
+    const pair = tokenPair("persisted-host");
+    const now = Date.now();
+    const sharedApi = createFakeAuthApi({
+      storage: {
+        [AUTH_SESSION_STORAGE_KEY]: {
+          accessToken: pair.accessToken,
+          refreshToken: pair.refreshToken,
+          accessExpiresAtMs: now + 3_600_000,
+          refreshExpiresAtMs: now + 7_200_000
+        } satisfies AuthSessionRecord
+      }
+    });
+    const hub1 = createSocketHub();
+    const first = createAppSession({
+      api: { ...sharedApi, connectSocket: (opts) => hub1.createSocket(opts.url) },
+      environment: resolveEnvironment({ envVersion: "develop", override: "dev" }),
+      clientVersion: "0.9.10",
+      scheduler: createManualScheduler()
+    });
+
+    sharedApi.route(`${first.environment.httpBaseUrl}/v1/pairings/claim`, {
+      statusCode: 200,
+      data: { hostId: "host-wechat-1", displayName: "Fixture Mac" }
+    });
+    const runtime = createRecordingPageRuntime();
+    const pairing = createPairingController({
+      api: first.api,
+      environment: first.environment,
+      auth: first.auth,
+      connection: first.connection,
+      runtime,
+      setData: () => undefined
+    });
+    pairing.start();
+    assert.equal(pairing.submitManual("pair_fixture_001", "A".repeat(43)), true);
+    await pairing.claim();
+
+    assert.equal(pairing.getState().stage, "claimed");
+    assert.equal(sharedApi.storage.get(HOST_TARGET_STORAGE_KEY), "host-wechat-1");
+    assert.deepEqual(runtime.relaunches, []);
+    pairing.dispose();
+    first.dispose();
+
+    const hub2 = createSocketHub();
+    const restored = createAppSession({
+      api: { ...sharedApi, connectSocket: (opts) => hub2.createSocket(opts.url) },
+      environment: resolveEnvironment({ envVersion: "develop", override: "dev" }),
+      clientVersion: "0.9.10",
+      scheduler: createManualScheduler()
+    });
+
+    assert.equal(restored.connection.getHostId(), "host-wechat-1");
+    restored.connection.signOut("logout");
+    assert.equal(restored.connection.getHostId(), null);
+    assert.equal(sharedApi.storage.has(HOST_TARGET_STORAGE_KEY), false);
+    restored.dispose();
+  });
+
+  test("DEV mode keeps its host target out of storage", () => {
+    const devHost = createFakeWechatHost({ envVersion: "develop" });
+    const devSession = createAppSession({
+      api: createWechatApi(devHost),
+      environment: resolveEnvironment({ envVersion: "develop", override: "local" }),
+      clientVersion: "0.9.10",
+      scheduler: createManualScheduler()
+    });
+    devSession.dev.arm();
+    devSession.dev.setHostId("host-dev-1");
+    assert.equal(devHost.storage.has(HOST_TARGET_STORAGE_KEY), false);
+    devSession.dispose();
+  });
+});
+
+/**
+ * Foreground socket + gated refresh. The old access token is valid long enough to bring the
+ * socket online, then the stored record is expired while the HTTP response is held, and the
+ * manual scheduler stands in for the Relay closing the old socket before a backoff tick.
+ */
+function gatedRefreshFixture() {
+  const initial: AuthSessionRecord = {
+    ...tokenPair("before-close"),
+    accessExpiresAtMs: Date.now() + 3_600_000,
+    refreshExpiresAtMs: Date.now() + 7_200_000
+  };
+  const baseApi = createFakeAuthApi({
+    storage: { [AUTH_SESSION_STORAGE_KEY]: initial }
+  });
+  const gate: { release?: (response?: { statusCode: number; data: unknown }) => void } = {};
+  const hub = createSocketHub();
+  const api: WechatApi = {
+    ...baseApi,
+    request<T>(req: RequestOptions): Promise<RequestResult<T>> {
+      if (req.url.endsWith(AUTH_PATHS.refresh)) {
+        baseApi.requests.push(req);
+        return new Promise<RequestResult<T>>((resolve) => {
+          gate.release = (response) =>
+            resolve(
+              (response ?? {
+                statusCode: 200,
+                data: authResponse("after-close", 600, 7_200)
+              }) as RequestResult<T>
+            );
+        });
+      }
+      return baseApi.request<T>(req);
+    },
+    connectSocket: (socketOptions) => hub.createSocket(socketOptions.url)
+  };
+  const scheduler = createManualScheduler();
+  const session = createAppSession({
+    api,
+    environment: resolveEnvironment({ envVersion: "develop", override: "dev" }),
+    clientVersion: "0.9.10",
+    scheduler
+  });
+  return {
+    api: baseApi,
+    hub,
+    scheduler,
+    session,
+    gate,
+    expireAccess() {
+      baseApi.storage.set(AUTH_SESSION_STORAGE_KEY, {
+        ...initial,
+        accessExpiresAtMs: Date.now() - 1_000
+      } satisfies AuthSessionRecord);
+    },
+    /** Bring the singleton socket to `online` with the pre-refresh token. */
+    async goOnline() {
+      session.onShow();
+      await settle();
+      hub.last().fireOpen();
+      hub.deliver(adminAuthOkFrame());
+      assert.equal(session.connection.getSnapshot().status, "online");
+      const auth = sentFrames(hub.last()).find((frame) => frame.type === "admin.auth");
+      assert.equal(
+        (auth?.payload as { accessToken?: string }).accessToken,
+        tokenPair("before-close").accessToken
+      );
+    }
+  };
+}
+
+describe("refresh landing after the old socket closed", () => {
+  test("a successful rotation resumes the foreground connection once with the new token", async () => {
+    const f = gatedRefreshFixture();
+    await f.goOnline();
+
+    f.expireAccess();
+    const refreshing = f.session.auth.refreshNow();
+    await settle();
+    assert.deepEqual(f.api.pathsRequested(), [AUTH_PATHS.refresh]);
+
+    // Relay closes the old socket normally before the HTTP 200 is released; the backoff tick
+    // finds no usable credential, so the transport rests in `signedOut`.
+    f.hub.last().fireClose(1000, "normal_close");
+    f.scheduler.advance(60_000);
+    assert.equal(f.session.connection.getSnapshot().status, "signedOut");
+    assert.equal(f.session.connection.getSnapshot().signedOutForMissingCredential, true);
+    assert.equal(f.hub.tasks.length, 1, "旧 socket 关闭时不得抢先建连");
+
+    f.gate.release?.();
+    assert.equal(await refreshing, true);
+    await settle();
+
+    assert.deepEqual(f.api.pathsRequested(), [AUTH_PATHS.refresh], "恢复不得额外发起刷新");
+    assert.equal(f.hub.tasks.length, 2, "只建一个新 socket");
+    const resumed = f.hub.last();
+    resumed.fireOpen();
+    const auth = sentFrames(resumed).find((frame) => frame.type === "admin.auth");
+    assert.equal(
+      (auth?.payload as { accessToken?: string }).accessToken,
+      tokenPair("after-close").accessToken,
+      "恢复连接必须携带新令牌"
+    );
+    f.session.dispose();
+  });
+
+  test("a refresh that lands while backgrounded does not reopen the socket", async () => {
+    const f = gatedRefreshFixture();
+    await f.goOnline();
+    f.expireAccess();
+    const refreshing = f.session.auth.refreshNow();
+    await settle();
+
+    f.hub.last().fireClose(1000, "normal_close"); // arms the backoff timer
+    f.session.onHide(); // suspended before that timer fires
+    f.scheduler.advance(60_000);
+    assert.equal(f.session.connection.getSnapshot().status, "signedOut");
+    assert.equal(f.hub.tasks.length, 1);
+
+    f.gate.release?.();
+    assert.equal(await refreshing, true);
+    await settle();
+
+    assert.equal(f.hub.tasks.length, 1, "后台完成刷新不得建连");
+    f.session.dispose();
+  });
+
+  test("a refresh after an explicit close does not revive the session", async () => {
+    const f = gatedRefreshFixture();
+    await f.goOnline();
+    f.expireAccess();
+    const refreshing = f.session.auth.refreshNow();
+    await settle();
+
+    f.session.connection.close("用户主动关闭");
+    assert.equal(f.session.connection.getSnapshot().status, "signedOut");
+    assert.equal(f.session.connection.getSnapshot().signedOutForMissingCredential, false);
+
+    f.gate.release?.();
+    assert.equal(await refreshing, true);
+    await settle();
+
+    assert.equal(f.hub.tasks.length, 1, "主动关闭的会话不得被刷新复活");
+    f.session.dispose();
+  });
+
+  test("a failed rotation after the close does not open a socket", async () => {
+    const f = gatedRefreshFixture();
+    await f.goOnline();
+    f.expireAccess();
+    const refreshing = f.session.auth.refreshNow();
+    await settle();
+
+    f.hub.last().fireClose(1000, "normal_close");
+    f.scheduler.advance(60_000);
+    f.gate.release?.({
+      statusCode: 401,
+      data: { code: "unauthorized", message: "invalid or expired refresh token", retryable: false }
+    });
+    assert.equal(await refreshing, false);
+    await settle();
+
+    assert.equal(f.hub.tasks.length, 1, "刷新失败不得建连");
+    assert.equal(f.session.auth.getAccessToken(), null);
+    f.session.dispose();
   });
 });
 

@@ -16,8 +16,9 @@
  *   the wire's own code instead of waiting for the local timeout. Only `rpc_timeout` is an
  *   unknown outcome: the Relay waited for the host and never got a verdict;
  * - when the transport drops, every pending request fails immediately with *unknown outcome*.
- *   The caller then re-reads or resumes; it must never silently retry a write (write methods are
- *   rejected outright in this read-only substage).
+ *   The caller then re-reads or resumes; it must never silently retry a write. Write methods are
+ *   refused unless the composition root explicitly allowlists them (the four typed M5 writes here),
+ *   and even then the caller supplies the idempotency key so a key is minted once per user action.
  */
 
 import {
@@ -28,9 +29,9 @@ import {
   getMethodSpec,
   isRemoteMethod,
   isWriteMethod,
-  type ReadRemoteMethod,
   type RemoteErrorCode,
   type RemoteMethod,
+  type WriteRemoteMethod,
   type RemoteMethodParamsMap,
   type RemoteMethodResultMap,
   type RemoteStructuredError,
@@ -66,21 +67,33 @@ export interface RpcClientOptions {
   readonly isoNow: () => string;
   readonly nextId: IdFactory;
   readonly maxPending?: number;
+  /**
+   * Write methods this client may frame. Empty by default: the whole write surface stays
+   * unreachable. Only the typed write seam passes an allowlist, and this stage permits exactly
+   * the four M5 writes — never a generic `call(method, ...)` from a page.
+   */
+  readonly writeAllowlist?: readonly WriteRemoteMethod[];
   readonly onLateResponse?: (info: LateResponseInfo) => void;
   readonly onDiagnostic?: (entry: { readonly scope: string; readonly message: string }) => void;
 }
 
 export interface RpcClient {
-  /** Read-only stage: write methods are refused before they ever reach the transport. */
-  request<M extends ReadRemoteMethod>(
+  /**
+   * Only read methods unless the caller explicitly allowlisted a write method. A write carries a
+   * caller-generated idempotency key (one per user-confirmed send) and a server-side expiry.
+   */
+  request<M extends RemoteMethod>(
     method: M,
     hostId: string,
-    params: RemoteMethodParamsMap[M]
+    params: RemoteMethodParamsMap[M],
+    options?: { readonly idempotencyKey?: string; readonly expiresAt?: string }
   ): Promise<RpcResult<RemoteMethodResultMap[M]>>;
   settle(frame: RpcResponseFrame, expectedHostId: string | null): boolean;
   /** Settles the request a Relay `error` frame answers. False for connection-level errors. */
   settleError(frame: ErrorFrame, expectedHostId: string | null): boolean;
   rejectAll(failure: RpcFailure): void;
+  /** Settles only requests bound to one host, e.g. after a host switch; late answers then drop. */
+  rejectAllForHost(hostId: string, failure: RpcFailure): void;
   pendingCount(): number;
   dispose(): void;
 }
@@ -108,6 +121,7 @@ function notAllowed(message: string): { readonly ok: false; readonly error: RpcF
 
 export function createRpcClient(options: RpcClientOptions): RpcClient {
   const maxPending = options.maxPending ?? DEFAULT_MAX_PENDING;
+  const writeAllowlist = new Set<string>(options.writeAllowlist ?? []);
   const pending = new Map<string, PendingEntry>();
 
   function remove(requestId: string, timer: unknown): void {
@@ -130,20 +144,22 @@ export function createRpcClient(options: RpcClientOptions): RpcClient {
     };
   }
 
-  async function request<M extends ReadRemoteMethod>(
+  async function request<M extends RemoteMethod>(
     method: M,
     hostId: string,
-    params: RemoteMethodParamsMap[M]
+    params: RemoteMethodParamsMap[M],
+    requestOptions?: { readonly idempotencyKey?: string; readonly expiresAt?: string }
   ): Promise<RpcResult<RemoteMethodResultMap[M]>> {
     // The registry is checked before any spec lookup: an unregistered name has no timeout or
     // idempotency spec, and looking one up must never throw inside a request promise.
     if (typeof method !== "string" || !isRemoteMethod(method)) {
       return notAllowed("未知或不允许的方法");
     }
-    // Write methods stay unreachable in the read-only substage: no idempotency key is generated
-    // here, and a blind retry after reconnect could duplicate a side effect on the host.
-    if (isWriteMethod(method)) {
-      return notAllowed("只读阶段不提供写方法");
+    // Every write must be explicitly allowlisted by the composition root. A blind retry after
+    // reconnect could duplicate a side effect, so even an allowed write is never auto-retried
+    // here; the caller owns that decision and the idempotency key.
+    if (isWriteMethod(method) && !writeAllowlist.has(method)) {
+      return notAllowed("该方法未开放");
     }
     if (typeof hostId !== "string" || hostId.length === 0) {
       return {
@@ -164,16 +180,25 @@ export function createRpcClient(options: RpcClientOptions): RpcClient {
     }
 
     const spec = getMethodSpec(method);
+    const idempotencyKey = requestOptions?.idempotencyKey;
+    if (spec.idempotencyRequired && (typeof idempotencyKey !== "string" || idempotencyKey.length === 0)) {
+      return {
+        ok: false,
+        error: { code: "invalid_request", message: "缺少幂等键", retryable: false }
+      };
+    }
     const requestId = options.nextId("req");
     const sentAt = options.isoNow();
-    const expiresAt = new Date(Date.parse(sentAt) + spec.timeoutMs).toISOString();
+    const expiresAt =
+      requestOptions?.expiresAt ?? new Date(Date.parse(sentAt) + spec.timeoutMs).toISOString();
     const frame = buildRpcRequestFrame({
       id: requestId,
       sentAt,
       hostId,
       method,
       params,
-      expiresAt
+      expiresAt,
+      ...(idempotencyKey === undefined ? {} : { idempotencyKey })
     });
 
     return new Promise<RpcResult<RemoteMethodResultMap[M]>>((resolve) => {
@@ -279,6 +304,16 @@ export function createRpcClient(options: RpcClientOptions): RpcClient {
     }
   }
 
+  function rejectAllForHost(hostId: string, failure: RpcFailure): void {
+    for (const entry of [...pending.values()]) {
+      if (entry.hostId !== hostId) {
+        continue;
+      }
+      remove(entry.requestId, entry.timer);
+      entry.settle({ ok: false, error: failure });
+    }
+  }
+
   function dispose(): void {
     rejectAll({ code: "internal_error", message: "RPC 客户端已释放", retryable: false, unknownOutcome: true });
   }
@@ -288,6 +323,7 @@ export function createRpcClient(options: RpcClientOptions): RpcClient {
     settle,
     settleError,
     rejectAll,
+    rejectAllForHost,
     pendingCount() {
       return pending.size;
     },

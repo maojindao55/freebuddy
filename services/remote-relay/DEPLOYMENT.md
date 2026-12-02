@@ -2,6 +2,8 @@
 
 本手册覆盖 M2「公网 DEV 可访问环境」。当前仍使用显式 `DEV_AUTH_MODE` 临时令牌，不包含真实微信 `code2Session`、正式主机配对、Electron 远程写操作、小程序业务页面或终端能力。
 
+> **M4 部署前置说明：** 若需切换到 `DEV_AUTH_MODE=false` 的正式微信 `code2Session` 鉴权与 Relay 出站网络配置，请使用独立的 [Remote Relay M4 部署前置运维手册](./DEPLOYMENT-M4.md) 与 `deploy/compose.m4.yaml`，勿直接修改本 M2 流程或运行中的 M2 环境文件。
+
 ## DNS、备案与 TLS
 
 部署前必须具备：

@@ -22,9 +22,8 @@ export interface RelayEnvironment {
 }
 
 /**
- * TODO(W8): replace the `dev` and `prod` hosts with the ICP-filed domain configured in the
- * WeChat console before release. `project.config.json` keeps `urlCheck` enabled, so an
- * unregistered host cannot reach the network in the devtools or on a real device.
+ * The `dev` host is the M4 device-test domain. Set the `prod` host to the approved
+ * release domain before publishing. `project.config.json` keeps `urlCheck` enabled.
  */
 export const ENVIRONMENTS: Readonly<Record<EnvironmentName, RelayEnvironment>> = {
   local: {
@@ -36,8 +35,8 @@ export const ENVIRONMENTS: Readonly<Record<EnvironmentName, RelayEnvironment>> =
   },
   dev: {
     name: "dev",
-    httpBaseUrl: "https://relay-dev.example.com",
-    wsBaseUrl: "wss://relay-dev.example.com",
+    httpBaseUrl: "https://fb.okrd.cn",
+    wsBaseUrl: "wss://fb.okrd.cn",
     allowInsecureTransport: false,
     debugLogging: true
   },

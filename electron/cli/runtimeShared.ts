@@ -164,6 +164,47 @@ export type CliEvent =
   | { type: "done"; exitCode: number }
   | { type: "error"; message: string };
 
+export type CliEventSink = (event: CliEvent) => void;
+
+/**
+ * Main-process callers need the full process lifetime. Legacy CLI adapters
+ * return from cliRun after installing child listeners, before the child emits
+ * its terminal event; keep that existing cliRun contract for renderer callers.
+ */
+export async function waitForCliRunCompletion(
+  start: (sink: CliEventSink) => Promise<void>,
+  sink: CliEventSink
+): Promise<void> {
+  let started = false;
+  let done = false;
+  let resolveTerminal!: () => void;
+  let sinkError: unknown;
+  const terminal = new Promise<void>((resolve) => { resolveTerminal = resolve; });
+  const observe: CliEventSink = (event) => {
+    // A terminal event closes the stream even if persistence in the consumer
+    // fails. Later output or duplicate terminal callbacks must not overwrite
+    // the failure recovery path owned by that consumer.
+    if (done) return;
+    if (event.type === "started") started = true;
+    if (event.type === "done") {
+      done = true;
+      resolveTerminal();
+    }
+    try {
+      sink(event);
+    } catch (error) {
+      sinkError ??= error;
+    }
+  };
+
+  await start(observe);
+  if (!done && !started) {
+    throw new Error("CLI runtime returned without starting or completing");
+  }
+  if (!done) await terminal;
+  if (sinkError) throw sinkError;
+}
+
 export interface Running {
   child: ChildProcessByStdio<Writable, Readable, Readable>;
   pid: number;
@@ -259,6 +300,104 @@ export function updateTaskStatus(
         : {})
     });
     scheduleAgentUsageReconciliation();
+  }
+}
+
+/** Persist a child exit without replacing a terminal state already written by its owner. */
+export function finishTaskAfterChildExit(
+  id: string,
+  exitCode: number
+): "done" | "failed" | "killed" | "running" | undefined {
+  const db = getDb();
+  const previous = db
+    .prepare("SELECT adapter, status, started_at FROM cli_tasks WHERE id = ?")
+    .get(id) as
+    | { adapter: string; status: string; started_at: string | null }
+    | undefined;
+  if (!previous) return undefined;
+  if (previous.status === "killed") return "killed";
+  if (previous.status !== "running") {
+    return previous.status === "done" || previous.status === "failed"
+      ? previous.status
+      : undefined;
+  }
+
+  const status = exitCode === 0 ? "done" : "failed";
+  const now = new Date().toISOString();
+  const updated = db.prepare(`UPDATE cli_tasks SET
+      status = ?, exit_code = COALESCE(?, exit_code),
+      ended_at = COALESCE(?, ended_at), updated_at = ?
+    WHERE id = ? AND status = 'running'`)
+    .run(status, exitCode, now, now, id);
+  if (!updated.changes) {
+    const current = db.prepare("SELECT status FROM cli_tasks WHERE id = ?").get(id) as
+      | { status: string }
+      | undefined;
+    return current?.status === "running" || current?.status === "done" ||
+      current?.status === "failed" || current?.status === "killed"
+      ? current.status
+      : undefined;
+  }
+
+  trackTelemetryEvent("agent_run_finished", {
+    adapter: normalizeTelemetryAdapter(previous.adapter),
+    status,
+    duration_ms: telemetryDurationMs(previous.started_at ?? undefined),
+    exit_code: exitCode,
+    ...(status === "failed"
+      ? { error_category: categorizeTelemetryError(undefined) }
+      : {})
+  });
+  scheduleAgentUsageReconciliation();
+  return status;
+}
+
+/** Retry a child-exit task write only while the task is still running. */
+export function retryTaskAfterChildExit(id: string, exitCode: number): boolean {
+  try {
+    return finishTaskAfterChildExit(id, exitCode) !== "running";
+  } catch {
+    return false;
+  }
+}
+
+/** Mark only this run's still-running task failed when startup unwinds before a live process owns it. */
+export function failTaskAfterStartupError(
+  id: string,
+  errorMessage: string,
+  processActive: boolean
+): boolean {
+  if (processActive) return false;
+  const previous = getDb().prepare("SELECT adapter, status, started_at FROM cli_tasks WHERE id = ?").get(id) as
+    | { adapter: string; status: string; started_at: string | null }
+    | undefined;
+  if (!previous || previous.status !== "running") return false;
+  const now = new Date().toISOString();
+  const updated = getDb().prepare(`UPDATE cli_tasks SET status = 'failed', exit_code = -1,
+      error_message = COALESCE(error_message, ?), ended_at = COALESCE(ended_at, ?), updated_at = ?
+    WHERE id = ? AND status = 'running'`).run(errorMessage, now, now, id);
+  if (!updated.changes) return false;
+  trackTelemetryEvent("agent_run_finished", {
+    adapter: normalizeTelemetryAdapter(previous.adapter),
+    status: "failed",
+    duration_ms: telemetryDurationMs(previous.started_at ?? undefined),
+    exit_code: -1,
+    error_category: categorizeTelemetryError(errorMessage)
+  });
+  scheduleAgentUsageReconciliation();
+  return true;
+}
+
+/** Retry a confirmed-dead startup task write without changing an existing terminal state. */
+export function retryStartupTaskFailure(id: string, errorMessage: string): boolean {
+  try {
+    const task = getDb().prepare("SELECT status FROM cli_tasks WHERE id = ?").get(id) as
+      | { status: string }
+      | undefined;
+    if (!task || task.status !== "running") return true;
+    return failTaskAfterStartupError(id, errorMessage, false);
+  } catch {
+    return false;
   }
 }
 

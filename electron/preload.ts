@@ -1054,6 +1054,16 @@ const remote = {
   listAuditLog: (limit?: number) => ipcRenderer.invoke("remote:listAuditLog", limit)
 };
 
+const cloudRemote = {
+  status: () => ipcRenderer.invoke("cloudRemote:status"),
+  startPairing: (input: { endpoint: string; displayName: string }) =>
+    ipcRenderer.invoke("cloudRemote:startPairing", input),
+  cancelPairing: () => ipcRenderer.invoke("cloudRemote:cancelPairing"),
+  clearLocalCredentials: () => ipcRenderer.invoke("cloudRemote:clearLocalCredentials"),
+  connect: () => ipcRenderer.invoke("cloudRemote:connect"),
+  disconnect: () => ipcRenderer.invoke("cloudRemote:disconnect")
+};
+
 const game = {
   getState: (conversationId: string) => ipcRenderer.invoke("game:getState", conversationId),
   playerMove: (conversationId: string, actionId: string) =>
@@ -1218,6 +1228,7 @@ contextBridge.exposeInMainWorld("freebuddy", {
   debugLogs,
   shell: shellApi,
   remote,
+  cloudRemote,
   butlerBuddy,
   game,
   docStudio

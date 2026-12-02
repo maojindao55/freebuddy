@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/config"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/protocol"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/registry"
+	"github.com/freebuddy/freebuddy/services/remote-relay/internal/store"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/wsconn"
 )
 
@@ -19,13 +21,14 @@ const maxPendingRPCs = 10000
 
 // PendingRPC tracks an in-flight RPC request awaiting host response.
 type PendingRPC struct {
-	RequestID string
-	AdminConn *wsconn.WSConn
-	HostID    string
-	HostConn  *wsconn.WSConn
-	Deadline  time.Time
-	CreatedAt time.Time
-	Timer     *time.Timer
+	RequestID    string
+	AdminConn    *wsconn.WSConn
+	HostID       string
+	HostConn     *wsconn.WSConn
+	BindingEpoch int64
+	Deadline     time.Time
+	CreatedAt    time.Time
+	Timer        *time.Timer
 }
 
 // Router handles message routing between Admin and Host connections and manages RPC correlation.
@@ -34,10 +37,15 @@ type Router struct {
 	registry    *registry.Registry
 	logger      *slog.Logger
 	auditLogger *audit.Logger
+	hostStore   store.PairingStore
 
 	pendingMu sync.Mutex
 	pending   map[string]*PendingRPC
+	afterFunc func(time.Duration, func()) *time.Timer
 }
+
+// SetHostStore enables persistent revoked-host checks on admin routing.
+func (r *Router) SetHostStore(hostStore store.PairingStore) { r.hostStore = hostStore }
 
 // New creates a new message Router.
 func New(cfg config.Config, reg *registry.Registry, logger *slog.Logger, auditLogger *audit.Logger) *Router {
@@ -54,6 +62,7 @@ func New(cfg config.Config, reg *registry.Registry, logger *slog.Logger, auditLo
 		logger:      logger,
 		auditLogger: auditLogger,
 		pending:     make(map[string]*PendingRPC),
+		afterFunc:   time.AfterFunc,
 	}
 }
 
@@ -61,6 +70,13 @@ func New(cfg config.Config, reg *registry.Registry, logger *slog.Logger, auditLo
 func (r *Router) HandleAdminFrame(conn *wsconn.WSConn, env *protocol.Envelope) error {
 	if env == nil {
 		return errors.New("nil envelope")
+	}
+
+	if conn != nil && (conn.IsRevoked() || conn.IsSessionExpired(time.Now().UTC())) {
+		if conn.IsSessionExpired(time.Now().UTC()) {
+			conn.TriggerExpired()
+		}
+		return wsconn.ErrClosed
 	}
 
 	if conn == nil || conn.Role() != protocol.RoleAdmin {
@@ -130,9 +146,24 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 		}
 	}
 
+	// Revocation is authoritative in SQLite, including after a Relay restart.
+	if revoked, err := r.isHostRevoked(conn.Context(), env.HostID); err != nil {
+		_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+		return nil
+	} else if revoked {
+		_ = conn.SendEnvelope(newHostRevokedRpcResponse(env.ID, env.HostID))
+		return nil
+	}
 	// 3. Check if target host is online
 	hostConn, online := r.registry.GetHost(env.HostID)
 	if !online {
+		if revoked, err := r.isHostRevoked(conn.Context(), env.HostID); err != nil {
+			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+			return nil
+		} else if revoked {
+			_ = conn.SendEnvelope(newHostRevokedRpcResponse(env.ID, env.HostID))
+			return nil
+		}
 		r.logger.Debug("target host is offline for rpc request",
 			slog.String("request_id", env.ID),
 			slog.String("host_id", env.HostID),
@@ -187,37 +218,64 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 	}
 
 	pRPC := &PendingRPC{
-		RequestID: reqID,
-		AdminConn: conn,
-		HostID:    env.HostID,
-		HostConn:  hostConn,
-		Deadline:  deadline,
-		CreatedAt: time.Now(),
+		RequestID:    reqID,
+		AdminConn:    conn,
+		HostID:       env.HostID,
+		HostConn:     hostConn,
+		BindingEpoch: hostConn.BindingEpoch(),
+		Deadline:     deadline,
+		CreatedAt:    time.Now(),
 	}
 
-	pRPC.Timer = time.AfterFunc(timeoutDuration, func() {
-		r.handleRPCTimeout(reqID)
+	afterFn := r.afterFunc
+	if afterFn == nil {
+		afterFn = time.AfterFunc
+	}
+	pRPC.Timer = afterFn(timeoutDuration, func() {
+		r.handleRPCTimeout(reqID, pRPC)
 	})
 
 	r.pending[reqID] = pRPC
 	r.pendingMu.Unlock()
 
+	// Re-check binding validity after pending registration so concurrent revoke
+	// or revoke+rebind either fails here or is cleaned up by OnHostRevoked /
+	// completeClaimedPending without forwarding to an old connection or ever
+	// returning host_offline.
+	if invalidated, err := r.isBindingInvalidated(conn.Context(), env.HostID, pRPC.BindingEpoch); invalidated || err != nil {
+		if claimed, ok := r.claimPending(reqID, pRPC); ok {
+			if err != nil {
+				_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+			} else {
+				r.failPendingAsRevoked(claimed)
+			}
+		}
+		return nil
+	}
+
+	if conn.IsRevoked() || conn.IsSessionExpired(time.Now().UTC()) {
+		if conn.IsSessionExpired(time.Now().UTC()) {
+			conn.TriggerExpired()
+		}
+		_, _ = r.claimPending(reqID, pRPC)
+		return nil
+	}
+
 	// 6. Forward envelope to host connection
 	if err := hostConn.SendEnvelope(env); err != nil {
-		r.pendingMu.Lock()
-		if p, ok := r.pending[reqID]; ok {
-			p.Timer.Stop()
-			delete(r.pending, reqID)
+		claimed, ok := r.claimPending(reqID, pRPC)
+		if !ok {
+			return nil
 		}
-		r.pendingMu.Unlock()
-
-		r.logger.Warn("failed to forward rpc request to host",
-			slog.String("request_id", env.ID),
-			slog.String("host_id", env.HostID),
-			slog.String("error", err.Error()),
-		)
-		errEnv := protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeHostOffline, "failed to send rpc to host", true, nil)
-		_ = conn.SendEnvelope(errEnv)
+		r.completeClaimedPending(claimed, func(p *PendingRPC) {
+			r.logger.Warn("failed to forward rpc request to host",
+				slog.String("request_id", env.ID),
+				slog.String("host_id", env.HostID),
+				slog.String("error", err.Error()),
+			)
+			errEnv := protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeHostOffline, "failed to send rpc to host", true, nil)
+			_ = p.AdminConn.SendEnvelope(errEnv)
+		})
 		return nil
 	}
 
@@ -241,14 +299,56 @@ func (r *Router) handleAdminResume(conn *wsconn.WSConn, env *protocol.Envelope) 
 		return nil
 	}
 
+	if r.hostStore != nil {
+		host, err := r.hostStore.GetHost(conn.Context(), env.HostID)
+		if err == nil && host.RevokedAt != nil {
+			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "Host is revoked", false, nil))
+			return nil
+		}
+		if err != nil && !errors.Is(err, store.ErrHostNotFound) {
+			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+			return nil
+		}
+	}
+
 	hostConn, online := r.registry.GetHost(env.HostID)
 	if !online {
+		if revoked, err := r.isHostRevoked(conn.Context(), env.HostID); err != nil {
+			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+			return nil
+		} else if revoked {
+			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "Host is revoked", false, nil))
+			return nil
+		}
 		errEnv := protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeHostOffline, "target host is offline", true, nil)
 		_ = conn.SendEnvelope(errEnv)
 		return nil
 	}
 
+	bindingEpoch := hostConn.BindingEpoch()
+	if invalidated, err := r.isBindingInvalidated(conn.Context(), env.HostID, bindingEpoch); err != nil {
+		_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+		return nil
+	} else if invalidated {
+		_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "Host is revoked", false, nil))
+		return nil
+	}
+
+	if conn.IsRevoked() || conn.IsSessionExpired(time.Now().UTC()) {
+		if conn.IsSessionExpired(time.Now().UTC()) {
+			conn.TriggerExpired()
+		}
+		return nil
+	}
+
 	if err := hostConn.SendEnvelope(env); err != nil {
+		if invalidated, checkErr := r.isBindingInvalidated(conn.Context(), env.HostID, bindingEpoch); checkErr != nil {
+			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+			return nil
+		} else if invalidated {
+			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "Host is revoked", false, nil))
+			return nil
+		}
 		errEnv := protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeHostOffline, "failed to send resume to host", true, nil)
 		_ = conn.SendEnvelope(errEnv)
 		return nil
@@ -377,10 +477,8 @@ func (r *Router) handleHostRpcResponse(conn *wsconn.WSConn, env *protocol.Envelo
 		return fmt.Errorf("failed to unmarshal rpc.response payload: %w", err)
 	}
 
-	r.pendingMu.Lock()
-	pRPC, found := r.pending[resp.RequestID]
-	if !found || pRPC.HostID != conn.HostID() || (pRPC.HostConn != nil && pRPC.HostConn != conn) {
-		r.pendingMu.Unlock()
+	pRPC, found := r.claimPendingForHost(resp.RequestID, conn.HostID(), conn)
+	if !found {
 		r.logger.Debug("unmatched, late, or wrong-host rpc.response from host dropped",
 			slog.String("request_id", resp.RequestID),
 			slog.String("host_id", conn.HostID()),
@@ -399,28 +497,28 @@ func (r *Router) handleHostRpcResponse(conn *wsconn.WSConn, env *protocol.Envelo
 		return nil
 	}
 
-	pRPC.Timer.Stop()
-	delete(r.pending, resp.RequestID)
-	r.pendingMu.Unlock()
+	// Linearize completion with any committed host revocation before forwarding
+	// a host response: if RevokeHost committed in SQLite before this check, fail
+	// once as rpc.response not_found (retryable: false) instead of forwarding.
+	r.completeClaimedPending(pRPC, func(p *PendingRPC) {
+		duration := time.Since(p.CreatedAt)
+		if err := p.AdminConn.SendEnvelope(env); err != nil {
+			r.logger.Debug("failed to send rpc response to admin",
+				slog.String("request_id", resp.RequestID),
+				slog.String("error", err.Error()),
+			)
+		}
 
-	// Forward response strictly to originating admin connection
-	duration := time.Since(pRPC.CreatedAt)
-	if err := pRPC.AdminConn.SendEnvelope(env); err != nil {
-		r.logger.Debug("failed to send rpc response to admin",
-			slog.String("request_id", resp.RequestID),
-			slog.String("error", err.Error()),
-		)
-	}
-
-	r.auditLogger.Log(audit.Event{
-		ActorType:  audit.ActorTypeHost,
-		ActorID:    conn.ID(),
-		Action:     audit.ActionRpcCompleted,
-		TargetType: "admin",
-		TargetID:   pRPC.AdminConn.ID(),
-		Outcome:    "ok",
-		RequestID:  resp.RequestID,
-		Duration:   duration,
+		r.auditLogger.Log(audit.Event{
+			ActorType:  audit.ActorTypeHost,
+			ActorID:    conn.ID(),
+			Action:     audit.ActionRpcCompleted,
+			TargetType: "admin",
+			TargetID:   p.AdminConn.ID(),
+			Outcome:    "ok",
+			RequestID:  resp.RequestID,
+			Duration:   duration,
+		})
 	})
 
 	return nil
@@ -475,69 +573,227 @@ func (r *Router) handleHostError(conn *wsconn.WSConn, env *protocol.Envelope) er
 	}
 
 	if env.ID != "" {
-		r.pendingMu.Lock()
-		pRPC, found := r.pending[env.ID]
-		if found && pRPC.HostID == conn.HostID() && (pRPC.HostConn == nil || pRPC.HostConn == conn) {
-			pRPC.Timer.Stop()
-			delete(r.pending, env.ID)
-			r.pendingMu.Unlock()
-			_ = pRPC.AdminConn.SendEnvelope(env)
+		if pRPC, found := r.claimPendingForHost(env.ID, conn.HostID(), conn); found {
+			r.completeClaimedPending(pRPC, func(p *PendingRPC) {
+				_ = p.AdminConn.SendEnvelope(env)
+			})
 			return nil
 		}
-		r.pendingMu.Unlock()
 	}
 	return nil
 }
 
-func (r *Router) handleRPCTimeout(reqID string) {
-	r.pendingMu.Lock()
-	pRPC, found := r.pending[reqID]
+func (r *Router) handleRPCTimeout(reqID string, expected *PendingRPC) {
+	pRPC, found := r.claimPending(reqID, expected)
 	if !found {
-		r.pendingMu.Unlock()
 		return
 	}
-	delete(r.pending, reqID)
+
+	r.completeClaimedPending(pRPC, func(p *PendingRPC) {
+		r.logger.Debug("rpc timeout waiting for host response",
+			slog.String("request_id", reqID),
+			slog.String("host_id", p.HostID),
+		)
+
+		r.auditLogger.Log(audit.Event{
+			ActorType:  audit.ActorTypeSystem,
+			ActorID:    "relay",
+			Action:     audit.ActionRpcTimeout,
+			TargetType: "admin",
+			TargetID:   p.AdminConn.ID(),
+			Outcome:    "error",
+			RequestID:  reqID,
+			ErrorCode:  protocol.ErrCodeRpcTimeout,
+			Duration:   time.Since(p.CreatedAt),
+		})
+
+		errEnv := protocol.NewErrorEnvelope(reqID, p.HostID, protocol.ErrCodeRpcTimeout, "rpc request timed out waiting for host response", true, nil)
+		_ = p.AdminConn.SendEnvelope(errEnv)
+	})
+}
+
+// OnHostRevoked fails all in-flight pending RPCs for a revoked host with
+// protocol-compliant rpc.response not_found (retryable: false).
+func (r *Router) OnHostRevoked(hostID string) {
+	r.pendingMu.Lock()
+	var revokedRPCs []*PendingRPC
+	for reqID, pRPC := range r.pending {
+		if pRPC.HostID == hostID {
+			if pRPC.Timer != nil {
+				pRPC.Timer.Stop()
+			}
+			delete(r.pending, reqID)
+			revokedRPCs = append(revokedRPCs, pRPC)
+		}
+	}
 	r.pendingMu.Unlock()
 
-	r.logger.Debug("rpc timeout waiting for host response",
-		slog.String("request_id", reqID),
-		slog.String("host_id", pRPC.HostID),
-	)
-
-	r.auditLogger.Log(audit.Event{
-		ActorType:  audit.ActorTypeSystem,
-		ActorID:    "relay",
-		Action:     audit.ActionRpcTimeout,
-		TargetType: "admin",
-		TargetID:   pRPC.AdminConn.ID(),
-		Outcome:    "error",
-		RequestID:  reqID,
-		ErrorCode:  protocol.ErrCodeRpcTimeout,
-		Duration:   time.Since(pRPC.CreatedAt),
-	})
-
-	errEnv := protocol.NewErrorEnvelope(reqID, pRPC.HostID, protocol.ErrCodeRpcTimeout, "rpc request timed out waiting for host response", true, nil)
-	_ = pRPC.AdminConn.SendEnvelope(errEnv)
+	for _, pRPC := range revokedRPCs {
+		r.failPendingAsRevoked(pRPC)
+	}
 }
 
 // OnHostDisconnect cleans up pending RPCs targeting this specific host connection.
 func (r *Router) OnHostDisconnect(hostID string, conn *wsconn.WSConn) {
 	r.pendingMu.Lock()
-	defer r.pendingMu.Unlock()
-
+	var orphaned []*PendingRPC
 	for reqID, pRPC := range r.pending {
 		if pRPC.HostID == hostID && (conn == nil || pRPC.HostConn == nil || pRPC.HostConn == conn) {
-			pRPC.Timer.Stop()
+			if pRPC.Timer != nil {
+				pRPC.Timer.Stop()
+			}
 			delete(r.pending, reqID)
+			orphaned = append(orphaned, pRPC)
+		}
+	}
+	r.pendingMu.Unlock()
 
+	for _, pRPC := range orphaned {
+		r.completeClaimedPending(pRPC, func(p *PendingRPC) {
 			r.logger.Debug("host disconnected; returning host_offline for pending rpc",
-				slog.String("request_id", reqID),
+				slog.String("request_id", p.RequestID),
 				slog.String("host_id", hostID),
 			)
 
-			errEnv := protocol.NewErrorEnvelope(reqID, hostID, protocol.ErrCodeHostOffline, "target host disconnected", true, nil)
-			_ = pRPC.AdminConn.SendEnvelope(errEnv)
+			errEnv := protocol.NewErrorEnvelope(p.RequestID, hostID, protocol.ErrCodeHostOffline, "target host disconnected", true, nil)
+			_ = p.AdminConn.SendEnvelope(errEnv)
+		})
+	}
+}
+
+func (r *Router) claimPending(reqID string, expected *PendingRPC) (*PendingRPC, bool) {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	cur, ok := r.pending[reqID]
+	if !ok || (expected != nil && cur != expected) {
+		return nil, false
+	}
+	if cur.Timer != nil {
+		cur.Timer.Stop()
+	}
+	delete(r.pending, reqID)
+	return cur, true
+}
+
+func (r *Router) claimPendingForHost(reqID, hostID string, conn *wsconn.WSConn) (*PendingRPC, bool) {
+	r.pendingMu.Lock()
+	defer r.pendingMu.Unlock()
+	pRPC, found := r.pending[reqID]
+	if !found || pRPC.HostID != hostID || (pRPC.HostConn != nil && pRPC.HostConn != conn) {
+		return nil, false
+	}
+	if pRPC.Timer != nil {
+		pRPC.Timer.Stop()
+	}
+	delete(r.pending, reqID)
+	return pRPC, true
+}
+
+// completeClaimedPending performs the shared post-claim linearization check
+// against committed SQLite host revocation and binding epoch before executing
+// the normal completion callback. Because the caller has already removed pRPC
+// from r.pending, at most one completion path (normal, timeout, disconnect, or
+// OnHostRevoked) can ever emit a terminal frame for pRPC. Any store error
+// fails closed so an unverified response cannot be forwarded.
+func (r *Router) completeClaimedPending(pRPC *PendingRPC, normalFn func(*PendingRPC)) {
+	var ctx context.Context
+	if pRPC.AdminConn != nil {
+		ctx = pRPC.AdminConn.Context()
+	}
+	invalidated, err := r.isBindingInvalidated(ctx, pRPC.HostID, pRPC.BindingEpoch)
+	if err != nil {
+		r.logger.Warn("host binding check failed; failing closed",
+			slog.String("request_id", pRPC.RequestID),
+			slog.String("host_id", pRPC.HostID),
+			slog.String("error", err.Error()),
+		)
+		r.auditLogger.Log(audit.Event{
+			ActorType:  audit.ActorTypeSystem,
+			ActorID:    "relay",
+			Action:     audit.ActionRpcRejected,
+			TargetType: "host",
+			TargetID:   pRPC.HostID,
+			Outcome:    "error",
+			RequestID:  pRPC.RequestID,
+			ErrorCode:  protocol.ErrCodeInternalError,
+		})
+		_ = pRPC.AdminConn.SendEnvelope(protocol.NewErrorEnvelope(pRPC.RequestID, pRPC.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+		return
+	}
+	if invalidated {
+		r.failPendingAsRevoked(pRPC)
+		return
+	}
+	normalFn(pRPC)
+}
+
+func (r *Router) failPendingAsRevoked(pRPC *PendingRPC) {
+	r.logger.Debug("host revoked; returning not_found rpc.response for pending rpc",
+		slog.String("request_id", pRPC.RequestID),
+		slog.String("host_id", pRPC.HostID),
+	)
+	r.auditLogger.Log(audit.Event{
+		ActorType:  audit.ActorTypeSystem,
+		ActorID:    "relay",
+		Action:     audit.ActionRpcRejected,
+		TargetType: "host",
+		TargetID:   pRPC.HostID,
+		Outcome:    "error",
+		RequestID:  pRPC.RequestID,
+		ErrorCode:  protocol.ErrCodeNotFound,
+	})
+	_ = pRPC.AdminConn.SendEnvelope(newHostRevokedRpcResponse(pRPC.RequestID, pRPC.HostID))
+}
+
+func (r *Router) isHostRevoked(ctx context.Context, hostID string) (bool, error) {
+	return r.isBindingInvalidated(ctx, hostID, 0)
+}
+
+func (r *Router) isBindingInvalidated(ctx context.Context, hostID string, expectedEpoch int64) (bool, error) {
+	if r.hostStore == nil || hostID == "" {
+		return false, nil
+	}
+	if ctx == nil || ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+	}
+	host, err := r.hostStore.GetHost(ctx, hostID)
+	if err != nil {
+		if errors.Is(err, store.ErrHostNotFound) {
+			if expectedEpoch > 0 {
+				return true, nil
+			}
+			return false, nil
 		}
+		return false, err
+	}
+	if host.RevokedAt != nil {
+		return true, nil
+	}
+	if expectedEpoch > 0 && host.BindingEpoch != expectedEpoch {
+		return true, nil
+	}
+	return false, nil
+}
+
+func newHostRevokedRpcResponse(requestID, hostID string) *protocol.Envelope {
+	payload, _ := json.Marshal(protocol.RpcResponsePayload{
+		RequestID: requestID,
+		Ok:        false,
+		Error: &protocol.StructuredError{
+			Code:      protocol.ErrCodeNotFound,
+			Message:   "Host is revoked",
+			Retryable: false,
+		},
+	})
+	return &protocol.Envelope{
+		V:       protocol.ProtocolVersion,
+		Type:    protocol.FrameTypeRpcResponse,
+		ID:      protocol.GenerateMessageID(),
+		HostID:  hostID,
+		SentAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		Payload: payload,
 	}
 }
 

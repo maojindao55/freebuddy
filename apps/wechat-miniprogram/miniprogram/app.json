@@ -1,15 +1,16 @@
 {
   "pages": [
     "pages/index/index",
+    "pages/pairing/pairing",
     "pages/home/home",
     "pages/conversations/conversations",
     "pages/chat/chat"
   ],
   "window": {
-    "navigationBarBackgroundColor": "#14161a",
+    "navigationBarBackgroundColor": "#0b0f19",
     "navigationBarTextStyle": "white",
     "navigationBarTitleText": "FreeBuddy 远程管理",
-    "backgroundColor": "#14161a",
+    "backgroundColor": "#0b0f19",
     "backgroundTextStyle": "light"
   },
   "style": "v2"

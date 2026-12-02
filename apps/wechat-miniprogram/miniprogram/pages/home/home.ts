@@ -30,10 +30,19 @@ Page({
     projects: [],
     pendingDecisions: [],
     activeTasks: [],
+    activeRuns: [],
     hasPendingDecisions: false,
+    canWrite: false,
     credentialNotice: "",
     isDevConnection: false,
-    hostStatusError: null
+    selectedHostId: "",
+    canOpenPairing: false,
+    canRevokeHost: false,
+    revokeHint: "",
+    hostStatusError: null,
+    revokeInFlight: false,
+    revokeNotice: "",
+    revokeError: ""
   } as HomePageData,
 
   controller: null as HomeController | null,
@@ -46,6 +55,8 @@ Page({
       auth: session.auth,
       runtime: getPageRuntime(),
       environmentName: session.environment.name,
+      api: session.api,
+      environment: session.environment,
       setData: (data) => this.setData(data)
     });
   },
@@ -62,6 +73,10 @@ Page({
     this.controller?.stop();
   },
 
+  onPullDownRefresh() {
+    this.controller?.refresh();
+  },
+
   onReconnect(_event: DatasetEventLike) {
     this.controller?.reconnect();
   },
@@ -70,7 +85,37 @@ Page({
     this.controller?.openConversations();
   },
 
+  onOpenPairing(_event: DatasetEventLike) {
+    this.controller?.openPairing();
+  },
+
+  onOpenLogin(_event: DatasetEventLike) {
+    this.controller?.openLogin();
+  },
+
   onLogout(_event: DatasetEventLike) {
     this.controller?.logout();
+  },
+
+  onRevokeHost(_event: DatasetEventLike) {
+    void this.controller?.revokeHost();
+  },
+
+  onOpenRun(event: DatasetEventLike) {
+    this.controller?.openRunConversation(event?.currentTarget?.dataset?.conversationId);
+  },
+
+  onApproveDecision(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.approveDecision(dataset.id, dataset.kind);
+  },
+
+  onDenyDecision(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.denyDecision(dataset.id, dataset.kind);
+  },
+
+  onConfirmDecision(event: DatasetEventLike) {
+    this.controller?.confirmDecision(event?.currentTarget?.dataset?.id);
   }
 });

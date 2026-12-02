@@ -21,7 +21,8 @@
  * decides whether a connection resumes or takes a snapshot, whether an event may be applied, and
  * how a snapshot replaces the caches. This file only hands it the frames the transport admitted.
  *
- * Deliberately *not* here: no page, no UI state, no write method, and no terminal.
+ * Deliberately *not* here: no page, no UI state and no terminal. The only write is the gated
+ * single-method seam in `services/writeRpc.ts`; the App owns its pending state in `sendFlow.ts`.
  */
 
 import { getHostTargetRegistry, type HostTargetRegistry, type HostTargetState } from "../config/hostTarget";
@@ -38,6 +39,14 @@ import { createRelaySocket, type ConnectionSnapshot, type RelaySocketHandlers } 
 import { createRpcClient, type RpcClient, type RpcFailure } from "./rpcClient";
 import { createResumeManager, type ResumeManager } from "./resumeManager";
 import type { ResumeCursorStorage } from "./resumeCursorStorage";
+import { createActionFlow, type ActionFlow } from "./actionFlow";
+import { createSendFlow, type SendFlow } from "./sendFlow";
+import {
+  createWriteRpcApi,
+  M5_WRITE_ALLOWLIST,
+  type SecureEntropy,
+  type WriteRpcApi
+} from "./writeRpc";
 
 /** A dropped transport means the request may already have reached the host. */
 const DISCONNECTED_FAILURE: RpcFailure = {
@@ -100,6 +109,12 @@ export interface AdminConnectionOptions {
   readonly resumeStorage?: ResumeCursorStorage;
   readonly maxPending?: number;
   readonly handlers?: RelaySocketHandlers;
+  /** Secure entropy for write idempotency keys. Absent means writes are refused locally. */
+  readonly entropy?: SecureEntropy;
+  /** Environment/credential gate supplied by the App; combined with online + selected host here. */
+  readonly canWrite?: () => boolean;
+  /** For the isolated local desktop session: the fixed host may not be replaced. */
+  readonly lockHostId?: boolean;
 }
 
 export interface AdminConnection {
@@ -117,16 +132,39 @@ export interface AdminConnection {
   close(reason: string): void;
   /** Closes the transport and drops the credential: no later connect can reuse it. */
   signOut(reason: string): void;
+  /** Clear a reversible `suspend()` so a restored session may dial again. */
+  resumeTransport(): void;
   notifyForeground(): void;
   notifyBackground(): void;
   notifyNetworkChange(isConnected: boolean): void;
+  /**
+   * Called at the refresh-success boundary. Resumes a foreground connection that is `signedOut`
+   * only because its reconnect attempt found the (now rotated) access token expired. Returns true
+   * when it actually dialed. No-op for a background, explicitly closed, disposed or still-live
+   * connection; never refreshes and never touches resume/host state.
+   */
+  resumeAfterCredentialRefresh(): boolean;
   getSnapshot(): ConnectionSnapshot;
   subscribe(listener: (snapshot: ConnectionSnapshot) => void): () => void;
   onEvent(listener: (frame: EventFrame) => void): () => void;
   onSnapshot(listener: (frame: SnapshotFrame) => void): () => void;
   pendingCount(): number;
   dispose(): void;
+  /**
+   * Reversible transport detach: close the single socket and settle in-flight work, but do NOT
+   * flush cursors, clear a credential, or drop the host target. Used when switching to the
+   * isolated local-dev-desktop session so another environment's persisted state is untouched.
+   */
+  suspend(): void;
   readonly reads: ReadRpcApi;
+  /** Single-method typed write seam. No generic `call(method, ...)` is exposed. */
+  readonly writes: WriteRpcApi;
+  /** App-owned pending send state: phases, drafts, keys and recovery hints. */
+  readonly sends: SendFlow;
+  /** App-owned stop/decision state: single-flight, unknown-outcome lock, same-key recovery. */
+  readonly actions: ActionFlow;
+  /** Full gate for the one supported write, including online + selected host. */
+  canWrite(): boolean;
   /** Recovery + cache coordination. Pages read state from here, never from the socket. */
   readonly state: AdminState;
   readonly resume: ResumeManager;
@@ -144,6 +182,33 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
 
   const eventListeners = new Set<(frame: EventFrame) => void>();
   const snapshotListeners = new Set<(frame: SnapshotFrame) => void>();
+  const devSnapshotRetryDelays = [250, 500, 1_000, 2_000, 3_000];
+  let devSnapshotTimer: unknown = null;
+  let devSnapshotAttempts = 0;
+
+  function clearDevSnapshotRetry(): void {
+    if (devSnapshotTimer === null) return;
+    options.scheduler.clearTimeout(devSnapshotTimer);
+    devSnapshotTimer = null;
+  }
+
+  function waitingForDevSnapshot(): boolean {
+    if (options.lockHostId !== true || disposed || suspended) return false;
+    const snapshot = socket.getSnapshot();
+    const hostId = hostTarget.getHostId();
+    return snapshot.status === "online" && !snapshot.suspended && hostId !== null && !resume.state(hostId).materialized;
+  }
+
+  function retryDevSnapshot(code: RemoteErrorCode): void {
+    if (code !== "host_offline" || devSnapshotTimer !== null || !waitingForDevSnapshot()) return;
+    const delay = devSnapshotRetryDelays[devSnapshotAttempts];
+    if (delay === undefined) return;
+    devSnapshotAttempts += 1;
+    devSnapshotTimer = options.scheduler.setTimeout(() => {
+      devSnapshotTimer = null;
+      if (waitingForDevSnapshot()) void state.requestSnapshot("等待本机开发版主机上线");
+    }, delay);
+  }
 
   const rpcClient: RpcClient = createRpcClient({
     // Evaluated per call, so it always targets the live socket rather than a captured one.
@@ -151,7 +216,8 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     scheduler: options.scheduler,
     isoNow: options.isoNow,
     nextId,
-    maxPending: options.maxPending
+    maxPending: options.maxPending,
+    writeAllowlist: M5_WRITE_ALLOWLIST
   });
 
   const socket = createRelaySocket({
@@ -166,6 +232,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     handlers: {
       ...options.handlers,
       onStatusChange(snapshot) {
+        if (snapshot.status !== "online" || snapshot.suspended) clearDevSnapshotRetry();
         // Mirror the socket snapshot into the connection store so a page reads one source of
         // truth: status/reason/limits from the socket, plus the resync and diagnostic fields
         // `adminState` maintains. Without this a page would have to subscribe to both.
@@ -194,6 +261,8 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
         options.handlers?.onAuthOk?.(frame);
         // A connection is only useful once it has a baseline: resume from the last completely
         // applied seq, or take the snapshot when there is nothing to resume from.
+        clearDevSnapshotRetry();
+        devSnapshotAttempts = 0;
         state.onAuthenticated();
       },
       onEventFrame(frame) {
@@ -217,13 +286,21 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
         // Fail every in-flight request now: once the transport is gone its outcome is unknown
         // and must be re-read, never assumed and never blindly retried.
         rpcClient.rejectAll(DISCONNECTED_FAILURE);
+        // A send that was in flight keeps its key and becomes explicitly unknown in the UI.
+        sends.onTransportLost();
+        actions.onTransportLost();
       }
     }
   });
+  socket.setExpectedHostId(hostTarget.getHostId());
 
   const reads = createReadRpcApi(rpcClient, () => hostTarget.getHostId());
 
   let recoveryInFlight = false;
+  let sessionEpoch = 0;
+  let disposed = false;
+  /** Set by a reversible suspend; blocks every reconnect path until `resume()`. */
+  let suspended = false;
 
   /**
    * Reacts to a credential the Relay rejected. Recovery is attempted once at a time: two
@@ -232,14 +309,15 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
    * what the UI reports.
    */
   function recoverFromRejection(code: RemoteErrorCode | null): void {
-    if (recoveryInFlight) {
+    if (recoveryInFlight || disposed) {
       return;
     }
+    const startEpoch = sessionEpoch;
     recoveryInFlight = true;
     void credential
       .handleAuthRejected(code)
       .then((recovered) => {
-        if (!recovered) {
+        if (disposed || !recovered || startEpoch !== sessionEpoch) {
           return;
         }
         // `forbidden` is sticky by design, so the only way back to a usable socket is a fresh
@@ -273,12 +351,53 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       ),
     getHostId: () => hostTarget.getHostId(),
     canSend: () => socket.getSnapshot().status === "online",
-    nowMs: () => Date.now()
+    nowMs: () => Date.now(),
+    onSnapshotError: retryDevSnapshot
+  });
+
+  /**
+   * The App supplies the environment/credential gate; the transport adds the two facts only it
+   * knows (an online socket and an explicitly selected host). Every write is re-gated per call.
+   */
+  function canWriteNow(): boolean {
+    if (options.canWrite === undefined || options.canWrite() !== true) {
+      return false;
+    }
+    return socket.getSnapshot().status === "online" && hostTarget.getHostId() !== null;
+  }
+
+  const writes: WriteRpcApi = createWriteRpcApi({
+    client: rpcClient,
+    getHostId: () => hostTarget.getHostId(),
+    // No entropy source in a test/default composition means no write is ever framed.
+    entropy: options.entropy ?? { randomBytes: async () => null },
+    canWrite: canWriteNow,
+    isoNow: options.isoNow
+  });
+
+  const sends: SendFlow = createSendFlow({
+    writes,
+    getHostId: () => hostTarget.getHostId(),
+    // The readback is the same path the chat page already uses; no new protocol call.
+    loadMessages: (conversationId) => state.loadMessages(conversationId, true)
+  });
+
+  const actions: ActionFlow = createActionFlow({
+    writes,
+    getHostId: () => hostTarget.getHostId(),
+    stores,
+    // The existing snapshot path: confirmation reads host truth before any same-key replay.
+    refreshSnapshot: () => state.requestSnapshot("确认操作结果")
   });
 
   return {
     setToken(raw) {
-      return tokenSession.setToken(raw);
+      const result = tokenSession.setToken(raw);
+      // `forbidden` is sticky for the rejected token; replacing it lets the operator reconnect.
+      if (result.accepted && socket.getSnapshot().status === "forbidden") {
+        socket.close("已更新本地 DEV 令牌");
+      }
+      return result;
     },
 
     clearToken() {
@@ -294,6 +413,11 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     },
 
     setHostId(hostId) {
+      if (options.lockHostId === true && hostId !== hostTarget.getHostId()) {
+        // The local desktop target is fixed by config, not by the operator. The old DEV panel
+        // must not be able to repoint this session after returning to the connect page.
+        return hostTarget.getState();
+      }
       const previous = hostTarget.getHostId();
       const target = hostTarget.setHostId(hostId);
       // Every later frame is bound to this identity, so admission uses the same source of truth.
@@ -304,6 +428,13 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       }
       // Caches are host-scoped: the previous host's entities must not survive the switch.
       state.onHostChanged(previous, target.hostId);
+      if (previous !== null) {
+        // A send bound to the old host can no longer be confirmed; settle it as unknown so a late
+        // answer is dropped and the operator is told instead of seeing a stuck "sending" state.
+        rpcClient.rejectAllForHost(previous, DISCONNECTED_FAILURE);
+      }
+      sends.onHostChanged(previous, target.hostId);
+      actions.onHostChanged(previous, target.hostId);
       // Establish the new host's baseline now, while the transport is still usable.
       if (target.hostId !== null) {
         state.onAuthenticated();
@@ -316,6 +447,11 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     },
 
     connect(reason) {
+      // A suspended (swapped-out) session must never dial again: a late WeChat login or refresh
+      // callback would otherwise create a second, cloud-bound socket beside the local one.
+      if (suspended || disposed) {
+        return;
+      }
       socket.connect(reason);
     },
 
@@ -327,28 +463,54 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     },
 
     signOut(reason) {
+      sessionEpoch += 1;
       socket.close(reason);
       // Both layers: the credential owner drops a persisted WeChat session, and the transport's
       // own DEV session is cleared as well, so no combination can survive an explicit sign-out.
       credential.clear();
       tokenSession.clear();
+      hostTarget.setHostId(null);
+      socket.setExpectedHostId(null);
       rpcClient.rejectAll(DISCONNECTED_FAILURE);
+      sends.onSessionEnded();
+      actions.onSessionEnded();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
       state.clearAll();
     },
 
     notifyForeground() {
       socket.notifyForeground();
+      if (devSnapshotTimer === null && waitingForDevSnapshot()) {
+        void state.requestSnapshot("恢复本机开发版快照");
+      }
     },
 
     notifyBackground() {
       // WeChat may reclaim the app here; the cursor is persisted while it is still accurate.
       state.flush();
+      clearDevSnapshotRetry();
       socket.notifyBackground();
     },
 
     notifyNetworkChange(isConnected) {
       socket.notifyNetworkChange(isConnected);
+    },
+
+    resumeAfterCredentialRefresh() {
+      if (disposed || suspended) {
+        return false;
+      }
+      const snap = socket.getSnapshot();
+      if (snap.suspended || snap.status !== "signedOut" || snap.signedOutForMissingCredential !== true) {
+        return false;
+      }
+      // A successful rotation must not turn into a dial with a still-unusable credential, and a
+      // socket that is already alive never gets reopened from this path.
+      if (credential.getAccessToken() === null) {
+        return false;
+      }
+      socket.connect("凭证刷新后恢复前台连接");
+      return true;
     },
 
     getSnapshot() {
@@ -378,14 +540,37 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     },
 
     dispose() {
+      disposed = true;
+      clearDevSnapshotRetry();
+      sessionEpoch += 1;
       state.flush();
       socket.close("dispose");
       rpcClient.dispose();
+      sends.onSessionEnded();
+      actions.onSessionEnded();
       eventListeners.clear();
       snapshotListeners.clear();
     },
 
+    suspend() {
+      sessionEpoch += 1;
+      // Reversible detach, not sign-out: closing the socket already settles in-flight RPCs and
+      // marks sends `unknown` (key and draft preserved). Do NOT call `sends.onSessionEnded()` —
+      // that is sign-out cleanup and would destroy the state we promised to restore.
+      // No `state.flush()`, `credential.clear()`, `tokenSession.clear()` or host drop either.
+      suspended = true;
+      socket.close("切换到本机开发版");
+    },
+
+    resumeTransport() {
+      suspended = false;
+    },
+
     reads,
+    writes,
+    sends,
+    actions,
+    canWrite: canWriteNow,
     state,
     resume,
     stores

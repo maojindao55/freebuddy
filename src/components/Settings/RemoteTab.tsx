@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 
 import { copyToClipboard as writeClipboard } from "@/utils/clipboard";
+import { CloudRemotePanel } from "./CloudRemotePanel";
 
 const MIN_PASSWORD_LENGTH = 8;
 const STATUS_POLL_MS = 15000;
@@ -475,6 +476,7 @@ export function RemoteTab() {
 
   return (
     <div className="remote-tab">
+      <CloudRemotePanel />
       {toast && (
         <div className={`remote-toast remote-toast-${toast.type}`} role="status">
           <span>{toast.message}</span>

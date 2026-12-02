@@ -237,7 +237,7 @@ function contextWindowExceededAfterResetError(err: unknown): Error {
 
 export interface AcpRuntimeInput {
   child: ChildProcessByStdio<Writable, Readable, Readable>;
-  webContents: WebContents;
+  webContents?: WebContents | null;
   args: CliRunArgs;
   pid: number;
   logStream: fs.WriteStream | null;
@@ -334,7 +334,9 @@ export async function runAcpAgent({
   const redactMcpLog = (text: string) =>
     mcpSecretValues.length > 0 ? redactSecrets(text, mcpSecretValues) : text;
   let officeFileForSession: string | null = null;
-  const standaloneDocStudio = isDocStudioWindowSender(webContents);
+  const standaloneDocStudio = webContents
+    ? isDocStudioWindowSender(webContents)
+    : false;
   let contextResetAttempted = false;
   let emptySessionResetAttempted = false;
   let nonRetryableUpstreamError: string | undefined;
@@ -663,7 +665,7 @@ export async function runAcpAgent({
           }
           for (const filePath of savedOfficeFiles) {
             try {
-              webContents.send?.("docStudio:fileSavedAs", { filePath });
+              webContents?.send?.("docStudio:fileSavedAs", { filePath });
             } catch {
               break;
             }
@@ -1816,7 +1818,7 @@ export async function runAcpAgent({
         const browserInput = {
           taskSessionId: args.sessionId, conversationId: args.conversationId,
           // Preserve the user's explicit workspace boundary.
-          cwd: args.cwd ?? "", webContents,
+          cwd: args.cwd ?? "", ...(webContents ? { webContents } : {}),
         };
         const previousRunId = warmConnection?.previousRunId;
         const rebound = warmConnection?.browserServer && previousRunId &&
@@ -1837,7 +1839,7 @@ export async function runAcpAgent({
               taskSessionId: args.sessionId,
               conversationId: args.conversationId,
               gameType,
-              webContents
+              webContents: webContents ?? undefined
             })
           );
         }
@@ -1851,7 +1853,7 @@ export async function runAcpAgent({
             taskSessionId: args.sessionId,
             agentId: args.agentId,
             userId: getCallerUserId(),
-            webContents
+            webContents: webContents ?? undefined
           })
         );
       }
@@ -1865,7 +1867,7 @@ export async function runAcpAgent({
             selfAgentId: args.delegation.selfAgentId,
             selfLabel: args.delegation.selfLabel,
             ownerId: getCallerUserId(),
-            webContents
+            webContents: webContents ?? undefined
           })
         );
       }
@@ -2393,7 +2395,7 @@ export async function runAcpAgent({
           binary: args.binary,
           approvalMode: args.approvalMode,
           ownerUserId: getCallerUserId(),
-          webContents,
+          webContents: webContents ?? undefined,
           running,
           activeToolCallIds
         });

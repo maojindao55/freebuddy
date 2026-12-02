@@ -16,6 +16,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import type { RequestOptions, RequestResult } from "../miniprogram/platform/wechatApi";
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
 import { createOperatorTokenSession } from "../miniprogram/services/adminSession";
 import { createAuthSession, REFRESH_SKEW_MS, type AuthState } from "../miniprogram/services/authSession";
@@ -407,5 +408,92 @@ describe("credential containment", () => {
     await f.auth.handleAuthRejected("forbidden");
     await f.auth.logout();
     assert.equal(f.api.storage.size, 0, "存储中不得残留任何会话记录");
+  });
+});
+
+describe("cold start initialization", () => {
+  test("restores signedIn status when storage already holds a valid WeChat session", () => {
+    const pair = tokenPair("cold-valid");
+    const f = fixture({
+      storage: {
+        [AUTH_SESSION_STORAGE_KEY]: {
+          accessToken: pair.accessToken,
+          refreshToken: pair.refreshToken,
+          accessExpiresAtMs: NOW + 600_000,
+          refreshExpiresAtMs: NOW + 86_400_000
+        } satisfies AuthSessionRecord
+      }
+    });
+
+    const state = f.auth.getState();
+    assert.equal(state.mode, "wechat");
+    assert.equal(state.status, "signedIn");
+    assert.equal(state.hasCredential, true);
+  });
+
+  test("restores expired status when stored access token is already expired", () => {
+    const pair = tokenPair("cold-expired");
+    const f = fixture({
+      storage: {
+        [AUTH_SESSION_STORAGE_KEY]: {
+          accessToken: pair.accessToken,
+          refreshToken: pair.refreshToken,
+          accessExpiresAtMs: NOW - 1_000,
+          refreshExpiresAtMs: NOW + 86_400_000
+        } satisfies AuthSessionRecord
+      }
+    });
+
+    const state = f.auth.getState();
+    assert.equal(state.mode, "wechat");
+    assert.equal(state.status, "expired");
+    assert.equal(state.accessExpired, true);
+    assert.equal(state.hasCredential, false);
+    assert.equal(f.auth.needsRefresh(), true);
+  });
+
+  test("in-flight refreshNow does not resurrect session after concurrent logout", async () => {
+    const pair = tokenPair("seeded");
+    const baseApi = createFakeAuthApi({
+      storage: {
+        [AUTH_SESSION_STORAGE_KEY]: {
+          accessToken: pair.accessToken,
+          refreshToken: pair.refreshToken,
+          accessExpiresAtMs: NOW + 10_000,
+          refreshExpiresAtMs: NOW + 86_400_000
+        } satisfies AuthSessionRecord
+      }
+    });
+    baseApi.route(AUTH_PATHS.logout, { statusCode: 200, data: {} });
+    const gate: { release?: (res: RequestResult<unknown>) => void } = {};
+    const api: FakeAuthApi = {
+      ...baseApi,
+      request<T>(req: RequestOptions): Promise<RequestResult<T>> {
+        if (req.url.endsWith(AUTH_PATHS.refresh)) {
+          return new Promise<RequestResult<T>>((resolve) => {
+            gate.release = (res) => resolve(res as RequestResult<T>);
+          });
+        }
+        return baseApi.request<T>(req);
+      }
+    };
+    const tokenStore = createWechatAuthTokenStore(api);
+    const auth = createAuthSession({
+      api,
+      environment: DEV_ENV,
+      clientVersion: "0.9.10",
+      tokenStore,
+      devSession: createOperatorTokenSession(),
+      nowMs: () => NOW
+    });
+
+    const refreshing = auth.refreshNow();
+    await auth.logout();
+    gate.release?.({ statusCode: 200, data: authResponse("rotated") });
+
+    assert.equal(await refreshing, false);
+    assert.equal(auth.getAccessToken(), null);
+    assert.equal(auth.getState().status, "signedOut");
+    assert.equal(tokenStore.read(), null);
   });
 });

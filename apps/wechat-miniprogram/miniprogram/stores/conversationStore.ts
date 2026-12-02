@@ -33,6 +33,7 @@ export interface ConversationStore extends Store<ConversationListState> {
   beginFetch(refresh: boolean): number;
   applyPage(fetchSeq: number, page: RemotePageResult<ConversationSummary>, refresh: boolean): void;
   fail(fetchSeq: number, message: string): void;
+  cancelFetch(fetchSeq: number): void;
   upsert(summary: ConversationSummary): void;
   remove(conversationId: RemoteId): void;
   replaceFromSnapshot(items: readonly ConversationSummary[]): void;
@@ -119,6 +120,18 @@ export function createConversationStore(): ConversationStore {
         loading: false,
         refreshing: false,
         error: message
+      }));
+    },
+
+    cancelFetch(fetchSeq) {
+      const state = store.getState();
+      if (state.fetchSeq !== fetchSeq || !state.loading) {
+        return;
+      }
+      store.setState((previous) => ({
+        ...previous,
+        loading: false,
+        refreshing: false
       }));
     },
 

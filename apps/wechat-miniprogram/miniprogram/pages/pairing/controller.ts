@@ -1,0 +1,482 @@
+/**
+ * Pairing page controller (route `pages/pairing/pairing`).
+ *
+ * W4 is the only place the mini program accepts an operator-supplied credential-like value, so the
+ * rules are enforced here rather than in the template:
+ *
+ * - **Two ways in, one admission point.** A scan result and a manually typed `pairingId` + `secret`
+ *   both go through the generated protocol binding (`parsePairingQrPayload` /
+ *   `parsePairingClaimRequest`). Scheme, version, query shape and length are therefore exactly the
+ *   frozen contract's, not a page-specific regex.
+ * - **The QR can never choose a Relay.** The only accepted QR shape is
+ *   `freebuddy-remote://pair/v1?pairingId=…&secret=…`; `parsePairingQrPayload` is anchored, so an
+ *   extra `relay=` parameter or an `http(s)` URL is rejected. The claim request always goes to the
+ *   environment table's Relay (`services/pairingClient.ts`), which has no endpoint setter.
+ * - **The secret lives in a closure and nowhere else.** It is never part of the published state,
+ *   page data, storage or a message. It is dropped on success, on terminal failures, on reset and
+ *   when the page is unloaded. A network failure keeps it only so "retry" does not require a new
+ *   QR, and even then it is never rendered.
+ * - **Claim is one-shot by construction.** A single in-flight claim is allowed; pressing the button
+ *   twice cannot spend the same one-time pairing twice.
+ * - **Success selects the claimed host.** `enterHost()` writes the claim result into the
+ *   connection's host target and reconnects; the existing `adminState` path then requests the
+ *   read-only snapshot. No other host id can be injected from a QR.
+ */
+
+import type { ResolvedEnvironment } from "../../config/runtimeConfig";
+import type { PageRuntime } from "../../platform/pageRuntime";
+import type { WechatApi } from "../../platform/wechatApi";
+import {
+  parsePairingClaimRequest,
+  parsePairingQrPayload,
+  type PairingClaimResponse,
+  type RemoteId
+} from "../../protocol/index";
+import {
+  createPairingClient,
+  type PairingClient,
+  type PairingFailure,
+  type PairingFailureKind
+} from "../../services/pairingClient";
+import { ROUTES } from "../../services/pageViews";
+import type { Tone } from "../../utils/view";
+
+/** A valid payload is < 300 chars; anything far beyond it is not a pairing QR. */
+export const MAX_PAIRING_QR_CHARS = 512;
+
+export type PairingStage = "idle" | "ready" | "claiming" | "claimed" | "error";
+
+export interface PairingPageData {
+  readonly stage: PairingStage;
+  readonly title: string;
+  readonly message: string;
+  readonly tone: Tone;
+  /** The pairing identifier (non-secret). Never the secret. */
+  readonly pairingId: string;
+  readonly hasCandidate: boolean;
+  readonly hostId: string;
+  readonly hostDisplayName: string;
+  readonly hasClaimedHost: boolean;
+  readonly canScan: boolean;
+  readonly canSubmit: boolean;
+  readonly canClaim: boolean;
+  readonly canRetry: boolean;
+  readonly canEnterHost: boolean;
+  readonly hasCredential: boolean;
+  readonly credentialMessage: string;
+  /** Configured Relay base URL, shown so the operator can see the QR did not change it. */
+  readonly relayBaseUrl: string;
+  readonly expiryHint: string;
+  readonly secretHint: string;
+  readonly claimLabel: string;
+  /** True once there is something to clear (candidate, result or error). */
+  readonly showReset: boolean;
+}
+
+/** The minimum credential surface this page needs. `AuthSession` satisfies it. */
+export interface PairingAuthSource {
+  getAccessToken(): string | null;
+  subscribe(listener: () => void): () => void;
+  getState?(): { readonly mode: string; readonly refreshExpired?: boolean };
+  needsRefresh?(): boolean;
+  refreshNow?(): Promise<boolean>;
+}
+
+/** The minimum host-selection surface. `AdminConnection` satisfies it. */
+export interface PairingHostTarget {
+  setHostId(hostId: RemoteId | null): unknown;
+  getHostId(): RemoteId | null;
+  connect(reason: string): void;
+}
+
+export interface PairingControllerOptions {
+  readonly api: Pick<WechatApi, "request" | "scanCode">;
+  readonly environment: ResolvedEnvironment;
+  readonly auth: PairingAuthSource;
+  readonly connection: PairingHostTarget;
+  readonly runtime: PageRuntime;
+  readonly setData: (data: PairingPageData) => void;
+  /** Test seam; production always builds the client from the environment table. */
+  readonly client?: PairingClient;
+}
+
+export interface PairingController {
+  start(): void;
+  stop(): void;
+  render(): void;
+  /** Opens the WeChat scanner and admits the result through the QR parser. */
+  scan(): Promise<void>;
+  /** For a pasted QR payload (or a scan result a test supplies directly). */
+  submitPayload(raw: string): boolean;
+  /** Manual path: pairing id + high-entropy secret. */
+  submitManual(pairingId: string, secret: string): boolean;
+  claim(): Promise<void>;
+  enterHost(): void;
+  reset(): boolean;
+  /** Clears every in-memory pairing value and unsubscribes. */
+  dispose(): void;
+  getState(): PairingPageData;
+}
+
+interface Candidate {
+  readonly pairingId: string;
+  readonly secret: string;
+}
+
+const TERMINAL_FAILURES: ReadonlySet<PairingFailureKind> = new Set<PairingFailureKind>([
+  "expired",
+  "already_claimed",
+  "not_found",
+  "non_admin",
+  "invalid_request",
+  "unsupported_version"
+]);
+
+const QR_INVALID_MESSAGE =
+  "二维码不是有效的 FreeBuddy 配对码：scheme、版本或长度校验未通过，请重新扫码。";
+const MANUAL_INVALID_MESSAGE = "配对 ID 或 secret 格式无效，请核对后重试；短码不能代替高熵 secret。";
+const QR_TOO_LONG_MESSAGE = "扫码内容过长，不是有效的配对二维码。";
+const SCAN_FAILED_MESSAGE = "无法完成扫码，请改用下方手动输入。";
+
+function toneForFailure(failure: PairingFailure): Tone {
+  return failure.kind === "network" || failure.kind === "rate_limited" ? "warn" : "error";
+}
+
+export function createPairingController(options: PairingControllerOptions): PairingController {
+  const { auth, connection, runtime } = options;
+  const client = options.client ?? createPairingClient({ api: options.api, environment: options.environment });
+
+  let started = false;
+  let disposed = false;
+  let scanning = false;
+  let claimInFlight = false;
+  let stage: PairingStage = "idle";
+  let candidate: Candidate | null = null;
+  let claimedHost: PairingClaimResponse | null = null;
+  let failure: PairingFailure | null = null;
+  let transientMessage = "";
+  let transientTone: Tone = "neutral";
+  let unsubscribeAuth: (() => void) | null = null;
+
+  function isWechatMode(): boolean {
+    return auth.getState ? auth.getState().mode === "wechat" : true;
+  }
+
+  function hasCredential(): boolean {
+    if (!isWechatMode()) {
+      return false;
+    }
+    const token = auth.getAccessToken();
+    return (typeof token === "string" && token.length > 0) || auth.needsRefresh?.() === true;
+  }
+
+  function messageFor(): { readonly title: string; readonly message: string; readonly tone: Tone } {
+    if (stage === "claimed" && claimedHost !== null) {
+      return {
+        title: "配对成功",
+        message: `已配对主机「${claimedHost.displayName}」。现在可以进入只读主控台。`,
+        tone: "ok"
+      };
+    }
+    if (stage === "claiming") {
+      return { title: "提交配对", message: "正在向已配置 Relay 提交配对信息…", tone: "neutral" };
+    }
+    if (stage === "error") {
+      return { title: "配对失败", message: transientMessage, tone: transientTone };
+    }
+    if (stage === "ready") {
+      return {
+        title: "确认配对",
+        message: "确认后将领取该主机的一次性配对；配对只能领取一次，过期需在桌面端重新生成。",
+        tone: "neutral"
+      };
+    }
+    return {
+      title: "配对 FreeBuddy 主机",
+      message: "扫描桌面端二维码，或输入配对 ID 与高熵 secret。",
+      tone: "neutral"
+    };
+  }
+
+  function build(): PairingPageData {
+    const headline = messageFor();
+    const credential = hasCredential();
+    return {
+      stage,
+      title: headline.title,
+      message: headline.message,
+      tone: headline.tone,
+      pairingId: candidate?.pairingId ?? "",
+      hasCandidate: candidate !== null,
+      hostId: claimedHost?.hostId ?? "",
+      hostDisplayName: claimedHost?.displayName ?? "",
+      hasClaimedHost: claimedHost !== null,
+      canScan: !disposed && !scanning && !claimInFlight,
+      canSubmit: !disposed && !claimInFlight,
+      canClaim: !disposed && !claimInFlight && candidate !== null && credential,
+      canRetry:
+        !disposed &&
+        !claimInFlight &&
+        candidate !== null &&
+        credential &&
+        failure !== null &&
+        failure.retryable,
+      canEnterHost:
+        !disposed && credential && stage === "claimed" && claimedHost !== null && connection.getHostId() === claimedHost.hostId,
+      hasCredential: credential,
+      credentialMessage: credential
+        ? "已通过微信管理员登录，配对 claim 将使用该 access token。"
+        : "尚未登录微信管理员：配对 claim 需要管理员 access token，请先返回连接页登录。",
+      relayBaseUrl: client.httpBaseUrl,
+      expiryHint:
+        "配对默认 5 分钟内有效。客户端无法从扫码载荷读取确切到期时间；过期后请让桌面端重新生成二维码。",
+      secretHint: "secret 只用于本次 claim，不写入页面数据、存储或日志，提交后立即从内存清除。",
+      claimLabel: claimInFlight ? "正在提交…" : "领取配对",
+      showReset: stage !== "idle"
+    };
+  }
+
+  function render(): void {
+    if (!started || disposed) {
+      return;
+    }
+    options.setData(build());
+  }
+
+  function setFailure(next: PairingFailure): void {
+    failure = next;
+    transientMessage = next.message;
+    transientTone = toneForFailure(next);
+    stage = "error";
+    if (TERMINAL_FAILURES.has(next.kind)) {
+      // A terminal answer makes the one-time secret worthless; drop it rather than leave a stale
+      // credential-like value in memory.
+      candidate = null;
+    }
+  }
+
+  function setTransientFailure(message: string, tone: Tone): void {
+    failure = null;
+    transientMessage = message;
+    transientTone = tone;
+    stage = "error";
+    candidate = null;
+  }
+
+  function acceptCandidate(pairingId: string, secret: string): void {
+    candidate = { pairingId, secret };
+    claimedHost = null;
+    failure = null;
+    transientMessage = "";
+    transientTone = "neutral";
+    stage = "ready";
+  }
+
+  function clearAll(): void {
+    candidate = null;
+    claimedHost = null;
+    failure = null;
+    transientMessage = "";
+    transientTone = "neutral";
+    stage = "idle";
+  }
+
+  return {
+    start() {
+      if (disposed) {
+        return;
+      }
+      started = true;
+      if (unsubscribeAuth === null) {
+        unsubscribeAuth = auth.subscribe(() => render());
+      }
+      render();
+    },
+
+    stop() {
+      started = false;
+      if (unsubscribeAuth !== null) {
+        unsubscribeAuth();
+        unsubscribeAuth = null;
+      }
+    },
+
+    render,
+
+    async scan() {
+      if (disposed || scanning || claimInFlight) {
+        return;
+      }
+      scanning = true;
+      render();
+      try {
+        const result = await options.api.scanCode();
+        if (disposed) {
+          return;
+        }
+        this.submitPayload(result.result);
+      } catch {
+        if (!disposed && !claimInFlight) {
+          setTransientFailure(SCAN_FAILED_MESSAGE, "warn");
+        }
+      } finally {
+        scanning = false;
+        render();
+      }
+    },
+
+    submitPayload(raw) {
+      if (disposed || claimInFlight) {
+        return false;
+      }
+      if (typeof raw !== "string" || raw.trim().length === 0) {
+        setTransientFailure(QR_INVALID_MESSAGE, "error");
+        render();
+        return false;
+      }
+      if (raw.length > MAX_PAIRING_QR_CHARS) {
+        setTransientFailure(QR_TOO_LONG_MESSAGE, "error");
+        render();
+        return false;
+      }
+      const parsed = parsePairingQrPayload(raw.trim());
+      if (!parsed.ok) {
+        setTransientFailure(QR_INVALID_MESSAGE, "error");
+        render();
+        return false;
+      }
+      acceptCandidate(parsed.value.pairingId, parsed.value.secret);
+      render();
+      return true;
+    },
+
+    submitManual(pairingId, secret) {
+      if (disposed || claimInFlight) {
+        return false;
+      }
+      const trimmedId = typeof pairingId === "string" ? pairingId.trim() : "";
+      const trimmedSecret = typeof secret === "string" ? secret.trim() : "";
+      // The binding validates exactly the claim body the Relay will receive: no display code, no
+      // short secret, no unknown field.
+      const parsed = parsePairingClaimRequest({ pairingId: trimmedId, secret: trimmedSecret });
+      if (!parsed.ok) {
+        setTransientFailure(MANUAL_INVALID_MESSAGE, "error");
+        render();
+        return false;
+      }
+      acceptCandidate(parsed.value.pairingId, parsed.value.secret);
+      render();
+      return true;
+    },
+
+    async claim() {
+      if (disposed || claimInFlight || candidate === null) {
+        return;
+      }
+      if (!isWechatMode()) {
+        setFailure({
+          kind: "missing_credential",
+          code: null,
+          message: "请先完成微信管理员登录，再提交配对。",
+          retryable: false,
+          statusCode: null
+        });
+        render();
+        return;
+      }
+      const currentToken = auth.getAccessToken();
+      if ((typeof currentToken !== "string" || currentToken.length === 0) && auth.needsRefresh?.() !== true) {
+        setFailure({
+          kind: "missing_credential",
+          code: null,
+          message: "请先完成微信管理员登录，再提交配对。",
+          retryable: false,
+          statusCode: null
+        });
+        render();
+        return;
+      }
+
+      claimInFlight = true;
+      stage = "claiming";
+      render();
+      const pending = candidate;
+      try {
+        if ((auth.needsRefresh?.() === true || auth.getAccessToken() === null) && auth.refreshNow) {
+          await auth.refreshNow();
+          if (disposed) {
+            return;
+          }
+        }
+        const token = auth.getAccessToken();
+        if (!isWechatMode() || typeof token !== "string" || token.length === 0) {
+          setFailure({
+            kind: "missing_credential",
+            code: null,
+            message: "登录状态已失效，请重新登录后再配对。",
+            retryable: false,
+            statusCode: null
+          });
+          return;
+        }
+        const outcome = await client.claim(token, pending.pairingId, pending.secret);
+        if (disposed) {
+          return;
+        }
+        if (outcome.ok) {
+          // Success is the first moment the secret stops being needed.
+          candidate = null;
+          if (!hasCredential()) {
+            setFailure({
+              kind: "missing_credential",
+              code: null,
+              message: "登录状态已失效，请重新登录后通过主机 ID 选择已配对的电脑。",
+              retryable: false,
+              statusCode: null
+            });
+            return;
+          }
+          // Save the validated target as part of claim, before the user can leave the success screen.
+          connection.setHostId(outcome.value.hostId);
+          claimedHost = outcome.value;
+          failure = null;
+          transientMessage = "";
+          transientTone = "neutral";
+          stage = "claimed";
+        } else {
+          setFailure(outcome.failure);
+        }
+      } finally {
+        claimInFlight = false;
+        render();
+      }
+    },
+
+    enterHost() {
+      if (disposed || !hasCredential() || stage !== "claimed" || claimedHost === null || connection.getHostId() !== claimedHost.hostId) {
+        return;
+      }
+      connection.connect("配对后进入只读主控台");
+      runtime.reLaunch(ROUTES.home);
+    },
+
+    reset() {
+      if (disposed || claimInFlight) {
+        return false;
+      }
+      clearAll();
+      render();
+      return true;
+    },
+
+    dispose() {
+      disposed = true;
+      clearAll();
+      this.stop();
+    },
+
+    getState() {
+      return build();
+    }
+  };
+}

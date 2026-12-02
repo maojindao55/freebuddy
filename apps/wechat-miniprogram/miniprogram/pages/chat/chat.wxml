@@ -1,32 +1,168 @@
 <view class="page">
   <view class="banner banner--{{banner.tone}}">
-    <text class="banner__label">{{banner.label}}</text>
-    <text class="banner__detail">{{banner.detail}}</text>
+    <view class="banner__body">
+      <view class="banner__head">
+        <view class="dot dot--{{banner.tone}}"></view>
+        <text class="banner__label">{{banner.label}}</text>
+      </view>
+      <text class="banner__detail">{{banner.detail}}</text>
+    </view>
   </view>
 
-  <view class="card">
-    <text class="title">{{title}}</text>
-    <text class="muted">{{subtitle}}</text>
-    <text class="notice">{{readonlyNotice}}</text>
+  <view class="card chat-head">
+    <view class="section-header">
+      <view class="chat-head__copy">
+        <text class="title">{{title}}</text>
+        <text class="subtitle mono">{{subtitle}}</text>
+      </view>
+      <view class="pill pill--neutral">{{modeLabel}}</view>
+    </view>
 
-    <text class="error" wx:if="{{error}}">{{error}}</text>
-    <text class="muted" wx:if="{{loading}}">加载中…</text>
-    <text class="empty" wx:if="{{empty}}">{{emptyMessage}}</text>
-    <text class="notice" wx:if="{{truncated}}">更早的消息已超出本地窗口，未缓存。</text>
+    <view class="callout callout--error" wx:if="{{error}}">
+      <text>{{error}}</text>
+    </view>
 
+    <view class="callout callout--warn" wx:if="{{truncated}}">
+      <text>更早的消息已超出本地窗口，未缓存。</text>
+    </view>
+  </view>
+
+  <view class="chat-actions" wx:if="{{hasMore}}">
     <button
-      class="button button--ghost"
-      wx:if="{{hasMore}}"
+      class="btn btn--secondary btn--sm"
+      hover-class="btn--hover"
       disabled="{{!loadOlderEnabled}}"
       bindtap="onLoadOlder"
     >
       加载更早消息
     </button>
+  </view>
 
-    <view class="msg msg--{{item.role}}" wx:for="{{messages}}" wx:key="id">
-      <text class="msg__role">{{item.roleLabel}} · {{item.at}}</text>
-      <text class="msg__text">{{item.text}}</text>
-      <text class="muted" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
+  <view class="loading-bar" wx:if="{{loading}}">
+    <text class="muted">正在加载消息…</text>
+  </view>
+
+  <view class="empty-box" wx:if="{{empty}}">
+    <text class="empty-box__title">暂无消息</text>
+    <text class="empty-box__desc">{{emptyMessage}}</text>
+  </view>
+
+  <view class="stream" wx:if="{{messages.length}}">
+    <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="id">
+      <view class="msg msg--{{item.role}}">
+        <view class="msg__meta">
+          <text class="msg__role">{{item.roleLabel}}</text>
+          <text class="msg__time mono">{{item.at}}</text>
+        </view>
+        <text class="msg__text" user-select="{{true}}">{{item.text}}</text>
+        <text class="msg__truncated" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
+      </view>
     </view>
+  </view>
+
+  <view class="card run-card" wx:if="{{activeRun}}">
+    <view class="section-header">
+      <text class="section-title">实时运行</text>
+      <view class="pill {{activeRun.isRunning ? 'pill--brand' : 'pill--neutral'}}">{{activeRun.statusLabel}}</view>
+    </view>
+    <view
+      class="stream-item stream-item--{{item.tone}}"
+      wx:for="{{activeRun.items}}"
+      wx:key="key"
+      data-key="{{item.thinkingKey}}"
+      bindtap="onToggleThinking"
+    >
+      <view class="stream-item__meta">
+        <text class="stream-item__badge">{{item.badge}}</text>
+        <text class="stream-item__title" wx:if="{{item.title}}">{{item.title}}</text>
+      </view>
+      <text class="stream-item__body" user-select="{{true}}" wx:if="{{item.body}}">{{item.body}}</text>
+    </view>
+    <view class="callout callout--error" wx:if="{{activeRun.errorMessage}}">
+      <text>{{activeRun.errorMessage}}</text>
+    </view>
+    <view class="run-actions" wx:if="{{canSend && (activeRun.isRunning || activeRun.canConfirmStop)}}">
+      <button
+        class="btn btn--danger btn--sm"
+        hover-class="btn--hover"
+        wx:if="{{canSend && activeRun.isRunning}}"
+        disabled="{{!activeRun.canStop}}"
+        bindtap="onStopRun"
+      >{{activeRun.stopping ? '正在停止…' : '停止运行'}}</button>
+      <button
+        class="btn btn--secondary btn--sm"
+        hover-class="btn--hover"
+        wx:if="{{canSend && activeRun.canConfirmStop}}"
+        bindtap="onConfirmStop"
+      >确认结果</button>
+    </view>
+    <text class="run-hint" wx:if="{{activeRun.stopHint}}">{{activeRun.stopHint}}</text>
+  </view>
+
+  <view class="card card--warn decision-card" wx:if="{{decisions.length}}">
+    <view class="section-header">
+      <text class="section-title">{{canSend ? '待处理审批' : '待处理审批（只读）'}}</text>
+      <view class="pill pill--warn">{{decisions.length}}</view>
+    </view>
+    <view class="decision {{index === 0 ? 'decision--first' : ''}}" wx:for="{{decisions}}" wx:key="decisionId">
+      <view class="decision__meta">
+        <text class="decision__kind">{{item.kindLabel}}</text>
+        <text class="decision__tool mono" wx:if="{{item.tool}}">{{item.tool}}</text>
+      </view>
+      <text class="decision__summary" user-select="{{true}}">{{item.summary}}</text>
+      <view class="decision-actions" wx:if="{{canSend}}">
+        <button
+          class="btn btn--primary btn--sm"
+          hover-class="btn--hover"
+          wx:if="{{canSend && item.status === 'pending'}}"
+          disabled="{{!item.canRespond}}"
+          data-id="{{item.decisionId}}"
+          data-kind="{{item.kind}}"
+          bindtap="onApproveDecision"
+        >允许</button>
+        <button
+          class="btn btn--secondary btn--sm"
+          hover-class="btn--hover"
+          wx:if="{{canSend && item.status === 'pending'}}"
+          disabled="{{!item.canRespond}}"
+          data-id="{{item.decisionId}}"
+          data-kind="{{item.kind}}"
+          bindtap="onDenyDecision"
+        >拒绝</button>
+        <button
+          class="btn btn--secondary btn--sm"
+          hover-class="btn--hover"
+          wx:if="{{canSend && item.canConfirm}}"
+          data-id="{{item.decisionId}}"
+          bindtap="onConfirmDecision"
+        >确认结果</button>
+      </view>
+      <text class="decision__hint" wx:if="{{item.hint}}">{{item.hint}}</text>
+    </view>
+  </view>
+
+  <view class="composer" wx:if="{{canSend}}">
+    <input
+      class="composer__input"
+      type="text"
+      value="{{draft}}"
+      placeholder="输入纯文本消息"
+      maxlength="32768"
+      confirm-type="send"
+      disabled="{{sendPhase === 'sending' || sendPhase === 'unknown'}}"
+      bindinput="onDraftInput"
+      bindconfirm="onSend"
+    />
+    <button
+      class="btn btn--primary btn--sm composer__send"
+      hover-class="btn--hover"
+      disabled="{{!canSubmit}}"
+      bindtap="onSend"
+    >发送</button>
+    <text class="composer__hint" wx:if="{{sendHint}}">{{sendHint}}</text>
+  </view>
+
+  <view class="readonly-footer">
+    <text class="muted">{{readonlyNotice}}</text>
   </view>
 </view>

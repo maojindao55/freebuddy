@@ -17,21 +17,40 @@
  *   refreshed on foreground, plus the local-only DEV operator token. The pages never hold either;
  *   they ask this session, which is also what the transport's credential seam reads.
  *
- * This file decides *nothing* about what the wire means — that is `services/adminState.ts` — and
- * it exposes no write surface.
+ * This file decides *nothing* about what the wire means — that is `services/adminState.ts`. It only
+ * supplies the single-method write gate (local + armed DEV credential) and the SDK entropy source.
  */
 
-import { getActiveEnvironment, type ResolvedEnvironment } from "../config/runtimeConfig";
+import { getActiveEnvironment, isLocalSendFixture, type ResolvedEnvironment } from "../config/runtimeConfig";
+import {
+  createHostTargetRegistry,
+  createWechatHostTargetStorage,
+  sanitizeHostId,
+  type HostTargetRegistry
+} from "../config/hostTarget";
+import {
+  DEV_DESKTOP_ENVIRONMENT,
+  DEV_DESKTOP_HOST_ID,
+  DEV_DESKTOP_RESOLVED_ENVIRONMENT,
+  evaluateDevDesktopAccess
+} from "../config/devDesktop";
 import type { AdminConnection } from "./adminConnection";
 import { createAdminConnection } from "./adminConnection";
 import type { WechatApi } from "../platform/wechatApi";
 import { getWechatApi } from "../platform/wechatApiProvider";
-import { createWechatResumeCursorStorage } from "./resumeCursorStorage";
+import {
+  createMemoryResumeCursorStorage,
+  createWechatResumeCursorStorage,
+  type ResumeCursorStorage
+} from "./resumeCursorStorage";
 import { createDefaultScheduler, nextIdFactory, type IdFactory, type Scheduler } from "../utils/scheduler";
 import { createDevConnectController, type DevConnectController } from "./devConnect";
+import { createWechatEntropy } from "./writeRpc";
 import { createAuthSession, type AuthSession } from "./authSession";
-import { getOperatorTokenSession, type OperatorTokenSession } from "./adminSession";
+import { createOperatorTokenSession, getOperatorTokenSession, type OperatorTokenSession } from "./adminSession";
+import { createDevDesktopAuth } from "./devDesktopSession";
 import type { AuthTokenStore } from "./tokenStore";
+import { createAdminStores, type AdminStores } from "../stores/adminStores";
 
 /** The admin endpoint is derived from the environment table; it is never operator input. */
 export function adminSocketUrlFor(wsBaseUrl: string): string {
@@ -51,10 +70,23 @@ export interface AppSessionOptions {
   readonly tokenStore?: AuthTokenStore;
   /** In-memory DEV credential, shared by the DEV controller and the auth session. */
   readonly devTokenSession?: OperatorTokenSession;
+  /**
+   * Fully isolated seams for the develop-only "本机开发版" session. When omitted, the normal
+   * session keeps its process-wide stores/host target and WeChat-backed cursor storage.
+   */
+  readonly hostTarget?: HostTargetRegistry;
+  readonly stores?: AdminStores;
+  readonly resumeStorage?: ResumeCursorStorage;
+  /** Overrides the local-DEV write gate for the isolated session. */
+  readonly canWrite?: () => boolean;
+  /** Lock the fixed local desktop target against the legacy DEV panel. */
+  readonly lockTarget?: boolean;
 }
 
 export interface AppSession {
   readonly environment: ResolvedEnvironment;
+  /** The App-owned platform adapter; pages receive it, they never build one. */
+  readonly api: WechatApi;
   readonly connection: AdminConnection;
   readonly dev: DevConnectController;
   /** Administrator authentication (WeChat login, rotation, logout). */
@@ -65,6 +97,14 @@ export interface AppSession {
   onHide(): void;
   /** Unregisters the network listener and tears the connection down. */
   dispose(): void;
+  /**
+   * Reversibly detach this session without touching persisted state: the single socket is closed
+   * and in-flight work is settled, but no WeChat token/host/cursor is written or cleared and the
+   * in-memory context can be resumed by `start()` later.
+   */
+  suspend(): void;
+  /** Restore a suspended session: re-arm its listener and let it reconnect with its own credential. */
+  resume(): void;
 }
 
 export function createAppSession(options: AppSessionOptions): AppSession {
@@ -77,6 +117,10 @@ export function createAppSession(options: AppSessionOptions): AppSession {
   // token is in force.
   const devTokenSession = options.devTokenSession ?? getOperatorTokenSession();
 
+  // Set once the local DEV controller exists. Read lazily by the write gate: by the time a send
+  // is tapped the controller is always present, but construction order keeps the transport pure.
+  let devController: DevConnectController | null = null;
+
   const auth =
     options.auth ??
     createAuthSession({
@@ -84,7 +128,23 @@ export function createAppSession(options: AppSessionOptions): AppSession {
       environment,
       clientVersion,
       tokenStore: options.tokenStore,
-      devSession: devTokenSession
+      devSession: devTokenSession,
+      // A foreground socket can be closed before a refresh response reaches storage. If the
+      // backoff timer then finds the old access token expired, the transport rests in `signedOut`;
+      // the new credential must resume it without waiting for another onShow. The connection
+      // guards background, explicit close, dispose and "not actually broken".
+      onCredentialRefreshed: () => {
+        connection.resumeAfterCredentialRefresh();
+      }
+    });
+
+  // Persist selected hostId only for WeChat administrator sessions; DEV sessions keep it in memory.
+  // An injected registry (the local-dev-desktop session) has no WeChat storage at all.
+  const hostTarget =
+    options.hostTarget ??
+    createHostTargetRegistry({
+      storage: createWechatHostTargetStorage(api),
+      shouldPersist: () => auth.getState().mode === "wechat"
     });
 
   const connection: AdminConnection =
@@ -96,11 +156,37 @@ export function createAppSession(options: AppSessionOptions): AppSession {
       scheduler: options.scheduler ?? createDefaultScheduler(),
       isoNow: () => new Date().toISOString(),
       nextId: options.nextId ?? nextIdFactory,
+      stores: options.stores,
       tokenSession: devTokenSession,
       // The transport never learns where a token came from: it asks this credential.
       credential: auth.credential,
-      // Cursors are the only thing persisted; see `services/resumeCursorStorage.ts`.
-      resumeStorage: createWechatResumeCursorStorage(api)
+      hostTarget,
+      lockHostId: options.lockTarget === true,
+      // The legacy DEV panel can send only through the explicitly selected send fixture.
+      // The normal development desktop uses its own fixed session and write gate.
+      entropy: createWechatEntropy(api),
+      canWrite:
+        options.canWrite ??
+        (() => {
+          const authState = auth.getState();
+          // M5: the signed-in WeChat administrator (server-issued credential) may drive runs.
+          if (authState.mode === "wechat" && authState.status === "signedIn") {
+            return true;
+          }
+          const dev = devController?.getState();
+          return (
+            envVersion === "develop" &&
+            isLocalSendFixture(environment) &&
+            dev !== undefined &&
+            dev.visible === true &&
+            dev.available === true &&
+            dev.armed === true &&
+            authState.mode === "dev"
+          );
+        }),
+      // Cursors are the only thing persisted; see `services/resumeCursorStorage.ts`. The
+      // isolated local-dev-desktop session injects memory-only storage instead.
+      resumeStorage: options.resumeStorage ?? createWechatResumeCursorStorage(api)
     });
 
   const dev = createDevConnectController({
@@ -108,10 +194,13 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     envName: environment.name,
     envVersion,
     httpBaseUrl: environment.httpBaseUrl,
-    wsBaseUrl: environment.wsBaseUrl
+    wsBaseUrl: environment.wsBaseUrl,
+    lockedHostId: options.lockTarget === true ? DEV_DESKTOP_HOST_ID : undefined
   });
+  devController = dev;
 
   let networkUnsubscribe: (() => void) | null = null;
+  let lifecycleEpoch = 0;
 
   function start(): void {
     if (networkUnsubscribe !== null || typeof api.onNetworkStatusChange !== "function") {
@@ -122,33 +211,38 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     });
   }
 
+  function onShow(): void {
+    start();
+    const myEpoch = ++lifecycleEpoch;
+    // A WeChat credential may have expired while this session was in the background.
+    if (auth.needsRefresh()) {
+      void auth.refreshNow().then(() => {
+        if (myEpoch === lifecycleEpoch) connection.notifyForeground();
+      });
+      return;
+    }
+    connection.notifyForeground();
+  }
+
   return {
     environment,
+    api,
     connection,
     dev,
     auth,
 
     start,
 
-    onShow() {
-      start();
-      // Returns to the foreground: prove the socket is alive, or reconnect. A WeChat access token
-      // may have expired while the process was frozen, and presenting an expired token would only
-      // earn a `forbidden`, so the token is rotated *before* the reconnect. The DEV path has
-      // nothing to rotate and therefore stays synchronous.
-      if (auth.needsRefresh()) {
-        void auth.refreshNow().then(() => connection.notifyForeground());
-        return;
-      }
-      connection.notifyForeground();
-    },
+    onShow,
 
     onHide() {
+      lifecycleEpoch += 1;
       // WeChat may reclaim the process here, so the cursor is written while it is still accurate.
       connection.notifyBackground();
     },
 
     dispose() {
+      lifecycleEpoch += 1;
       if (networkUnsubscribe !== null) {
         try {
           networkUnsubscribe();
@@ -160,24 +254,166 @@ export function createAppSession(options: AppSessionOptions): AppSession {
       connection.dispose();
       auth.dispose();
       dev.disarm();
+    },
+
+    suspend() {
+      // Reversible detach: unregister this session's listener, cancel in-flight auth work and
+      // close its single socket. Deliberately skip `onHide`/`dispose`'s cursor flush and every
+      // credential/host/send-state clear.
+      lifecycleEpoch += 1;
+      if (networkUnsubscribe !== null) {
+        try {
+          networkUnsubscribe();
+        } catch {
+          // Nothing else may be skipped because an unsubscribe threw.
+        }
+        networkUnsubscribe = null;
+      }
+      // A pending rotation settles before suspend; stale login results may now be dropped.
+      auth.invalidate();
+      connection.suspend();
+    },
+
+    resume() {
+      // Restore after a reversible suspend: re-arm the single listener and permit dialing again.
+      connection.resumeTransport();
+      onShow();
     }
   };
 }
 
-let singleton: AppSession | null = null;
+let normalSession: AppSession | null = null;
+let devDesktopSession: AppSession | null = null;
+let sessionEpoch = 0;
+let desktopActivation = 0;
 
-/** The App session for this launch. Created on first use so importing this module never needs `wx`. */
+/** Changes whenever the active App session is swapped; pages use it to rebind on `onShow`. */
+export function getSessionEpoch(): number {
+  return sessionEpoch;
+}
+
+export function isDevDesktopActive(): boolean {
+  return devDesktopSession !== null;
+}
+
+/**
+ * The active App session for this launch. Created on first use so importing this module never
+ * needs `wx`. While the develop-only local-desktop shortcut is active, this returns the isolated
+ * session instead — pages keep using the same getter and never see two sockets.
+ */
 export function getAppSession(): AppSession {
-  if (!singleton) {
-    singleton = createAppSession({ api: getWechatApi(), environment: getActiveEnvironment() });
+  if (devDesktopSession) {
+    return devDesktopSession;
   }
-  return singleton;
+  if (!normalSession) {
+    normalSession = createAppSession({ api: getWechatApi(), environment: getActiveEnvironment() });
+  }
+  return normalSession;
+}
+
+export interface DevDesktopActivationResult {
+  readonly ok: boolean;
+  readonly reason?: string;
+}
+
+/**
+ * Switch, in memory only, to a dedicated app-owned session bound to the fixed develop target.
+ *
+ * The old context is detached before the new one is built, so there is never more than one live
+ * socket. Detach uses `suspend()` rather than `dispose()`/`signOut()`: it closes the socket and
+ * settles in-flight work but does not flush a cursor, clear a WeChat token, or drop a host target.
+ * The new session gets its own token, stores, host registry and cursor storage, all in memory, so
+ * no other environment's persisted state is read, written or cleared.
+ */
+export async function activateDevDesktop(
+  rawToken: unknown,
+  isRequested: () => boolean = () => true
+): Promise<DevDesktopActivationResult> {
+  const api = getWechatApi();
+  const gate = evaluateDevDesktopAccess(api.getEnvVersion());
+  if (!gate.allowed) {
+    return { ok: false, reason: gate.message };
+  }
+  if (sanitizeHostId(DEV_DESKTOP_HOST_ID) !== DEV_DESKTOP_HOST_ID) {
+    return { ok: false, reason: "固定主机标识不符合协议 v1" };
+  }
+
+  // Validate before any socket work: an empty or malformed token must never reach the transport.
+  const tokenSession = createOperatorTokenSession();
+  const accepted = tokenSession.setToken(rawToken as string | null | undefined);
+  if (!accepted.accepted) {
+    return { ok: false, reason: accepted.reason ?? "令牌无效" };
+  }
+
+  const attempt = ++desktopActivation;
+  let pending = normalSession?.auth.pendingRefresh();
+  while (pending) {
+    await pending.catch(() => false);
+    if (attempt !== desktopActivation || !isRequested()) break;
+    pending = normalSession?.auth.pendingRefresh();
+  }
+  if (attempt !== desktopActivation || !isRequested()) {
+    tokenSession.clear();
+    return { ok: false, reason: "本机开发版连接已取消" };
+  }
+
+  // Replace an earlier dev-desktop session if one is already active. Same isolation rules.
+  if (devDesktopSession) {
+    devDesktopSession.dispose();
+    devDesktopSession = null;
+  }
+  // Detach the normal context first: one socket at a time, zero persistence writes.
+  if (normalSession) {
+    normalSession.suspend();
+  }
+
+  // Seed the isolated host registry before the transport is built, then lock it. The host is
+  // config, never operator input and never a post-connect mutation.
+  const hostTarget = createHostTargetRegistry();
+  hostTarget.setHostId(DEV_DESKTOP_HOST_ID);
+
+  const session = createAppSession({
+    api,
+    environment: DEV_DESKTOP_RESOLVED_ENVIRONMENT,
+    devTokenSession: tokenSession,
+    auth: createDevDesktopAuth({ tokenSession, httpBaseUrl: DEV_DESKTOP_ENVIRONMENT.httpBaseUrl }),
+    stores: createAdminStores(),
+    hostTarget,
+    resumeStorage: createMemoryResumeCursorStorage(),
+    canWrite: () => true,
+    lockTarget: true
+  });
+  session.start();
+  session.connection.connect("本机开发版直连");
+  devDesktopSession = session;
+  sessionEpoch += 1;
+  return { ok: true };
+}
+
+/** Restore the normal app session. The dev-desktop context is memory-only and is fully dropped. */
+export function deactivateDevDesktop(): void {
+  desktopActivation += 1;
+  if (!devDesktopSession) {
+    return;
+  }
+  devDesktopSession.dispose();
+  devDesktopSession = null;
+  sessionEpoch += 1;
+  // Restore the previous context completely: listener, dial permission and (if it still has a
+  // credential) its own connection. The switch never wrote or cleared its persisted state.
+  normalSession?.resume();
 }
 
 /** Test/teardown hook. Production never calls it: a session lasts the whole launch. */
 export function resetAppSession(): void {
-  if (singleton) {
-    singleton.dispose();
-    singleton = null;
+  desktopActivation += 1;
+  if (devDesktopSession) {
+    devDesktopSession.dispose();
+    devDesktopSession = null;
   }
+  if (normalSession) {
+    normalSession.dispose();
+    normalSession = null;
+  }
+  sessionEpoch += 1;
 }

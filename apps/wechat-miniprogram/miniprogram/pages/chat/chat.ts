@@ -1,12 +1,12 @@
 /**
  * Chat page (route `pages/chat/chat?conversationId=...`).
  *
- * Read-only transcript. There is no input, no send button, no stop button, no decision card and no
- * terminal affordance anywhere in this file or its template; the message text is rendered as
- * plain text through `renderMessageText`.
+ * Plain-text transcript. The composer, the stop control and the decision buttons are rendered only
+ * when `canSend` is true (App write gate). There is no terminal affordance; every string is rendered
+ * through `renderMessageText` as plain text.
  */
 
-import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
+import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
 import { readConversationId } from "../../services/pageViews";
 import { createChatController, type ChatController, type ChatPageData } from "./controller";
@@ -35,7 +35,14 @@ Page({
     emptyMessage: "",
     loadOlderEnabled: false,
     readonlyNotice: "",
-    canSend: false
+    canSend: false,
+    draft: "",
+    sendPhase: null,
+    sendHint: "",
+    canSubmit: false,
+    modeLabel: "只读",
+    activeRun: null,
+    decisions: []
   } as ChatPageData,
 
   controller: null as ChatController | null,
@@ -49,8 +56,10 @@ Page({
       getPageRuntime().navigateBack(1);
       return;
     }
+    const session = getAppSession();
     this.controller = createChatController({
-      connection: getAppSession().connection,
+      connection: session.connection,
+      isWechatAdmin: () => session.auth.getState().mode === "wechat",
       runtime: getPageRuntime(),
       conversationId,
       setData: (data) => this.setData(data)
@@ -73,11 +82,41 @@ Page({
     this.controller?.refresh();
   },
 
-  onReachBottom() {
+  onLoadOlder(_event: DatasetEventLike) {
     this.controller?.loadOlder();
   },
 
-  onLoadOlder(_event: DatasetEventLike) {
-    this.controller?.loadOlder();
+  onDraftInput(event: InputEventLike) {
+    this.controller?.onDraftInput(event);
+  },
+
+  onSend() {
+    this.controller?.onSend();
+  },
+
+  onStopRun(_event: DatasetEventLike) {
+    this.controller?.onStopRun();
+  },
+
+  onConfirmStop(_event: DatasetEventLike) {
+    this.controller?.onConfirmStop();
+  },
+
+  onApproveDecision(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onApproveDecision(dataset.id, dataset.kind);
+  },
+
+  onDenyDecision(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onDenyDecision(dataset.id, dataset.kind);
+  },
+
+  onConfirmDecision(event: DatasetEventLike) {
+    this.controller?.onConfirmDecision(event?.currentTarget?.dataset?.id);
+  },
+
+  onToggleThinking(event: DatasetEventLike) {
+    this.controller?.onToggleThinking(event?.currentTarget?.dataset?.key);
   }
 });

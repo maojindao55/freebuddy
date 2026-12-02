@@ -10,8 +10,15 @@ import {
   HOST_AUTH_CANONICAL_PREFIX,
   REMOTE_PROTOCOL_VERSION,
   buildHostAuthCanonicalPayload,
-  type HostAuthFrame
+  buildPairingCancelCanonicalPayload,
+  buildPairingStartCanonicalPayload,
+  parsePairingCancelRequest,
+  parsePairingStartRequest,
+  type HostAuthFrame,
+  type PairingCancelRequest,
+  type PairingStartRequest
 } from "@freebuddy/protocol/remote";
+import { getSetting, setSetting } from "../cli/settings.js";
 
 export interface SafeStoragePort {
   isEncryptionAvailable(): boolean;
@@ -130,5 +137,88 @@ export function createHostChallengeResponder(
   return challenge => signHostChallenge(storage, record, challenge);
 }
 
+/**
+ * Builds the only host-originated HTTP pairing body permitted by protocol v1.
+ * The pairing secret itself intentionally never enters this function or result.
+ */
+export function signPairingStart(
+  storage: SafeStoragePort,
+  record: HostCredentialRecord,
+  input: { displayName: string; secretHash: string }
+): PairingStartRequest {
+  const canonical = buildPairingStartCanonicalPayload({
+    hostId: record.hostId,
+    keyId: record.keyId,
+    publicKey: record.publicKey,
+    secretHash: input.secretHash
+  });
+  const request: PairingStartRequest = {
+    hostId: record.hostId,
+    keyId: record.keyId,
+    publicKey: record.publicKey,
+    displayName: input.displayName,
+    secretHash: input.secretHash,
+    proof: base64url(sign(null, Buffer.from(canonical, "utf8"), decryptPrivateKey(storage, record)))
+  };
+  const parsed = parsePairingStartRequest(request);
+  if (!parsed.ok) throw new RemoteCredentialsUnavailableError("Pairing material is invalid");
+  return parsed.value;
+}
+
+/**
+ * Builds the v1 proof required to cancel an unclaimed pairing. The pairing
+ * secret is deliberately unavailable here: cancel binds its SHA-256
+ * commitment to this host's key instead.
+ */
+export function signPairingCancel(
+  storage: SafeStoragePort,
+  record: HostCredentialRecord,
+  input: { pairingId: string; secretHash: string }
+): PairingCancelRequest {
+  const canonical = buildPairingCancelCanonicalPayload({
+    hostId: record.hostId,
+    pairingId: input.pairingId,
+    secretHash: input.secretHash
+  });
+  const request: PairingCancelRequest = {
+    hostId: record.hostId,
+    pairingId: input.pairingId,
+    secretHash: input.secretHash,
+    proof: base64url(sign(null, Buffer.from(canonical, "utf8"), decryptPrivateKey(storage, record)))
+  };
+  const parsed = parsePairingCancelRequest(request);
+  if (!parsed.ok) throw new RemoteCredentialsUnavailableError("Pairing cancellation material is invalid");
+  return parsed.value;
+}
+
 // Keeps the protocol prefix referenced locally so accidental local canonicalization cannot drift silently.
 export const hostAuthCanonicalPrefix = HOST_AUTH_CANONICAL_PREFIX;
+
+const CREDENTIAL_SETTING = "remote.hostCredential.v1";
+
+export class SettingsCredentialStore implements HostCredentialStore {
+  load(): HostCredentialRecord | undefined {
+    const stored = getSetting(CREDENTIAL_SETTING);
+    if (!stored) return undefined;
+    try {
+      const value: unknown = JSON.parse(stored);
+      if (!value || typeof value !== "object") return undefined;
+      const record = value as HostCredentialRecord;
+      return typeof record.hostId === "string" &&
+        typeof record.keyId === "string" &&
+        typeof record.publicKey === "string" &&
+        typeof record.encryptedPrivateKey === "string"
+        ? record
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  save(record: HostCredentialRecord): void {
+    setSetting(CREDENTIAL_SETTING, JSON.stringify(record));
+  }
+  /** Overwrites the encrypted key blob; this is local deletion, not Relay revoke. */
+  clear(): void {
+    setSetting(CREDENTIAL_SETTING, "");
+  }
+}

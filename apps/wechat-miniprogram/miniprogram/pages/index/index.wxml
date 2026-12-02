@@ -1,88 +1,218 @@
 <view class="page">
   <view class="banner banner--{{banner.tone}}">
-    <text class="banner__label">{{banner.label}}</text>
-    <text class="banner__detail">{{banner.detail}}</text>
+    <view class="banner__body">
+      <view class="banner__head">
+        <view class="dot dot--{{banner.tone}}"></view>
+        <text class="banner__label">{{banner.label}}</text>
+      </view>
+      <text class="banner__detail">{{banner.detail}}</text>
+    </view>
   </view>
 
   <view class="card">
-    <text class="title">{{title}}</text>
-    <text class="message message--{{wechatTone}}">{{message}}</text>
+    <view class="brand-head">
+      <view class="brand-mark">
+        <text class="brand-mark__text">FB</text>
+      </view>
+      <view class="brand-head__copy">
+        <text class="title">{{title}}</text>
+        <text class="subtitle">只读远程工作台 · 端到端协议 v1</text>
+      </view>
+    </view>
+
+    <view class="pills">
+      <view class="pill pill--brand">{{environmentLabel || environment}}</view>
+      <view class="pill {{credentialMode === 'wechat' ? 'pill--ok' : credentialMode === 'dev' ? 'pill--warn' : 'pill--neutral'}}">
+        {{credentialModeLabel}}
+      </view>
+    </view>
+
+    <view class="callout callout--{{wechatTone === 'ok' ? 'ok' : wechatTone === 'error' ? 'error' : wechatTone === 'warn' ? 'warn' : 'neutral'}}">
+      <text class="message-text">{{message}}</text>
+    </view>
+
     <button
-      class="button"
+      class="btn {{wechatActionEnabled ? 'btn--primary' : 'btn--secondary'}}"
+      hover-class="btn--hover"
       disabled="{{!wechatActionEnabled}}"
       bindtap="onWechatLogin"
     >
       {{wechatActionLabel}}
     </button>
+
     <button
-      class="button button--ghost"
+      class="btn btn--secondary"
+      hover-class="btn--hover"
       wx:if="{{canRefreshSession}}"
       bindtap="onRefreshSession"
     >
       刷新登录状态
     </button>
-    <view class="meta">
-      <text class="chip">环境 {{environment}}</text>
-      <text class="chip">登录方式 {{credentialMode}}</text>
-    </view>
   </view>
 
-  <view class="card" wx:if="{{hasCredential}}">
-    <text class="title">目标主机</text>
-    <block wx:if="{{!devVisible}}">
-      <text class="muted">服务端暂无主机发现接口，需显式填写主机 ID（标识，不是密钥）。</text>
-      <input
-        class="input"
-        value="{{hostIdInput}}"
-        placeholder="例如 host-1"
-        bindinput="onHostIdInput"
-      />
-    </block>
-    <button class="button" disabled="{{!canEnterConsole}}" bindtap="onEnterConsole">
+  <view class="card {{hasHostId ? 'card--accent' : ''}}" wx:if="{{hasCredential}}">
+    <view class="section-header">
+      <text class="section-title">目标主机</text>
+      <view class="pill {{hasHostId ? 'pill--ok' : 'pill--warn'}}">
+        {{hasHostId ? "已选择" : "待配对"}}
+      </view>
+    </view>
+
+    <view class="host-selected" wx:if="{{hasHostId}}">
+      <text class="muted">当前主机标识</text>
+      <text class="mono-tag host-selected__id">{{selectedHostId}}</text>
+    </view>
+    <text class="muted" wx:else>
+      尚未选择目标主机。请通过微信扫码配对桌面端，或展开下方手动填写主机 ID。
+    </text>
+
+    <button
+      class="btn {{canEnterConsole ? 'btn--primary' : 'btn--secondary'}}"
+      hover-class="btn--hover"
+      disabled="{{!canEnterConsole}}"
+      bindtap="onEnterConsole"
+    >
       进入只读主控台
     </button>
-    <button class="button button--danger" disabled="{{!canSignOut}}" bindtap="onSignOut">
+
+    <button
+      class="btn {{!hasHostId ? 'btn--primary' : 'btn--secondary'}}"
+      hover-class="btn--hover"
+      wx:if="{{canPair}}"
+      bindtap="onOpenPairing"
+    >
+      {{hasHostId ? "扫码配对或切换主机" : "扫码配对主机"}}
+    </button>
+
+    <view class="manual-host" wx:if="{{!devVisible}}">
+      <view class="section-toggle" bindtap="onToggleManualHostId">
+        <text class="muted">高级：手动填写主机 ID</text>
+        <text class="section-toggle__meta">{{showManualHostId ? "收起" : "展开"}}</text>
+      </view>
+      <view wx:if="{{showManualHostId}}">
+        <text class="muted">服务端暂无主机发现接口，需显式填写主机 ID（标识，不是密钥）。</text>
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          value="{{hostIdInput}}"
+          placeholder="例如 host-1"
+          bindinput="onHostIdInput"
+        />
+      </view>
+    </view>
+
+    <button
+      class="btn btn--danger"
+      hover-class="btn--hover"
+      disabled="{{!canSignOut}}"
+      bindtap="onSignOut"
+    >
       退出并清除凭证
     </button>
   </view>
 
-  <view class="card" wx:if="{{devVisible}}">
-    <text class="title">本地 DEV 直连（不是管理员登录）</text>
-    <text class="notice">{{devNotice}}</text>
-    <text class="muted">端点 {{devSocketUrl}}：由环境表决定，不可编辑，不接受任意地址。</text>
+  <view class="card card--warn" wx:if="{{devDesktopVisible}}">
+    <view class="section-header">
+      <text class="section-title">连接本机开发版</text>
+      <text class="muted">仅 develop · 固定 loopback</text>
+    </view>
 
-    <view class="row">
-      <text class="text">1. 明确开启本地 DEV 入口</text>
-      <button class="button button--ghost" bindtap="onToggleArm">
+    <text class="muted dev-notice">{{devDesktopNotice}}</text>
+
+    <view class="field">
+      <text class="field__label">启动端临时令牌（仅内存）</text>
+      <input
+        wx:if="{{devDesktopInputVisible}}"
+        class="input mono"
+        placeholder-class="input-placeholder"
+        password="{{true}}"
+        placeholder="粘贴桌面启动时复制的临时令牌"
+        bindinput="onDevDesktopTokenInput"
+      />
+      <text class="muted">令牌只留在逻辑层内存：输入框内容不写入 Page.data，输入后直接点下方按钮。</text>
+    </view>
+
+    <button
+      class="btn btn--primary"
+      hover-class="btn--hover"
+      disabled="{{!devDesktopHasToken || devDesktopConnecting}}"
+      bindtap="onConnectDevDesktop"
+    >
+      连接本机开发版
+    </button>
+  </view>
+
+  <view class="card card--warn" wx:if="{{devVisible}}">
+    <view class="section-header">
+      <view class="dev-title">
+        <text class="section-title">本地 DEV 直连</text>
+        <text class="muted">非微信管理员登录</text>
+      </view>
+      <button
+        class="btn btn--sm {{devArmed ? 'btn--danger' : 'btn--secondary'}}"
+        hover-class="btn--hover"
+        bindtap="onToggleArm"
+      >
         {{devArmed ? "关闭入口" : "开启入口"}}
       </button>
-      <text class="muted" wx:if="{{devBlockMessage}}">{{devBlockMessage}}</text>
     </view>
 
-    <view class="row">
-      <text class="text">2. 主机 ID（服务端无主机发现接口，需显式填写）</text>
-      <input
-        class="input"
-        value="{{hostIdInput}}"
-        placeholder="例如 host-1"
-        bindinput="onHostIdInput"
-      />
+    <view class="callout callout--warn" wx:if="{{!devArmed && devBlockMessage}}">
+      <text>{{devBlockMessage}}</text>
     </view>
 
-    <view class="row">
-      <text class="text">3. DEV 操作令牌（仅内存，不写存储、不写日志）</text>
-      <input
-        class="input"
-        password="{{true}}"
-        value="{{tokenField}}"
-        placeholder="粘贴 Relay DEV 操作令牌"
-        bindinput="onTokenInput"
-      />
-      <text class="muted">{{tokenFieldHint}}</text>
-      <text class="ready" wx:if="{{devHasToken}}">令牌已就绪 {{devTokenMask}}</text>
-    </view>
+    <view wx:if="{{devArmed}}">
+      <text class="muted dev-notice">{{devNotice}}</text>
+      <view class="field">
+        <text class="field__label">本机 Relay 端点（只读）</text>
+        <text class="mono-tag dev-endpoint">{{devSocketUrl}}</text>
+      </view>
 
-    <button class="button" disabled="{{!canSaveToken}}" bindtap="onSaveToken">保存令牌到内存</button>
-    <button class="button" disabled="{{!canConnect}}" bindtap="onConnect">连接本机 Relay</button>
+      <view class="field">
+        <text class="field__label">主机 ID</text>
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          value="{{hostIdInput}}"
+          placeholder="例如 host-1"
+          bindinput="onHostIdInput"
+        />
+      </view>
+
+      <view class="field">
+        <text class="field__label">DEV 操作令牌（仅内存）</text>
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          password="{{true}}"
+          value="{{tokenField}}"
+          placeholder="粘贴 Relay DEV 操作令牌"
+          bindinput="onTokenInput"
+        />
+        <text class="muted">{{tokenFieldHint}}</text>
+        <view class="pill pill--ok dev-ready" wx:if="{{devHasToken}}">
+          令牌已就绪 {{devTokenMask}}
+        </view>
+      </view>
+
+      <view class="btn-row">
+        <button
+          class="btn btn--secondary"
+          hover-class="btn--hover"
+          disabled="{{!canSaveToken}}"
+          bindtap="onSaveToken"
+        >
+          保存令牌
+        </button>
+        <button
+          class="btn btn--primary"
+          hover-class="btn--hover"
+          disabled="{{!canConnect}}"
+          bindtap="onConnect"
+        >
+          连接本机 Relay
+        </button>
+      </view>
+    </view>
   </view>
 </view>

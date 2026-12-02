@@ -186,3 +186,260 @@ func TestDecodeHTTPJSONBody_DisallowUnknownFields(t *testing.T) {
 		t.Errorf("expected error decoding json with trailing data, got nil")
 	}
 }
+
+func TestPairingStartRequest_Validation(t *testing.T) {
+	validReq := PairingStartRequest{
+		HostID:      "host_fixture_001",
+		KeyID:       "key_fixture_001",
+		PublicKey:   "lOhSPcVH0HCbHmoHOAIYvjzEOt2BRSwiZcnwdrE8w3o",
+		DisplayName: "Fixture Mac",
+		SecretHash:  "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+		Proof:       "AykLrT_xph4I3hbpTAaLc_whrQS75oPkNThtfJ_fEEt27nx2v6B2tIsHz2nhWiuhg7RsY6Tm88_VTnam_593Ag",
+	}
+
+	tests := []struct {
+		name    string
+		modify  func(r *PairingStartRequest)
+		wantErr bool
+	}{
+		{
+			name:    "valid",
+			modify:  func(r *PairingStartRequest) {},
+			wantErr: false,
+		},
+		{
+			name: "invalid hostId",
+			modify: func(r *PairingStartRequest) {
+				r.HostID = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid keyId",
+			modify: func(r *PairingStartRequest) {
+				r.KeyID = "-bad-start"
+			},
+			wantErr: true,
+		},
+		{
+			name: "short publicKey",
+			modify: func(r *PairingStartRequest) {
+				r.PublicKey = "short"
+			},
+			wantErr: true,
+		},
+		{
+			name: "empty displayName",
+			modify: func(r *PairingStartRequest) {
+				r.DisplayName = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "displayName too long",
+			modify: func(r *PairingStartRequest) {
+				r.DisplayName = strings.Repeat("x", 121)
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid secretHash length",
+			modify: func(r *PairingStartRequest) {
+				r.SecretHash = "short"
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid proof length",
+			modify: func(r *PairingStartRequest) {
+				r.Proof = "short"
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := validReq
+			tt.modify(&req)
+			err := req.Validate()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPairingStartResponse_Validation(t *testing.T) {
+	validResp := PairingStartResponse{
+		PairingID:   "pair_fixture_001",
+		DisplayCode: "AB12CD34",
+		ExpiresAt:   "2026-09-01T10:05:00.000Z",
+	}
+
+	tests := []struct {
+		name    string
+		modify  func(r *PairingStartResponse)
+		wantErr bool
+	}{
+		{
+			name:    "valid",
+			modify:  func(r *PairingStartResponse) {},
+			wantErr: false,
+		},
+		{
+			name: "invalid pairingId",
+			modify: func(r *PairingStartResponse) {
+				r.PairingID = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "short displayCode",
+			modify: func(r *PairingStartResponse) {
+				r.DisplayCode = "ABC"
+			},
+			wantErr: true,
+		},
+		{
+			name: "lowercase displayCode",
+			modify: func(r *PairingStartResponse) {
+				r.DisplayCode = "ab12cd34"
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid expiresAt",
+			modify: func(r *PairingStartResponse) {
+				r.ExpiresAt = "not-a-timestamp"
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := validResp
+			tt.modify(&resp)
+			err := resp.Validate()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPairingClaimRequest_Validation(t *testing.T) {
+	validReq := PairingClaimRequest{
+		PairingID: "pair_fixture_001",
+		Secret:    "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE",
+	}
+
+	tests := []struct {
+		name    string
+		modify  func(r *PairingClaimRequest)
+		wantErr bool
+	}{
+		{
+			name:    "valid",
+			modify:  func(r *PairingClaimRequest) {},
+			wantErr: false,
+		},
+		{
+			name: "invalid pairingId",
+			modify: func(r *PairingClaimRequest) {
+				r.PairingID = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "short secret",
+			modify: func(r *PairingClaimRequest) {
+				r.Secret = "short"
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid secret characters",
+			modify: func(r *PairingClaimRequest) {
+				r.Secret = "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE=" // padding not allowed
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := validReq
+			tt.modify(&req)
+			err := req.Validate()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestPairingClaimResponse_Validation(t *testing.T) {
+	validResp := PairingClaimResponse{
+		HostID:      "host_fixture_001",
+		KeyID:       "key_fixture_001",
+		DisplayName: "Fixture Mac",
+	}
+
+	tests := []struct {
+		name    string
+		modify  func(r *PairingClaimResponse)
+		wantErr bool
+	}{
+		{
+			name:    "valid with keyId",
+			modify:  func(r *PairingClaimResponse) {},
+			wantErr: false,
+		},
+		{
+			name: "valid without keyId",
+			modify: func(r *PairingClaimResponse) {
+				r.KeyID = ""
+			},
+			wantErr: false,
+		},
+		{
+			name: "invalid hostId",
+			modify: func(r *PairingClaimResponse) {
+				r.HostID = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid displayName",
+			modify: func(r *PairingClaimResponse) {
+				r.DisplayName = ""
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := validResp
+			tt.modify(&resp)
+			err := resp.Validate()
+			if (err != nil) != tt.wantErr {
+				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestGeneratePairingIDAndDisplayCode(t *testing.T) {
+	id := GeneratePairingID()
+	if !remoteIDRegex.MatchString(id) {
+		t.Errorf("GeneratePairingID produced invalid RemoteId: %q", id)
+	}
+
+	code := GenerateDisplayCode()
+	if !pairingDisplayCodeRegex.MatchString(code) {
+		t.Errorf("GenerateDisplayCode produced invalid PairingDisplayCode: %q", code)
+	}
+}

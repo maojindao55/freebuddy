@@ -1,8 +1,11 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,6 +40,7 @@ type Manifest struct {
 	Invalid            []string `json:"invalid"`
 	Signing            []string `json:"signing"`
 	Runtime            []string `json:"runtime"`
+	HTTPRuntime        []string `json:"httpRuntime"`
 	HTTPValid          []string `json:"httpValid"`
 	HTTPInvalid        []string `json:"httpInvalid"`
 	RequiredFrameTypes []string `json:"requiredFrameTypes"`
@@ -270,6 +274,75 @@ func TestSigningGoldenFixtures(t *testing.T) {
 		}
 		if !ok {
 			t.Fatalf("expected valid proof verification for pairing-start")
+		}
+	})
+
+	// 5. pairing-cancel-canonical.json & pairing-cancel-tampered-pairingId.json
+	t.Run("pairing-cancel-canonical.json", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(signingDir, "pairing-cancel-canonical.json"))
+		if err != nil {
+			t.Fatalf("failed to read pairing-cancel-canonical.json: %v", err)
+		}
+		var fixture struct {
+			HostID         string `json:"hostId"`
+			PairingID      string `json:"pairingId"`
+			SecretHash     string `json:"secretHash"`
+			CanonicalUtf8  string `json:"canonicalUtf8"`
+			CanonicalHex   string `json:"canonicalHex"`
+			Utf8ByteLength int    `json:"utf8ByteLength"`
+			Proof          string `json:"proof"`
+		}
+		if err := json.Unmarshal(data, &fixture); err != nil {
+			t.Fatalf("failed to unmarshal pairing-cancel-canonical.json: %v", err)
+		}
+
+		canonical := BuildPairingCancelCanonicalPayload(fixture.HostID, fixture.PairingID, fixture.SecretHash)
+		if canonical != fixture.CanonicalUtf8 {
+			t.Fatalf("pairing-cancel canonical mismatch:\nexpected: %q\ngot:      %q", fixture.CanonicalUtf8, canonical)
+		}
+		if gotHex := hex.EncodeToString([]byte(canonical)); gotHex != fixture.CanonicalHex {
+			t.Fatalf("pairing-cancel canonical hex mismatch:\nexpected: %s\ngot:      %s", fixture.CanonicalHex, gotHex)
+		}
+		if len([]byte(canonical)) != fixture.Utf8ByteLength {
+			t.Fatalf("pairing-cancel byte length mismatch: expected %d, got %d", fixture.Utf8ByteLength, len([]byte(canonical)))
+		}
+
+		startData, err := os.ReadFile(filepath.Join(signingDir, "pairing-start-canonical.json"))
+		if err != nil {
+			t.Fatalf("failed to read pairing-start-canonical.json: %v", err)
+		}
+		var startFixture struct {
+			PublicKey string `json:"publicKey"`
+			Proof     string `json:"proof"`
+		}
+		if err := json.Unmarshal(startData, &startFixture); err != nil {
+			t.Fatalf("failed to unmarshal pairing-start-canonical.json: %v", err)
+		}
+
+		ok, err := VerifyHostAuthSignature(startFixture.PublicKey, fixture.Proof, canonical)
+		if err != nil || !ok {
+			t.Fatalf("expected valid cancel proof verification, ok=%t err=%v", ok, err)
+		}
+		if crossOk, _ := VerifyHostAuthSignature(startFixture.PublicKey, startFixture.Proof, canonical); crossOk {
+			t.Fatal("pairing-start proof must not verify over pairing-cancel canonical payload")
+		}
+	})
+
+	t.Run("pairing-cancel-tampered-pairingId.json", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(signingDir, "pairing-cancel-tampered-pairingId.json"))
+		if err != nil {
+			t.Fatalf("failed to read pairing-cancel-tampered-pairingId.json: %v", err)
+		}
+		var fixture struct {
+			PublicKeyRawBase64url string `json:"publicKeyRawBase64url"`
+			SignatureBase64url    string `json:"signatureBase64url"`
+			CanonicalUtf8         string `json:"canonicalUtf8"`
+		}
+		if err := json.Unmarshal(data, &fixture); err != nil {
+			t.Fatalf("failed to unmarshal pairing-cancel-tampered-pairingId.json: %v", err)
+		}
+		if ok, _ := VerifyHostAuthSignature(fixture.PublicKeyRawBase64url, fixture.SignatureBase64url, fixture.CanonicalUtf8); ok {
+			t.Fatal("expected tampered pairing-cancel signature verification to fail")
 		}
 	})
 }
@@ -586,28 +659,28 @@ func TestRegression_Snapshot_HostStatus_ServerTime(t *testing.T) {
 		wantErr bool
 	}{
 		{
-			name: "snapshot host with valid serverTime succeeds and preserves timestamp",
-			json: `{"v":1,"type":"snapshot","id":"msg_snap_st_1","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":"2026-09-01T10:00:00.000Z"}}}`,
+			name:    "snapshot host with valid serverTime succeeds and preserves timestamp",
+			json:    `{"v":1,"type":"snapshot","id":"msg_snap_st_1","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":"2026-09-01T10:00:00.000Z"}}}`,
 			wantErr: false,
 		},
 		{
-			name: "snapshot host without serverTime is rejected",
-			json: `{"v":1,"type":"snapshot","id":"msg_snap_st_2","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0}}}`,
+			name:    "snapshot host without serverTime is rejected",
+			json:    `{"v":1,"type":"snapshot","id":"msg_snap_st_2","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0}}}`,
 			wantErr: true,
 		},
 		{
-			name: "snapshot host with null serverTime is rejected",
-			json: `{"v":1,"type":"snapshot","id":"msg_snap_st_3","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":null}}}`,
+			name:    "snapshot host with null serverTime is rejected",
+			json:    `{"v":1,"type":"snapshot","id":"msg_snap_st_3","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":null}}}`,
 			wantErr: true,
 		},
 		{
-			name: "snapshot host with empty string serverTime is rejected",
-			json: `{"v":1,"type":"snapshot","id":"msg_snap_st_4","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":""}}}`,
+			name:    "snapshot host with empty string serverTime is rejected",
+			json:    `{"v":1,"type":"snapshot","id":"msg_snap_st_4","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":""}}}`,
 			wantErr: true,
 		},
 		{
-			name: "snapshot host with invalid format serverTime is rejected",
-			json: `{"v":1,"type":"snapshot","id":"msg_snap_st_5","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":"not-a-timestamp"}}}`,
+			name:    "snapshot host with invalid format serverTime is rejected",
+			json:    `{"v":1,"type":"snapshot","id":"msg_snap_st_5","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":100,"payload":{"baseSeq":100,"host":{"hostId":"host_01","online":true,"appVersion":"0.9.10","protocolVersion":1,"remoteEnabled":true,"activeRunCount":0,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":"not-a-timestamp"}}}`,
 			wantErr: true,
 		},
 	}
@@ -1095,6 +1168,467 @@ func TestRegression_ExplicitEmptyAndNullFields(t *testing.T) {
 			}
 			if !tc.wantErr && err != nil {
 				t.Fatalf("expected success for %s, got error: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func decodeAndValidateHTTPBody(def string, bodyJSON []byte) error {
+	switch def {
+	case "WeChatAuthRequest":
+		var req WeChatAuthRequest
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req); err != nil {
+			return err
+		}
+		return req.Validate()
+	case "WeChatAuthResponse":
+		var resp WeChatAuthResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
+	case "RefreshRequest":
+		var req RefreshRequest
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req); err != nil {
+			return err
+		}
+		return req.Validate()
+	case "RefreshResponse":
+		var resp RefreshResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
+	case "LogoutRequest":
+		var req LogoutRequest
+		return DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req)
+	case "PairingStartRequest":
+		var req PairingStartRequest
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req); err != nil {
+			return err
+		}
+		return req.Validate()
+	case "PairingStartResponse":
+		var resp PairingStartResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
+	case "PairingClaimRequest":
+		var req PairingClaimRequest
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req); err != nil {
+			return err
+		}
+		return req.Validate()
+	case "PairingClaimResponse":
+		var resp PairingClaimResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
+	case "PairingCancelRequest":
+		var req PairingCancelRequest
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req); err != nil {
+			return err
+		}
+		return req.Validate()
+	case "PairingCancelResponse":
+		var resp PairingCancelResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
+	case "HostRevokeRequest":
+		var req HostRevokeRequest
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req); err != nil {
+			return err
+		}
+		return req.Validate()
+	case "HostRevokeResponse":
+		var resp HostRevokeResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
+	default:
+		return fmt.Errorf("unknown HTTP def %q", def)
+	}
+}
+
+func TestManifestHTTPFixtures(t *testing.T) {
+	rootDir := findProtocolRootDir(t)
+	manifestPath := filepath.Join(rootDir, "fixtures", "manifest.json")
+	manifestData, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("failed to read manifest.json: %v", err)
+	}
+
+	var manifest Manifest
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatalf("failed to unmarshal manifest.json: %v", err)
+	}
+
+	t.Run("httpValid", func(t *testing.T) {
+		if len(manifest.HTTPValid) == 0 {
+			t.Fatal("manifest.httpValid is empty")
+		}
+		for _, file := range manifest.HTTPValid {
+			t.Run(file, func(t *testing.T) {
+				path := filepath.Join(rootDir, "fixtures", "http", "valid", file)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("failed to read %s: %v", file, err)
+				}
+				var item struct {
+					Def  string          `json:"def"`
+					Body json.RawMessage `json:"body"`
+				}
+				if err := json.Unmarshal(data, &item); err != nil {
+					t.Fatalf("failed to unmarshal fixture wrapper: %v", err)
+				}
+				if err := decodeAndValidateHTTPBody(item.Def, item.Body); err != nil {
+					t.Fatalf("valid fixture %s (%s) failed validation: %v", file, item.Def, err)
+				}
+			})
+		}
+	})
+
+	t.Run("httpInvalid", func(t *testing.T) {
+		if len(manifest.HTTPInvalid) == 0 {
+			t.Fatal("manifest.httpInvalid is empty")
+		}
+		for _, file := range manifest.HTTPInvalid {
+			t.Run(file, func(t *testing.T) {
+				path := filepath.Join(rootDir, "fixtures", "http", "invalid", file)
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatalf("failed to read %s: %v", file, err)
+				}
+				var item struct {
+					Reason string          `json:"reason"`
+					Reject string          `json:"reject"`
+					Def    string          `json:"def"`
+					Body   json.RawMessage `json:"body"`
+				}
+				if err := json.Unmarshal(data, &item); err != nil {
+					t.Fatalf("failed to unmarshal fixture wrapper: %v", err)
+				}
+				if err := decodeAndValidateHTTPBody(item.Def, item.Body); err == nil {
+					t.Fatalf("invalid fixture %s (%s) expected failure (reason: %s), but validation passed", file, item.Def, item.Reason)
+				}
+			})
+		}
+	})
+}
+
+func TestManifestHTTPRuntimeFixtures(t *testing.T) {
+	rootDir := findProtocolRootDir(t)
+	manifestPath := filepath.Join(rootDir, "fixtures", "manifest.json")
+	manifestData, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("failed to read manifest.json: %v", err)
+	}
+
+	var manifest Manifest
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatalf("failed to unmarshal manifest.json: %v", err)
+	}
+	if len(manifest.HTTPRuntime) == 0 {
+		t.Fatal("manifest.httpRuntime is empty")
+	}
+
+	seen := make(map[string]bool)
+	for _, file := range manifest.HTTPRuntime {
+		seen[file] = true
+		path := filepath.Join(rootDir, "fixtures", "http", "runtime", file)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("missing httpRuntime fixture %s: %v", file, err)
+		}
+	}
+
+	// 1. pairing-cancel-claim-expiry.json
+	t.Run("pairing-cancel-claim-expiry.json", func(t *testing.T) {
+		if !seen["pairing-cancel-claim-expiry.json"] {
+			t.Fatal("pairing-cancel-claim-expiry.json missing from manifest.httpRuntime")
+		}
+		data, err := os.ReadFile(filepath.Join(rootDir, "fixtures", "http", "runtime", "pairing-cancel-claim-expiry.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			ForbiddenErrorCodes []string `json:"forbiddenErrorCodes"`
+			Cases               []struct {
+				ID     string `json:"id"`
+				Cancel *struct {
+					Request struct {
+						Def  string          `json:"def"`
+						Body json.RawMessage `json:"body"`
+					} `json:"request"`
+					Outcome struct {
+						Kind string          `json:"kind"`
+						Def  string          `json:"def"`
+						Body json.RawMessage `json:"body"`
+					} `json:"outcome"`
+				} `json:"cancel"`
+				Claim *struct {
+					Request struct {
+						Def  string          `json:"def"`
+						Body json.RawMessage `json:"body"`
+					} `json:"request"`
+					Outcome struct {
+						Kind string          `json:"kind"`
+						Def  string          `json:"def"`
+						Body json.RawMessage `json:"body"`
+					} `json:"outcome"`
+				} `json:"claim"`
+			} `json:"cases"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if len(doc.Cases) != 4 {
+			t.Fatalf("expected 4 runtime cases, got %d", len(doc.Cases))
+		}
+		for _, c := range doc.Cases {
+			for _, step := range []struct {
+				name    string
+				reqDef  string
+				reqBody json.RawMessage
+				kind    string
+				resDef  string
+				resBody json.RawMessage
+			}{
+				{
+					name: "cancel",
+					reqDef: func() string {
+						if c.Cancel != nil {
+							return c.Cancel.Request.Def
+						}
+						return ""
+					}(),
+					reqBody: func() json.RawMessage {
+						if c.Cancel != nil {
+							return c.Cancel.Request.Body
+						}
+						return nil
+					}(),
+					kind: func() string {
+						if c.Cancel != nil {
+							return c.Cancel.Outcome.Kind
+						}
+						return ""
+					}(),
+					resDef: func() string {
+						if c.Cancel != nil {
+							return c.Cancel.Outcome.Def
+						}
+						return ""
+					}(),
+					resBody: func() json.RawMessage {
+						if c.Cancel != nil {
+							return c.Cancel.Outcome.Body
+						}
+						return nil
+					}(),
+				},
+				{
+					name: "claim",
+					reqDef: func() string {
+						if c.Claim != nil {
+							return c.Claim.Request.Def
+						}
+						return ""
+					}(),
+					reqBody: func() json.RawMessage {
+						if c.Claim != nil {
+							return c.Claim.Request.Body
+						}
+						return nil
+					}(),
+					kind: func() string {
+						if c.Claim != nil {
+							return c.Claim.Outcome.Kind
+						}
+						return ""
+					}(),
+					resDef: func() string {
+						if c.Claim != nil {
+							return c.Claim.Outcome.Def
+						}
+						return ""
+					}(),
+					resBody: func() json.RawMessage {
+						if c.Claim != nil {
+							return c.Claim.Outcome.Body
+						}
+						return nil
+					}(),
+				},
+			} {
+				if step.reqDef == "" {
+					continue
+				}
+				if err := decodeAndValidateHTTPBody(step.reqDef, step.reqBody); err != nil {
+					t.Fatalf("case %s %s request invalid: %v", c.ID, step.name, err)
+				}
+				if step.kind == "success" {
+					if err := decodeAndValidateHTTPBody(step.resDef, step.resBody); err != nil {
+						t.Fatalf("case %s %s response invalid: %v", c.ID, step.name, err)
+					}
+				} else if step.kind == "error" {
+					var errBody StructuredError
+					if err := DecodeHTTPJSONBody(bytes.NewReader(step.resBody), &errBody); err != nil {
+						t.Fatalf("case %s %s error decode failed: %v", c.ID, step.name, err)
+					}
+					if errBody.Code == ErrCodeRequestExpired {
+						t.Fatalf("case %s %s must not use request_expired", c.ID, step.name)
+					}
+					if (c.ID == "expired_not_gc_claim" || c.ID == "expired_not_gc_cancel" || (c.ID == "cancel_wins_then_claim" && step.name == "claim")) && errBody.Code != ErrCodeNotFound {
+						t.Fatalf("case %s %s expected not_found, got %s", c.ID, step.name, errBody.Code)
+					}
+					if c.ID == "claim_wins_then_cancel" && step.name == "cancel" && errBody.Code != ErrCodeConflict {
+						t.Fatalf("case %s %s expected conflict, got %s", c.ID, step.name, errBody.Code)
+					}
+				}
+			}
+		}
+	})
+
+	// 2. host-revoke-eviction.json
+	t.Run("host-revoke-eviction.json", func(t *testing.T) {
+		if !seen["host-revoke-eviction.json"] {
+			t.Fatal("host-revoke-eviction.json missing from manifest.httpRuntime")
+		}
+		data, err := os.ReadFile(filepath.Join(rootDir, "fixtures", "http", "runtime", "host-revoke-eviction.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Revoke struct {
+				Request struct {
+					Def  string          `json:"def"`
+					Body json.RawMessage `json:"body"`
+				} `json:"request"`
+				Response struct {
+					Def  string          `json:"def"`
+					Body json.RawMessage `json:"body"`
+				} `json:"response"`
+			} `json:"revoke"`
+			HostConnection struct {
+				MustClose             bool            `json:"mustClose"`
+				MustNotSendFrameTypes []string        `json:"mustNotSendFrameTypes"`
+				BeforeClose           json.RawMessage `json:"beforeClose"`
+			} `json:"hostConnection"`
+			LaterHostAuth struct {
+				Request json.RawMessage `json:"request"`
+				Error   json.RawMessage `json:"error"`
+			} `json:"laterHostAuth"`
+			LaterAdminRPC struct {
+				Request json.RawMessage `json:"request"`
+				Error   json.RawMessage `json:"error"`
+			} `json:"laterAdminRpc"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := decodeAndValidateHTTPBody(doc.Revoke.Request.Def, doc.Revoke.Request.Body); err != nil {
+			t.Fatalf("revoke request invalid: %v", err)
+		}
+		if err := decodeAndValidateHTTPBody(doc.Revoke.Response.Def, doc.Revoke.Response.Body); err != nil {
+			t.Fatalf("revoke response invalid: %v", err)
+		}
+		if !doc.HostConnection.MustClose {
+			t.Fatal("expected hostConnection.mustClose=true")
+		}
+		beforeEnv, err := DecodeEnvelope(doc.HostConnection.BeforeClose)
+		if err != nil || beforeEnv.Type != FrameTypeError {
+			t.Fatalf("invalid beforeClose envelope: %v", err)
+		}
+		var beforeErr StructuredError
+		if err := json.Unmarshal(beforeEnv.Payload, &beforeErr); err != nil || beforeErr.Code != ErrCodeForbidden {
+			t.Fatalf("expected beforeClose forbidden error, got %+v err=%v", beforeErr, err)
+		}
+		if _, err := DecodeEnvelope(doc.LaterHostAuth.Request); err != nil {
+			t.Fatalf("invalid laterHostAuth request: %v", err)
+		}
+		laterHostErrEnv, err := DecodeEnvelope(doc.LaterHostAuth.Error)
+		if err != nil || laterHostErrEnv.Type != FrameTypeError {
+			t.Fatalf("invalid laterHostAuth error: %v", err)
+		}
+		var laterHostErr StructuredError
+		if err := json.Unmarshal(laterHostErrEnv.Payload, &laterHostErr); err != nil || laterHostErr.Code != ErrCodeForbidden {
+			t.Fatalf("expected laterHostAuth forbidden, got %+v err=%v", laterHostErr, err)
+		}
+		if _, err := DecodeEnvelope(doc.LaterAdminRPC.Request); err != nil {
+			t.Fatalf("invalid laterAdminRpc request: %v", err)
+		}
+		laterRPCErrEnv, err := DecodeEnvelope(doc.LaterAdminRPC.Error)
+		if err != nil || laterRPCErrEnv.Type != FrameTypeRpcResponse {
+			t.Fatalf("invalid laterAdminRpc response: %v", err)
+		}
+		var laterRPCPayload RpcResponsePayload
+		if err := json.Unmarshal(laterRPCErrEnv.Payload, &laterRPCPayload); err != nil || laterRPCPayload.Ok || laterRPCPayload.Error == nil || laterRPCPayload.Error.Code != ErrCodeNotFound {
+			t.Fatalf("expected laterAdminRpc not_found, got %+v err=%v", laterRPCPayload, err)
+		}
+	})
+}
+
+func TestDecodeEnvelope_UnsupportedVersionClassification(t *testing.T) {
+	unsupportedCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "envelope v=2 ping",
+			raw:  `{"v":2,"type":"ping","id":"msg_v2_ping","sentAt":"2026-09-01T10:00:00.000Z","payload":{}}`,
+		},
+		{
+			name: "envelope v=2 with future type and unknown fields",
+			raw:  `{"v":2,"type":"future.frame","id":"msg_v2_future","sentAt":"2026-09-01T10:00:00.000Z","futureField":true,"payload":{"x":1}}`,
+		},
+		{
+			name: "envelope v=0",
+			raw:  `{"v":0,"type":"ping","id":"msg_v0_ping","sentAt":"2026-09-01T10:00:00.000Z","payload":{}}`,
+		},
+		{
+			name: "admin.auth protocolVersion=2",
+			raw:  `{"v":1,"type":"admin.auth","id":"msg_aa_v2","sentAt":"2026-09-01T10:00:00.000Z","payload":{"accessToken":"token_12345678901234567890123456789012","clientVersion":"2.0.0","protocolVersion":2}}`,
+		},
+		{
+			name: "host.auth protocolVersion=2",
+			raw:  `{"v":1,"type":"host.auth","id":"msg_ha_v2","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","payload":{"hostId":"host_01","keyId":"key_01","publicKey":"1111111111111111111111111111111111111111111","signature":"11111111111111111111111111111111111111111111111111111111111111111111111111111111111111","clientVersion":"2.0.0","protocolVersion":2}}`,
+		},
+	}
+
+	for _, tc := range unsupportedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeEnvelope([]byte(tc.raw))
+			if !errors.Is(err, ErrUnsupportedVersion) {
+				t.Fatalf("expected ErrUnsupportedVersion for %s, got: %v", tc.name, err)
+			}
+		})
+	}
+
+	malformedCases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "invalid json", raw: `{"v":2`},
+		{name: "missing v", raw: `{"type":"ping","id":"msg_no_v","sentAt":"2026-09-01T10:00:00.000Z","payload":{}}`},
+		{name: "null v", raw: `{"v":null,"type":"ping","id":"msg_null_v","sentAt":"2026-09-01T10:00:00.000Z","payload":{}}`},
+		{name: "string v", raw: `{"v":"2","type":"ping","id":"msg_str_v","sentAt":"2026-09-01T10:00:00.000Z","payload":{}}`},
+		{name: "v1 unknown field", raw: `{"v":1,"type":"ping","id":"msg_unk","sentAt":"2026-09-01T10:00:00.000Z","extra":1,"payload":{}}`},
+		{name: "admin.auth missing protocolVersion", raw: `{"v":1,"type":"admin.auth","id":"msg_aa_nopv","sentAt":"2026-09-01T10:00:00.000Z","payload":{"accessToken":"token_12345678901234567890123456789012","clientVersion":"1.0.0"}}`},
+	}
+
+	for _, tc := range malformedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := DecodeEnvelope([]byte(tc.raw))
+			if err == nil {
+				t.Fatalf("expected decode error for %s", tc.name)
+			}
+			if errors.Is(err, ErrUnsupportedVersion) {
+				t.Fatalf("malformed frame %s must not classify as ErrUnsupportedVersion: %v", tc.name, err)
 			}
 		})
 	}

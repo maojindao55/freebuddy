@@ -18,6 +18,10 @@ files:
   - dist-electron/**/*
   - packages/*/package.json
   - packages/*/dist/**/*
+  - protocol/remote/v1/common.schema.json
+  - protocol/remote/v1/methods/conversation.schema.json
+  - protocol/remote/v1/methods/run.schema.json
+  - protocol/remote/v1/methods/decision.schema.json
   - assets/app-icon.png
   - package.json
   # Native tokscale packages are staged per target by beforePack below.

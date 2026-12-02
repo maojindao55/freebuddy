@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/audit"
@@ -97,7 +99,7 @@ func (s *Service) AuthenticateWeChat(ctx context.Context, req *protocol.WeChatAu
 
 	// 2. Strict constant-time comparison with ADMIN_OPENID
 	// Invariant: Do NOT log the caller's openid or the configured ADMIN_OPENID.
-	if subtle.ConstantTimeCompare([]byte(result.OpenID), []byte(s.cfg.AdminOpenID)) != 1 {
+	if strings.TrimSpace(s.cfg.AdminOpenID) == "" || subtle.ConstantTimeCompare([]byte(result.OpenID), []byte(s.cfg.AdminOpenID)) != 1 {
 		s.logger.Warn("wechat authentication forbidden: openid does not match admin",
 			slog.String("remote_addr", remoteAddr),
 		)
@@ -111,6 +113,11 @@ func (s *Service) AuthenticateWeChat(ctx context.Context, req *protocol.WeChatAu
 			ErrorCode:  protocol.ErrCodeForbidden,
 		})
 		return nil, ErrForbidden
+	}
+
+	adminSubject := ComputeAdminSubject(s.cfg.WeChatAppID, s.cfg.AdminOpenID)
+	if adminSubject == "" {
+		return nil, fmt.Errorf("%w: admin subject unavailable", ErrInternal)
 	}
 
 	// 3. Generate high-entropy opaque tokens
@@ -134,6 +141,7 @@ func (s *Service) AuthenticateWeChat(ctx context.Context, req *protocol.WeChatAu
 
 	session := &store.AdminSession{
 		ID:               sessionID,
+		AdminSubject:     adminSubject,
 		TokenHash:        tokenHash,
 		RefreshHash:      refreshHash,
 		TokenFamilyID:    familyID,
@@ -179,14 +187,146 @@ func (s *Service) AuthenticateWeChat(ctx context.Context, req *protocol.WeChatAu
 	}, nil
 }
 
+// RefreshLifecycleHooks provides optional lifecycle synchronization and immediate post-commit
+// callbacks for WebSocket session invalidation before audit/log I/O.
+type RefreshLifecycleHooks struct {
+	LockSession           func(sessionID string) func()
+	ExtraFamilySessionIDs func(familyID string) []string
+	OnRotated             func(replacedSessionID string)
+	OnReplayRevoked       func(familyID string, revokedSessionIDs []string)
+}
+
 // RefreshToken handles POST /v1/auth/refresh.
 // It rotates the access and refresh token atomically, invalidating the old session.
 // If a revoked refresh token is presented, replay attack is detected and the entire family is revoked.
 func (s *Service) RefreshToken(ctx context.Context, req *protocol.RefreshRequest, remoteAddr string) (*protocol.RefreshResponse, error) {
+	return s.RefreshTokenWithLifecycle(ctx, req, remoteAddr, nil)
+}
+
+func collectRefreshLockIDs(target *store.RefreshTarget, extraFn func(string) []string) []string {
+	if target == nil {
+		return nil
+	}
+	seen := make(map[string]struct{}, 1+len(target.ActiveFamilySessionIDs))
+	if target.SessionID != "" {
+		seen[target.SessionID] = struct{}{}
+	}
+	for _, sid := range target.ActiveFamilySessionIDs {
+		if sid != "" {
+			seen[sid] = struct{}{}
+		}
+	}
+	if extraFn != nil && target.TokenFamilyID != "" {
+		for _, sid := range extraFn(target.TokenFamilyID) {
+			if sid != "" {
+				seen[sid] = struct{}{}
+			}
+		}
+	}
+	ids := make([]string, 0, len(seen))
+	for sid := range seen {
+		ids = append(ids, sid)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func (s *Service) acquireRefreshTargetLocks(ctx context.Context, oldRefreshHash string, hooks *RefreshLifecycleHooks) (func(), map[string]struct{}) {
+	if hooks == nil || hooks.LockSession == nil {
+		return func() {}, nil
+	}
+	var extraFn func(string) []string
+	if hooks.ExtraFamilySessionIDs != nil {
+		extraFn = hooks.ExtraFamilySessionIDs
+	}
+
+	var locks []func()
+	held := make(map[string]struct{})
+	unlockAll := func() {
+		for i := len(locks) - 1; i >= 0; i-- {
+			locks[i]()
+		}
+		locks = nil
+		held = nil
+	}
+
+	for attempt := 0; attempt < 3; attempt++ {
+		target, err := s.sessionStore.GetRefreshTargetByHash(ctx, oldRefreshHash)
+		if err != nil || target == nil {
+			unlockAll()
+			return func() {}, nil
+		}
+		needed := collectRefreshLockIDs(target, extraFn)
+		if len(needed) == 0 {
+			unlockAll()
+			return func() {}, nil
+		}
+		allHeld := len(held) == len(needed)
+		if allHeld {
+			for _, sid := range needed {
+				if _, ok := held[sid]; !ok {
+					allHeld = false
+					break
+				}
+			}
+		}
+		if allHeld && len(locks) > 0 {
+			return unlockAll, held
+		}
+
+		unlockAll()
+		held = make(map[string]struct{}, len(needed))
+		for _, sid := range needed {
+			locks = append(locks, hooks.LockSession(sid))
+			held[sid] = struct{}{}
+		}
+
+		// Re-verify once under the held locks in case a concurrent rotation created
+		// a newer session in the same family while we waited on the lock.
+		recheck, err := s.sessionStore.GetRefreshTargetByHash(ctx, oldRefreshHash)
+		if err != nil || recheck == nil {
+			return unlockAll, held
+		}
+		recheckNeeded := collectRefreshLockIDs(recheck, extraFn)
+		missing := false
+		for _, sid := range recheckNeeded {
+			if _, ok := held[sid]; !ok {
+				missing = true
+				break
+			}
+		}
+		if !missing {
+			return unlockAll, held
+		}
+	}
+	return unlockAll, held
+}
+
+// RefreshTokenWithLifecycle performs RefreshToken and invokes post-commit lifecycle hooks
+// while holding per-session lifecycle locks across SQLite commit and WS eviction, before any
+// synchronous logging/audit I/O runs.
+func (s *Service) RefreshTokenWithLifecycle(ctx context.Context, req *protocol.RefreshRequest, remoteAddr string, hooks *RefreshLifecycleHooks) (*protocol.RefreshResponse, error) {
 	if req == nil {
 		return nil, ErrInvalidRequest
 	}
 	if err := protocol.ValidateOpaqueToken(req.RefreshToken); err != nil {
+		return nil, ErrUnauthorized
+	}
+
+	expectedSubject := ComputeAdminSubject(s.cfg.WeChatAppID, s.cfg.AdminOpenID)
+	if expectedSubject == "" {
+		s.logger.Warn("token refresh rejected: admin subject unconfigured",
+			slog.String("remote_addr", remoteAddr),
+		)
+		s.auditLogger.Log(audit.Event{
+			ActorType:  audit.ActorTypeAdmin,
+			ActorID:    "anonymous",
+			Action:     audit.ActionAuthFailure,
+			TargetType: "relay",
+			TargetID:   "refresh_token",
+			Outcome:    "error",
+			ErrorCode:  protocol.ErrCodeUnauthorized,
+		})
 		return nil, ErrUnauthorized
 	}
 
@@ -210,6 +350,7 @@ func (s *Service) RefreshToken(ctx context.Context, req *protocol.RefreshRequest
 
 	newSession := &store.AdminSession{
 		ID:               newSessionID,
+		AdminSubject:     expectedSubject,
 		TokenHash:        newTokenHash,
 		RefreshHash:      newRefreshHash,
 		CreatedAt:        now,
@@ -218,9 +359,80 @@ func (s *Service) RefreshToken(ctx context.Context, req *protocol.RefreshRequest
 		RefreshExpiresAt: now.Add(s.cfg.RefreshTokenTTL),
 	}
 
-	rotated, err := s.sessionStore.RotateSession(ctx, oldRefreshHash, newSession)
+	unlockLocks, heldLocks := s.acquireRefreshTargetLocks(ctx, oldRefreshHash, hooks)
+	res, err := s.sessionStore.RotateSessionWithInvalidation(ctx, oldRefreshHash, newSession)
 	if err != nil {
-		s.logger.Warn("token refresh rejected",
+		if errors.Is(err, store.ErrReplayDetected) {
+			familyID := ""
+			var revokedSessionIDs []string
+			if res != nil {
+				familyID = res.RevokedFamilyID
+				revokedSessionIDs = res.RevokedSessionIDs
+			}
+			// Evict immediately after SQLite commit while still holding lifecycle locks,
+			// before any synchronous logger/audit I/O runs.
+			if hooks != nil && hooks.OnReplayRevoked != nil && familyID != "" {
+				var missingLocks []string
+				if hooks.LockSession != nil {
+					for _, sid := range revokedSessionIDs {
+						if sid != "" {
+							if _, ok := heldLocks[sid]; !ok {
+								missingLocks = append(missingLocks, sid)
+							}
+						}
+					}
+				}
+				if len(missingLocks) > 0 {
+					unlockLocks()
+					sort.Strings(missingLocks)
+					var extraUnlocks []func()
+					for _, sid := range missingLocks {
+						extraUnlocks = append(extraUnlocks, hooks.LockSession(sid))
+					}
+					hooks.OnReplayRevoked(familyID, revokedSessionIDs)
+					for i := len(extraUnlocks) - 1; i >= 0; i-- {
+						extraUnlocks[i]()
+					}
+				} else {
+					hooks.OnReplayRevoked(familyID, revokedSessionIDs)
+					unlockLocks()
+				}
+			} else {
+				unlockLocks()
+			}
+			s.logger.Warn("refresh token replay detected: token family revoked",
+				slog.String("remote_addr", remoteAddr),
+				slog.String("token_family_id", familyID),
+			)
+			s.auditLogger.Log(audit.Event{
+				ActorType:  audit.ActorTypeAdmin,
+				ActorID:    "anonymous",
+				Action:     audit.ActionAuthFailure,
+				TargetType: "relay",
+				TargetID:   "refresh_token_replay",
+				Outcome:    "error",
+				ErrorCode:  protocol.ErrCodeUnauthorized,
+			})
+			return nil, ErrUnauthorized
+		}
+		unlockLocks()
+		if errors.Is(err, store.ErrSessionNotFound) || errors.Is(err, store.ErrSessionExpired) || errors.Is(err, store.ErrSessionSubjectMismatch) || errors.Is(err, store.ErrSessionRevoked) {
+			s.logger.Warn("token refresh rejected",
+				slog.String("remote_addr", remoteAddr),
+				slog.String("error", err.Error()),
+			)
+			s.auditLogger.Log(audit.Event{
+				ActorType:  audit.ActorTypeAdmin,
+				ActorID:    "anonymous",
+				Action:     audit.ActionAuthFailure,
+				TargetType: "relay",
+				TargetID:   "refresh_token",
+				Outcome:    "error",
+				ErrorCode:  protocol.ErrCodeUnauthorized,
+			})
+			return nil, ErrUnauthorized
+		}
+		s.logger.Error("token refresh failed due to store error",
 			slog.String("remote_addr", remoteAddr),
 			slog.String("error", err.Error()),
 		)
@@ -231,11 +443,33 @@ func (s *Service) RefreshToken(ctx context.Context, req *protocol.RefreshRequest
 			TargetType: "relay",
 			TargetID:   "refresh_token",
 			Outcome:    "error",
-			ErrorCode:  protocol.ErrCodeUnauthorized,
+			ErrorCode:  protocol.ErrCodeInternalError,
 		})
-		return nil, ErrUnauthorized
+		return nil, fmt.Errorf("%w: session rotation failed", ErrInternal)
 	}
 
+	// Evict the replaced session immediately after SQLite commit while still holding
+	// its lifecycle lock and before any synchronous audit/logger I/O runs.
+	if hooks != nil && hooks.OnRotated != nil && res.ReplacedSessionID != "" {
+		if hooks.LockSession != nil {
+			if _, ok := heldLocks[res.ReplacedSessionID]; !ok {
+				unlockLocks()
+				u := hooks.LockSession(res.ReplacedSessionID)
+				hooks.OnRotated(res.ReplacedSessionID)
+				u()
+			} else {
+				hooks.OnRotated(res.ReplacedSessionID)
+				unlockLocks()
+			}
+		} else {
+			hooks.OnRotated(res.ReplacedSessionID)
+			unlockLocks()
+		}
+	} else {
+		unlockLocks()
+	}
+
+	rotated := res.Session
 	s.auditLogger.Log(audit.Event{
 		ActorType:  audit.ActorTypeAdmin,
 		ActorID:    rotated.ID,
@@ -271,25 +505,48 @@ func (s *Service) RefreshToken(ctx context.Context, req *protocol.RefreshRequest
 // It revokes the current session and token family.
 // Returns the revoked session ID so that any active WebSocket connections can be closed.
 func (s *Service) Logout(ctx context.Context, accessToken string, remoteAddr string) (string, error) {
-	if err := protocol.ValidateOpaqueToken(accessToken); err != nil {
-		return "", ErrUnauthorized
-	}
+	return s.LogoutWithLifecycle(ctx, accessToken, remoteAddr, nil, nil)
+}
 
-	pepper := s.cfg.EffectivePepper()
-	tokenHash := HashToken(accessToken, pepper)
-
-	session, err := s.sessionStore.GetActiveSessionByTokenHash(ctx, tokenHash)
+// LogoutWithLifecycle revokes the current session and token family while optionally
+// holding a per-session lifecycle lock across SQLite revocation and afterRevoke cleanup.
+func (s *Service) LogoutWithLifecycle(
+	ctx context.Context,
+	accessToken string,
+	remoteAddr string,
+	lockSession func(sessionID string) func(),
+	afterRevoke func(sessionID string),
+) (string, error) {
+	session, err := LookupActiveProductionSession(ctx, s.sessionStore, s.cfg, accessToken)
 	if err != nil {
-		s.logger.Warn("logout rejected: session not found or expired",
+		s.logger.Warn("logout rejected: session not found, expired, or subject mismatch",
 			slog.String("remote_addr", remoteAddr),
 		)
 		return "", ErrUnauthorized
 	}
 
+	var unlock func()
+	if lockSession != nil {
+		unlock = lockSession(session.ID)
+	}
+
+	pepper := s.cfg.EffectivePepper()
+	tokenHash := HashToken(accessToken, pepper)
+
 	now := time.Now().UTC()
 	_, err = s.sessionStore.RevokeSessionByTokenHash(ctx, tokenHash, now)
 	if err != nil {
+		if unlock != nil {
+			unlock()
+		}
 		return "", ErrUnauthorized
+	}
+
+	if afterRevoke != nil {
+		afterRevoke(session.ID)
+	}
+	if unlock != nil {
+		unlock()
 	}
 
 	s.auditLogger.Log(audit.Event{

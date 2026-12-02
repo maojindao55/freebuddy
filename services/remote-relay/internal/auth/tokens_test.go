@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/freebuddy/freebuddy/services/remote-relay/internal/config"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/protocol"
+	"github.com/freebuddy/freebuddy/services/remote-relay/internal/store"
 )
 
 func TestGenerateOpaqueToken(t *testing.T) {
@@ -55,5 +57,71 @@ func TestHashToken(t *testing.T) {
 	// Never contain raw token
 	if strings.Contains(h1, token) {
 		t.Errorf("hash contains raw token")
+	}
+}
+
+func TestComputeAdminSubject(t *testing.T) {
+	if s := ComputeAdminSubject("", "openid_1"); s != "" {
+		t.Fatalf("expected empty subject for empty appID, got %q", s)
+	}
+	if s := ComputeAdminSubject("wx_app_1", "   "); s != "" {
+		t.Fatalf("expected empty subject for blank openID, got %q", s)
+	}
+
+	s1 := ComputeAdminSubject("wx_app_1", "admin_openid_1")
+	s2 := ComputeAdminSubject("wx_app_1", "admin_openid_1")
+	if s1 == "" || s1 != s2 {
+		t.Fatalf("expected non-empty deterministic subject, got %q vs %q", s1, s2)
+	}
+	if strings.Contains(s1, "wx_app_1") || strings.Contains(s1, "admin_openid_1") {
+		t.Fatalf("subject must not expose raw appID or openid: %q", s1)
+	}
+
+	// Switching either AppID or AdminOpenID produces a different subject.
+	if sDiffApp := ComputeAdminSubject("wx_app_2", "admin_openid_1"); sDiffApp == s1 {
+		t.Fatalf("expected different subject when AppID changes")
+	}
+	if sDiffOpenID := ComputeAdminSubject("wx_app_1", "admin_openid_2"); sDiffOpenID == s1 {
+		t.Fatalf("expected different subject when AdminOpenID changes")
+	}
+
+	// Domain-separated length framing prevents boundary collisions ("ab"+"c" vs "a"+"bc").
+	if ComputeAdminSubject("ab", "c") == ComputeAdminSubject("a", "bc") {
+		t.Fatalf("expected domain-separated framing to avoid concatenation collision")
+	}
+}
+
+func TestSessionMatchesCurrentAdmin_And_IsDevAdminToken(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.WeChatAppID = "wx_app_1"
+	cfg.AdminOpenID = "admin_openid_1"
+
+	expected := ComputeAdminSubject(cfg.WeChatAppID, cfg.AdminOpenID)
+	if !SessionMatchesCurrentAdmin(cfg, &store.AdminSession{AdminSubject: expected}) {
+		t.Fatalf("expected matching subject to succeed")
+	}
+	if SessionMatchesCurrentAdmin(cfg, &store.AdminSession{AdminSubject: ""}) {
+		t.Fatalf("expected empty session subject to fail closed")
+	}
+	if SessionMatchesCurrentAdmin(cfg, &store.AdminSession{AdminSubject: ComputeAdminSubject("wx_app_1", "other")}) {
+		t.Fatalf("expected mismatched session subject to fail")
+	}
+	if SessionMatchesCurrentAdmin(config.DefaultConfig(), &store.AdminSession{AdminSubject: ""}) {
+		t.Fatalf("expected unconfigured server to never match empty session subject")
+	}
+
+	devCfg := config.DefaultConfig()
+	devCfg.DevAuthMode = true
+	devCfg.DevAuthAdminToken = "dev-admin-token-with-sufficient-length-32"
+	if !IsDevAdminToken(devCfg, devCfg.DevAuthAdminToken) {
+		t.Fatalf("expected explicit dev admin token to match")
+	}
+	if IsDevAdminToken(config.DefaultConfig(), devCfg.DevAuthAdminToken) {
+		t.Fatalf("expected dev token rejected when DEV_AUTH_MODE=false")
+	}
+	misconfiguredDev := config.DefaultConfig()
+	misconfiguredDev.DevAuthMode = true
+	if IsDevAdminToken(misconfiguredDev, "") {
+		t.Fatalf("expected empty token rejected even when DEV_AUTH_MODE=true")
 	}
 }

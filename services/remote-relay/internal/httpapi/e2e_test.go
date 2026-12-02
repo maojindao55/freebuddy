@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +18,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/freebuddy/freebuddy/services/remote-relay/internal/auth"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/config"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/protocol"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/store"
@@ -328,16 +332,155 @@ func TestE2E_DevAuth_AdminAndHost(t *testing.T) {
 	}
 	badHostTokenWS.Close(websocket.StatusNormalClosure, "done")
 
-	// 11. Host rejection: connection without token (Task A: fail-closed, no challenge)
+	// 11. Without a DEV token, a host must prove a claimed key before admission.
 	noTokenWS, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
 	if err != nil {
 		t.Fatalf("failed to dial host ws without token: %v", err)
 	}
-	noTokenErrEnv, err := readJSONEnvelope(ctx, noTokenWS)
-	if err != nil || noTokenErrEnv.Type != protocol.FrameTypeError {
-		t.Fatalf("expected error envelope for host without token, got %v (err: %v)", noTokenErrEnv, err)
+	noTokenChallenge, err := readJSONEnvelope(ctx, noTokenWS)
+	if err != nil || noTokenChallenge.Type != protocol.FrameTypeChallenge {
+		t.Fatalf("expected challenge for host without DEV token, got %v (err: %v)", noTokenChallenge, err)
 	}
 	noTokenWS.Close(websocket.StatusNormalClosure, "done")
+}
+
+func TestE2E_PairedHostChallenge(t *testing.T) {
+	ts, srv, _ := setupE2ETLSServer(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	publicKey, privateKey, err := protocol.GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	pairing := &store.Pairing{
+		ID: "pair_host_auth", HostID: "host_paired", KeyID: "key_paired",
+		PublicKey: publicKey, DisplayName: "Test Host", SecretHash: protocol.ComputePairingSecretHash("test-secret"),
+		CreatedAt: now, ExpiresAt: now.Add(time.Minute),
+	}
+	if err := srv.PairingStore().CreatePairing(ctx, pairing); err != nil {
+		t.Fatalf("create pairing: %v", err)
+	}
+	if _, err := srv.PairingStore().ClaimPairing(ctx, pairing.ID, pairing.SecretHash, now); err != nil {
+		t.Fatalf("claim pairing: %v", err)
+	}
+
+	connect := func() (*websocket.Conn, protocol.ChallengePayload) {
+		t.Helper()
+		ws, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
+		if err != nil {
+			t.Fatalf("dial paired host: %v", err)
+		}
+		frame, err := readJSONEnvelope(ctx, ws)
+		if err != nil || frame.Type != protocol.FrameTypeChallenge {
+			t.Fatalf("expected challenge, got %v: %v", frame, err)
+		}
+		var challenge protocol.ChallengePayload
+		if err := json.Unmarshal(frame.Payload, &challenge); err != nil {
+			t.Fatalf("decode challenge: %v", err)
+		}
+		return ws, challenge
+	}
+	makeAuth := func(challenge protocol.ChallengePayload) *protocol.Envelope {
+		t.Helper()
+		canonical := protocol.BuildHostAuthCanonicalPayload(pairing.HostID, challenge.Challenge, challenge.ConnectionID, challenge.IssuedAt)
+		signature, err := protocol.SignCanonicalPayload(privateKey, canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := json.Marshal(protocol.HostAuthPayload{
+			HostID: pairing.HostID, KeyID: pairing.KeyID, PublicKey: publicKey,
+			Signature: signature, ClientVersion: "1.0.0", ProtocolVersion: 1,
+		})
+		return &protocol.Envelope{V: 1, Type: protocol.FrameTypeHostAuth, ID: protocol.GenerateMessageID(),
+			HostID: pairing.HostID, SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload}
+	}
+
+	ws, challenge := connect()
+	defer ws.Close(websocket.StatusNormalClosure, "test_done")
+	validAuth := makeAuth(challenge)
+	if err := sendJSONEnvelope(ctx, ws, validAuth); err != nil {
+		t.Fatalf("send signed auth: %v", err)
+	}
+	if frame, err := readJSONEnvelope(ctx, ws); err != nil || frame.Type != protocol.FrameTypeAuthOk {
+		t.Fatalf("expected paired host auth.ok, got %v: %v", frame, err)
+	}
+
+	replayWS, nextChallenge := connect()
+	defer replayWS.Close(websocket.StatusNormalClosure, "test_done")
+	if nextChallenge.Challenge == challenge.Challenge {
+		t.Fatal("challenge repeated across connections")
+	}
+	if err := sendJSONEnvelope(ctx, replayWS, validAuth); err != nil {
+		t.Fatalf("send replayed auth: %v", err)
+	}
+	if frame, err := readJSONEnvelope(ctx, replayWS); err != nil || frame.Type != protocol.FrameTypeError {
+		t.Fatalf("expected replay rejection, got %v: %v", frame, err)
+	}
+
+	revokeJSON, _ := json.Marshal(protocol.HostRevokeRequest{HostID: pairing.HostID})
+	revokeReq, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/v1/hosts/revoke", bytes.NewReader(revokeJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokeReq.Header.Set("Content-Type", "application/json")
+	revokeReq.Header.Set("Authorization", "Bearer "+testDevAdminToken)
+	revokeResp, err := ts.Client().Do(revokeReq)
+	if err != nil {
+		t.Fatalf("revoke host: %v", err)
+	}
+	if revokeResp.StatusCode != http.StatusOK {
+		_ = revokeResp.Body.Close()
+		t.Fatalf("revoke status: %d", revokeResp.StatusCode)
+	}
+	var revokePayload protocol.HostRevokeResponse
+	if err := protocol.DecodeHTTPJSONBody(revokeResp.Body, &revokePayload); err != nil {
+		_ = revokeResp.Body.Close()
+		t.Fatalf("decode revoke response: %v", err)
+	}
+	_ = revokeResp.Body.Close()
+	if err := revokePayload.Validate(); err != nil || revokePayload.HostID != pairing.HostID {
+		t.Fatalf("invalid revoke response: %+v err=%v", revokePayload, err)
+	}
+	if frame, err := readJSONEnvelope(ctx, ws); err != nil || frame.Type != protocol.FrameTypeError {
+		t.Fatalf("expected live host forbidden frame (must not send server.draining), got %v: %v", frame, err)
+	} else {
+		var failure protocol.StructuredError
+		if err := json.Unmarshal(frame.Payload, &failure); err != nil || failure.Code != protocol.ErrCodeForbidden || failure.Retryable {
+			t.Fatalf("expected non-retryable forbidden, got %+v: %v", failure, err)
+		}
+	}
+	if _, _, err := ws.Read(ctx); err == nil {
+		t.Fatal("expected live host WebSocket to close after revoke")
+	}
+	revokedWS, revokedChallenge := connect()
+	defer revokedWS.Close(websocket.StatusNormalClosure, "test_done")
+	if err := sendJSONEnvelope(ctx, revokedWS, makeAuth(revokedChallenge)); err != nil {
+		t.Fatalf("send revoked auth: %v", err)
+	}
+	if frame, err := readJSONEnvelope(ctx, revokedWS); err != nil || frame.Type != protocol.FrameTypeError {
+		t.Fatalf("expected revoked host rejection, got %v: %v", frame, err)
+	} else {
+		var failure protocol.StructuredError
+		if err := json.Unmarshal(frame.Payload, &failure); err != nil || failure.Code != protocol.ErrCodeForbidden {
+			t.Fatalf("expected revoked auth forbidden, got %+v: %v", failure, err)
+		}
+	}
+	adminWS := connectAndAuthAdmin(t, ctx, ts, testDevAdminToken)
+	defer adminWS.Close(websocket.StatusNormalClosure, "test_done")
+	request := &protocol.Envelope{V: 1, Type: protocol.FrameTypeRpcRequest, ID: "req_revoked_host", HostID: pairing.HostID, SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: json.RawMessage(`{"method":"host.status","params":{}}`)}
+	if err := sendJSONEnvelope(ctx, adminWS, request); err != nil {
+		t.Fatal(err)
+	}
+	response, err := readJSONEnvelope(ctx, adminWS)
+	if err != nil || response.Type != protocol.FrameTypeRpcResponse {
+		t.Fatalf("expected revoked host RPC response, got %v: %v", response, err)
+	}
+	var rpc protocol.RpcResponsePayload
+	if err := json.Unmarshal(response.Payload, &rpc); err != nil || rpc.Error == nil || rpc.Error.Code != protocol.ErrCodeNotFound {
+		t.Fatalf("expected not_found RPC, got %+v: %v", rpc, err)
+	}
 }
 
 func TestE2E_FullRPCRoundTrip(t *testing.T) {
@@ -1347,16 +1490,33 @@ func TestE2E_ProductionFailClosed(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Host dials /v1/ws/host in production mode -> must receive ErrCodeUnauthorized and fail closed
+	// Production hosts receive a challenge, but an unpaired identity cannot authenticate.
 	hostWS, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
 	if err != nil {
 		t.Fatalf("failed to dial host ws in production mode: %v", err)
 	}
 	defer hostWS.Close(websocket.StatusGoingAway, "done")
 
+	challengeEnv, err := readJSONEnvelope(ctx, hostWS)
+	if err != nil {
+		t.Fatalf("expected challenge from production host gate, got: %v", err)
+	}
+	if challengeEnv.Type != protocol.FrameTypeChallenge {
+		t.Fatalf("expected challenge, got %s", challengeEnv.Type)
+	}
+	unauthorizedPayload, _ := json.Marshal(protocol.HostAuthPayload{
+		HostID: "host_unpaired", KeyID: "key_unpaired", PublicKey: strings.Repeat("A", 43),
+		Signature: strings.Repeat("A", 86), ClientVersion: "1.0.0", ProtocolVersion: 1,
+	})
+	if err := sendJSONEnvelope(ctx, hostWS, &protocol.Envelope{
+		V: 1, Type: protocol.FrameTypeHostAuth, ID: protocol.GenerateMessageID(), HostID: "host_unpaired",
+		SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: unauthorizedPayload,
+	}); err != nil {
+		t.Fatalf("send unpaired host.auth: %v", err)
+	}
 	errEnv, err := readJSONEnvelope(ctx, hostWS)
 	if err != nil {
-		t.Fatalf("expected error envelope from production host gate, got: %v", err)
+		t.Fatalf("expected unauthorized error for unpaired host: %v", err)
 	}
 	if errEnv.Type != protocol.FrameTypeError {
 		t.Fatalf("expected error frame type, got %s", errEnv.Type)
@@ -1963,6 +2123,692 @@ func TestE2E_Resume_HostReplacement(t *testing.T) {
 		t.Fatalf("admin failed to read replayed event: %v", err)
 	}
 	if adminGotEvent.Type != protocol.FrameTypeEvent || adminGotEvent.Seq == nil || *adminGotEvent.Seq != 6 {
-		 t.Fatalf("expected replayed event seq 6 on admin, got type %s, seq %v", adminGotEvent.Type, adminGotEvent.Seq)
+		t.Fatalf("expected replayed event seq 6 on admin, got type %s, seq %v", adminGotEvent.Type, adminGotEvent.Seq)
 	}
+}
+
+func TestE2E_NonDev_SyntheticCode2Session_SQLiteReopen_AndRevoke(t *testing.T) {
+	wechatServer := setupFakeWeChatServer(t)
+	dbPath := filepath.Join(t.TempDir(), "relay-m4-reopen.db")
+
+	newNonDevRelay := func(logWriter io.Writer) (*httptest.Server, *Server, *store.DB) {
+		cfg := config.DefaultConfig()
+		cfg.DevAuthMode = false
+		cfg.SQLitePath = dbPath
+		cfg.WeChatAppID = testAppID
+		cfg.WeChatAppSecret = testAppSecret
+		cfg.AdminOpenID = testAdminOpenID
+		cfg.TokenHashPepper = testPepper
+		cfg.RPCTimeout = 2 * time.Second
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("non-dev config invalid: %v", err)
+		}
+
+		db, err := store.Open(dbPath)
+		if err != nil {
+			t.Fatalf("open sqlite %s: %v", dbPath, err)
+		}
+		if err := store.RunMigrations(context.Background(), db.DB); err != nil {
+			_ = db.Close()
+			t.Fatalf("run migrations: %v", err)
+		}
+
+		logger := slog.New(slog.NewJSONHandler(logWriter, nil))
+		srv := NewServer(cfg, db, logger)
+		srv.SetWeChatClient(auth.NewWeChatClient(auth.WeChatClientConfig{
+			BaseURL:   wechatServer.URL,
+			AppID:     testAppID,
+			AppSecret: testAppSecret,
+		}))
+		ts := httptest.NewTLSServer(srv.Handler())
+		return ts, srv, db
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	var logMu sync.Mutex
+	var logBuf bytes.Buffer
+	logWriter := &syncTestBuffer{mu: &logMu, buf: &logBuf}
+	ts1, _, db1 := newNonDevRelay(logWriter)
+
+	// 1. Non-admin WeChat code2Session is rejected with 403 forbidden.
+	nonAdminResp, err := ts1.Client().Post(ts1.URL+"/v1/auth/wechat", "application/json", strings.NewReader(`{"code":"code_non_admin_user","clientVersion":"1.0.0"}`))
+	if err != nil {
+		t.Fatalf("non-admin wechat login failed: %v", err)
+	}
+	_ = nonAdminResp.Body.Close()
+	if nonAdminResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 forbidden for non-admin, got %d", nonAdminResp.StatusCode)
+	}
+
+	// 2. Unique admin logs in via synthetic code2Session.
+	loginResp, err := ts1.Client().Post(ts1.URL+"/v1/auth/wechat", "application/json", strings.NewReader(`{"code":"code_valid_admin","clientVersion":"1.0.0","deviceLabel":"M4 Acceptance"}`))
+	if err != nil {
+		t.Fatalf("admin wechat login failed: %v", err)
+	}
+	var authResp protocol.WeChatAuthResponse
+	if err := protocol.DecodeHTTPJSONBody(loginResp.Body, &authResp); err != nil {
+		_ = loginResp.Body.Close()
+		t.Fatalf("decode login response: %v", err)
+	}
+	_ = loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on admin login, got %d", loginResp.StatusCode)
+	}
+
+	// 3. Desktop host starts pairing and admin claims it with real Bearer accessToken.
+	pubKey, privKey, err := protocol.GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := "host_m4_nondev_01"
+	keyID := "key_m4_nondev_01"
+	pairingSecret := "cGFpcmluZy1tNC1ub25kZXYtc2VjcmV0LWJ5dGVzLTAx"
+	secretHash := protocol.ComputePairingSecretHash(pairingSecret)
+	startProof, err := protocol.SignCanonicalPayload(privKey, protocol.BuildPairingStartCanonicalPayload(hostID, keyID, pubKey, secretHash))
+	if err != nil {
+		t.Fatal(err)
+	}
+	startJSON, _ := json.Marshal(protocol.PairingStartRequest{
+		HostID: hostID, KeyID: keyID, PublicKey: pubKey, DisplayName: "M4 Non-Dev Desktop",
+		SecretHash: secretHash, Proof: startProof,
+	})
+	startResp, err := ts1.Client().Post(ts1.URL+"/v1/pairings/start", "application/json", bytes.NewReader(startJSON))
+	if err != nil {
+		t.Fatalf("pairing start failed: %v", err)
+	}
+	var startBody protocol.PairingStartResponse
+	if err := protocol.DecodeHTTPJSONBody(startResp.Body, &startBody); err != nil {
+		_ = startResp.Body.Close()
+		t.Fatalf("decode pairing start response: %v", err)
+	}
+	_ = startResp.Body.Close()
+	if startResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from pairing start, got %d", startResp.StatusCode)
+	}
+
+	claimJSON, _ := json.Marshal(protocol.PairingClaimRequest{
+		PairingID: startBody.PairingID,
+		Secret:    pairingSecret,
+	})
+	claimReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts1.URL+"/v1/pairings/claim", bytes.NewReader(claimJSON))
+	claimReq.Header.Set("Content-Type", "application/json")
+	claimReq.Header.Set("Authorization", "Bearer "+authResp.AccessToken)
+	claimResp, err := ts1.Client().Do(claimReq)
+	if err != nil {
+		t.Fatalf("pairing claim failed: %v", err)
+	}
+	var claimBody protocol.PairingClaimResponse
+	if err := protocol.DecodeHTTPJSONBody(claimResp.Body, &claimBody); err != nil {
+		_ = claimResp.Body.Close()
+		t.Fatalf("decode pairing claim response: %v", err)
+	}
+	_ = claimResp.Body.Close()
+	if claimResp.StatusCode != http.StatusOK || claimBody.HostID != hostID {
+		t.Fatalf("unexpected claim result status=%d body=%+v", claimResp.StatusCode, claimBody)
+	}
+
+	// 4. Simulate Relay restart: close server + SQLite, then reopen on the same SQLite file.
+	ts1.Close()
+	if err := db1.Close(); err != nil {
+		t.Fatalf("close db1: %v", err)
+	}
+
+	ts2, _, db2 := newNonDevRelay(logWriter)
+
+	dialPairedHost := func(ts *httptest.Server) (*websocket.Conn, *protocol.Envelope, error) {
+		ws, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		chFrame, err := readJSONEnvelope(ctx, ws)
+		if err != nil {
+			_ = ws.Close(websocket.StatusGoingAway, "err")
+			return nil, nil, err
+		}
+		var challenge protocol.ChallengePayload
+		if err := json.Unmarshal(chFrame.Payload, &challenge); err != nil {
+			_ = ws.Close(websocket.StatusGoingAway, "err")
+			return nil, nil, err
+		}
+		sig, err := protocol.SignCanonicalPayload(privKey, protocol.BuildHostAuthCanonicalPayload(hostID, challenge.Challenge, challenge.ConnectionID, challenge.IssuedAt))
+		if err != nil {
+			_ = ws.Close(websocket.StatusGoingAway, "err")
+			return nil, nil, err
+		}
+		payload, _ := json.Marshal(protocol.HostAuthPayload{
+			HostID: hostID, KeyID: keyID, PublicKey: pubKey, Signature: sig,
+			ClientVersion: "1.0.0", ProtocolVersion: 1,
+		})
+		if err := sendJSONEnvelope(ctx, ws, &protocol.Envelope{
+			V: 1, Type: protocol.FrameTypeHostAuth, ID: protocol.GenerateMessageID(),
+			HostID: hostID, SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: payload,
+		}); err != nil {
+			_ = ws.Close(websocket.StatusGoingAway, "err")
+			return nil, nil, err
+		}
+		resp, err := readJSONEnvelope(ctx, ws)
+		return ws, resp, err
+	}
+
+	// 5. After restart, persisted admin session and paired host both authenticate and route RPC.
+	adminWS := connectAndAuthAdmin(t, ctx, ts2, authResp.AccessToken)
+
+	hostWS, hostAuthResp, err := dialPairedHost(ts2)
+	if err != nil || hostAuthResp.Type != protocol.FrameTypeAuthOk {
+		_ = adminWS.Close(websocket.StatusNormalClosure, "err")
+		t.Fatalf("expected paired host auth.ok after restart, got %v err=%v", hostAuthResp, err)
+	}
+	defer hostWS.Close(websocket.StatusNormalClosure, "done")
+
+	const payloadSentinel = "M4_NONDEV_PAYLOAD_SENTINEL_DO_NOT_PERSIST"
+	rpcID := "req_m4_nondev_01"
+	if err := sendJSONEnvelope(ctx, adminWS, &protocol.Envelope{
+		V: 1, Type: protocol.FrameTypeRpcRequest, ID: rpcID, HostID: hostID,
+		SentAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		Payload: json.RawMessage(fmt.Sprintf(`{"method":"conversation.get","params":{"conversationId":%q}}`, payloadSentinel)),
+	}); err != nil {
+		t.Fatalf("send rpc.request: %v", err)
+	}
+	hostGotReq, err := readJSONEnvelope(ctx, hostWS)
+	if err != nil || hostGotReq.ID != rpcID {
+		t.Fatalf("host failed to receive rpc.request: %v err=%v", hostGotReq, err)
+	}
+	if err := sendJSONEnvelope(ctx, hostWS, &protocol.Envelope{
+		V: 1, Type: protocol.FrameTypeRpcResponse, ID: protocol.GenerateMessageID(), HostID: hostID,
+		SentAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		Payload: json.RawMessage(fmt.Sprintf(`{"requestId":%q,"ok":true,"result":{"title":%q}}`, rpcID, payloadSentinel)),
+	}); err != nil {
+		t.Fatalf("send rpc.response: %v", err)
+	}
+	adminGotResp, err := readJSONEnvelope(ctx, adminWS)
+	if err != nil || adminGotResp.Type != protocol.FrameTypeRpcResponse {
+		t.Fatalf("admin failed to receive rpc.response: %v err=%v", adminGotResp, err)
+	}
+
+	// 6. Revoke bound host using persisted admin session token.
+	revokeReqJSON, _ := json.Marshal(protocol.HostRevokeRequest{HostID: hostID})
+	revokeReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts2.URL+"/v1/hosts/revoke", bytes.NewReader(revokeReqJSON))
+	revokeReq.Header.Set("Content-Type", "application/json")
+	revokeReq.Header.Set("Authorization", "Bearer "+authResp.AccessToken)
+	revokeResp, err := ts2.Client().Do(revokeReq)
+	if err != nil {
+		t.Fatalf("host revoke failed: %v", err)
+	}
+	var revokeBody protocol.HostRevokeResponse
+	if err := protocol.DecodeHTTPJSONBody(revokeResp.Body, &revokeBody); err != nil {
+		_ = revokeResp.Body.Close()
+		t.Fatalf("decode host revoke response: %v", err)
+	}
+	_ = revokeResp.Body.Close()
+	if revokeResp.StatusCode != http.StatusOK || !revokeBody.Revoked {
+		t.Fatalf("unexpected revoke result: status=%d body=%+v", revokeResp.StatusCode, revokeBody)
+	}
+
+	// Live host receives forbidden (never server.draining) and is closed.
+	evictFrame, err := readJSONEnvelope(ctx, hostWS)
+	if err != nil || evictFrame.Type != protocol.FrameTypeError {
+		t.Fatalf("expected error frame on live host revoke, got %v err=%v", evictFrame, err)
+	}
+	var evictErr protocol.StructuredError
+	if err := json.Unmarshal(evictFrame.Payload, &evictErr); err != nil || evictErr.Code != protocol.ErrCodeForbidden || evictErr.Retryable {
+		t.Fatalf("expected non-retryable forbidden on live host, got %+v err=%v", evictErr, err)
+	}
+	if _, _, err := hostWS.Read(ctx); err == nil {
+		t.Fatal("expected live host WS to close after revoke")
+	}
+
+	// Subsequent host.auth, admin RPC, and admin resume are all rejected.
+	verifyRevokedBehavior := func(ts *httptest.Server, aWS *websocket.Conn) {
+		t.Helper()
+		revokedWS, authErrFrame, err := dialPairedHost(ts)
+		if revokedWS != nil {
+			defer revokedWS.Close(websocket.StatusNormalClosure, "done")
+		}
+		if err != nil || authErrFrame.Type != protocol.FrameTypeError {
+			t.Fatalf("expected forbidden error on revoked host.auth, got %v err=%v", authErrFrame, err)
+		}
+		var hostAuthErr protocol.StructuredError
+		if err := json.Unmarshal(authErrFrame.Payload, &hostAuthErr); err != nil || hostAuthErr.Code != protocol.ErrCodeForbidden {
+			t.Fatalf("expected forbidden on revoked host.auth, got %+v err=%v", hostAuthErr, err)
+		}
+
+		if err := sendJSONEnvelope(ctx, aWS, &protocol.Envelope{
+			V: 1, Type: protocol.FrameTypeRpcRequest, ID: "req_after_revoke", HostID: hostID,
+			SentAt:  time.Now().UTC().Format(time.RFC3339Nano),
+			Payload: json.RawMessage(`{"method":"host.status","params":{}}`),
+		}); err != nil {
+			t.Fatalf("send rpc after revoke: %v", err)
+		}
+		rpcErrFrame, err := readJSONEnvelope(ctx, aWS)
+		if err != nil || rpcErrFrame.Type != protocol.FrameTypeRpcResponse {
+			t.Fatalf("expected rpc.response after revoke, got %v err=%v", rpcErrFrame, err)
+		}
+		var rpcPayload protocol.RpcResponsePayload
+		if err := json.Unmarshal(rpcErrFrame.Payload, &rpcPayload); err != nil || rpcPayload.Ok || rpcPayload.Error == nil || rpcPayload.Error.Code != protocol.ErrCodeNotFound {
+			t.Fatalf("expected rpc.response not_found after revoke, got %+v err=%v", rpcPayload, err)
+		}
+
+		if err := sendJSONEnvelope(ctx, aWS, &protocol.Envelope{
+			V: 1, Type: protocol.FrameTypeResume, ID: "msg_resume_after_revoke", HostID: hostID,
+			SentAt:  time.Now().UTC().Format(time.RFC3339Nano),
+			Payload: json.RawMessage(`{"resumeFrom":1}`),
+		}); err != nil {
+			t.Fatalf("send resume after revoke: %v", err)
+		}
+		resumeErrFrame, err := readJSONEnvelope(ctx, aWS)
+		if err != nil || resumeErrFrame.Type != protocol.FrameTypeError {
+			t.Fatalf("expected error frame for resume on revoked host, got %v err=%v", resumeErrFrame, err)
+		}
+		var resumeErr protocol.StructuredError
+		if err := json.Unmarshal(resumeErrFrame.Payload, &resumeErr); err != nil || resumeErr.Code != protocol.ErrCodeNotFound {
+			t.Fatalf("expected not_found for resume on revoked host, got %+v err=%v", resumeErr, err)
+		}
+	}
+
+	verifyRevokedBehavior(ts2, adminWS)
+	_ = adminWS.Close(websocket.StatusNormalClosure, "restart")
+
+	// 7. Second restart: revocation and admin session remain enforced across SQLite reopen.
+	ts2.Close()
+	if err := db2.Close(); err != nil {
+		t.Fatalf("close db2: %v", err)
+	}
+	ts3, _, db3 := newNonDevRelay(logWriter)
+	defer func() {
+		ts3.Close()
+		_ = db3.Close()
+	}()
+
+	adminWS3 := connectAndAuthAdmin(t, ctx, ts3, authResp.AccessToken)
+	verifyRevokedBehavior(ts3, adminWS3)
+	_ = adminWS3.Close(websocket.StatusNormalClosure, "done")
+
+	// 8. Data-boundary check: SQLite and logs must not contain RPC payload, plaintext tokens, or pairing secret.
+	dbBytes, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatalf("read sqlite file: %v", err)
+	}
+	allPersisted := string(dbBytes) + "\n" + logWriter.String()
+	for _, sensitive := range []string{payloadSentinel, authResp.AccessToken, authResp.RefreshToken, pairingSecret, privKey} {
+		if strings.Contains(allPersisted, sensitive) {
+			t.Fatalf("SECURITY VIOLATION: sensitive value %q persisted in SQLite or logs", sensitive)
+		}
+	}
+}
+
+type syncTestBuffer struct {
+	mu  *sync.Mutex
+	buf *bytes.Buffer
+}
+
+func (b *syncTestBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncTestBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestE2E_InFlightRPC_DuringHostRevoke_AndNormalDisconnect(t *testing.T) {
+	ts, srv, _ := setupE2ETLSServer(t, func(c *config.Config) {
+		c.RPCTimeout = 300 * time.Millisecond
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// 1. Pair and claim a host, then connect via real WSS challenge auth.
+	pubKey, privKey, err := protocol.GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hostID = "host_e2e_inflight_revoke"
+	const keyID = "key_e2e_inflight_revoke"
+	now := time.Now().UTC()
+	p := &store.Pairing{
+		ID:          "pair_e2e_inflight_revoke",
+		HostID:      hostID,
+		KeyID:       keyID,
+		PublicKey:   pubKey,
+		DisplayName: "InFlight Revoke Host",
+		SecretHash:  protocol.ComputePairingSecretHash("inflight-revoke-secret-32chars-ok"),
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}
+	if err := srv.PairingStore().CreatePairing(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.PairingStore().ClaimPairing(ctx, p.ID, p.SecretHash, now); err != nil {
+		t.Fatal(err)
+	}
+
+	hostWS, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
+	if err != nil {
+		t.Fatalf("dial host: %v", err)
+	}
+	defer hostWS.Close(websocket.StatusNormalClosure, "done")
+
+	challengeEnv, err := readJSONEnvelope(ctx, hostWS)
+	if err != nil || challengeEnv.Type != protocol.FrameTypeChallenge {
+		t.Fatalf("expected challenge, got %v err=%v", challengeEnv, err)
+	}
+	var ch protocol.ChallengePayload
+	if err := json.Unmarshal(challengeEnv.Payload, &ch); err != nil {
+		t.Fatal(err)
+	}
+	sig, err := protocol.SignCanonicalPayload(privKey, protocol.BuildHostAuthCanonicalPayload(hostID, ch.Challenge, ch.ConnectionID, ch.IssuedAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostAuthPayload, _ := json.Marshal(protocol.HostAuthPayload{
+		HostID: hostID, KeyID: keyID, PublicKey: pubKey, Signature: sig,
+		ClientVersion: "1.0.0", ProtocolVersion: 1,
+	})
+	if err := sendJSONEnvelope(ctx, hostWS, &protocol.Envelope{
+		V: 1, Type: protocol.FrameTypeHostAuth, ID: protocol.GenerateMessageID(),
+		HostID: hostID, SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: hostAuthPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if authOk, err := readJSONEnvelope(ctx, hostWS); err != nil || authOk.Type != protocol.FrameTypeAuthOk {
+		t.Fatalf("expected host auth.ok, got %v err=%v", authOk, err)
+	}
+
+	adminWS := connectAndAuthAdmin(t, ctx, ts, testDevAdminToken)
+	defer adminWS.Close(websocket.StatusNormalClosure, "done")
+
+	// 2. Send RPC and ensure host actually received it (genuinely in-flight, unanswered).
+	const reqID = "req_e2e_inflight_01"
+	if err := sendJSONEnvelope(ctx, adminWS, &protocol.Envelope{
+		V: 1, Type: protocol.FrameTypeRpcRequest, ID: reqID, HostID: hostID,
+		SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: json.RawMessage(`{"method":"host.status","params":{}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hostGotReq, err := readJSONEnvelope(ctx, hostWS)
+	if err != nil || hostGotReq.Type != protocol.FrameTypeRpcRequest || hostGotReq.ID != reqID {
+		t.Fatalf("expected host to receive in-flight rpc.request %s, got %v err=%v", reqID, hostGotReq, err)
+	}
+
+	// 3. Revoke host while reqID is still unanswered.
+	revokeBody, _ := json.Marshal(protocol.HostRevokeRequest{HostID: hostID})
+	revokeReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/v1/hosts/revoke", bytes.NewReader(revokeBody))
+	revokeReq.Header.Set("Content-Type", "application/json")
+	revokeReq.Header.Set("Authorization", "Bearer "+testDevAdminToken)
+	revokeResp, err := ts.Client().Do(revokeReq)
+	if err != nil {
+		t.Fatalf("POST /v1/hosts/revoke failed: %v", err)
+	}
+	_ = revokeResp.Body.Close()
+	if revokeResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from revoke, got %d", revokeResp.StatusCode)
+	}
+
+	// 4. Host must receive forbidden error frame (never server.draining) and close.
+	evictFrame, err := readJSONEnvelope(ctx, hostWS)
+	if err != nil || evictFrame.Type != protocol.FrameTypeError {
+		t.Fatalf("expected error frame on revoked host, got %v err=%v", evictFrame, err)
+	}
+	var hostErr protocol.StructuredError
+	if err := json.Unmarshal(evictFrame.Payload, &hostErr); err != nil || hostErr.Code != protocol.ErrCodeForbidden || hostErr.Retryable {
+		t.Fatalf("expected non-retryable forbidden on revoked host, got %+v err=%v", hostErr, err)
+	}
+	if _, _, err := hostWS.Read(ctx); err == nil {
+		t.Fatal("expected revoked host WS to close")
+	}
+
+	// 5. Admin must receive v1 rpc.response not_found (retryable: false), never host_offline.
+	adminResp, err := readJSONEnvelope(ctx, adminWS)
+	if err != nil {
+		t.Fatalf("admin failed to read rpc.response after host revoke: %v", err)
+	}
+	if adminResp.V != 1 || adminResp.Type != protocol.FrameTypeRpcResponse || adminResp.HostID != hostID {
+		t.Fatalf("expected v1 rpc.response for %s, got %+v", hostID, adminResp)
+	}
+	var rpcResp protocol.RpcResponsePayload
+	if err := json.Unmarshal(adminResp.Payload, &rpcResp); err != nil {
+		t.Fatalf("unmarshal admin rpc.response: %v", err)
+	}
+	if rpcResp.RequestID != reqID || rpcResp.Ok || rpcResp.Error == nil || rpcResp.Error.Code != protocol.ErrCodeNotFound || rpcResp.Error.Retryable {
+		t.Fatalf("expected non-retryable not_found rpc.response for %s, got %+v", reqID, rpcResp)
+	}
+
+	// Wait past RPCTimeout to verify timer cleanup (no stray rpc_timeout or host_offline),
+	// while keeping adminWS open and usable.
+	time.Sleep(350 * time.Millisecond)
+
+	// 6. Normal disconnect of an unrevoked host must still return host_offline.
+	devHostWS := connectAndAuthHost(t, ctx, ts, testDevHostID, testDevHostToken)
+	defer devHostWS.Close(websocket.StatusNormalClosure, "done")
+	const normalReqID = "req_e2e_normal_disc_01"
+	if err := sendJSONEnvelope(ctx, adminWS, &protocol.Envelope{
+		V: 1, Type: protocol.FrameTypeRpcRequest, ID: normalReqID, HostID: testDevHostID,
+		SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: json.RawMessage(`{"method":"host.status","params":{}}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readJSONEnvelope(ctx, devHostWS); err != nil || got.ID != normalReqID {
+		t.Fatalf("dev host failed to receive rpc: %v err=%v", got, err)
+	}
+	_ = devHostWS.Close(websocket.StatusNormalClosure, "normal_disconnect")
+
+	discResp, err := readJSONEnvelope(ctx, adminWS)
+	if err != nil || discResp.Type != protocol.FrameTypeError {
+		t.Fatalf("expected error frame on normal host disconnect, got %v err=%v", discResp, err)
+	}
+	var discErr protocol.StructuredError
+	if err := json.Unmarshal(discResp.Payload, &discErr); err != nil || discErr.Code != protocol.ErrCodeHostOffline || !discErr.Retryable {
+		t.Fatalf("expected retryable host_offline on normal disconnect, got %+v err=%v", discErr, err)
+	}
+	if discResp.ID != normalReqID {
+		t.Fatalf("expected normal disconnect error for %s (no stray timeout/offline from revoked host), got id=%s", normalReqID, discResp.ID)
+	}
+}
+
+func TestE2E_UnsupportedVersion_ReturnsV1ErrorAndCloses(t *testing.T) {
+	ts, srv, _ := setupE2ETLSServer(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	assertUnsupportedAndClosed := func(t *testing.T, ws *websocket.Conn) {
+		t.Helper()
+		resp, err := readJSONEnvelope(ctx, ws)
+		if err != nil {
+			t.Fatalf("expected v1 error frame before close, got read err: %v", err)
+		}
+		if resp.V != 1 || resp.Type != protocol.FrameTypeError {
+			t.Fatalf("expected v1 error envelope, got v=%d type=%s", resp.V, resp.Type)
+		}
+		var sErr protocol.StructuredError
+		if err := json.Unmarshal(resp.Payload, &sErr); err != nil {
+			t.Fatalf("unmarshal error payload: %v", err)
+		}
+		if sErr.Code != protocol.ErrCodeUnsupportedVersion || sErr.Retryable {
+			t.Fatalf("expected non-retryable unsupported_version, got %+v", sErr)
+		}
+		if _, _, err := ws.Read(ctx); err == nil {
+			t.Fatal("expected websocket connection to close after unsupported_version")
+		}
+	}
+
+	t.Run("admin auth with envelope v=2", func(t *testing.T) {
+		ws, _, err := dialWS(ctx, ts, "/v1/ws/admin", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close(websocket.StatusNormalClosure, "done")
+		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"v":2,"type":"admin.auth","id":"msg_aa_v2","sentAt":"2026-09-01T10:00:00.000Z","payload":{"accessToken":"dev-admin-secret-token-32chars-ok","clientVersion":"2.0.0","protocolVersion":2}}`)); err != nil {
+			t.Fatal(err)
+		}
+		assertUnsupportedAndClosed(t, ws)
+	})
+
+	t.Run("admin auth with payload protocolVersion=2", func(t *testing.T) {
+		ws, _, err := dialWS(ctx, ts, "/v1/ws/admin", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close(websocket.StatusNormalClosure, "done")
+		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"v":1,"type":"admin.auth","id":"msg_aa_pv2","sentAt":"2026-09-01T10:00:00.000Z","payload":{"accessToken":"dev-admin-secret-token-32chars-ok","clientVersion":"2.0.0","protocolVersion":2}}`)); err != nil {
+			t.Fatal(err)
+		}
+		assertUnsupportedAndClosed(t, ws)
+	})
+
+	t.Run("admin post-auth with envelope v=2", func(t *testing.T) {
+		ws := connectAndAuthAdmin(t, ctx, ts, testDevAdminToken)
+		defer ws.Close(websocket.StatusNormalClosure, "done")
+		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"v":2,"type":"ping","id":"msg_admin_post_v2","sentAt":"2026-09-01T10:00:00.000Z","payload":{}}`)); err != nil {
+			t.Fatal(err)
+		}
+		assertUnsupportedAndClosed(t, ws)
+	})
+
+	// Seed a paired host for challenge-auth WSS tests.
+	pubKey, privKey, err := protocol.GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hostID = "host_e2e_ver_01"
+	const keyID = "key_e2e_ver_01"
+	now := time.Now().UTC()
+	p := &store.Pairing{
+		ID:          "pair_e2e_ver_01",
+		HostID:      hostID,
+		KeyID:       keyID,
+		PublicKey:   pubKey,
+		DisplayName: "Version Test Host",
+		SecretHash:  protocol.ComputePairingSecretHash("version-test-secret-32chars-ok12"),
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}
+	if err := srv.PairingStore().CreatePairing(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.PairingStore().ClaimPairing(ctx, p.ID, p.SecretHash, now); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("host auth with envelope v=2", func(t *testing.T) {
+		ws, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close(websocket.StatusNormalClosure, "done")
+		if ch, err := readJSONEnvelope(ctx, ws); err != nil || ch.Type != protocol.FrameTypeChallenge {
+			t.Fatalf("expected challenge, got %v err=%v", ch, err)
+		}
+		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"v":2,"type":"host.auth","id":"msg_ha_v2","hostId":"host_e2e_ver_01","sentAt":"2026-09-01T10:00:00.000Z","payload":{"hostId":"host_e2e_ver_01","keyId":"key_e2e_ver_01","publicKey":"`+pubKey+`","signature":"11111111111111111111111111111111111111111111111111111111111111111111111111111111111111","clientVersion":"2.0.0","protocolVersion":2}}`)); err != nil {
+			t.Fatal(err)
+		}
+		assertUnsupportedAndClosed(t, ws)
+	})
+
+	t.Run("host auth with payload protocolVersion=2", func(t *testing.T) {
+		ws, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close(websocket.StatusNormalClosure, "done")
+		if ch, err := readJSONEnvelope(ctx, ws); err != nil || ch.Type != protocol.FrameTypeChallenge {
+			t.Fatalf("expected challenge, got %v err=%v", ch, err)
+		}
+		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"v":1,"type":"host.auth","id":"msg_ha_pv2","hostId":"host_e2e_ver_01","sentAt":"2026-09-01T10:00:00.000Z","payload":{"hostId":"host_e2e_ver_01","keyId":"key_e2e_ver_01","publicKey":"`+pubKey+`","signature":"11111111111111111111111111111111111111111111111111111111111111111111111111111111111111","clientVersion":"2.0.0","protocolVersion":2}}`)); err != nil {
+			t.Fatal(err)
+		}
+		assertUnsupportedAndClosed(t, ws)
+	})
+
+	t.Run("host post-auth with envelope v=2", func(t *testing.T) {
+		ws, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.Close(websocket.StatusNormalClosure, "done")
+		chFrame, err := readJSONEnvelope(ctx, ws)
+		if err != nil || chFrame.Type != protocol.FrameTypeChallenge {
+			t.Fatalf("expected challenge, got %v err=%v", chFrame, err)
+		}
+		var ch protocol.ChallengePayload
+		if err := json.Unmarshal(chFrame.Payload, &ch); err != nil {
+			t.Fatal(err)
+		}
+		sig, err := protocol.SignCanonicalPayload(privKey, protocol.BuildHostAuthCanonicalPayload(hostID, ch.Challenge, ch.ConnectionID, ch.IssuedAt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		authPayload, _ := json.Marshal(protocol.HostAuthPayload{
+			HostID: hostID, KeyID: keyID, PublicKey: pubKey, Signature: sig,
+			ClientVersion: "1.0.0", ProtocolVersion: 1,
+		})
+		if err := sendJSONEnvelope(ctx, ws, &protocol.Envelope{
+			V: 1, Type: protocol.FrameTypeHostAuth, ID: protocol.GenerateMessageID(),
+			HostID: hostID, SentAt: time.Now().UTC().Format(time.RFC3339Nano), Payload: authPayload,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if okEnv, err := readJSONEnvelope(ctx, ws); err != nil || okEnv.Type != protocol.FrameTypeAuthOk {
+			t.Fatalf("expected auth.ok, got %v err=%v", okEnv, err)
+		}
+		if err := ws.Write(ctx, websocket.MessageText, []byte(`{"v":2,"type":"ping","id":"msg_host_post_v2","sentAt":"2026-09-01T10:00:00.000Z","payload":{}}`)); err != nil {
+			t.Fatal(err)
+		}
+		assertUnsupportedAndClosed(t, ws)
+	})
+
+	t.Run("malformed frames preserve existing security semantics", func(t *testing.T) {
+		// Unauthenticated admin malformed JSON still returns unauthorized (not unsupported_version).
+		wsAdminBad, _, err := dialWS(ctx, ts, "/v1/ws/admin", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wsAdminBad.Close(websocket.StatusNormalClosure, "done")
+		if err := wsAdminBad.Write(ctx, websocket.MessageText, []byte(`{"v":2`)); err != nil {
+			t.Fatal(err)
+		}
+		adminErrEnv, err := readJSONEnvelope(ctx, wsAdminBad)
+		if err != nil || adminErrEnv.Type != protocol.FrameTypeError {
+			t.Fatalf("expected error envelope, got %v err=%v", adminErrEnv, err)
+		}
+		var adminErr protocol.StructuredError
+		if err := json.Unmarshal(adminErrEnv.Payload, &adminErr); err != nil || adminErr.Code != protocol.ErrCodeUnauthorized {
+			t.Fatalf("expected unauthorized on malformed admin auth, got %+v err=%v", adminErr, err)
+		}
+
+		// Authenticated admin sending malformed v1 frame closes without unsupported_version.
+		wsAdminPost := connectAndAuthAdmin(t, ctx, ts, testDevAdminToken)
+		defer wsAdminPost.Close(websocket.StatusNormalClosure, "done")
+		if err := wsAdminPost.Write(ctx, websocket.MessageText, []byte(`{"v":1,"type":"ping","id":"msg_bad","sentAt":"2026-09-01T10:00:00.000Z","extra":true,"payload":{}}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := wsAdminPost.Read(ctx); err == nil {
+			t.Fatal("expected malformed v1 frame to close admin connection")
+		}
+
+		// Unauthenticated host malformed JSON still returns unauthorized.
+		wsHostBad, _, err := dialWS(ctx, ts, "/v1/ws/host", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer wsHostBad.Close(websocket.StatusNormalClosure, "done")
+		if _, err := readJSONEnvelope(ctx, wsHostBad); err != nil {
+			t.Fatal(err)
+		}
+		if err := wsHostBad.Write(ctx, websocket.MessageText, []byte(`not-json`)); err != nil {
+			t.Fatal(err)
+		}
+		hostErrEnv, err := readJSONEnvelope(ctx, wsHostBad)
+		if err != nil || hostErrEnv.Type != protocol.FrameTypeError {
+			t.Fatalf("expected error envelope, got %v err=%v", hostErrEnv, err)
+		}
+		var hostErr protocol.StructuredError
+		if err := json.Unmarshal(hostErrEnv.Payload, &hostErr); err != nil || hostErr.Code != protocol.ErrCodeUnauthorized {
+			t.Fatalf("expected unauthorized on malformed host auth, got %+v err=%v", hostErr, err)
+		}
+	})
 }

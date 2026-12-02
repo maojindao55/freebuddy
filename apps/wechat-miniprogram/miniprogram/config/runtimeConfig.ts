@@ -36,6 +36,18 @@ export const ENVIRONMENT_NAMES = ["local", "dev", "prod"] as const;
 
 /** Storage slot used by devtools/QA to pin `local` or `dev`. Ignored on release builds. */
 export const ENVIRONMENT_OVERRIDE_STORAGE_KEY = "freebuddy.environment.override";
+const LOCAL_SEND_OVERRIDE = "local-send";
+const LOCAL_SEND_ENVIRONMENT: RelayEnvironment = {
+  ...ENVIRONMENTS.local,
+  httpBaseUrl: "http://127.0.0.1:29081",
+  wsBaseUrl: "ws://127.0.0.1:29081"
+};
+
+export function isLocalSendFixture(environment: ResolvedEnvironment): boolean {
+  return environment.name === "local" &&
+    environment.httpBaseUrl === LOCAL_SEND_ENVIRONMENT.httpBaseUrl &&
+    environment.wsBaseUrl === LOCAL_SEND_ENVIRONMENT.wsBaseUrl;
+}
 
 /** Release builds are pinned to prod with overrides disabled; everything else may override. */
 const RELEASE_POLICY: EnvironmentPolicy = {
@@ -138,9 +150,9 @@ export function assertEnvironmentTable(table: Iterable<RelayEnvironment>): void 
 
 export function resolveEnvironment(input: ResolveEnvironmentInput = {}): ResolvedEnvironment {
   const policy = policyForEnvVersion(input.envVersion);
-  const useOverride = policy.allowOverride && isEnvironmentName(input.override);
-  const name = useOverride ? input.override : policy.defaultEnvironment;
-  const env = ENVIRONMENTS[name];
+  const useSendFixture = input.envVersion === "develop" && input.override === LOCAL_SEND_OVERRIDE;
+  const override = policy.allowOverride && isEnvironmentName(input.override) ? input.override : null;
+  const env = useSendFixture ? LOCAL_SEND_ENVIRONMENT : ENVIRONMENTS[override ?? policy.defaultEnvironment];
 
   assertEnvironmentSafe(env);
 
@@ -149,7 +161,7 @@ export function resolveEnvironment(input: ResolveEnvironmentInput = {}): Resolve
     httpBaseUrl: env.httpBaseUrl,
     wsBaseUrl: env.wsBaseUrl,
     debugLogging: env.debugLogging,
-    source: useOverride ? "override" : "policy"
+    source: useSendFixture || override !== null ? "override" : "policy"
   };
 }
 

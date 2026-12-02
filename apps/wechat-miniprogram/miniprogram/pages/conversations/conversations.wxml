@@ -1,39 +1,75 @@
 <view class="page">
   <view class="banner banner--{{banner.tone}}">
-    <text class="banner__label">{{banner.label}}</text>
-    <text class="banner__detail">{{banner.detail}}</text>
+    <view class="banner__body">
+      <view class="banner__head">
+        <view class="dot dot--{{banner.tone}}"></view>
+        <text class="banner__label">{{banner.label}}</text>
+      </view>
+      <text class="banner__detail">{{banner.detail}}</text>
+    </view>
   </view>
 
   <view class="card">
-    <text class="title">会话</text>
-    <text class="muted">只读列表，下拉可刷新。</text>
-    <text class="error" wx:if="{{error}}">{{error}}</text>
-    <text class="muted" wx:if="{{loading}}">加载中…</text>
-    <text class="empty" wx:if="{{empty}}">{{emptyMessage}}</text>
-    <text class="notice" wx:if="{{truncated}}">
-      本地仅保留最近 200 条会话，更早的内容未缓存。
-    </text>
+    <view class="section-header">
+      <view>
+        <text class="title">会话列表</text>
+        <text class="subtitle">只读视图 · 下拉刷新</text>
+      </view>
+      <view class="pill pill--neutral" wx:if="{{items.length}}">
+        {{items.length}} 条
+      </view>
+    </view>
 
-    <view
-      class="row"
-      wx:for="{{items}}"
-      wx:key="id"
-      data-id="{{item.id}}"
-      bindtap="onOpenConversation"
-    >
-      <text class="text">{{item.title}}</text>
-      <text class="muted">{{item.subtitle}}</text>
-      <text class="chip" wx:if="{{item.archived}}">已归档</text>
+    <view class="callout callout--error" wx:if="{{error}}">
+      <text>{{error}}</text>
+    </view>
+
+    <view class="loading-bar" wx:if="{{loading}}">
+      <text class="muted">正在同步会话…</text>
+    </view>
+
+    <view class="callout callout--warn" wx:if="{{truncated}}">
+      <text>本地仅保留最近 200 条会话，更早的内容未缓存。</text>
+    </view>
+
+    <view class="empty-box" wx:if="{{empty}}">
+      <text class="empty-box__title">暂无会话</text>
+      <text class="empty-box__desc">{{emptyMessage}}</text>
+    </view>
+
+    <view class="conv-list" wx:if="{{items.length}}">
+      <view
+        class="row {{index === 0 ? 'row--first' : ''}}"
+        hover-class="row--hover"
+        wx:for="{{items}}"
+        wx:key="id"
+        data-id="{{item.id}}"
+        bindtap="onOpenConversation"
+      >
+        <view class="dot {{item.archived ? 'dot--neutral' : 'dot--ok'}}"></view>
+        <view class="row__main">
+          <view class="conv-title-line">
+            <text class="row__title">{{item.title}}</text>
+            <view class="pill pill--neutral conv-archived" wx:if="{{item.archived}}">已归档</view>
+          </view>
+          <text class="row__sub mono">{{item.subtitle}}</text>
+        </view>
+        <text class="chevron">›</text>
+      </view>
     </view>
 
     <button
-      class="button button--ghost"
+      class="btn btn--secondary"
+      hover-class="btn--hover"
       wx:if="{{hasMore}}"
       disabled="{{!loadMoreEnabled}}"
       bindtap="onLoadMore"
     >
       加载更多
     </button>
-    <text class="muted" wx:if="{{!hasMore && items.length}}">已到列表末尾。</text>
+
+    <view class="list-end" wx:if="{{!hasMore && items.length}}">
+      <text class="muted">已到列表末尾</text>
+    </view>
   </view>
 </view>

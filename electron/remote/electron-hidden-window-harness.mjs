@@ -15,10 +15,15 @@ app.whenReady().then(async () => {
   try {
   // Import after readiness so this uses actual Electron safeStorage, not Node mode.
   write({ type: "stage", stage: "imports_start" });
-  const [{ startReadOnlyRemoteDevelopment }, { getDb }, { createUser }, { createProject }, { createConversation }, { broadcastEvent }] = await Promise.all([
+  const [{ captureRemoteDevelopmentStartupConfiguration, startReadOnlyRemoteDevelopment }, { getDb }, { createUser }, { createProject }, { createConversation }, { broadcastEvent }] = await Promise.all([
     import("../../dist-electron/remote/localDevelopment.js"), import("../../dist-electron/cli/db.js"), import("../../dist-electron/cli/users.js"), import("../../dist-electron/cli/projects.js"), import("../../dist-electron/cli/conversations.js"), import("../../dist-electron/eventBus.js")
   ]);
   write({ type: "stage", stage: "imports_complete" });
+  const remoteDevelopmentStartup = captureRemoteDevelopmentStartupConfiguration({
+    isPackaged: app.isPackaged,
+    isDev: false,
+    environment: process.env
+  });
   getDb();
   write({ type: "stage", stage: "database_ready" });
   const { user } = createUser({ username: "remote-electron-owner", password: "password123", isOwner: true });
@@ -38,7 +43,10 @@ app.whenReady().then(async () => {
   if (safeStorageProbe !== "freebuddy-m3-safe-storage-probe") throw new Error("OS credential encryption round trip failed");
   write({ type: "stage", stage: "safe_storage_ready" });
   write({ type: "stage", stage: "remote_starting" });
-  remote = startReadOnlyRemoteDevelopment({ isPackaged: app.isPackaged });
+  remote = startReadOnlyRemoteDevelopment({
+    isPackaged: app.isPackaged,
+    configuration: remoteDevelopmentStartup.readOnly
+  });
   write({ type: "stage", stage: "remote_started" });
   if (!remote) throw new Error("explicit read-only development entry point did not start");
   write({ type: "ready", visible: window.isVisible() });

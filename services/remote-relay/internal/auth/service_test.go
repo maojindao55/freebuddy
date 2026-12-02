@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,13 @@ func TestAuthService_AuthenticateWeChat_AdminMatch(t *testing.T) {
 	}
 	if sess.DeviceLabel != "iPhone 15" {
 		t.Errorf("expected DeviceLabel 'iPhone 15', got %s", sess.DeviceLabel)
+	}
+	expectedSubject := ComputeAdminSubject("test_appid", adminOpenID)
+	if sess.AdminSubject != expectedSubject || sess.AdminSubject == "" {
+		t.Errorf("expected non-empty AdminSubject %q, got %q", expectedSubject, sess.AdminSubject)
+	}
+	if strings.Contains(sess.AdminSubject, "test_appid") || strings.Contains(sess.AdminSubject, adminOpenID) {
+		t.Errorf("AdminSubject leaked raw config identifier: %q", sess.AdminSubject)
 	}
 }
 
@@ -230,5 +238,189 @@ func TestAuthService_Logout(t *testing.T) {
 	_, err = svc.Logout(ctx, authResp.AccessToken, "127.0.0.1")
 	if !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("expected ErrUnauthorized on second logout, got %v", err)
+	}
+}
+
+func TestAuthService_SubjectBindingAcrossRefreshLogoutAndConfigSwitch(t *testing.T) {
+	adminOpenID := "admin_openid_orig"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"openid":      adminOpenID,
+			"session_key": "discard_key",
+			"errcode":     0,
+		})
+	})
+
+	svc, sStore, ts := setupTestAuthService(t, adminOpenID, handler)
+	ctx := context.Background()
+
+	authResp, err := svc.AuthenticateWeChat(ctx, &protocol.WeChatAuthRequest{
+		Code:          "valid_code",
+		ClientVersion: "1.0.0",
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("AuthenticateWeChat failed: %v", err)
+	}
+
+	// Same-subject refresh preserves AdminSubject.
+	refResp, err := svc.RefreshToken(ctx, &protocol.RefreshRequest{RefreshToken: authResp.RefreshToken}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("same-subject RefreshToken failed: %v", err)
+	}
+	expectedOrig := ComputeAdminSubject("test_appid", adminOpenID)
+	rotatedSess, err := sStore.GetActiveSessionByTokenHash(ctx, HashToken(refResp.AccessToken, svc.cfg.EffectivePepper()))
+	if err != nil || rotatedSess.AdminSubject != expectedOrig {
+		t.Fatalf("expected rotated session to keep AdminSubject %q, got %+v err=%v", expectedOrig, rotatedSess, err)
+	}
+
+	// Switch ADMIN_OPENID on a new Service sharing the same SessionStore.
+	switchedOpenIDCfg := svc.cfg
+	switchedOpenIDCfg.AdminOpenID = "admin_openid_new"
+	svcSwitchedOpenID := NewService(switchedOpenIDCfg, sStore, NewWeChatClient(WeChatClientConfig{
+		BaseURL: ts.URL, AppID: switchedOpenIDCfg.WeChatAppID, AppSecret: switchedOpenIDCfg.WeChatAppSecret, HTTPClient: ts.Client(),
+	}), nil, nil)
+
+	if _, err := svcSwitchedOpenID.RefreshToken(ctx, &protocol.RefreshRequest{RefreshToken: refResp.RefreshToken}, "127.0.0.1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on refresh after ADMIN_OPENID switch, got %v", err)
+	}
+	if _, err := svcSwitchedOpenID.Logout(ctx, refResp.AccessToken, "127.0.0.1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on logout after ADMIN_OPENID switch, got %v", err)
+	}
+	if _, err := LookupActiveProductionSession(ctx, sStore, switchedOpenIDCfg, refResp.AccessToken); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on access lookup after ADMIN_OPENID switch, got %v", err)
+	}
+
+	// Switch WECHAT_APP_ID as well.
+	switchedAppCfg := svc.cfg
+	switchedAppCfg.WeChatAppID = "test_appid_other"
+	svcSwitchedApp := NewService(switchedAppCfg, sStore, nil, nil, nil)
+	if _, err := svcSwitchedApp.RefreshToken(ctx, &protocol.RefreshRequest{RefreshToken: refResp.RefreshToken}, "127.0.0.1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on refresh after WECHAT_APP_ID switch, got %v", err)
+	}
+	if _, err := LookupActiveProductionSession(ctx, sStore, switchedAppCfg, refResp.AccessToken); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on access lookup after WECHAT_APP_ID switch, got %v", err)
+	}
+
+	// Original config can still validate, refresh, and logout the un-mutated session.
+	if _, err := LookupActiveProductionSession(ctx, sStore, svc.cfg, refResp.AccessToken); err != nil {
+		t.Fatalf("expected original config lookup to still succeed after rejected switch checks, got %v", err)
+	}
+	if _, err := LookupActiveProductionSessionByHash(ctx, sStore, svc.cfg, HashToken(refResp.AccessToken, svc.cfg.EffectivePepper())); err != nil {
+		t.Fatalf("expected hash lookup to succeed for active session, got %v", err)
+	}
+	if _, err := LookupActiveProductionSessionByHash(ctx, sStore, switchedOpenIDCfg, HashToken(refResp.AccessToken, svc.cfg.EffectivePepper())); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on hash lookup after ADMIN_OPENID switch, got %v", err)
+	}
+	if _, err := LookupActiveProductionSessionByHash(ctx, sStore, switchedAppCfg, HashToken(refResp.AccessToken, svc.cfg.EffectivePepper())); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on hash lookup after WECHAT_APP_ID switch, got %v", err)
+	}
+	if _, err := LookupActiveProductionSessionByHash(ctx, sStore, svc.cfg, ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on empty hash lookup, got %v", err)
+	}
+	if _, err := svc.Logout(ctx, refResp.AccessToken, "127.0.0.1"); err != nil {
+		t.Fatalf("expected original config logout to succeed, got %v", err)
+	}
+	if _, err := LookupActiveProductionSessionByHash(ctx, sStore, svc.cfg, HashToken(refResp.AccessToken, svc.cfg.EffectivePepper())); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on hash lookup after logout, got %v", err)
+	}
+}
+
+type failingReplaySessionStore struct {
+	store.SessionStore
+	err error
+}
+
+func (f *failingReplaySessionStore) RotateSessionWithInvalidation(ctx context.Context, oldRefreshHash string, newSession *store.AdminSession) (*store.SessionRotationResult, error) {
+	return nil, f.err
+}
+
+func TestAuthService_RefreshTokenWithLifecycle_OutcomesAndStoreErrorIsolation(t *testing.T) {
+	adminOpenID := "admin_openid_lifecycle_01"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"openid":      adminOpenID,
+			"session_key": "discard_key",
+			"errcode":     0,
+		})
+	})
+
+	svc, sStore, _ := setupTestAuthService(t, adminOpenID, handler)
+	ctx := context.Background()
+
+	authResp, err := svc.AuthenticateWeChat(ctx, &protocol.WeChatAuthRequest{
+		Code:          "valid_code",
+		ClientVersion: "1.0.0",
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("AuthenticateWeChat failed: %v", err)
+	}
+	origSess, err := sStore.GetActiveSessionByTokenHash(ctx, HashToken(authResp.AccessToken, svc.cfg.EffectivePepper()))
+	if err != nil {
+		t.Fatalf("lookup original session: %v", err)
+	}
+
+	var rotatedID string
+	var replayFamily string
+	var replayIDs []string
+	refResp, err := svc.RefreshTokenWithLifecycle(ctx, &protocol.RefreshRequest{RefreshToken: authResp.RefreshToken}, "127.0.0.1", &RefreshLifecycleHooks{
+		OnRotated: func(replacedSessionID string) {
+			rotatedID = replacedSessionID
+		},
+		OnReplayRevoked: func(familyID string, revokedSessionIDs []string) {
+			replayFamily = familyID
+			replayIDs = revokedSessionIDs
+		},
+	})
+	if err != nil {
+		t.Fatalf("RefreshTokenWithLifecycle failed: %v", err)
+	}
+	if rotatedID != origSess.ID || replayFamily != "" || len(replayIDs) != 0 {
+		t.Fatalf("unexpected rotation hooks: rotatedID=%q replayFamily=%q replayIDs=%v", rotatedID, replayFamily, replayIDs)
+	}
+
+	newSess, err := sStore.GetActiveSessionByTokenHash(ctx, HashToken(refResp.AccessToken, svc.cfg.EffectivePepper()))
+	if err != nil {
+		t.Fatalf("lookup new session: %v", err)
+	}
+
+	// Replay triggers OnReplayRevoked with exact family and active session ID.
+	rotatedID = ""
+	_, err = svc.RefreshTokenWithLifecycle(ctx, &protocol.RefreshRequest{RefreshToken: authResp.RefreshToken}, "127.0.0.1", &RefreshLifecycleHooks{
+		OnRotated: func(replacedSessionID string) {
+			rotatedID = replacedSessionID
+		},
+		OnReplayRevoked: func(familyID string, revokedSessionIDs []string) {
+			replayFamily = familyID
+			replayIDs = revokedSessionIDs
+		},
+	})
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on replay, got %v", err)
+	}
+	if rotatedID != "" || replayFamily != origSess.TokenFamilyID || len(replayIDs) != 1 || replayIDs[0] != newSess.ID {
+		t.Fatalf("unexpected replay hooks: rotatedID=%q replayFamily=%q replayIDs=%v", rotatedID, replayFamily, replayIDs)
+	}
+
+	// Store error (non-replay) returns ErrInternal and never triggers OnRotated or OnReplayRevoked.
+	errSvc := NewService(svc.cfg, &failingReplaySessionStore{SessionStore: sStore, err: errors.New("sqlite busy")}, nil, nil, nil)
+	rotatedID = ""
+	replayFamily = ""
+	replayIDs = nil
+	_, err = errSvc.RefreshTokenWithLifecycle(ctx, &protocol.RefreshRequest{RefreshToken: refResp.RefreshToken}, "127.0.0.1", &RefreshLifecycleHooks{
+		OnRotated: func(replacedSessionID string) {
+			rotatedID = replacedSessionID
+		},
+		OnReplayRevoked: func(familyID string, revokedSessionIDs []string) {
+			replayFamily = familyID
+			replayIDs = revokedSessionIDs
+		},
+	})
+	if !errors.Is(err, ErrInternal) {
+		t.Fatalf("expected ErrInternal on store error, got %v", err)
+	}
+	if rotatedID != "" || replayFamily != "" || len(replayIDs) != 0 {
+		t.Fatalf("store error must not fire lifecycle hooks: rotatedID=%q replayFamily=%q replayIDs=%v", rotatedID, replayFamily, replayIDs)
 	}
 }

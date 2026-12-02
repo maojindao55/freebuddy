@@ -49,9 +49,14 @@ const PORT_SETTING_KEY = "remote.port";
 const BIND_MODE_SETTING_KEY = "remote.bindMode";
 
 let launchOptions: WebUIServerOptions = {};
+let forceLocalOnly = false;
 
 export function isRemoteEnabledByConfig(): boolean {
-  return getSetting("remote.enabled") === "1" || process.env.FB_REMOTE === "1";
+  return !forceLocalOnly && (getSetting("remote.enabled") === "1" || process.env.FB_REMOTE === "1");
+}
+
+export function shouldAcceptRemoteEnable(enabled: boolean): boolean {
+  return !forceLocalOnly || !enabled;
 }
 
 export function getConfiguredPort(): number {
@@ -65,7 +70,7 @@ export function getConfiguredBindMode(): WebUIBindMode {
 export function resolveLaunchOptions(allowRemote: boolean): WebUIServerOptions {
   return {
     ...launchOptions,
-    allowRemote,
+    allowRemote: allowRemote && !forceLocalOnly,
     port: getConfiguredPort(),
     bindMode: getConfiguredBindMode()
   };
@@ -163,6 +168,10 @@ function registerRemoteIpc(): void {
   registerHandler(
     "remote:setEnabled",
     async (_event, enabled: boolean): Promise<{ status: WebUIStatus; initialPassword: string | null }> => {
+      if (!shouldAcceptRemoteEnable(enabled)) {
+        const status = await restartWebUIServer(resolveLaunchOptions(false));
+        return { status, initialPassword: null };
+      }
       setSetting("remote.enabled", enabled ? "1" : "0");
       let initialPassword: string | null = null;
       if (enabled) {
@@ -425,8 +434,12 @@ function registerRemoteIpc(): void {
   );
 }
 
-export function initRemoteControl(options: WebUIServerOptions): void {
+export function initRemoteControl(
+  options: WebUIServerOptions,
+  restrictions: { forceLocalOnly?: boolean } = {}
+): void {
   launchOptions = options;
+  forceLocalOnly = restrictions.forceLocalOnly === true;
   // users.ts cannot import remoteAuth directly (remoteAuth reads the users
   // table), so the revocation path is injected here instead.
   setSessionInvalidator(invalidateUserSessions);

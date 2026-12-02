@@ -15,18 +15,20 @@
  * rather than repaired: a half-invented conversation in the list is worse than a missing one.
  */
 
-import type {
-  AgentSummary,
-  ConversationSummary,
-  DecisionSummary,
-  HostStatus,
-  MessageSummary,
-  ProjectSummary,
-  RemoteId,
-  RemoteTimestamp,
-  RunSummary,
-  SnapshotPayload,
-  TaskSummary
+import {
+  exceedsChunkLimit,
+  type AgentSummary,
+  type ConversationSummary,
+  type DecisionSummary,
+  type HostStatus,
+  type MessageSummary,
+  type ProjectSummary,
+  type RemoteId,
+  type RemoteStreamItem,
+  type RemoteTimestamp,
+  type RunSummary,
+  type SnapshotPayload,
+  type TaskSummary
 } from "../protocol/remote.generated";
 
 /** Bounded cache arrays: a snapshot is authoritative, not a licence to grow without limit. */
@@ -313,4 +315,222 @@ export function pickConversationId(value: unknown): RemoteId | null {
     return null;
   }
   return id(value.conversationId);
+}
+
+function boundedChunkText(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 32_768 || exceedsChunkLimit(value)) {
+    return null;
+  }
+  return value;
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function pickStreamItem(value: unknown): RemoteStreamItem | null {
+  if (!isRecord(value) || typeof value.kind !== "string") {
+    return null;
+  }
+  switch (value.kind) {
+    case "text": {
+      const role = oneOf(value.role, ["user", "assistant", "system"] as const);
+      const content = boundedChunkText(value.content);
+      if (role === null || content === null) return null;
+      return {
+        kind: "text",
+        role,
+        content,
+        ...(flag(value.append) === null ? {} : { append: value.append === true }),
+        ...(optionalId(value.messageId) === undefined ? {} : { messageId: value.messageId as RemoteId })
+      };
+    }
+    case "thinking": {
+      const content = boundedChunkText(value.content);
+      if (content === null) return null;
+      return {
+        kind: "thinking",
+        content,
+        ...(flag(value.append) === null ? {} : { append: value.append === true }),
+        ...(optionalId(value.messageId) === undefined ? {} : { messageId: value.messageId as RemoteId })
+      };
+    }
+    case "tool-call": {
+      if (typeof value.tool !== "string" || value.tool.length === 0 || value.tool.length > 128) return null;
+      const status = oneOf(value.status, ["pending", "running", "completed", "failed"] as const);
+      const toolKind = oneOf(value.toolKind, [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "mode",
+        "other"
+      ] as const);
+      const inputPreview =
+        typeof value.inputPreview === "string" && value.inputPreview.length <= 4096
+          ? value.inputPreview
+          : undefined;
+      return {
+        kind: "tool-call",
+        tool: value.tool,
+        ...(optionalId(value.id) === undefined ? {} : { id: value.id as RemoteId }),
+        ...(status === null ? {} : { status }),
+        ...(toolKind === null ? {} : { toolKind }),
+        ...(inputPreview === undefined ? {} : { inputPreview })
+      };
+    }
+    case "tool-result": {
+      if (typeof value.tool !== "string" || value.tool.length === 0 || value.tool.length > 128) return null;
+      const content = boundedChunkText(value.content);
+      if (content === null) return null;
+      return {
+        kind: "tool-result",
+        tool: value.tool,
+        ...(optionalId(value.id) === undefined ? {} : { id: value.id as RemoteId }),
+        content,
+        ...(flag(value.isError) === null ? {} : { isError: value.isError === true })
+      };
+    }
+    case "command": {
+      if (typeof value.command !== "string" || value.command.length === 0 || value.command.length > 4096) {
+        return null;
+      }
+      return { kind: "command", command: value.command };
+    }
+    case "command-output": {
+      const content = boundedChunkText(value.content);
+      if (content === null) return null;
+      const stream = oneOf(value.stream, ["stdout", "stderr"] as const);
+      return {
+        kind: "command-output",
+        content,
+        ...(stream === null ? {} : { stream })
+      };
+    }
+    case "file-edit": {
+      if (typeof value.path !== "string" || value.path.length === 0 || value.path.length > 1024) return null;
+      const action = oneOf(value.action, ["create", "update", "delete"] as const);
+      if (action === null) return null;
+      const patch = value.patch === undefined ? undefined : boundedChunkText(value.patch);
+      if (value.patch !== undefined && patch === null) return null;
+      return {
+        kind: "file-edit",
+        path: value.path,
+        action,
+        ...(patch === undefined || patch === null ? {} : { patch })
+      };
+    }
+    case "usage": {
+      const inputTokens = nonNegativeInt(value.inputTokens);
+      const outputTokens = nonNegativeInt(value.outputTokens);
+      const totalTokens = nonNegativeInt(value.totalTokens);
+      const totalCost = nonNegativeNumber(value.totalCost);
+      return {
+        kind: "usage",
+        ...(inputTokens === undefined ? {} : { inputTokens }),
+        ...(outputTokens === undefined ? {} : { outputTokens }),
+        ...(totalTokens === undefined ? {} : { totalTokens }),
+        ...(totalCost === undefined ? {} : { totalCost })
+      };
+    }
+    case "error": {
+      if (typeof value.message !== "string" || value.message.length === 0 || value.message.length > 512) {
+        return null;
+      }
+      return {
+        kind: "error",
+        message: value.message,
+        ...(flag(value.terminal) === null ? {} : { terminal: value.terminal === true })
+      };
+    }
+    case "done": {
+      const exitCode =
+        typeof value.exitCode === "number" && Number.isSafeInteger(value.exitCode)
+          ? value.exitCode
+          : undefined;
+      return {
+        kind: "done",
+        ...(exitCode === undefined ? {} : { exitCode })
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+export function pickRunStarted(
+  value: unknown
+): { readonly runId: RemoteId; readonly conversationId: RemoteId; readonly agentId?: RemoteId } | null {
+  if (!isRecord(value)) return null;
+  const runId = id(value.runId);
+  const conversationId = id(value.conversationId);
+  if (runId === null || conversationId === null) return null;
+  const agentId = optionalId(value.agentId);
+  return {
+    runId,
+    conversationId,
+    ...(agentId === undefined ? {} : { agentId })
+  };
+}
+
+export function pickRunStream(value: unknown): {
+  readonly runId: RemoteId;
+  readonly conversationId?: RemoteId;
+  readonly item: RemoteStreamItem;
+  readonly index?: number;
+} | null {
+  if (!isRecord(value)) return null;
+  const runId = id(value.runId);
+  const item = pickStreamItem(value.item);
+  if (runId === null || item === null) return null;
+  const conversationId = optionalId(value.conversationId);
+  const index = nonNegativeInt(value.index);
+  return {
+    runId,
+    ...(conversationId === undefined ? {} : { conversationId }),
+    item,
+    ...(index === undefined ? {} : { index })
+  };
+}
+
+export function pickRunTerminal(
+  value: unknown
+): { readonly runId: RemoteId; readonly conversationId: RemoteId } | null {
+  if (!isRecord(value)) return null;
+  const runId = id(value.runId);
+  const conversationId = id(value.conversationId);
+  if (runId === null || conversationId === null) return null;
+  return { runId, conversationId };
+}
+
+export function pickRunFailed(
+  value: unknown
+): { readonly runId: RemoteId; readonly conversationId: RemoteId; readonly message: string } | null {
+  if (!isRecord(value)) return null;
+  const runId = id(value.runId);
+  const conversationId = id(value.conversationId);
+  if (runId === null || conversationId === null) return null;
+  const error = isRecord(value.error) ? value.error : null;
+  const message = error && typeof error.message === "string" && error.message.length > 0
+    ? error.message.slice(0, 512)
+    : "运行失败";
+  return { runId, conversationId, message };
+}
+
+export function pickDecisionResolved(
+  value: unknown
+): { readonly decisionId: RemoteId; readonly allow: boolean } | null {
+  if (!isRecord(value)) return null;
+  const decisionId = id(value.decisionId);
+  const allow = flag(value.allow);
+  if (decisionId === null || allow === null) return null;
+  return { decisionId, allow };
 }

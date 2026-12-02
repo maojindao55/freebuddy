@@ -40,6 +40,8 @@
     "canonical.json",
     "extra-whitespace.json",
     "keys.json",
+    "pairing-cancel-canonical.json",
+    "pairing-cancel-tampered-pairingId.json",
     "pairing-start-canonical.json",
     "tampered-hostId.json",
     "valid-signature.json"
@@ -47,11 +49,19 @@
   "runtime": [
     "write-idempotency-replay.json"
   ],
+  "httpRuntime": [
+    "pairing-cancel-claim-expiry.json",
+    "host-revoke-eviction.json"
+  ],
   "httpValid": [
     "pairing.start.request.json",
     "pairing.start.response.json",
     "pairing.claim.request.json",
-    "pairing.claim.response.json"
+    "pairing.claim.response.json",
+    "pairing.cancel.request.json",
+    "pairing.cancel.response.json",
+    "host.revoke.request.json",
+    "host.revoke.response.json"
   ],
   "httpInvalid": [
     "pairing-claim-code-only.json",
@@ -61,7 +71,15 @@
     "pairing-claim-unknown-field.json",
     "pairing-start-missing-proof.json",
     "pairing-start-missing-secret-hash.json",
-    "pairing-start-plaintext-secret.json"
+    "pairing-start-plaintext-secret.json",
+    "pairing-cancel-missing-proof.json",
+    "pairing-cancel-missing-secret-hash.json",
+    "pairing-cancel-plaintext-secret.json",
+    "pairing-cancel-missing-pairing-id.json",
+    "pairing-cancel-unknown-field.json",
+    "host-revoke-missing-host-id.json",
+    "host-revoke-empty-host-id.json",
+    "host-revoke-unknown-field.json"
   ],
   "requiredFrameTypes": [
     "challenge",

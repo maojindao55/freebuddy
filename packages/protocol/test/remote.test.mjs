@@ -20,18 +20,24 @@ import {
   HTTP_SCHEMA_ID,
   PAIRING_TTL_MS,
   PAIRING_SECRET_MIN_BYTES,
+  PAIRING_CANCEL_CANONICAL_PREFIX,
+  REMOTE_HTTP_ENDPOINTS,
   buildHostAuthCanonicalPayload,
   buildPairingStartCanonicalPayload,
+  buildPairingCancelCanonicalPayload,
   buildPairingQrPayload,
   parsePairingQrPayload,
   parseHttpBody,
   parsePairingStartRequest,
   parsePairingClaimRequest,
+  parsePairingCancelRequest,
+  parseHostRevokeRequest,
   getMethodSpec,
   isForbiddenMethod,
   isRemoteMethod,
   isWriteMethod,
   parseRemoteFrame,
+  encodeUtf8,
   exceedsChunkLimit,
   exceedsFrameLimit,
   utf8ByteLength
@@ -339,13 +345,14 @@ test("runtime write replay goldens freeze original_result or duplicate_request a
 test("signing docs and goldens use canonicalUtf8 and canonicalHex", () => {
   const canonicalDoc = readFileSync(fileURLToPath(v1Url("signing/canonical.md")), "utf8");
   const pairingDoc = readFileSync(fileURLToPath(v1Url("signing/pairing-start.md")), "utf8");
+  const pairingCancelDoc = readFileSync(fileURLToPath(v1Url("signing/pairing-cancel.md")), "utf8");
   const protocolReadme = readFileSync(fileURLToPath(v1Url("README.md")), "utf8");
-  for (const text of [canonicalDoc, pairingDoc, protocolReadme]) {
+  for (const text of [canonicalDoc, pairingDoc, pairingCancelDoc, protocolReadme]) {
     assert.match(text, /canonicalUtf8/);
     assert.match(text, /canonicalHex/);
   }
 
-  for (const file of ["canonical.json", "pairing-start-canonical.json"]) {
+  for (const file of ["canonical.json", "pairing-start-canonical.json", "pairing-cancel-canonical.json"]) {
     const canonical = loadV1Json(`fixtures/signing/${file}`);
     assert.equal(typeof canonical.canonicalUtf8, "string");
     assert.equal(typeof canonical.canonicalHex, "string");
@@ -400,6 +407,21 @@ test("Ed25519 canonical payload and golden signatures match Node crypto", () => 
   }
 });
 
+test("UTF-8 encoding and byte counts match native UTF-8 for scalar values and lone surrogates", () => {
+  for (const text of [
+    "",
+    "ASCII\u0000\u007f",
+    "\u0080\u07ff\u0800\uffff",
+    "中文é🙂\u{10000}\u{10ffff}",
+    "\ud800X\udfff",
+    "\ud800\ud83d\ude42\udc00"
+  ]) {
+    const expected = Buffer.from(text, "utf8");
+    assert.equal(utf8ByteLength(text), expected.length);
+    assert.deepEqual(Buffer.from(encodeUtf8(text)), expected);
+  }
+});
+
 test("chunk length limit is 32 KiB", () => {
   assert.equal(MAX_CHUNK_BYTES, 32768);
   const oversize = loadV1Json("fixtures/invalid/oversized-chunk.json");
@@ -408,6 +430,8 @@ test("chunk length limit is 32 KiB", () => {
   assert.equal(parsed.ok, true, "parseRemoteFrame does not enforce chunk bytes");
   assert.equal(exceedsChunkLimit(oversize.frame.payload.data.item.content), true);
   assert.equal(exceedsChunkLimit("x".repeat(MAX_CHUNK_BYTES)), false);
+  assert.equal(exceedsChunkLimit("🙂".repeat(MAX_CHUNK_BYTES / 4)), false);
+  assert.equal(exceedsChunkLimit("🙂".repeat(MAX_CHUNK_BYTES / 4) + "你"), true);
   assert.equal(utf8ByteLength("你"), 3);
   assert.equal(exceedsFrameLimit("a".repeat(MAX_FRAME_BYTES)), false);
   assert.equal(exceedsFrameLimit("a".repeat(MAX_FRAME_BYTES + 1)), true);
@@ -427,8 +451,30 @@ test("HTTP body kinds match http.schema.json $defs", () => {
   assert.equal(PAIRING_SECRET_MIN_BYTES, 32);
 });
 
+test("HTTP companion paths match the frozen catalog and are not a generic API", () => {
+  const catalog = loadV1Json("http.paths.json");
+  assert.deepEqual(catalog.endpoints, [...REMOTE_HTTP_ENDPOINTS]);
+  const paths = new Set(REMOTE_HTTP_ENDPOINTS.map((entry) => `${entry.method} ${entry.path}`));
+  assert.equal(paths.size, REMOTE_HTTP_ENDPOINTS.length);
+  for (const entry of REMOTE_HTTP_ENDPOINTS) {
+    assert.equal(entry.method, "POST");
+    assert.match(entry.path, /^\/v1\/(auth|sessions|pairings|hosts)\//);
+    assert.ok(HTTP_BODY_KINDS.includes(entry.request), entry.request);
+    if ("response" in entry && entry.response !== undefined) {
+      assert.ok(HTTP_BODY_KINDS.includes(entry.response), String(entry.response));
+    }
+  }
+  assert.equal(paths.has("POST /v1/pairings/cancel"), true);
+  assert.equal(paths.has("POST /v1/hosts/revoke"), true);
+  assert.equal(paths.has("POST /v1/hosts"), false);
+  assert.equal(
+    REMOTE_HTTP_ENDPOINTS.some((entry) => /ipc|shell|cwd|env|exec/i.test(entry.path)),
+    false
+  );
+});
+
 test("HTTP valid pairing fixtures schema-validate and parse", () => {
-  assert.ok(manifest.httpValid.length >= 4);
+  assert.ok(manifest.httpValid.length >= 8);
   for (const file of manifest.httpValid) {
     const item = loadV1Json(`fixtures/http/valid/${file}`);
     assert.ok(HTTP_BODY_KINDS.includes(item.def), `${file} unknown def`);
@@ -443,7 +489,7 @@ test("HTTP valid pairing fixtures schema-validate and parse", () => {
 });
 
 test("HTTP invalid pairing fixtures fail schema and parse", () => {
-  assert.ok(manifest.httpInvalid.length >= 8);
+  assert.ok(manifest.httpInvalid.length >= 16);
   for (const file of manifest.httpInvalid) {
     const item = loadV1Json(`fixtures/http/invalid/${file}`);
     assert.equal(item.reject, "schema");
@@ -455,6 +501,94 @@ test("HTTP invalid pairing fixtures fail schema and parse", () => {
     const parsed = parseHttpBody(item.def, item.body);
     assert.equal(parsed.ok, false, `${file} should fail parse`);
   }
+});
+
+function assertHttpBody(label, item) {
+  assert.ok(HTTP_BODY_KINDS.includes(item.def), `${label} unknown def ${item.def}`);
+  assert.equal(validateHttpDef(item.def, item.body), true, `${label} failed schema`);
+  const parsed = parseHttpBody(item.def, item.body);
+  assert.equal(parsed.ok, true, `${label} failed parse: ${JSON.stringify(parsed)}`);
+}
+
+function assertEnvelope(label, frame) {
+  assert.equal(
+    validateEnvelope(frame),
+    true,
+    `${label} failed schema: ${JSON.stringify(validateEnvelope.errors, null, 2)}`
+  );
+  const parsed = parseRemoteFrame(frame);
+  assert.equal(parsed.ok, true, `${label} failed parse: ${JSON.stringify(parsed)}`);
+}
+
+test("HTTP runtime goldens freeze pairing expiry, cancel/claim races, and host-revoke eviction", () => {
+  assert.deepEqual(manifest.httpRuntime, [
+    "pairing-cancel-claim-expiry.json",
+    "host-revoke-eviction.json"
+  ]);
+
+  const expiry = loadV1Json("fixtures/http/runtime/pairing-cancel-claim-expiry.json");
+  assert.equal(expiry.scenario, "pairing_cancel_claim_expiry");
+  assert.deepEqual(expiry.forbiddenErrorCodes, ["request_expired"]);
+  const expiryIds = expiry.cases.map((item) => item.id).sort();
+  assert.deepEqual(expiryIds, [
+    "cancel_wins_then_claim",
+    "claim_wins_then_cancel",
+    "expired_not_gc_cancel",
+    "expired_not_gc_claim"
+  ]);
+
+  for (const item of expiry.cases) {
+    const expired = item.given.expiresAt <= item.given.serverTime;
+    assert.equal(item.given.rowPresent, true);
+    for (const side of ["cancel", "claim"]) {
+      if (!item[side]) continue;
+      assertHttpBody(`${item.id}.${side}.request`, item[side].request);
+      assertHttpBody(`${item.id}.${side}.outcome`, item[side].outcome);
+      if (item[side].outcome.kind === "error") {
+        assert.equal(item[side].outcome.body.retryable, false);
+        assert.equal(expiry.forbiddenErrorCodes.includes(item[side].outcome.body.code), false);
+      }
+    }
+    if (expired) {
+      assert.equal(item.given.expiresAt <= item.given.serverTime, true);
+      for (const side of ["cancel", "claim"]) {
+        if (!item[side]) continue;
+        assert.equal(item[side].outcome.kind, "error");
+        assert.equal(item[side].outcome.body.code, "not_found");
+      }
+    }
+  }
+
+  const cancelWins = expiry.cases.find((item) => item.id === "cancel_wins_then_claim");
+  assert.equal(cancelWins.winner, "cancel");
+  assert.equal(cancelWins.cancel.outcome.kind, "success");
+  assert.equal(cancelWins.claim.outcome.body.code, "not_found");
+
+  const claimWins = expiry.cases.find((item) => item.id === "claim_wins_then_cancel");
+  assert.equal(claimWins.winner, "claim");
+  assert.equal(claimWins.claim.outcome.kind, "success");
+  assert.equal(claimWins.cancel.outcome.body.code, "conflict");
+
+  const eviction = loadV1Json("fixtures/http/runtime/host-revoke-eviction.json");
+  assert.equal(eviction.scenario, "host_revoke_eviction");
+  assertHttpBody("revoke.request", eviction.revoke.request);
+  assertHttpBody("revoke.response", eviction.revoke.response);
+  assert.equal(eviction.hostConnection.mustClose, true);
+  assert.deepEqual(eviction.hostConnection.mustNotSendFrameTypes, ["server.draining"]);
+  assertEnvelope("hostConnection.beforeClose", eviction.hostConnection.beforeClose);
+  assert.equal(eviction.hostConnection.beforeClose.payload.code, "forbidden");
+  assert.equal(eviction.hostConnection.beforeClose.payload.retryable, false);
+  assertEnvelope("laterHostAuth.request", eviction.laterHostAuth.request);
+  assertEnvelope("laterHostAuth.error", eviction.laterHostAuth.error);
+  assert.equal(eviction.laterHostAuth.error.payload.code, "forbidden");
+  assert.equal(eviction.laterHostAuth.error.payload.retryable, false);
+  assert.equal(eviction.laterHostAuth.forbiddenErrorCodes.includes("unauthorized"), true);
+  assertEnvelope("laterAdminRpc.request", eviction.laterAdminRpc.request);
+  assertEnvelope("laterAdminRpc.error", eviction.laterAdminRpc.error);
+  assert.equal(eviction.laterAdminRpc.error.payload.error.code, "not_found");
+  assert.equal(eviction.laterAdminRpc.error.payload.error.retryable, false);
+  assert.equal(eviction.laterAdminRpc.forbiddenErrorCodes.includes("host_offline"), true);
+  assert.equal(eviction.laterAdminRpc.forbiddenErrorCodes.includes("forbidden"), true);
 });
 
 test("pairing claim rejects short codes and requires pairingId plus high-entropy secret", () => {
@@ -534,6 +668,112 @@ test("pairing-start secretHash, canonical payload, and proof match Node crypto",
 
   const claimFixture = loadV1Json("fixtures/http/valid/pairing.claim.request.json");
   assert.equal(claimFixture.body.secret, pairing.secret);
+});
+
+test("pairing cancel rejects secret plaintext, publicKey, and missing proof/hash/pairingId", () => {
+  const valid = loadV1Json("fixtures/http/valid/pairing.cancel.request.json");
+  const body = valid.body;
+  assert.equal(parsePairingCancelRequest(body).ok, true);
+  assert.equal(
+    parsePairingCancelRequest({
+      hostId: body.hostId,
+      pairingId: body.pairingId,
+      secretHash: body.secretHash
+    }).ok,
+    false
+  );
+  assert.equal(
+    parsePairingCancelRequest({
+      hostId: body.hostId,
+      pairingId: body.pairingId,
+      proof: body.proof
+    }).ok,
+    false
+  );
+  assert.equal(
+    parsePairingCancelRequest({
+      hostId: body.hostId,
+      secretHash: body.secretHash,
+      proof: body.proof
+    }).ok,
+    false
+  );
+  assert.equal(parsePairingCancelRequest({ ...body, secret: "x".repeat(43) }).ok, false);
+  assert.equal(
+    parsePairingCancelRequest({
+      ...body,
+      publicKey: "lOhSPcVH0HCbHmoHOAIYvjzEOt2BRSwiZcnwdrE8w3o"
+    }).ok,
+    false
+  );
+});
+
+test("host revoke requires explicit hostId and rejects token-in-body", () => {
+  assert.equal(parseHostRevokeRequest({ hostId: "host_fixture_001" }).ok, true);
+  assert.equal(parseHostRevokeRequest({}).ok, false);
+  assert.equal(parseHostRevokeRequest({ hostId: "" }).ok, false);
+  assert.equal(
+    parseHostRevokeRequest({
+      hostId: "host_fixture_001",
+      accessToken: "tok_fixture_must_not_appear_in_revoke_body_value"
+    }).ok,
+    false
+  );
+  assert.equal(parseHttpBody("HostRevokeResponse", { hostId: "host_fixture_001", revoked: true }).ok, true);
+  assert.equal(parseHttpBody("HostRevokeResponse", { hostId: "host_fixture_001", revoked: false }).ok, false);
+  assert.equal(
+    parseHttpBody("PairingCancelResponse", { pairingId: "pair_fixture_001", cancelled: false }).ok,
+    false
+  );
+});
+
+test("pairing-cancel canonical payload and proof match Node crypto", () => {
+  const cancel = loadV1Json("fixtures/signing/pairing-cancel-canonical.json");
+  const start = loadV1Json("fixtures/signing/pairing-start-canonical.json");
+  const keys = loadV1Json("fixtures/signing/keys.json");
+
+  const built = buildPairingCancelCanonicalPayload(cancel);
+  assert.equal(built, cancel.canonicalUtf8);
+  assert.equal(Buffer.from(built, "utf8").toString("hex"), cancel.canonicalHex);
+  assert.equal(Buffer.byteLength(built, "utf8"), cancel.utf8ByteLength);
+  assert.match(built, /\n$/);
+  assert.equal(built.startsWith(`${PAIRING_CANCEL_CANONICAL_PREFIX}\n`), true);
+  assert.equal(built.includes(" "), false);
+
+  const publicKey = createPublicKey({
+    key: Buffer.from(keys.publicKeySpkiDerBase64, "base64"),
+    format: "der",
+    type: "spki"
+  });
+  const privateKey = createPrivateKey({
+    key: Buffer.from(keys.privateKeyPkcs8DerBase64, "base64"),
+    format: "der",
+    type: "pkcs8"
+  });
+  assert.equal(verify(null, utf8(built), publicKey, Buffer.from(cancel.proof, "base64url")), true);
+  const resigned = sign(null, utf8(built), privateKey);
+  assert.equal(verify(null, utf8(built), publicKey, resigned), true);
+  assert.equal(
+    verify(null, utf8(built), publicKey, Buffer.from(start.proof, "base64url")),
+    false
+  );
+
+  const tampered = loadV1Json("fixtures/signing/pairing-cancel-tampered-pairingId.json");
+  assert.equal(tampered.expect, "verify_fail");
+  assert.equal(
+    verify(
+      null,
+      utf8(tampered.canonicalUtf8),
+      publicKey,
+      Buffer.from(tampered.signatureBase64url, "base64url")
+    ),
+    false
+  );
+
+  const cancelFixture = loadV1Json("fixtures/http/valid/pairing.cancel.request.json");
+  assert.equal(cancelFixture.body.secretHash, cancel.secretHash);
+  assert.equal(cancelFixture.body.proof, cancel.proof);
+  assert.equal(cancelFixture.body.pairingId, cancel.pairingId);
 });
 
 test("pairing QR payload is host-local pairingId plus secret", () => {

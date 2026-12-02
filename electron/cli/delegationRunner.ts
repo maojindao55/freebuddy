@@ -26,6 +26,50 @@ export function summarizeDelegateOutput(items: unknown[]): string {
   return analyzeAgentOutput(items).summary;
 }
 
+const GENERIC_TOOL_NAMES = new Set([
+  "tool",
+  "other",
+  "execute",
+  "read",
+  "edit",
+  "delete",
+  "move",
+  "search",
+  "think",
+  "fetch",
+  "mode"
+]);
+
+function isGenericToolName(name: unknown): boolean {
+  return (
+    typeof name !== "string" ||
+    !name.trim() ||
+    GENERIC_TOOL_NAMES.has(name.trim().toLowerCase())
+  );
+}
+
+/** Recognize `yield_to_delegates` across ACP adapter naming conventions. */
+export function isYieldDelegateToolCall(call: Record<string, unknown>): boolean {
+  const input = call.input as { server?: unknown; tool?: unknown } | undefined;
+  if (
+    typeof input?.server === "string" &&
+    input.server.trim().toLowerCase().replace(/-+/g, "_") === "freebuddy_delegate" &&
+    typeof input?.tool === "string" &&
+    input.tool.trim().toLowerCase() === "yield_to_delegates"
+  ) {
+    return true;
+  }
+  if (typeof call.tool !== "string") return false;
+  const raw = call.tool.trim().toLowerCase();
+  if (raw === "yield to accepted delegates") return true;
+  const normalized = raw
+    .replace(/^tool\s*:\s*/i, "")
+    .replace(/[\s:/.-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_");
+  return /^(?:(?:mcp_)?(?:freebuddy_)?(?:delegate_)?)?yield_to_delegates$/.test(normalized);
+}
+
 /** Close abandoned calls in the persisted turn, without overriding real results. */
 export function finalizeDelegateToolCalls(items: unknown[], successful: boolean): unknown[] {
   const latest = new Map<unknown, Record<string, unknown>>();
@@ -33,14 +77,24 @@ export function finalizeDelegateToolCalls(items: unknown[], successful: boolean)
     if (!item || typeof item !== "object") continue;
     const call = item as Record<string, unknown>;
     if (call.kind !== "tool-call" || !call.id) continue;
-    latest.set(call.id, { ...latest.get(call.id), ...call });
+    const prev = latest.get(call.id);
+    if (!prev) {
+      latest.set(call.id, { ...call });
+      continue;
+    }
+    const merged: Record<string, unknown> = { ...prev, ...call };
+    if (isGenericToolName(call.tool) && !isGenericToolName(prev.tool)) {
+      merged.tool = prev.tool;
+    }
+    if (call.input === undefined && prev.input !== undefined) {
+      merged.input = prev.input;
+    }
+    latest.set(call.id, merged);
   }
   const updates: unknown[] = [];
   for (const call of latest.values()) {
     if (call.status !== "pending" && call.status !== "running") continue;
-    const input = call.input as { server?: string; tool?: string } | undefined;
-    const isYield = call.tool === "mcp.freebuddy-delegate.yield_to_delegates" ||
-      (input?.server === "freebuddy-delegate" && input.tool === "yield_to_delegates");
+    const isYield = isYieldDelegateToolCall(call);
     // Yield intentionally cancels the ACP prompt after acceptance. Other
     // abandoned calls have no successful result and must not be marked passed.
     updates.push({ ...call, status: successful && isYield ? "completed" : "failed" });
@@ -61,6 +115,7 @@ export function createDelegateAgentRunner(webContents: WebContents | undefined):
     const conversationId = args.conversationId;
     let messageId: string | undefined;
     let flushTimer: NodeJS.Timeout | undefined;
+    let settled = false;
 
     const broadcastMsg = (type: "appended" | "updated") => {
       if (messageId && conversationId) {
@@ -73,16 +128,15 @@ export function createDelegateAgentRunner(webContents: WebContents | undefined):
     };
 
     const scheduleFlush = () => {
-      if (flushTimer) return;
+      if (flushTimer || settled) return;
       flushTimer = setTimeout(() => {
         flushTimer = undefined;
-        if (messageId) {
-          updateMessage({
-            id: messageId,
-            content: serializeStreamItemsForPersist(collected)
-          });
-          broadcastMsg("updated");
-        }
+        if (settled || !messageId) return;
+        updateMessage({
+          id: messageId,
+          content: serializeStreamItemsForPersist(collected)
+        });
+        broadcastMsg("updated");
       }, 300);
     };
 
@@ -112,6 +166,7 @@ export function createDelegateAgentRunner(webContents: WebContents | undefined):
         contextReferences
       } : args;
       await cliRun(webContents as WebContents, runArgs, (e) => {
+        if (settled) return;
         if (e.type === "items") {
           const items = (e as { items?: unknown[] }).items;
           if (items?.length) {
@@ -127,6 +182,7 @@ export function createDelegateAgentRunner(webContents: WebContents | undefined):
     } catch (error) {
       errored = error instanceof Error ? error.message : String(error);
     } finally {
+      settled = true;
       const evidence = analyzeAgentOutput(collected);
       const resolvedError = resolveAgentRunError(collected, errored, exitCode);
       // The shared resolver predates delegation artifacts such as images and

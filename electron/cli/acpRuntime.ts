@@ -757,6 +757,7 @@ export async function runAcpAgent({
   updateRunningProcess();
 
   const handleAcpLine = (line: string) => {
+    if (finished || yieldRequested) return;
     const arrivedAt = metrics?.now();
     const msg = parseAcpLine(line);
     const replayPhaseSuppressionEnabled = suppressReplayByPhase();
@@ -1239,11 +1240,11 @@ export async function runAcpAgent({
     lastToolCommand = "";
     rlOut = readline.createInterface({ input: child.stdout });
     rlOut.on("line", (line) => {
-      if (epoch === connectionEpoch) handleAcpLine(line);
+      if (epoch === connectionEpoch && !finished && !yieldRequested) handleAcpLine(line);
     });
     rlErr = readline.createInterface({ input: child.stderr });
     rlErr.on("line", (line) => {
-      if (epoch !== connectionEpoch) return;
+      if (epoch !== connectionEpoch || finished || yieldRequested) return;
       const safeLine = redactMcpLog(line);
       appendLog(logStream, "stderr", safeLine);
       if (

@@ -1,3 +1,4 @@
+import "./fixtures/electron-stub.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -281,6 +282,16 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions,
             else if (mode === "pi-yield") running.get("test-turn").yield();
             else reply(msg, { stopReason: "end_turn", ...(mode === "pi-upstream" ? { usage: { inputTokens: 250, outputTokens: 40 } } : {}) });
           } else if (mode === "failed") child.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "fixture prompt failed" } }) + "\n");
+          else if (mode === "yield-cancel-tool-fail") {
+            notify({
+              sessionUpdate: "tool_call",
+              toolCallId: "yield-1",
+              title: "mcp__freebuddy-delegate__yield_to_delegates",
+              status: "in_progress",
+              rawInput: { request_ids: ["req-1"] }
+            });
+            setImmediate(() => running.get("test-turn")?.yield());
+          }
           else if (mode.startsWith("yield")) running.get("test-turn").yield();
           else if (mode === "cancel" || mode === "stdin-cancel-error") running.get("test-turn").cancel();
           else if (mode === "cancel-unresponsive") running.get("test-turn").cancel();
@@ -344,7 +355,16 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions,
             reply(msg, { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 40 } });
           } else reply(msg, { stopReason: mode === "cancel-result" ? "cancelled" : "end_turn" });
         } else if (msg.method === "session/cancel") {
-          if (["yield-close", "cancel", "pi-cancel", "pi-cancel-thinking", "pi-yield"].includes(mode)) close();
+          if (mode === "yield-cancel-tool-fail") {
+            notify({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "yield-1",
+              status: "failed",
+              rawOutput: "Cancelled"
+            });
+            child.stderr.write("cancelled by client\n");
+            close();
+          } else if (["yield-close", "cancel", "pi-cancel", "pi-cancel-thinking", "pi-yield"].includes(mode)) close();
           // yield-silent deliberately never replies or exits until killed.
         } else if (msg.method === "session/list") {
           if (mode === "terminal-progress-during-probe") {
@@ -578,6 +598,25 @@ for (const mode of ["yield-close", "yield-silent"]) {
     assert.equal(result.running.size, 0);
     assert.equal(result.metricSnapshots.at(-1).status, "yielded");
     if (mode === "yield-silent") assert.equal(result.killCount, 1);
+  });
+}
+
+for (const captureOptions of [undefined, {}]) {
+  test(`delegation yield drops post-yield cancel tool failures and stderr (${captureOptions ? "with fileCapture" : "without fileCapture"})`, async t => {
+    const { finalizeDelegateToolCalls } = await import("../dist-electron/cli/delegationRunner.js");
+    const result = await runScenario(t, "yield-cancel-tool-fail", "claude-agent-acp", undefined, captureOptions);
+    assert.equal(result.events.find(e => e.type === "done")?.exitCode, 0);
+    assert.equal(result.events.some(e => e.type === "error"), false);
+    assert.equal(result.events.some(e => e.type === "stderr"), false);
+    assert.equal(result.metricSnapshots.at(-1).status, "yielded");
+    const streamedItems = result.events.flatMap(e => e.type === "items" ? e.items : []);
+    const yieldItems = streamedItems.filter(item => item.kind === "tool-call" && item.id === "yield-1");
+    assert.equal(yieldItems.length, 1);
+    assert.equal(yieldItems[0].status, "running");
+    assert.equal(yieldItems[0].isError, undefined);
+    const finalized = finalizeDelegateToolCalls(streamedItems, true);
+    assert.equal(finalized.at(-1).status, "completed");
+    assert.equal(finalized.at(-1).tool, "mcp__freebuddy-delegate__yield_to_delegates");
   });
 }
 

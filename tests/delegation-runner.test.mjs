@@ -31,6 +31,89 @@ test("legacy pending yield is recognized by MCP input and terminal calls stay un
   assert.equal(finalizeDelegateToolCalls(terminal, true), terminal);
 });
 
+test("finalizeDelegateToolCalls closes yield across ACP adapter tool names when successful", async () => {
+  const { finalizeDelegateToolCalls } = await import("../dist-electron/cli/delegationRunner.js");
+  const variants = [
+    { tool: "mcp.freebuddy-delegate.yield_to_delegates" },
+    { tool: "mcp__freebuddy-delegate__yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "mcp_freebuddy_delegate_yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "mcp_freebuddy-delegate_yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "freebuddy-delegate: yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "freebuddy-delegate_yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "Tool: freebuddy-delegate/yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "delegate_yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "yield_to_delegates", input: { request_ids: ["r1"] } },
+    { tool: "Yield to Accepted Delegates", input: { request_ids: ["r1"] } },
+    {
+      tool: "execute",
+      input: { server: "freebuddy-delegate", tool: "yield_to_delegates", arguments: { request_ids: ["r1"] } }
+    }
+  ];
+  for (const status of ["pending", "running"]) {
+    for (const variant of variants) {
+      const calls = [{ kind: "tool-call", id: "yield-1", status, ...variant }];
+      assert.equal(
+        finalizeDelegateToolCalls(calls, true).at(-1).status,
+        "completed",
+        `expected ${variant.tool} (${status}) to complete on success`
+      );
+      assert.equal(
+        finalizeDelegateToolCalls(calls, false).at(-1).status,
+        "failed",
+        `expected ${variant.tool} (${status}) to fail on error`
+      );
+    }
+  }
+});
+
+test("finalizeDelegateToolCalls preserves non-generic tool name across generic updates", async () => {
+  const { finalizeDelegateToolCalls } = await import("../dist-electron/cli/delegationRunner.js");
+  const calls = [
+    {
+      kind: "tool-call",
+      id: "y1",
+      tool: "mcp_freebuddy_delegate_yield_to_delegates",
+      input: { request_ids: ["req-1"] },
+      status: "pending"
+    },
+    { kind: "tool-call", id: "y1", tool: "tool", status: "running" },
+    {
+      kind: "tool-call",
+      id: "y2",
+      tool: "mcp__freebuddy-delegate__yield_to_delegates",
+      input: { request_ids: ["req-2"] },
+      status: "pending"
+    },
+    { kind: "tool-call", id: "y2", tool: "other", status: "running" }
+  ];
+  const result = finalizeDelegateToolCalls(calls, true);
+  const latest = new Map(result.map((call) => [call.id, call]));
+  assert.equal(latest.get("y1").status, "completed");
+  assert.equal(latest.get("y1").tool, "mcp_freebuddy_delegate_yield_to_delegates");
+  assert.deepEqual(latest.get("y1").input, { request_ids: ["req-1"] });
+  assert.equal(latest.get("y2").status, "completed");
+  assert.equal(latest.get("y2").tool, "mcp__freebuddy-delegate__yield_to_delegates");
+  assert.deepEqual(latest.get("y2").input, { request_ids: ["req-2"] });
+});
+
+test("finalizeDelegateToolCalls closes non-yield abandoned tools as failed", async () => {
+  const { finalizeDelegateToolCalls } = await import("../dist-electron/cli/delegationRunner.js");
+  for (const tool of [
+    "mcp_other_server_yield_to_delegates",
+    "mcp__freebuddy-delegate__delegate",
+    "Guardian Review",
+    "read",
+    "write"
+  ]) {
+    const calls = [{ kind: "tool-call", id: "non-yield", tool, status: "running" }];
+    assert.equal(
+      finalizeDelegateToolCalls(calls, true).at(-1).status,
+      "failed",
+      `expected ${tool} to remain failed`
+    );
+  }
+});
+
 test("summarizeDelegateOutput joins assistant text items", async () => {
   const { summarizeDelegateOutput } = await import("../dist-electron/cli/delegationRunner.js");
   const items = [

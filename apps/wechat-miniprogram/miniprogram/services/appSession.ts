@@ -29,10 +29,8 @@ import {
   type HostTargetRegistry
 } from "../config/hostTarget";
 import {
-  DEV_DESKTOP_ENVIRONMENT,
   DEV_DESKTOP_HOST_ID,
-  DEV_DESKTOP_RESOLVED_ENVIRONMENT,
-  evaluateDevDesktopAccess
+  resolveDevDesktopTarget
 } from "../config/devDesktop";
 import type { AdminConnection } from "./adminConnection";
 import { createAdminConnection } from "./adminConnection";
@@ -327,12 +325,13 @@ export interface DevDesktopActivationResult {
  */
 export async function activateDevDesktop(
   rawToken: unknown,
-  isRequested: () => boolean = () => true
+  isRequested: () => boolean = () => true,
+  options?: { readonly lanHost?: unknown }
 ): Promise<DevDesktopActivationResult> {
   const api = getWechatApi();
-  const gate = evaluateDevDesktopAccess(api.getEnvVersion());
-  if (!gate.allowed) {
-    return { ok: false, reason: gate.message };
+  const target = resolveDevDesktopTarget(api.getEnvVersion(), options?.lanHost);
+  if (!target.ok) {
+    return { ok: false, reason: target.reason };
   }
   if (sanitizeHostId(DEV_DESKTOP_HOST_ID) !== DEV_DESKTOP_HOST_ID) {
     return { ok: false, reason: "固定主机标识不符合协议 v1" };
@@ -374,9 +373,9 @@ export async function activateDevDesktop(
 
   const session = createAppSession({
     api,
-    environment: DEV_DESKTOP_RESOLVED_ENVIRONMENT,
+    environment: target.environment,
     devTokenSession: tokenSession,
-    auth: createDevDesktopAuth({ tokenSession, httpBaseUrl: DEV_DESKTOP_ENVIRONMENT.httpBaseUrl }),
+    auth: createDevDesktopAuth({ tokenSession, httpBaseUrl: target.httpBaseUrl }),
     stores: createAdminStores(),
     hostTarget,
     resumeStorage: createMemoryResumeCursorStorage(),
@@ -384,7 +383,7 @@ export async function activateDevDesktop(
     lockTarget: true
   });
   session.start();
-  session.connection.connect("本机开发版直连");
+  session.connection.connect(target.isLan ? "局域网开发版直连" : "本机开发版直连");
   devDesktopSession = session;
   sessionEpoch += 1;
   return { ok: true };

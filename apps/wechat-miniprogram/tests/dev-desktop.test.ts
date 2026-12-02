@@ -21,7 +21,9 @@ import {
   DEV_DESKTOP_HTTP_BASE_URL,
   DEV_DESKTOP_NOTICE,
   DEV_DESKTOP_WS_BASE_URL,
-  evaluateDevDesktopAccess
+  evaluateDevDesktopAccess,
+  isPrivateLanIpv4,
+  resolveDevDesktopTarget
 } from "../miniprogram/config/devDesktop";
 import { HOST_TARGET_STORAGE_KEY } from "../miniprogram/config/hostTarget";
 import { resolveEnvironment, resetActiveEnvironment } from "../miniprogram/config/runtimeConfig";
@@ -366,5 +368,60 @@ describe("switch isolation regressions", () => {
     assert.equal(hub.last().url, "wss://fb.okrd.cn/v1/ws/admin");
     hub.last().fireOpen();
     assert.equal((frames(hub)[0].payload as Record<string, unknown>).accessToken, response.accessToken);
+  });
+
+  test("private LAN IPv4 validation accepts RFC1918 addresses on port 29082 and rejects public/non-IP inputs", () => {
+    for (const valid of ["192.168.1.20", "10.0.1.5", "172.16.0.9", "172.31.255.1"]) {
+      assert.equal(isPrivateLanIpv4(valid), true);
+      const resolved = resolveDevDesktopTarget("develop", valid);
+      assert.equal(resolved.ok, true);
+      if (resolved.ok) {
+        assert.equal(resolved.wsBaseUrl, `ws://${valid}:29082`);
+        assert.equal(resolved.httpBaseUrl, `http://${valid}:29082`);
+        assert.equal(resolved.isLan, true);
+      }
+    }
+
+    const withPort = resolveDevDesktopTarget("develop", "192.168.1.20:29082");
+    assert.equal(withPort.ok, true);
+    if (withPort.ok) {
+      assert.equal(withPort.wsBaseUrl, "ws://192.168.1.20:29082");
+    }
+
+    for (const invalid of ["8.8.8.8", "example.com", "192.168.1.20:8080", "ws://192.168.1.20", "192.168.01.2", "172.32.0.1"]) {
+      const result = resolveDevDesktopTarget("develop", invalid);
+      assert.equal(result.ok, false, `${invalid} must be rejected`);
+    }
+
+    for (const envVersion of ["trial", "release"] as const) {
+      const blocked = resolveDevDesktopTarget(envVersion, "192.168.1.20");
+      assert.equal(blocked.ok, false);
+    }
+  });
+
+  test("activateDevDesktop supports a develop-only private LAN IP while keeping token and storage isolation", async (t) => {
+    t.after(teardown);
+    const { hub, api } = wiring("develop");
+    resetActiveEnvironment();
+    getAppSession();
+    const before = new Map(api.storage);
+    const writesBefore = storageWrites(api);
+
+    const rejected = await activateDevDesktop(TOKEN, undefined, { lanHost: "8.8.8.8" });
+    assert.equal(rejected.ok, false);
+    assert.equal(hub.tasks.length, 0);
+
+    const ok = await activateDevDesktop(TOKEN, undefined, { lanHost: "192.168.1.20" });
+    assert.equal(ok.ok, true);
+    assert.equal(hub.tasks.length, 1);
+    assert.equal(hub.tasks[0].url, "ws://192.168.1.20:29082/v1/ws/admin");
+    assert.equal(storageWrites(api), writesBefore);
+    assert.deepEqual([...api.storage.entries()], [...before.entries()]);
+
+    hub.last().fireOpen();
+    const sent = frames(hub);
+    const auth = sent.find((frame) => frame.type === "admin.auth");
+    assert.equal((auth?.payload as Record<string, unknown>).accessToken, TOKEN);
+    assert.ok(!JSON.stringify(sent).includes(WECHAT_TOKEN));
   });
 });

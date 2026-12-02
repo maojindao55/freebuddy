@@ -4,12 +4,12 @@
       <text class="step__num">1</text>
       <text class="step__label">扫码 / 录入</text>
     </view>
-    <view class="step__line"></view>
+    <view class="step__line" />
     <view class="step {{stage === 'ready' || stage === 'claiming' ? 'step--active' : stage === 'claimed' ? 'step--done' : ''}}">
       <text class="step__num">2</text>
       <text class="step__label">领取配对</text>
     </view>
-    <view class="step__line"></view>
+    <view class="step__line" />
     <view class="step {{stage === 'claimed' ? 'step--active' : ''}}">
       <text class="step__num">3</text>
       <text class="step__label">进入主机</text>
@@ -17,80 +17,72 @@
   </view>
 
   <view class="banner banner--{{tone}}">
-    <view class="banner__body">
-      <view class="banner__head">
-        <view class="dot dot--{{tone}}"></view>
-        <text class="banner__label">{{title}}</text>
-      </view>
-      <text class="banner__detail">{{message}}</text>
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{title}}</view>
+      <view class="banner-detail" wx:if="{{message}}">{{message}}</view>
     </view>
   </view>
 
   <view class="card card--accent" wx:if="{{hasClaimedHost}}">
-    <view class="section-header">
+    <view class="card-head">
       <text class="section-title">已配对主机</text>
-      <view class="pill pill--ok">已完成</view>
+      <view class="badge badge--ok">已完成</view>
     </view>
     <text class="claimed-name">{{hostDisplayName}}</text>
     <text class="mono-tag claimed-id">主机 ID：{{hostId}}</text>
-    <button
-      class="btn btn--primary"
-      hover-class="btn--hover"
-      disabled="{{!canEnterHost}}"
-      bindtap="onEnterHost"
-    >
-      进入只读主控台
-    </button>
-    <text class="muted">进入后会建立只读连接，并由主机快照恢复数据。</text>
+    <view class="action-stack">
+      <button
+        class="btn btn--primary"
+        disabled="{{!canEnterHost}}"
+        bindtap="onEnterHost"
+      >进入控制台</button>
+    </view>
+    <text class="muted pairing-note">进入后会连接主机并同步最新快照。</text>
   </view>
 
   <view class="card card--accent" wx:if="{{hasCandidate}}">
-    <view class="section-header">
+    <view class="card-head">
       <text class="section-title">待领取的配对</text>
-      <view class="pill pill--brand">一次性</view>
+      <view class="badge badge--ok">一次性</view>
     </view>
     <view class="candidate-id">
       <text class="muted">配对 ID</text>
       <text class="mono-tag">{{pairingId}}</text>
     </view>
-    <text class="muted">{{expiryHint}}</text>
-    <button
-      class="btn btn--primary"
-      hover-class="btn--hover"
-      disabled="{{!canClaim}}"
-      bindtap="onClaim"
-    >
-      {{claimLabel}}
-    </button>
-    <button
-      class="btn btn--secondary"
-      hover-class="btn--hover"
-      wx:if="{{canRetry}}"
-      disabled="{{!canRetry}}"
-      bindtap="onClaim"
-    >
-      重试提交
-    </button>
+    <text class="muted pairing-note">{{expiryHint}}</text>
+    <view class="action-stack">
+      <button
+        class="btn btn--primary"
+        disabled="{{!canClaim}}"
+        bindtap="onClaim"
+      >{{claimLabel}}</button>
+      <button
+        class="btn btn--secondary"
+        wx:if="{{canRetry}}"
+        disabled="{{!canRetry}}"
+        bindtap="onClaim"
+      >重试提交</button>
+    </view>
   </view>
 
   <view class="card">
-    <view class="section-header">
+    <view class="card-head">
       <text class="section-title">扫描桌面二维码</text>
-      <view class="pill pill--brand">推荐</view>
+      <view class="badge badge--ok">推荐</view>
     </view>
     <text class="muted">二维码只提供 pairingId 与 secret，不会修改以下已配置 Relay 地址：</text>
     <text class="mono-tag relay-url">{{relayBaseUrl}}</text>
 
-    <button
-      class="btn btn--primary"
-      hover-class="btn--hover"
-      disabled="{{!canScan}}"
-      bindtap="onScan"
-    >
-      扫描配对二维码
-    </button>
+    <view class="action-stack">
+      <button
+        class="btn btn--primary"
+        disabled="{{!canScan}}"
+        bindtap="onScan"
+      >扫描配对二维码</button>
+    </view>
 
-    <view class="callout callout--error" wx:if="{{!hasCredential}}">
+    <view class="callout callout--error pairing-callout" wx:if="{{!hasCredential}}">
       <text>{{credentialMessage}}</text>
     </view>
   </view>
@@ -100,25 +92,27 @@
       <text class="section-title">手动输入配对信息</text>
       <text class="section-toggle__meta">{{manualExpanded ? "收起" : "展开"}}</text>
     </view>
-    <text class="muted" wx:if="{{!manualExpanded}}">无法扫码时，可展开填写桌面端显示的配对 ID 与高熵 secret。</text>
+    <text class="muted pairing-note" wx:if="{{!manualExpanded}}">无法扫码时，可展开填写桌面端显示的配对 ID 与高熵 secret。</text>
 
     <view class="manual-body" wx:if="{{manualExpanded}}">
       <text class="muted">配对 ID 是桌面端显示的标识，不是凭证；claim 必须同时提交高熵 secret。</text>
       <view class="field">
-        <text class="field__label">配对 ID</text>
+        <text class="field-label">配对 ID</text>
         <input
           class="input mono"
           placeholder-class="input-placeholder"
+          placeholder-style="color: #64748b;"
           value="{{pairingIdField}}"
           placeholder="例如 pair_…"
           bindinput="onPairingIdInput"
         />
       </view>
       <view class="field">
-        <text class="field__label">高熵 secret（不回显）</text>
+        <text class="field-label">高熵 secret（不回显）</text>
         <input
           class="input mono"
           placeholder-class="input-placeholder"
+          placeholder-style="color: #64748b;"
           password="{{true}}"
           value="{{secretField}}"
           placeholder="输入高熵 secret"
@@ -127,24 +121,20 @@
       </view>
       <text class="muted">{{secretHint}}</text>
       <text class="muted">短码/显示码只用于人工核对，协议不允许把它当作 claim 凭证。</text>
-      <button
-        class="btn btn--secondary"
-        hover-class="btn--hover"
-        disabled="{{!canSubmit}}"
-        bindtap="onSubmitManual"
-      >
-        校验配对信息
-      </button>
+      <view class="action-stack">
+        <button
+          class="btn btn--secondary"
+          disabled="{{!canSubmit}}"
+          bindtap="onSubmitManual"
+        >校验配对信息</button>
+      </view>
     </view>
   </view>
 
   <button
     class="btn btn--ghost"
-    hover-class="btn--hover"
     wx:if="{{showReset}}"
     disabled="{{!canSubmit}}"
     bindtap="onReset"
-  >
-    清除本次配对信息
-  </button>
+  >清除本次配对信息</button>
 </view>

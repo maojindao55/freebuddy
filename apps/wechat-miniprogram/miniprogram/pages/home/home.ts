@@ -9,8 +9,13 @@ import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntim
 import { getAppSession } from "../../services/appSession";
 import { createHomeController, type HomeController, type HomePageData } from "./controller";
 
+type PageData = HomePageData & {
+  readonly showMoreDetails: boolean;
+};
+
 Page({
   data: {
+    showMoreDetails: false,
     banner: {
       status: "signedOut",
       tone: "neutral",
@@ -43,7 +48,7 @@ Page({
     revokeInFlight: false,
     revokeNotice: "",
     revokeError: ""
-  } as HomePageData,
+  } as PageData,
 
   controller: null as HomeController | null,
 
@@ -95,6 +100,10 @@ Page({
 
   onLogout(_event: DatasetEventLike) {
     this.controller?.logout();
+  },
+
+  onToggleMoreDetails(_event: DatasetEventLike) {
+    this.setData({ showMoreDetails: !this.data.showMoreDetails });
   },
 
   onRevokeHost(_event: DatasetEventLike) {

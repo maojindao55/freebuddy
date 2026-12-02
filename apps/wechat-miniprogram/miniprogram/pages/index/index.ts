@@ -20,6 +20,9 @@ type PageData = LoginPageData & {
   /** Non-secret flag only: the token itself never enters Page.data / the view layer. */
   readonly devDesktopHasToken: boolean;
   readonly devDesktopInputVisible: boolean;
+  readonly showDevDesktopHint: boolean;
+  readonly showDevDesktopLan: boolean;
+  readonly devDesktopLanHost: string;
 };
 
 Page({
@@ -29,6 +32,9 @@ Page({
     showManualHostId: false,
     devDesktopHasToken: false,
     devDesktopInputVisible: true,
+    showDevDesktopHint: false,
+    showDevDesktopLan: false,
+    devDesktopLanHost: "",
     title: "",
     message: "",
     wechatActionLabel: "",
@@ -54,6 +60,7 @@ Page({
     bannerDetail: "",
     devVisible: false,
     devDesktopConnecting: false,
+    devDesktopError: "",
     devAvailable: false,
     devArmed: false,
     devBlockMessage: "",
@@ -173,16 +180,41 @@ Page({
     // Keep the raw token on the page instance, never in `data`. `setData` would copy it into the
     // view layer where diagnostics and page snapshots can read it. Only a boolean is published.
     this.devDesktopTokenRaw = value;
-    this.setData({ devDesktopHasToken: value.length > 0 });
+    this.setData({ devDesktopHasToken: value.trim().length > 0, devDesktopError: "" });
+  },
+
+  onDevDesktopTokenBlur(event: InputEventLike) {
+    if (!this.data.devDesktopInputVisible) {
+      return;
+    }
+    const value = typeof event.detail.value === "string" ? event.detail.value : "";
+    if (value.length > 0) {
+      this.devDesktopTokenRaw = value;
+      this.setData({ devDesktopHasToken: value.trim().length > 0, devDesktopError: "" });
+    }
+  },
+
+  onToggleDevDesktopHint(_event: DatasetEventLike) {
+    this.setData({ showDevDesktopHint: !this.data.showDevDesktopHint });
+  },
+
+  onToggleDevDesktopLan(_event: DatasetEventLike) {
+    this.setData({ showDevDesktopLan: !this.data.showDevDesktopLan });
+  },
+
+  onDevDesktopLanHostInput(event: InputEventLike) {
+    const value = typeof event.detail.value === "string" ? event.detail.value : "";
+    this.setData({ devDesktopLanHost: value });
   },
 
   onConnectDevDesktop(_event: DatasetEventLike) {
     // Clear the logic-layer copy first: the controller moves the value into a memory-only session.
-    const token = this.devDesktopTokenRaw;
+    const token = this.devDesktopTokenRaw.trim();
+    const lanHost = this.data.showDevDesktopLan ? this.data.devDesktopLanHost : "";
     this.devDesktopTokenRaw = "";
     this.setData({ devDesktopHasToken: false, devDesktopInputVisible: false }, () => {
       this.setData({ devDesktopInputVisible: true });
     });
-    this.controller?.connectDevDesktop(token);
+    this.controller?.connectDevDesktop(token, lanHost);
   }
 });

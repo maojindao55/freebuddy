@@ -4,18 +4,18 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 22rpx;
+  margin-bottom: 18rpx;
   padding: 18rpx 22rpx;
-  border-radius: 16rpx;
-  background: #111827;
-  border: 1rpx solid rgba(148, 163, 184, 0.14);
+  border-radius: 18rpx;
+  background: #131823;
+  border: 1rpx solid rgba(148, 163, 184, 0.12);
 }
 
 .step {
   display: flex;
   align-items: center;
   gap: 10rpx;
-  opacity: 0.48;
+  opacity: 0.45;
 }
 
 .step--active,
@@ -24,25 +24,25 @@
 }
 
 .step__num {
-  width: 38rpx;
-  height: 38rpx;
-  line-height: 38rpx;
-  border-radius: 50%;
+  width: 36rpx;
+  height: 36rpx;
+  line-height: 36rpx;
+  border-radius: 999rpx;
   text-align: center;
-  font-size: 22rpx;
+  font-size: 21rpx;
   font-weight: 700;
-  background: rgba(148, 163, 184, 0.18);
+  background: rgba(148, 163, 184, 0.16);
   color: #cbd5e1;
 }
 
 .step--active .step__num {
-  background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
-  color: #06131c;
+  background: #10b981;
+  color: #032217;
 }
 
 .step--done .step__num {
-  background: rgba(16, 185, 129, 0.20);
-  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
 }
 
 .step__label {
@@ -55,12 +55,12 @@
   flex: 1;
   height: 2rpx;
   margin: 0 12rpx;
-  background: rgba(148, 163, 184, 0.20);
+  background: rgba(148, 163, 184, 0.16);
 }
 
 .claimed-name {
   display: block;
-  margin-top: 16rpx;
+  margin-top: 8rpx;
   font-size: 32rpx;
   font-weight: 700;
   color: #f8fafc;
@@ -71,17 +71,28 @@
 }
 
 .candidate-id {
-  margin-top: 16rpx;
-}
-
-.candidate-id .mono-tag {
-  margin-top: 8rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  margin-bottom: 12rpx;
 }
 
 .relay-url {
   margin-top: 12rpx;
 }
 
+.pairing-note {
+  display: block;
+  margin-top: 12rpx;
+}
+
+.pairing-callout {
+  margin-top: 16rpx;
+}
+
 .manual-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
   margin-top: 14rpx;
 }

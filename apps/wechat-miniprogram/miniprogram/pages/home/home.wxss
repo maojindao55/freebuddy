@@ -3,69 +3,124 @@
   min-width: 0;
 }
 
-.metrics {
+.metrics-strip {
   display: flex;
-  flex-wrap: wrap;
-  gap: 14rpx;
-  margin-top: 22rpx;
+  align-items: stretch;
+  margin-top: 18rpx;
+  padding: 14rpx 6rpx;
+  border-radius: 16rpx;
+  background: #0d111a;
+  border: 1rpx solid rgba(148, 163, 184, 0.1);
 }
 
-.metric-tile {
-  width: calc((100% - 28rpx) / 3);
-  box-sizing: border-box;
-  padding: 18rpx 16rpx;
-  border-radius: 14rpx;
-  background: #0b1220;
-  border: 1rpx solid rgba(148, 163, 184, 0.14);
+.metric-col {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  padding: 4rpx 6rpx;
+  border-right: 1rpx solid rgba(148, 163, 184, 0.08);
 }
 
-.metric-tile--active {
-  background: rgba(16, 185, 129, 0.10);
-  border-color: rgba(16, 185, 129, 0.34);
+.metric-col:last-child {
+  border-right: none;
 }
 
-.metric-tile__value {
+.metric-col__value {
   display: block;
-  font-size: 36rpx;
+  font-size: 32rpx;
   font-weight: 700;
   line-height: 1.2;
-  color: #f8fafc;
+  color: #eef2f6;
 }
 
-.metric-tile--active .metric-tile__value {
+.metric-col--active .metric-col__value {
   color: #34d399;
 }
 
-.metric-tile__label {
+.metric-col__label {
   display: block;
   margin-top: 6rpx;
-  font-size: 22rpx;
-  color: #94a3b8;
+  font-size: 20rpx;
+  color: #8b95a7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.revoke-target {
-  margin-top: 14rpx;
+.home-callout,
+.home-empty {
+  margin-top: 18rpx;
 }
 
-.revoke-target .mono-tag {
-  margin-top: 8rpx;
-}
-
-.row--tappable {
-  cursor: pointer;
+.decision-row {
+  align-items: flex-start;
 }
 
 .decision-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 16rpx;
+  gap: 12rpx;
   margin-top: 14rpx;
+}
+
+.decision-actions__btn {
+  min-width: 120rpx;
 }
 
 .decision-hint {
   display: block;
-  margin-top: 8rpx;
+  margin-top: 10rpx;
   font-size: 22rpx;
   color: #fcd34d;
-  line-height: 1.6;
+  line-height: 1.5;
+}
+
+.details-head {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 18rpx;
+  margin-top: 18rpx;
+  padding-top: 18rpx;
+  border-top: 1rpx solid rgba(148, 163, 184, 0.08);
+}
+
+.revoke-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+  padding: 20rpx;
+  border-radius: 16rpx;
+  background: rgba(239, 68, 68, 0.05);
+  border: 1rpx solid rgba(239, 68, 68, 0.24);
+}
+
+.revoke-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+}
+
+.revoke-target {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+}
+
+.revoke-btn {
+  margin-top: 4rpx;
+}
+
+.details-callout {
+  margin-top: 4rpx;
+}
+
+.logout-btn {
+  margin-top: 4rpx;
 }

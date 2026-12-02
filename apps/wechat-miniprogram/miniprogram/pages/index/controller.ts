@@ -65,6 +65,7 @@ export interface LoginPageData {
   /** Develop-only shortcut to the fixed local `npm run dev` desktop. Never true in trial/release. */
   readonly devDesktopVisible: boolean;
   readonly devDesktopConnecting: boolean;
+  readonly devDesktopError: string;
   /** Must be rendered with the shortcut: DEV token, not a WeChat administrator identity. */
   readonly devDesktopNotice: string;
 }
@@ -104,7 +105,7 @@ export interface LoginController {
    * Develop-only fixed-target connect: paste the startup token, switch to an isolated in-memory
    * app-owned session (one socket) and go straight to home. No arming, no host id, no save step.
    */
-  connectDevDesktop(rawToken: string): void;
+  connectDevDesktop(rawToken: string, lanHost?: string): void;
 }
 
 function formatCredentialMode(mode: string): string {
@@ -136,6 +137,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
   let started = false;
   let viewEpoch = 0;
   let devDesktopConnecting = false;
+  let devDesktopError = "";
   let unsubscribeDev: (() => void) | null = null;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeAuth: (() => void) | null = null;
@@ -182,6 +184,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       tokenFieldHint: TOKEN_FIELD_HINT,
       devDesktopVisible: options.devDesktopVisible,
       devDesktopConnecting,
+      devDesktopError,
       devDesktopNotice: DEV_DESKTOP_NOTICE
     };
   }
@@ -210,6 +213,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       started = false;
       viewEpoch += 1;
       devDesktopConnecting = false;
+      devDesktopError = "";
       unsubscribeDev?.();
       unsubscribeDev = null;
       unsubscribeConnection?.();
@@ -269,6 +273,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
           }
           viewEpoch += 1;
           devDesktopConnecting = false;
+          devDesktopError = "";
           // Best-effort server revocation first, then unconditional local isolation. The DEV
           // controller's sign-out runs through the connection, which clears the credential store
           // (WeChat session included), the host target, the caches and the persisted cursors, so
@@ -336,17 +341,20 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       });
     },
 
-    connectDevDesktop(rawToken) {
+    connectDevDesktop(rawToken, lanHost) {
       if (!started || devDesktopConnecting) return;
       const epoch = viewEpoch;
       const isRequested = () => started && epoch === viewEpoch;
+      devDesktopError = "";
       devDesktopConnecting = true;
       render();
-      void activateDevDesktop(rawToken, isRequested).then(result => {
+      void activateDevDesktop(rawToken, isRequested, { lanHost }).then(result => {
         if (!isRequested()) return;
         devDesktopConnecting = false;
         if (!result.ok) {
-          runtime.showToast({ title: result.reason ?? "无法连接本机开发版" });
+          const reason = result.reason ?? "无法连接本机开发版";
+          devDesktopError = reason;
+          runtime.showToast({ title: reason });
           render();
           return;
         }
@@ -355,6 +363,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       }).catch(() => {
         if (!isRequested()) return;
         devDesktopConnecting = false;
+        devDesktopError = "无法连接本机开发版";
         runtime.showToast({ title: "无法连接本机开发版" });
         render();
       });

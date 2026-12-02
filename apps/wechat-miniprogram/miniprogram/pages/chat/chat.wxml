@@ -1,41 +1,79 @@
-<view class="page">
-  <view class="banner banner--{{banner.tone}}">
-    <view class="banner__body">
-      <view class="banner__head">
-        <view class="dot dot--{{banner.tone}}"></view>
-        <text class="banner__label">{{banner.label}}</text>
+<template name="mdBlocks">
+  <view class="md">
+    <block wx:for="{{blocks}}" wx:for-item="block" wx:key="*this">
+      <view class="md-h md-h--{{block.level}}" wx:if="{{block.type === 'heading'}}">
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
       </view>
-      <text class="banner__detail">{{banner.detail}}</text>
+      <view class="md-p" wx:elif="{{block.type === 'paragraph'}}">
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+      </view>
+      <view class="md-code" wx:elif="{{block.type === 'code'}}">
+        <view class="md-code__head" wx:if="{{block.language}}">
+          <text class="mono">{{block.language}}</text>
+        </view>
+        <scroll-view class="md-code__scroll" scroll-x="{{true}}">
+          <text class="md-code__text mono" user-select="{{true}}">{{block.code}}</text>
+        </scroll-view>
+      </view>
+      <view class="md-list" wx:elif="{{block.type === 'list'}}">
+        <view class="md-li" wx:for="{{block.items}}" wx:for-item="li" wx:key="*this">
+          <text class="md-li__marker">{{li.marker}}</text>
+          <view class="md-li__body">
+            <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{li.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+          </view>
+        </view>
+      </view>
+      <view class="md-quote" wx:elif="{{block.type === 'quote'}}">
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+      </view>
+      <scroll-view class="md-table-scroll" scroll-x="{{true}}" wx:elif="{{block.type === 'table'}}">
+        <view class="md-table">
+          <view class="md-tr md-tr--head">
+            <view class="md-th" wx:for="{{block.headers}}" wx:for-item="cell" wx:key="*this">
+              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+            </view>
+          </view>
+          <view class="md-tr" wx:for="{{block.rows}}" wx:for-item="row" wx:key="*this">
+            <view class="md-td" wx:for="{{row}}" wx:for-item="cell" wx:key="*this">
+              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+            </view>
+          </view>
+        </view>
+      </scroll-view>
+      <view class="md-hr" wx:elif="{{block.type === 'hr'}}" />
+    </block>
+  </view>
+</template>
+
+<view class="page chat-page">
+  <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{banner.label}}</view>
+      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
     </view>
   </view>
 
-  <view class="card chat-head">
-    <view class="section-header">
-      <view class="chat-head__copy">
-        <text class="title">{{title}}</text>
-        <text class="subtitle mono">{{subtitle}}</text>
-      </view>
-      <view class="pill pill--neutral">{{modeLabel}}</view>
+  <view class="chat-bar">
+    <view class="chat-bar__meta">
+      <text class="mono">{{subtitle}}</text>
+      <text class="chat-bar__sep">·</text>
+      <text>{{modeLabel}}</text>
     </view>
-
-    <view class="callout callout--error" wx:if="{{error}}">
-      <text>{{error}}</text>
-    </view>
-
-    <view class="callout callout--warn" wx:if="{{truncated}}">
-      <text>更早的消息已超出本地窗口，未缓存。</text>
-    </view>
-  </view>
-
-  <view class="chat-actions" wx:if="{{hasMore}}">
     <button
-      class="btn btn--secondary btn--sm"
-      hover-class="btn--hover"
+      wx:if="{{hasMore}}"
+      class="btn btn--ghost btn--sm"
       disabled="{{!loadOlderEnabled}}"
       bindtap="onLoadOlder"
-    >
-      加载更早消息
-    </button>
+    >加载更早消息</button>
+  </view>
+
+  <view class="callout callout--error chat-callout" wx:if="{{error}}">
+    <text>{{error}}</text>
+  </view>
+
+  <view class="callout callout--warn chat-callout" wx:if="{{truncated}}">
+    <text>更早的消息已超出本地窗口，未缓存。</text>
   </view>
 
   <view class="loading-bar" wx:if="{{loading}}">
@@ -43,8 +81,8 @@
   </view>
 
   <view class="empty-box" wx:if="{{empty}}">
-    <text class="empty-box__title">暂无消息</text>
-    <text class="empty-box__desc">{{emptyMessage}}</text>
+    <view class="empty-title">暂无消息</view>
+    <view class="empty-desc">{{emptyMessage}}</view>
   </view>
 
   <view class="stream" wx:if="{{messages.length}}">
@@ -54,16 +92,33 @@
           <text class="msg__role">{{item.roleLabel}}</text>
           <text class="msg__time mono">{{item.at}}</text>
         </view>
-        <text class="msg__text" user-select="{{true}}">{{item.text}}</text>
+        <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:if="{{item.blocks && item.blocks.length}}" />
+        <text class="msg__text" user-select="{{true}}" wx:else>{{item.text}}</text>
         <text class="msg__truncated" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
       </view>
     </view>
   </view>
 
   <view class="card run-card" wx:if="{{activeRun}}">
-    <view class="section-header">
-      <text class="section-title">实时运行</text>
-      <view class="pill {{activeRun.isRunning ? 'pill--brand' : 'pill--neutral'}}">{{activeRun.statusLabel}}</view>
+    <view class="run-card__head">
+      <view class="run-card__title-wrap">
+        <view class="dot {{activeRun.isRunning ? 'dot--ok' : 'dot--neutral'}}" />
+        <text class="section-title">实时运行</text>
+        <view class="badge {{activeRun.isRunning ? 'badge--ok' : 'badge--neutral'}}">{{activeRun.statusLabel}}</view>
+      </view>
+      <view class="run-card__btns" wx:if="{{canSend && (activeRun.isRunning || activeRun.canConfirmStop)}}">
+        <button
+          class="btn btn--danger btn--sm"
+          wx:if="{{canSend && activeRun.isRunning}}"
+          disabled="{{!activeRun.canStop}}"
+          bindtap="onStopRun"
+        >{{activeRun.stopping ? '停止中…' : '停止'}}</button>
+        <button
+          class="btn btn--secondary btn--sm"
+          wx:if="{{canSend && activeRun.canConfirmStop}}"
+          bindtap="onConfirmStop"
+        >确认结果</button>
+      </view>
     </view>
     <view
       class="stream-item stream-item--{{item.tone}}"
@@ -76,33 +131,19 @@
         <text class="stream-item__badge">{{item.badge}}</text>
         <text class="stream-item__title" wx:if="{{item.title}}">{{item.title}}</text>
       </view>
-      <text class="stream-item__body" user-select="{{true}}" wx:if="{{item.body}}">{{item.body}}</text>
+      <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:if="{{item.blocks && item.blocks.length}}" />
+      <text class="stream-item__body" user-select="{{true}}" wx:elif="{{item.body}}">{{item.body}}</text>
     </view>
-    <view class="callout callout--error" wx:if="{{activeRun.errorMessage}}">
+    <view class="callout callout--error run-card__error" wx:if="{{activeRun.errorMessage}}">
       <text>{{activeRun.errorMessage}}</text>
-    </view>
-    <view class="run-actions" wx:if="{{canSend && (activeRun.isRunning || activeRun.canConfirmStop)}}">
-      <button
-        class="btn btn--danger btn--sm"
-        hover-class="btn--hover"
-        wx:if="{{canSend && activeRun.isRunning}}"
-        disabled="{{!activeRun.canStop}}"
-        bindtap="onStopRun"
-      >{{activeRun.stopping ? '正在停止…' : '停止运行'}}</button>
-      <button
-        class="btn btn--secondary btn--sm"
-        hover-class="btn--hover"
-        wx:if="{{canSend && activeRun.canConfirmStop}}"
-        bindtap="onConfirmStop"
-      >确认结果</button>
     </view>
     <text class="run-hint" wx:if="{{activeRun.stopHint}}">{{activeRun.stopHint}}</text>
   </view>
 
-  <view class="card card--warn decision-card" wx:if="{{decisions.length}}">
-    <view class="section-header">
+  <view class="card decision-card" wx:if="{{decisions.length}}">
+    <view class="card-head">
       <text class="section-title">{{canSend ? '待处理审批' : '待处理审批（只读）'}}</text>
-      <view class="pill pill--warn">{{decisions.length}}</view>
+      <view class="badge badge--warn">{{decisions.length}}</view>
     </view>
     <view class="decision {{index === 0 ? 'decision--first' : ''}}" wx:for="{{decisions}}" wx:key="decisionId">
       <view class="decision__meta">
@@ -112,8 +153,7 @@
       <text class="decision__summary" user-select="{{true}}">{{item.summary}}</text>
       <view class="decision-actions" wx:if="{{canSend}}">
         <button
-          class="btn btn--primary btn--sm"
-          hover-class="btn--hover"
+          class="btn btn--primary btn--sm decision-actions__btn"
           wx:if="{{canSend && item.status === 'pending'}}"
           disabled="{{!item.canRespond}}"
           data-id="{{item.decisionId}}"
@@ -121,8 +161,7 @@
           bindtap="onApproveDecision"
         >允许</button>
         <button
-          class="btn btn--secondary btn--sm"
-          hover-class="btn--hover"
+          class="btn btn--secondary btn--sm decision-actions__btn"
           wx:if="{{canSend && item.status === 'pending'}}"
           disabled="{{!item.canRespond}}"
           data-id="{{item.decisionId}}"
@@ -130,8 +169,7 @@
           bindtap="onDenyDecision"
         >拒绝</button>
         <button
-          class="btn btn--secondary btn--sm"
-          hover-class="btn--hover"
+          class="btn btn--secondary btn--sm decision-actions__btn"
           wx:if="{{canSend && item.canConfirm}}"
           data-id="{{item.decisionId}}"
           bindtap="onConfirmDecision"
@@ -146,7 +184,9 @@
       class="composer__input"
       type="text"
       value="{{draft}}"
-      placeholder="输入纯文本消息"
+      placeholder="输入消息…"
+      placeholder-class="input-placeholder"
+      placeholder-style="color: #64748b;"
       maxlength="32768"
       confirm-type="send"
       disabled="{{sendPhase === 'sending' || sendPhase === 'unknown'}}"
@@ -155,14 +195,13 @@
     />
     <button
       class="btn btn--primary btn--sm composer__send"
-      hover-class="btn--hover"
       disabled="{{!canSubmit}}"
       bindtap="onSend"
-    >发送</button>
+    >{{sendPhase === 'sending' ? '发送中' : '发送'}}</button>
     <text class="composer__hint" wx:if="{{sendHint}}">{{sendHint}}</text>
   </view>
 
-  <view class="readonly-footer">
+  <view class="readonly-footer" wx:if="{{!canSend && readonlyNotice}}">
     <text class="muted">{{readonlyNotice}}</text>
   </view>
 </view>

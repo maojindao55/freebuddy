@@ -5,27 +5,33 @@
 }
 
 .brand-mark {
-  width: 76rpx;
-  height: 76rpx;
+  width: 72rpx;
+  height: 72rpx;
   border-radius: 18rpx;
-  background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
+  background: #10b981;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 8rpx 20rpx rgba(16, 185, 129, 0.28);
 }
 
 .brand-mark__text {
-  font-size: 32rpx;
+  font-size: 30rpx;
   font-weight: 800;
-  letter-spacing: 1rpx;
-  color: #06131c;
+  letter-spacing: 0.5rpx;
+  color: #032217;
 }
 
 .brand-head__copy {
   flex: 1;
   min-width: 0;
+}
+
+.badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin: 18rpx 0;
 }
 
 .message-text {
@@ -34,21 +40,34 @@
 }
 
 .host-selected {
-  margin-top: 16rpx;
-  padding: 18rpx 20rpx;
+  padding: 16rpx 18rpx;
   border-radius: 14rpx;
-  background: rgba(11, 18, 32, 0.8);
-  border: 1rpx solid rgba(16, 185, 129, 0.22);
+  background: #0d111a;
+  border: 1rpx solid rgba(16, 185, 129, 0.2);
 }
 
 .host-selected__id {
-  margin-top: 10rpx;
+  margin-top: 8rpx;
 }
 
 .manual-host {
-  margin-top: 22rpx;
-  padding-top: 18rpx;
-  border-top: 1rpx solid rgba(148, 163, 184, 0.12);
+  margin-top: 20rpx;
+  padding-top: 16rpx;
+  border-top: 1rpx solid rgba(148, 163, 184, 0.1);
+}
+
+.manual-host__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+  margin-top: 12rpx;
+}
+
+.dev-hint-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  margin-bottom: 16rpx;
 }
 
 .dev-title {
@@ -56,14 +75,58 @@
   min-width: 0;
 }
 
-.dev-notice {
-  margin-top: 16rpx;
+.dev-subtitle {
+  display: block;
+  margin-top: 4rpx;
 }
 
-.dev-endpoint {
-  margin-top: 10rpx;
+.dev-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+  margin-top: 12rpx;
+}
+
+.dev-field-hint {
+  display: block;
+  margin-top: 8rpx;
 }
 
 .dev-ready {
   margin-top: 12rpx;
+}
+
+.dev-lan-box {
+  margin-bottom: 18rpx;
+  padding-top: 14rpx;
+  border-top: 1rpx solid rgba(148, 163, 184, 0.1);
+}
+
+.dev-lan-box__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
+  margin-top: 12rpx;
+}
+
+.field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-bottom: 10rpx;
+}
+
+.field-head .field-label {
+  margin-bottom: 0;
+}
+
+.field-ok {
+  font-size: 22rpx;
+  font-weight: 500;
+  color: #34d399;
+}
+
+.dev-error {
+  margin-bottom: 16rpx;
 }

@@ -32,6 +32,7 @@ export interface PageRuntime {
   navigateBack(delta?: number): void;
   reLaunch(url: string): void;
   setNavigationBarTitle(title: string): void;
+  scrollToBottom?(): void;
   showToast(options: ToastOptions): void;
   showConfirm(options: ConfirmOptions): Promise<boolean>;
   stopPullDownRefresh(): void;
@@ -42,6 +43,7 @@ export interface WxPageLike {
   navigateTo(option: { url: string; fail?: (error: { errMsg: string }) => void }): void;
   navigateBack(option?: { delta?: number }): void;
   reLaunch(option: { url: string }): void;
+  pageScrollTo?(option: { scrollTop: number; duration?: number; fail?: (error: { errMsg: string }) => void }): void;
   setNavigationBarTitle(option: { title: string }): void;
   showToast(option: { title: string; icon?: string; duration?: number }): void;
   showModal(option: {
@@ -84,6 +86,13 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
 
     setNavigationBarTitle(title) {
       host.setNavigationBarTitle({ title });
+    },
+    scrollToBottom() {
+      host.pageScrollTo?.({
+        scrollTop: 999999,
+        duration: 120,
+        fail: () => undefined,
+      });
     },
 
     showToast(options) {

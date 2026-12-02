@@ -25,8 +25,9 @@ import type { ResolvedEnvironment } from "./runtimeConfig";
 import type { MiniProgramEnvVersion } from "../platform/wechatApi";
 
 /** Fixed loopback endpoint of the desktop-side `npm run dev` opt-in. Never input. */
-export const DEV_DESKTOP_HTTP_BASE_URL = "http://127.0.0.1:29082";
-export const DEV_DESKTOP_WS_BASE_URL = "ws://127.0.0.1:29082";
+export const DEV_DESKTOP_PORT = 29082;
+export const DEV_DESKTOP_HTTP_BASE_URL = `http://127.0.0.1:${DEV_DESKTOP_PORT}`;
+export const DEV_DESKTOP_WS_BASE_URL = `ws://127.0.0.1:${DEV_DESKTOP_PORT}`;
 /** Fixed host id used by the desktop dev session. Never input, never discovered. */
 export const DEV_DESKTOP_HOST_ID = "host_dev_desktop";
 
@@ -85,6 +86,107 @@ export function evaluateDevDesktopAccess(
     };
   }
   return { allowed: true };
+}
+
+export type DevDesktopTargetResolution =
+  | {
+      readonly ok: true;
+      readonly httpBaseUrl: string;
+      readonly wsBaseUrl: string;
+      readonly environment: ResolvedEnvironment;
+      readonly isLan: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: string;
+    };
+
+const INVALID_LAN_HOST_MESSAGE =
+  `局域网地址仅支持内网 IPv4（如 192.168.x.x、10.x.x.x 或 172.16-31.x.x，固定端口 ${DEV_DESKTOP_PORT}）。`;
+
+/** Strict RFC1918 private IPv4 validator (no ports, hostnames, schemes, or leading zeros). */
+export function isPrivateLanIpv4(host: string): boolean {
+  if (typeof host !== "string") {
+    return false;
+  }
+  const parts = host.split(".");
+  if (parts.length !== 4) {
+    return false;
+  }
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) {
+      return false;
+    }
+    const num = Number(part);
+    if (!Number.isInteger(num) || num < 0 || num > 255) {
+      return false;
+    }
+    octets.push(num);
+  }
+  const [a, b] = octets;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+/**
+ * Resolves the target Relay endpoints for "连接本机开发版".
+ *
+ * Only `develop` builds may reach here; `rawLanHost` is restricted to either empty (fixed
+ * loopback) or a strict RFC1918 private IPv4 / `127.0.0.1` on the fixed port `29082`.
+ */
+export function resolveDevDesktopTarget(
+  envVersion: MiniProgramEnvVersion | string | null | undefined,
+  rawLanHost?: unknown
+): DevDesktopTargetResolution {
+  const gate = evaluateDevDesktopAccess(envVersion);
+  if (!gate.allowed) {
+    return { ok: false, reason: gate.message };
+  }
+  if (rawLanHost === undefined || rawLanHost === null) {
+    return {
+      ok: true,
+      httpBaseUrl: DEV_DESKTOP_HTTP_BASE_URL,
+      wsBaseUrl: DEV_DESKTOP_WS_BASE_URL,
+      environment: DEV_DESKTOP_RESOLVED_ENVIRONMENT,
+      isLan: false
+    };
+  }
+  if (typeof rawLanHost !== "string") {
+    return { ok: false, reason: INVALID_LAN_HOST_MESSAGE };
+  }
+  const trimmed = rawLanHost.trim();
+  if (trimmed.length === 0) {
+    return {
+      ok: true,
+      httpBaseUrl: DEV_DESKTOP_HTTP_BASE_URL,
+      wsBaseUrl: DEV_DESKTOP_WS_BASE_URL,
+      environment: DEV_DESKTOP_RESOLVED_ENVIRONMENT,
+      isLan: false
+    };
+  }
+  const portSuffix = `:${DEV_DESKTOP_PORT}`;
+  const ip = trimmed.endsWith(portSuffix) ? trimmed.slice(0, -portSuffix.length) : trimmed;
+  if (ip !== "127.0.0.1" && !isPrivateLanIpv4(ip)) {
+    return { ok: false, reason: INVALID_LAN_HOST_MESSAGE };
+  }
+  const httpBaseUrl = `http://${ip}:${DEV_DESKTOP_PORT}`;
+  const wsBaseUrl = `ws://${ip}:${DEV_DESKTOP_PORT}`;
+  return {
+    ok: true,
+    httpBaseUrl,
+    wsBaseUrl,
+    environment: {
+      name: DEV_DESKTOP_ENVIRONMENT.name,
+      httpBaseUrl,
+      wsBaseUrl,
+      debugLogging: DEV_DESKTOP_ENVIRONMENT.debugLogging,
+      source: "override"
+    },
+    isLan: ip !== "127.0.0.1"
+  };
 }
 
 /** Shown on the entry so a DEV connection is never mistaken for a WeChat administrator login. */

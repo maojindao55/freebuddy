@@ -8,11 +8,16 @@ import { fileURLToPath } from "node:url";
 
 import { resolveElectronCommand } from "./electron-shell.mjs";
 import { createDevMiniClipboard } from "./dev-mini-clipboard.mjs";
+import { DEV_MINI_RELAY_PORT, listPrivateLanIpv4Addresses, parseMiniProgramFlags } from "./dev-mini-lan.mjs";
 import { childExited, stopChild, waitForHttpOk } from "../electron/remote/electron-harness-lifecycle.mjs";
 
 const viteUrl = "http://127.0.0.1:5173";
-const miniProgramEnabled = process.argv.slice(2).includes("--mini-program");
-const miniRelayAddress = "127.0.0.1:29082";
+const miniFlags = parseMiniProgramFlags(process.argv.slice(2));
+const miniProgramEnabled = miniFlags.miniProgramEnabled;
+const miniRelayLoopbackAddress = `127.0.0.1:${DEV_MINI_RELAY_PORT}`;
+const miniRelayListenAddress = miniFlags.lanEnabled
+  ? `0.0.0.0:${DEV_MINI_RELAY_PORT}`
+  : miniRelayLoopbackAddress;
 const miniHostId = "host_dev_desktop";
 const children = new Set();
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -70,11 +75,11 @@ async function waitForVite(child) {
 }
 
 async function startMiniRelay() {
-  const healthUrl = `http://${miniRelayAddress}/readyz`;
+  const healthUrl = `http://${miniRelayLoopbackAddress}/readyz`;
   const existing = await fetch(healthUrl, { signal: AbortSignal.timeout(500) }).catch(() => null);
   if (existing) {
     await existing.body?.cancel();
-    throw new Error(`Local mini program port ${miniRelayAddress} is already in use`);
+    throw new Error(`Local mini program port ${miniRelayLoopbackAddress} is already in use`);
   }
   relayDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "freebuddy-dev-mini-"));
   const hostToken = randomBytes(32).toString("base64url");
@@ -89,7 +94,7 @@ async function startMiniRelay() {
     env: {
       PATH: process.env.PATH,
       SYSTEMROOT: process.env.SYSTEMROOT,
-      LISTEN_ADDR: miniRelayAddress,
+      LISTEN_ADDR: miniRelayListenAddress,
       SQLITE_PATH: path.join(relayDirectory, "relay.sqlite"),
       DEV_AUTH_MODE: "true",
       DEV_AUTH_HOST_ID: miniHostId,
@@ -102,7 +107,7 @@ async function startMiniRelay() {
   await waitForHttpOk(healthUrl, relay);
   const health = await fetch(healthUrl, { signal: AbortSignal.timeout(1_000) }).then(response => response.json());
   if (childExited(relay) || health.service !== "freebuddy-remote-relay" || health.database !== "ok") {
-    throw new Error(`Local mini program Relay is unavailable at ${miniRelayAddress}`);
+    throw new Error(`Local mini program Relay is unavailable at ${miniRelayLoopbackAddress}`);
   }
   return { hostToken, adminToken, adminTokenPath };
 }
@@ -112,6 +117,16 @@ async function showMiniProgramConnection({ adminToken, adminTokenPath }) {
   if (!copied) await fs.writeFile(adminTokenPath, adminToken, { mode: 0o600 });
   const credentialHint = copied ? "临时令牌已复制到剪贴板。" : `临时令牌文件 ${adminTokenPath}`;
   console.log(`[FreeBuddy dev] ${credentialHint} 桌面窗口打开后，在小程序里点「连接本机开发版」，粘贴令牌后连接。`);
+  if (miniFlags.lanEnabled) {
+    const lanIps = miniFlags.explicitLanIp ? [miniFlags.explicitLanIp] : listPrivateLanIpv4Addresses();
+    const ipSummary = lanIps.length > 0 ? lanIps.join(" / ") : "未检测到内网 IPv4，请手动查看本机局域网 IP";
+    console.log(
+      `[FreeBuddy dev] 已开启局域网 Relay 监听 (${miniRelayListenAddress})，可用局域网 IP：${ipSummary}（固定端口 ${DEV_MINI_RELAY_PORT}）。`
+    );
+    console.log(
+      `[FreeBuddy dev] 真机调试步骤：1) 确保手机与电脑处于同一 Wi-Fi；2) 微信打开开发版小程序右上角「...」->「打开调试」并重新进入；3) 展开「真机局域网调试（--lan）」，输入上述 IP 与临时令牌连接。`
+    );
+  }
 }
 
 function shutdown() {
@@ -170,7 +185,7 @@ try {
     delete env.FB_REMOTE_READONLY_DEV;
     env.FB_REMOTE_DEV_DESKTOP = "1";
     env.FB_REMOTE_DEV_HOST_ID = miniHostId;
-    env.FB_REMOTE_DEV_ENDPOINT = `ws://${miniRelayAddress}/v1/ws/host`;
+    env.FB_REMOTE_DEV_ENDPOINT = `ws://${miniRelayLoopbackAddress}/v1/ws/host`;
     env.FB_REMOTE_DEV_HOST_TOKEN = mini.hostToken;
   }
   desktop = run(electronCommand.command, electronCommand.args, { env });

@@ -1,75 +1,71 @@
 <view class="page">
-  <view class="banner banner--{{banner.tone}}">
-    <view class="banner__body">
-      <view class="banner__head">
-        <view class="dot dot--{{banner.tone}}"></view>
-        <text class="banner__label">{{banner.label}}</text>
-      </view>
-      <text class="banner__detail">{{banner.detail}}</text>
+  <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{banner.label}}</view>
+      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
     </view>
   </view>
 
-  <view class="card">
-    <view class="section-header">
-      <view>
-        <text class="title">会话列表</text>
-        <text class="subtitle">只读视图 · 下拉刷新</text>
-      </view>
-      <view class="pill pill--neutral" wx:if="{{items.length}}">
-        {{items.length}} 条
-      </view>
-    </view>
+  <view class="list-meta">
+    <text class="section-title">{{items.length ? items.length + ' 个会话' : '会话列表'}}</text>
+    <text class="muted">下拉刷新</text>
+  </view>
 
-    <view class="callout callout--error" wx:if="{{error}}">
-      <text>{{error}}</text>
-    </view>
+  <view class="callout callout--error conv-callout" wx:if="{{error}}">
+    <text>{{error}}</text>
+  </view>
 
-    <view class="loading-bar" wx:if="{{loading}}">
-      <text class="muted">正在同步会话…</text>
-    </view>
+  <view class="loading-bar" wx:if="{{loading}}">
+    <text class="muted">正在同步会话…</text>
+  </view>
 
-    <view class="callout callout--warn" wx:if="{{truncated}}">
-      <text>本地仅保留最近 200 条会话，更早的内容未缓存。</text>
-    </view>
+  <view class="callout callout--warn conv-callout" wx:if="{{truncated}}">
+    <text>本地仅保留最近 200 条会话，更早的内容未缓存。</text>
+  </view>
 
-    <view class="empty-box" wx:if="{{empty}}">
-      <text class="empty-box__title">暂无会话</text>
-      <text class="empty-box__desc">{{emptyMessage}}</text>
-    </view>
+  <view class="empty-box" wx:if="{{empty}}">
+    <view class="empty-title">暂无会话</view>
+    <view class="empty-desc">{{emptyMessage}}</view>
+  </view>
 
-    <view class="conv-list" wx:if="{{items.length}}">
+  <view class="card conv-card" wx:if="{{items.length}}">
+    <view class="row-list">
       <view
-        class="row {{index === 0 ? 'row--first' : ''}}"
+        class="row row--tap"
         hover-class="row--hover"
         wx:for="{{items}}"
         wx:key="id"
         data-id="{{item.id}}"
         bindtap="onOpenConversation"
       >
-        <view class="dot {{item.archived ? 'dot--neutral' : 'dot--ok'}}"></view>
-        <view class="row__main">
-          <view class="conv-title-line">
-            <text class="row__title">{{item.title}}</text>
-            <view class="pill pill--neutral conv-archived" wx:if="{{item.archived}}">已归档</view>
+        <view class="dot {{item.hasPendingDecision ? 'dot--warn' : item.isRunning ? 'dot--ok' : 'dot--neutral'}}" />
+        <view class="row-main">
+          <view class="conv-top">
+            <text class="row-title conv-top__title">{{item.title}}</text>
+            <text class="conv-time mono">{{item.updatedAt}}</text>
           </view>
-          <text class="row__sub mono">{{item.subtitle}}</text>
+          <view class="conv-meta">
+            <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
+            <view class="badge badge--ok conv-badge" wx:if="{{item.isRunning}}">运行中</view>
+            <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
+            <text class="row-subtitle mono conv-meta__sub">{{item.subtitle}}</text>
+          </view>
         </view>
         <text class="chevron">›</text>
       </view>
     </view>
+  </view>
 
+  <view class="conv-footer" wx:if="{{hasMore}}">
     <button
       class="btn btn--secondary"
-      hover-class="btn--hover"
-      wx:if="{{hasMore}}"
       disabled="{{!loadMoreEnabled}}"
       bindtap="onLoadMore"
-    >
-      加载更多
-    </button>
+    >加载更多</button>
+  </view>
 
-    <view class="list-end" wx:if="{{!hasMore && items.length}}">
-      <text class="muted">已到列表末尾</text>
-    </view>
+  <view class="list-end" wx:if="{{!hasMore && items.length}}">
+    <text class="muted">已加载全部</text>
   </view>
 </view>

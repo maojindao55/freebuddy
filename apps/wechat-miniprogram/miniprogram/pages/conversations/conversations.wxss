@@ -1,35 +1,66 @@
-.loading-bar {
-  margin-top: 16rpx;
-  padding: 12rpx 16rpx;
-  border-radius: 12rpx;
-  background: rgba(148, 163, 184, 0.08);
-}
-
-.loading-bar .muted {
-  margin-top: 0;
-}
-
-.conv-list {
-  margin-top: 12rpx;
-}
-
-.conv-title-line {
+.list-meta {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12rpx;
+  padding: 4rpx 6rpx 16rpx;
 }
 
-.conv-title-line .row__title {
+.conv-callout {
+  margin-bottom: 16rpx;
+}
+
+.loading-bar {
+  padding: 14rpx 0 18rpx;
+  text-align: center;
+}
+
+.conv-card {
+  padding: 10rpx 26rpx;
+}
+
+.conv-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14rpx;
+}
+
+.conv-top__title {
   flex: 1;
+  min-width: 0;
 }
 
-.conv-archived {
+.conv-time {
+  flex-shrink: 0;
+  font-size: 21rpx;
+  color: #64748b;
+}
+
+.conv-meta {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  margin-top: 6rpx;
+  min-width: 0;
+}
+
+.conv-badge {
   padding: 2rpx 12rpx;
   font-size: 20rpx;
-  flex-shrink: 0;
+}
+
+.conv-meta__sub {
+  margin-top: 0;
+  flex: 1;
+  min-width: 0;
+}
+
+.conv-footer {
+  margin-top: 8rpx;
 }
 
 .list-end {
-  margin-top: 20rpx;
+  padding: 12rpx 0 8rpx;
   text-align: center;
 }

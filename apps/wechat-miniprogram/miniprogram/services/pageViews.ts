@@ -22,7 +22,7 @@ import type { ConversationListState } from "../stores/conversationStore";
 import type { ConnectionState } from "../stores/connectionStore";
 import type { HostState } from "../stores/hostStore";
 import type { MessageThreadState } from "../stores/messageStore";
-import type { TrackedDecision, TrackedRun } from "../stores/runStore";
+import type { RunStoreState, TrackedDecision, TrackedRun } from "../stores/runStore";
 import type {
   ConversationSummary,
   MessageSummary,
@@ -33,6 +33,7 @@ import type { ConnectionStatus } from "../services/relaySocket";
 import type { SendPhase, SendState } from "../services/sendFlow";
 import type { DecisionActionState, StopActionState } from "../services/actionFlow";
 import { formatClock, previewText, shortId, type Tone } from "../utils/view";
+import { parseMarkdown, type MarkdownBlock } from "../utils/markdown";
 
 /** Routes are constants so a page cannot navigate to an arbitrary path. */
 export const ROUTES = {
@@ -330,7 +331,10 @@ export interface ConversationRowView {
   readonly id: string;
   readonly title: string;
   readonly subtitle: string;
+  readonly updatedAt: string;
   readonly archived: boolean;
+  readonly isRunning: boolean;
+  readonly hasPendingDecision: boolean;
 }
 
 export interface ConversationListView {
@@ -353,17 +357,41 @@ export const EMPTY_CONVERSATIONS_NONE = "该主机还没有会话。";
 
 export function buildConversationListView(
   list: ConversationListState,
-  connection: ConnectionState
+  connection: ConnectionState,
+  runs?: RunStoreState
 ): ConversationListView {
   const banner = buildConnectionBanner(connection);
   const readable = canReadConnection(connection.status);
 
-  const items: ConversationRowView[] = list.items.map((conversation: ConversationSummary) => ({
-    id: conversation.conversationId,
-    title: previewText(conversation.title, 80),
-    subtitle: `${formatClock(conversation.lastMessageAt ?? conversation.updatedAt)} · ${shortId(conversation.conversationId)}`,
-    archived: conversation.archived
-  }));
+  const runningConversationIds = new Set<string>();
+  const pendingDecisionConversationIds = new Set<string>();
+  if (runs !== undefined) {
+    for (const runId of runs.runOrder) {
+      const run = runs.runsById[runId];
+      if (run?.status === "running") {
+        runningConversationIds.add(run.conversationId);
+      }
+    }
+    for (const decisionId of runs.decisionOrder) {
+      const decision = runs.decisionsById[decisionId];
+      if (decision !== undefined && decision.status !== "resolved") {
+        pendingDecisionConversationIds.add(decision.conversationId);
+      }
+    }
+  }
+
+  const items: ConversationRowView[] = list.items.map((conversation: ConversationSummary) => {
+    const updatedAt = formatClock(conversation.lastMessageAt ?? conversation.updatedAt);
+    return {
+      id: conversation.conversationId,
+      title: previewText(conversation.title, 80),
+      subtitle: `${updatedAt} · ${shortId(conversation.conversationId)}`,
+      updatedAt,
+      archived: conversation.archived,
+      isRunning: runningConversationIds.has(conversation.conversationId),
+      hasPendingDecision: pendingDecisionConversationIds.has(conversation.conversationId)
+    };
+  });
 
   return {
     banner,
@@ -386,6 +414,7 @@ export interface ChatMessageView {
   readonly role: MessageSummary["role"];
   readonly roleLabel: string;
   readonly text: string;
+  readonly blocks: readonly MarkdownBlock[];
   readonly truncated: boolean;
   readonly at: string;
 }
@@ -429,6 +458,7 @@ export interface ChatStreamItemView {
   readonly badge: string;
   readonly title: string;
   readonly body: string;
+  readonly blocks?: readonly MarkdownBlock[];
   readonly collapsible: boolean;
   readonly collapsed: boolean;
   readonly thinkingKey: string;
@@ -498,6 +528,26 @@ export function sendHintOf(state: SendState | null): string {
     default:
       return "";
   }
+}
+
+function resolveSendHint(
+  state: SendState | null,
+  thread: MessageThreadState,
+  activeRun: TrackedRun | null
+): string {
+  if (state === null) {
+    return "";
+  }
+  if (state.phase === "submitted") {
+    const syncedMessage =
+      state.messageId !== null && thread.items.some((message) => message.messageId === state.messageId);
+    const syncedRun = state.runId !== null && activeRun?.runId === state.runId;
+    if (syncedMessage || syncedRun) {
+      return "";
+    }
+    return "消息已发送，正在同步…";
+  }
+  return sendHintOf(state);
 }
 
 export const EMPTY_MESSAGES_OFFLINE = "主机离线时无法加载消息。";
@@ -585,13 +635,16 @@ export function buildStreamItemView(
 ): ChatStreamItemView {
   const base = { key, kind: item.kind, collapsible: false, collapsed: false, thinkingKey: "", tone: "neutral" as const };
   switch (item.kind) {
-    case "text":
+    case "text": {
+      const body = renderMessageText(item.content);
       return {
         ...base,
         badge: item.role === "user" ? "我" : item.role === "system" ? "系统" : "助手",
         title: "",
-        body: renderMessageText(item.content)
+        body,
+        blocks: parseMarkdown(body)
       };
+    }
     case "thinking": {
       const expanded = expandedThinkingIds?.has(key) === true;
       const full = renderMessageText(item.content);
@@ -675,6 +728,12 @@ function buildRunView(
   );
   const items: ChatStreamItemView[] = [];
   run.items.forEach((item, index) => {
+    if (item.kind === "usage" || item.kind === "done") {
+      return;
+    }
+    if ((item.kind === "thinking" || item.kind === "text") && renderMessageText(item.content).trim().length === 0) {
+      return;
+    }
     // The persisted transcript already shows this message: do not echo it twice.
     if (item.kind === "text" && item.messageId !== undefined && persistedNonEmpty.has(item.messageId)) {
       return;
@@ -685,10 +744,15 @@ function buildRunView(
     }
     items.push(buildStreamItemView(item, `${run.runId}:${index}`, runtime.expandedThinkingIds));
   });
-  if (run.status === "finished" && items.length === 0) {
+  const stop = runtime.stopState;
+  if (
+    run.status === "finished" &&
+    run.errorMessage === null &&
+    stop?.phase !== "unknown" &&
+    (persistedRunAssistant || items.length === 0)
+  ) {
     return null;
   }
-  const stop = runtime.stopState;
   const locked = stop?.phase === "submitting" || stop?.phase === "unknown";
   return {
     runId: run.runId,
@@ -753,15 +817,19 @@ export function buildChatView(
           message.runId === runtime.run.runId
         )
     )
-    .map((message) => ({
-      id: message.messageId,
-      role: message.role,
-      roleLabel: roleLabelOf(message.role),
+    .map((message) => {
       // Never the raw value: control characters are removed and the length is bounded.
-      text: renderMessageText(message.content),
-      truncated: message.truncated === true,
-      at: formatClock(message.createdAt)
-    }));
+      const text = renderMessageText(message.content);
+      return {
+        id: message.messageId,
+        role: message.role,
+        roleLabel: roleLabelOf(message.role),
+        text,
+        blocks: parseMarkdown(text),
+        truncated: message.truncated === true,
+        at: formatClock(message.createdAt)
+      };
+    });
 
   return {
     banner,
@@ -782,7 +850,7 @@ export function buildChatView(
     // Plain text only: the draft is bound as text, never interpreted as markup or a scheme.
     draft: send?.draft ?? "",
     sendPhase: send?.state?.phase ?? null,
-    sendHint: sendHintOf(send?.state ?? null),
+    sendHint: resolveSendHint(send?.state ?? null, thread, runtime?.run ?? null),
     canSubmit:
       send?.enabled === true &&
       (send.state?.phase === undefined ||

@@ -20,7 +20,7 @@ import { createAdminConnection } from "../miniprogram/services/adminConnection";
 import { createOperatorTokenSession } from "../miniprogram/services/adminSession";
 import type { AuthSession } from "../miniprogram/services/authSession";
 import type { DevConnectController } from "../miniprogram/services/devConnect";
-import { buildStreamItemView } from "../miniprogram/services/pageViews";
+import { buildConversationListView, buildStreamItemView } from "../miniprogram/services/pageViews";
 import { createMemoryResumeCursorStorage } from "../miniprogram/services/resumeCursorStorage";
 import type { RpcClient, RpcResult } from "../miniprogram/services/rpcClient";
 import {
@@ -1035,6 +1035,237 @@ describe("W5 home page controls", () => {
     h.hub.deliver(rpcResponseFrame(HOST, frames[0].id as string, { decisionId: DECISION, resolved: true }));
     await tick();
     assert.equal(last().pendingDecisions.some((item) => item.id === DECISION), false);
+    controller.stop();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// UI/UX view and chat ergonomics
+// ---------------------------------------------------------------------------------------------
+
+describe("UI/UX view and chat ergonomics", () => {
+  test("buildConversationListView surfaces live running and pending-decision flags", async () => {
+    const h = writableHarness();
+    await h.boot();
+
+    const liveView = buildConversationListView(
+      h.stores.conversations.getState(),
+      h.stores.connection.getState(),
+      h.stores.runs.getState()
+    );
+    assert.equal(liveView.items.length, 1);
+    assert.equal(liveView.items[0]?.isRunning, true);
+    assert.equal(liveView.items[0]?.hasPendingDecision, true);
+    assert.ok((liveView.items[0]?.updatedAt.length ?? 0) > 0);
+    assert.match(liveView.items[0]?.subtitle ?? "", /c1/);
+
+    h.event("permission.resolved", { decisionId: DECISION, allow: true });
+    h.event("run.stopped", { runId: RUN, conversationId: CONVERSATION });
+
+    const idleView = buildConversationListView(
+      h.stores.conversations.getState(),
+      h.stores.connection.getState(),
+      h.stores.runs.getState()
+    );
+    assert.equal(idleView.items[0]?.isRunning, false);
+    assert.equal(idleView.items[0]?.hasPendingDecision, false);
+  });
+
+  test("ChatController syncs native nav title and scrolls on load, live stream, and send without scrolling on loadOlder", async () => {
+    let pageCall = 0;
+    const h = writableHarness(() => {
+      pageCall += 1;
+      if (pageCall === 1) {
+        return {
+          items: [
+            {
+              messageId: "m-1",
+              conversationId: CONVERSATION,
+              role: "user",
+              content: "hello",
+              createdAt: ISOTIME
+            }
+          ],
+          nextCursor: "cursor-older"
+        };
+      }
+      if (pageCall === 2) {
+        return {
+          items: [
+            {
+              messageId: "m-0",
+              conversationId: CONVERSATION,
+              role: "assistant",
+              content: "earlier reply",
+              createdAt: "2026-09-14T09:59:00.000Z"
+            }
+          ],
+          nextCursor: null
+        };
+      }
+      return {
+        items: [
+          {
+            messageId: "m-1",
+            conversationId: CONVERSATION,
+            role: "user",
+            content: "hello",
+            createdAt: ISOTIME
+          },
+          {
+            messageId: "m-sent",
+            conversationId: CONVERSATION,
+            role: "user",
+            content: "follow up",
+            createdAt: "2026-09-14T10:00:05.000Z"
+          }
+        ],
+        nextCursor: null
+      };
+    });
+    await h.boot();
+
+    const runtime = createRecordingPageRuntime();
+    const renders: ChatPageData[] = [];
+    const controller = createChatController({
+      connection: h.connection,
+      runtime,
+      conversationId: CONVERSATION,
+      setData: (data) => renders.push(data)
+    });
+    const last = () => renders[renders.length - 1];
+
+    controller.start();
+    await h.pumpReads();
+
+    assert.equal(runtime.titles[runtime.titles.length - 1], "Alpha");
+    const countAfterLoad = runtime.scrollToBottomCount();
+    assert.ok(countAfterLoad >= 1, "initial message load should scroll to bottom");
+
+    controller.loadOlder();
+    await h.pumpReads();
+    await tick();
+    assert.deepEqual(last().messages.map((m) => m.id), ["m-0", "m-1"]);
+    assert.equal(runtime.scrollToBottomCount(), countAfterLoad, "loadOlder must preserve reading position");
+
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 0,
+      item: { kind: "text", role: "assistant", content: "streaming delta", append: true }
+    });
+    await tick();
+    const countAfterStream = runtime.scrollToBottomCount();
+    assert.ok(countAfterStream > countAfterLoad, "live stream delta should scroll to bottom");
+
+    controller.onDraftInput({ detail: { value: "follow up" } });
+    controller.onSend();
+    await tick();
+    const [sendFrame] = h.requests("conversation.send");
+    assert.ok(sendFrame);
+    h.hub.deliver(
+      rpcResponseFrame(HOST, sendFrame.id as string, {
+        conversationId: CONVERSATION,
+        messageId: "m-sent",
+        runId: RUN
+      })
+    );
+    await tick();
+    await h.pumpReads();
+    await tick();
+    assert.ok(runtime.scrollToBottomCount() > countAfterStream, "accepted send should scroll to bottom");
+    assert.equal(last().sendHint, "", "sendHint clears once confirmed messageId syncs into thread");
+
+    controller.stop();
+  });
+
+  test("filters usage, done, and empty thinking items and collapses finished run card after assistant reply persists", async () => {
+    let phase: "running" | "finished" = "running";
+    const h = writableHarness(() => ({
+      items:
+        phase === "running"
+          ? [
+              {
+                messageId: "m-user",
+                conversationId: CONVERSATION,
+                role: "user",
+                content: "check",
+                createdAt: ISOTIME
+              }
+            ]
+          : [
+              {
+                messageId: "m-user",
+                conversationId: CONVERSATION,
+                role: "user",
+                content: "check",
+                createdAt: ISOTIME
+              },
+              {
+                messageId: "m-asst",
+                conversationId: CONVERSATION,
+                role: "assistant",
+                content: "done answer",
+                runId: RUN,
+                createdAt: "2026-09-14T10:00:05.000Z"
+              }
+            ],
+      nextCursor: null
+    }));
+    await h.boot();
+
+    const runtime = createRecordingPageRuntime();
+    const renders: ChatPageData[] = [];
+    const controller = createChatController({
+      connection: h.connection,
+      runtime,
+      conversationId: CONVERSATION,
+      setData: (data) => renders.push(data)
+    });
+    const last = () => renders[renders.length - 1];
+
+    controller.start();
+    await h.pumpReads();
+
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 0,
+      item: { kind: "usage", usageScope: "turn" }
+    });
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 1,
+      item: { kind: "thinking", content: "   \n  " }
+    });
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 2,
+      item: { kind: "thinking", content: "non-empty plan" }
+    });
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 3,
+      item: { kind: "done", exitCode: 0 }
+    });
+    await tick();
+
+    assert.equal(last().activeRun?.items.length, 1);
+    assert.equal(last().activeRun?.items[0]?.badge, "思考");
+    assert.equal(last().activeRun?.items[0]?.body, "non-empty plan");
+
+    phase = "finished";
+    h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });
+    await tick();
+    await h.pumpReads();
+    await tick();
+
+    assert.equal(last().activeRun, null);
+    assert.equal(last().messages.some((m) => m.id === "m-asst"), true);
+
     controller.stop();
   });
 });

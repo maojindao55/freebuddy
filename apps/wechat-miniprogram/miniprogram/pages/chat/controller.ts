@@ -57,6 +57,12 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let started = false;
   let lastStatus: string | null = null;
   let lastRunStatus: string | null = null;
+  let lastNavTitle: string | null = null;
+  let wasLoaded = false;
+  let lastMessageCount = 0;
+  let lastRunVersion: string | null = null;
+  let lastDecisionCount = 0;
+  let olderLoadsInFlight = 0;
   let loadInFlight = false;
   let pendingRefresh = false;
   let unsubscribeConnection: (() => void) | null = null;
@@ -104,7 +110,35 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     if (!started) {
       return;
     }
-    options.setData(build());
+    const view = build();
+    if (view.title && view.title !== lastNavTitle) {
+      lastNavTitle = view.title;
+      runtime.setNavigationBarTitle(view.title);
+    }
+
+    const threadLoaded = connection.stores.messages.thread(conversationId).loaded;
+    const latestRun = connection.stores.runs.latestRunForConversation(conversationId);
+    const isLiveRun = latestRun?.status === "running";
+    const runVersion = latestRun !== null ? `${latestRun.runId}:${latestRun.revision}` : null;
+    const messageCount = view.messages.length;
+    const decisionCount = view.decisions.length;
+
+    const becameLoaded = !wasLoaded && threadLoaded && (messageCount > 0 || isLiveRun || decisionCount > 0);
+    const hasNewMessages = wasLoaded && messageCount > lastMessageCount;
+    const hasLiveRunUpdate = isLiveRun && runVersion !== lastRunVersion;
+    const hasNewDecisions = decisionCount > lastDecisionCount;
+    const shouldScroll =
+      olderLoadsInFlight === 0 && (becameLoaded || hasNewMessages || hasLiveRunUpdate || hasNewDecisions);
+
+    wasLoaded = threadLoaded;
+    lastMessageCount = messageCount;
+    lastRunVersion = runVersion;
+    lastDecisionCount = decisionCount;
+
+    options.setData(view);
+    if (shouldScroll) {
+      runtime.scrollToBottom?.();
+    }
   }
 
   async function load(refresh: boolean): Promise<void> {
@@ -192,6 +226,12 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     stop() {
       started = false;
       lastRunStatus = null;
+      lastNavTitle = null;
+      wasLoaded = false;
+      lastMessageCount = 0;
+      lastRunVersion = null;
+      lastDecisionCount = 0;
+      olderLoadsInFlight = 0;
       pendingRefresh = false;
       unsubscribeConnection?.();
       unsubscribeConnection = null;
@@ -230,7 +270,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       if (!build().loadOlderEnabled) {
         return;
       }
-      void load(false);
+      olderLoadsInFlight += 1;
+      void load(false).finally(() => {
+        olderLoadsInFlight = Math.max(0, olderLoadsInFlight - 1);
+      });
     },
 
     onDraftInput(event) {
@@ -248,6 +291,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
           runtime.showToast({ title: outcome.reason, icon: "none" });
         }
         render();
+        if (started && outcome.started) {
+          runtime.scrollToBottom?.();
+        }
       });
     },
 

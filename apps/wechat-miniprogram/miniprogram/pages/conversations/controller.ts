@@ -47,11 +47,13 @@ export function createConversationsController(
   let loadInFlight = false;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeList: (() => void) | null = null;
+  let unsubscribeRuns: (() => void) | null = null;
 
   function build(): ConversationsPageData {
     return buildConversationListView(
       connection.stores.conversations.getState(),
-      connection.stores.connection.getState()
+      connection.stores.connection.getState(),
+      connection.stores.runs.getState()
     );
   }
 
@@ -99,6 +101,7 @@ export function createConversationsController(
       lastStatus = connection.stores.connection.getState().status;
       unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
       unsubscribeList = connection.stores.conversations.subscribe(render);
+      unsubscribeRuns = connection.stores.runs.subscribe(render);
       render();
       void load(true);
     },
@@ -109,6 +112,8 @@ export function createConversationsController(
       unsubscribeConnection = null;
       unsubscribeList?.();
       unsubscribeList = null;
+      unsubscribeRuns?.();
+      unsubscribeRuns = null;
     },
 
     render,

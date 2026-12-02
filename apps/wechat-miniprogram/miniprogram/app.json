@@ -7,10 +7,10 @@
     "pages/chat/chat"
   ],
   "window": {
-    "navigationBarBackgroundColor": "#0b0f19",
+    "navigationBarBackgroundColor": "#0a0d14",
     "navigationBarTextStyle": "white",
-    "navigationBarTitleText": "FreeBuddy 远程管理",
-    "backgroundColor": "#0b0f19",
+    "navigationBarTitleText": "FreeBuddy",
+    "backgroundColor": "#0a0d14",
     "backgroundTextStyle": "light"
   },
   "style": "v2"

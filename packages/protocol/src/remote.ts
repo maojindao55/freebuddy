@@ -63,6 +63,7 @@ export const READ_REMOTE_METHODS = [
   "agent.list",
   "conversation.list",
   "conversation.get",
+  "conversation.models",
   "message.list",
   "task.list",
   "task.readLog",
@@ -74,6 +75,7 @@ export const READ_REMOTE_METHODS = [
 
 export const WRITE_REMOTE_METHODS = [
   "conversation.create",
+  "conversation.setModel",
   "conversation.rename",
   "conversation.archive",
   "conversation.delete",
@@ -172,6 +174,11 @@ export interface ConversationSummary {
   lastMessageAt?: RemoteTimestamp;
 }
 
+export interface ConversationModel {
+  modelId: RemoteId;
+  name: string;
+}
+
 export interface MessageSummary {
   messageId: RemoteId;
   conversationId: RemoteId;
@@ -180,6 +187,17 @@ export interface MessageSummary {
   truncated?: boolean;
   createdAt: RemoteTimestamp;
   runId?: RemoteId;
+}
+
+export interface AgentPresentation {
+  agentId?: RemoteId;
+  name: string;
+  iconKey?: string;
+}
+
+export interface MessagePageResult extends RemotePageResult<MessageSummary> {
+  conversationAgent?: AgentPresentation;
+  messageAgents?: Record<RemoteId, AgentPresentation>;
 }
 
 export interface TaskSummary {
@@ -338,6 +356,7 @@ export interface RemoteMethodParamsMap {
   "agent.list": RemotePageParams & { projectId?: RemoteId };
   "conversation.list": RemotePageParams & { projectId?: RemoteId };
   "conversation.get": { conversationId: RemoteId };
+  "conversation.models": { conversationId: RemoteId };
   "message.list": RemotePageParams & { conversationId: RemoteId };
   "task.list": RemotePageParams & { projectId?: RemoteId; conversationId?: RemoteId };
   "task.readLog": RemotePageParams & { taskId: RemoteId };
@@ -346,6 +365,7 @@ export interface RemoteMethodParamsMap {
   "delegation.list": RemotePageParams;
   "delegation.get": { delegationId: RemoteId };
   "conversation.create": { projectId: RemoteId; title?: string; agentId?: RemoteId };
+  "conversation.setModel": { conversationId: RemoteId; modelId: RemoteId };
   "conversation.rename": { conversationId: RemoteId; title: string };
   "conversation.archive": { conversationId: RemoteId };
   "conversation.delete": { conversationId: RemoteId };
@@ -371,7 +391,8 @@ export interface RemoteMethodResultMap {
   "agent.list": RemotePageResult<AgentSummary>;
   "conversation.list": RemotePageResult<ConversationSummary>;
   "conversation.get": ConversationSummary;
-  "message.list": RemotePageResult<MessageSummary>;
+  "conversation.models": { models: ConversationModel[]; current?: ConversationModel };
+  "message.list": MessagePageResult;
   "task.list": RemotePageResult<TaskSummary>;
   "task.readLog": RemotePageResult<TaskLogItem>;
   "workflow.list": RemotePageResult<WorkflowSummary>;
@@ -384,6 +405,7 @@ export interface RemoteMethodResultMap {
     title: string;
     createdAt: RemoteTimestamp;
   };
+  "conversation.setModel": { conversationId: RemoteId; current: ConversationModel };
   "conversation.rename": {
     conversationId: RemoteId;
     title: string;
@@ -438,6 +460,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "agent.list": [],
   "conversation.list": [],
   "conversation.get": [],
+  "conversation.models": [],
   "message.list": [],
   "task.list": [],
   "task.readLog": [],
@@ -446,6 +469,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "delegation.list": [],
   "delegation.get": [],
   "conversation.create": ["conversation.created"],
+  "conversation.setModel": ["conversation.updated"],
   "conversation.rename": ["conversation.updated"],
   "conversation.archive": ["conversation.updated"],
   "conversation.delete": ["conversation.deleted"],
@@ -477,7 +501,7 @@ export const REMOTE_METHOD_SPECS: { [K in RemoteMethod]: RemoteMethodSpec<K> } =
       const spec = {
         method,
         kind: write ? "write" : "read",
-        timeoutMs: write ? DEFAULT_WRITE_TIMEOUT_MS : DEFAULT_READ_TIMEOUT_MS,
+        timeoutMs: write || method === "conversation.models" ? DEFAULT_WRITE_TIMEOUT_MS : DEFAULT_READ_TIMEOUT_MS,
         autoRetry: !write,
         idempotencyRequired: write,
         expiresAtRequired: write,

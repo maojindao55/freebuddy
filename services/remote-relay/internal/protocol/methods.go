@@ -4,24 +4,26 @@ import "strings"
 
 // ReadMethods defines the frozen set of read-only v1 methods.
 var ReadMethods = map[string]struct{}{
-	"host.status":       {},
-	"sync.snapshot":     {},
-	"project.list":      {},
-	"agent.list":        {},
-	"conversation.list": {},
-	"conversation.get":  {},
-	"message.list":      {},
-	"task.list":         {},
-	"task.readLog":      {},
-	"workflow.list":     {},
-	"workflow.get":      {},
-	"delegation.list":   {},
-	"delegation.get":    {},
+	"host.status":         {},
+	"sync.snapshot":       {},
+	"project.list":        {},
+	"agent.list":          {},
+	"conversation.list":   {},
+	"conversation.get":    {},
+	"conversation.models": {},
+	"message.list":        {},
+	"task.list":           {},
+	"task.readLog":        {},
+	"workflow.list":       {},
+	"workflow.get":        {},
+	"delegation.list":     {},
+	"delegation.get":      {},
 }
 
 // WriteMethods defines the frozen set of write (state-mutating) v1 methods.
 var WriteMethods = map[string]struct{}{
 	"conversation.create":    {},
+	"conversation.setModel":  {},
 	"conversation.rename":    {},
 	"conversation.archive":   {},
 	"conversation.delete":    {},

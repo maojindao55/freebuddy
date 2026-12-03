@@ -3,9 +3,11 @@ import { describe, test } from "node:test";
 
 import {
   DEV_MINI_RELAY_PORT,
+  buildDevLanQrPayload,
   isPrivateLanIpv4,
   listPrivateLanIpv4Addresses,
-  parseMiniProgramFlags
+  parseMiniProgramFlags,
+  renderTerminalQr
 } from "../scripts/dev-mini-lan.mjs";
 
 describe("dev-mini-lan helpers", () => {
@@ -67,5 +69,27 @@ describe("dev-mini-lan helpers", () => {
     });
     assert.throws(() => parseMiniProgramFlags(["--lan=8.8.8.8"]), /RFC1918/);
     assert.throws(() => parseMiniProgramFlags(["--lan=localhost"]), /RFC1918/);
+  });
+
+  test("buildDevLanQrPayload and renderTerminalQr validate inputs and never leak raw token in QR text", () => {
+    const token = "dev-lan-secret-token-0123456789abcdef";
+    const payload = buildDevLanQrPayload("192.168.1.20", token);
+    assert.equal(payload, `freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${token}`);
+
+    assert.throws(() => buildDevLanQrPayload("8.8.8.8", token), /RFC1918/);
+    assert.throws(() => buildDevLanQrPayload("192.168.1.20", "bad token"), /token/);
+    assert.throws(() => buildDevLanQrPayload("192.168.1.20", ""), /token/);
+
+    const ansiQr = renderTerminalQr(payload, { ansi: true });
+    assert.ok(ansiQr.includes("\x1b[30;47m"));
+    assert.ok(/[█▀▄]/.test(ansiQr));
+    assert.equal(ansiQr.includes(token), false);
+
+    const plainQr = renderTerminalQr(payload, { ansi: false, border: 1 });
+    const lines = plainQr.split("\n");
+    assert.ok(lines.length > 10);
+    const widths = new Set(lines.map((line) => line.length));
+    assert.equal(widths.size, 1, "rendered QR rows must all have uniform width");
+    assert.equal(plainQr.includes(token), false);
   });
 });

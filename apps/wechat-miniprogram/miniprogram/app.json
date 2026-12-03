@@ -6,12 +6,14 @@
     "pages/conversations/conversations",
     "pages/chat/chat"
   ],
+  "darkmode": true,
+  "themeLocation": "theme.json",
   "window": {
-    "navigationBarBackgroundColor": "#0a0d14",
-    "navigationBarTextStyle": "white",
+    "navigationBarBackgroundColor": "@navBgColor",
+    "navigationBarTextStyle": "@navTxtStyle",
     "navigationBarTitleText": "FreeBuddy",
-    "backgroundColor": "#0a0d14",
-    "backgroundTextStyle": "light"
+    "backgroundColor": "@bgColor",
+    "backgroundTextStyle": "@bgTxtStyle"
   },
   "style": "v2"
 }

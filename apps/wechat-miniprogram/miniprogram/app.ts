@@ -25,6 +25,7 @@ import { assertEnvironmentTable, getActiveEnvironment } from "./config/runtimeCo
 // and fails at runtime with `module 'protocol.js' is not defined`. `emit:check` guards this.
 import { assertProtocolBinding, REMOTE_PROTOCOL_VERSION } from "./protocol/index";
 import { getAppSession } from "./services/appSession";
+import { getThemeStore } from "./services/theme";
 import { createAppErrorBoundary } from "./utils/errorBoundary";
 
 // Fail fast on a drifted protocol binding or an unsafe environment table.
@@ -43,7 +44,14 @@ App({
   onLaunch() {
     // Register the single network listener now. Nothing connects yet: without a credential the
     // socket layer stays `signedOut`, which is exactly what the connect page reports.
-    boundary.run("app.onLaunch", () => getAppSession().start(), undefined);
+    boundary.run("app.onLaunch", () => {
+      getThemeStore().start();
+      getAppSession().start();
+    }, undefined);
+  },
+
+  onThemeChange(result: { theme?: string }) {
+    boundary.run("app.onThemeChange", () => getThemeStore().setSystemTheme(result?.theme), undefined);
   },
 
   onShow() {

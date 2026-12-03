@@ -798,7 +798,7 @@ describe("three-end acceptance: mini program against a real Relay and a real des
           ]),
           [
             [messageId(0), messageContent(0), "我"],
-            [messageId(1), messageContent(1), "助手"]
+            [messageId(1), messageContent(1), "Three-end agent"]
           ]
         );
         assert.equal(

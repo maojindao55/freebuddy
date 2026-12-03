@@ -18,9 +18,10 @@ import type { AdminConnection } from "../../services/adminConnection";
 import type { AuthSession } from "../../services/authSession";
 import type { DevConnectController } from "../../services/devConnect";
 import { activateDevDesktop } from "../../services/appSession";
-import { DEV_DESKTOP_NOTICE } from "../../config/devDesktop";
+import { DEV_DESKTOP_NOTICE, parseDevDesktopLanQrPayload } from "../../config/devDesktop";
 import { buildConnectionBanner, ROUTES, type ConnectionBanner } from "../../services/pageViews";
 import type { PageRuntime } from "../../platform/pageRuntime";
+import type { ScanCodeResult } from "../../platform/wechatApi";
 import { describeWeChatLogin, type LoginTone } from "../../services/loginView";
 import { maskSecret } from "../../utils/view";
 
@@ -65,6 +66,7 @@ export interface LoginPageData {
   /** Develop-only shortcut to the fixed local `npm run dev` desktop. Never true in trial/release. */
   readonly devDesktopVisible: boolean;
   readonly devDesktopConnecting: boolean;
+  readonly devDesktopScanning: boolean;
   readonly devDesktopError: string;
   /** Must be rendered with the shortcut: DEV token, not a WeChat administrator identity. */
   readonly devDesktopNotice: string;
@@ -82,12 +84,15 @@ export interface LoginControllerOptions {
   readonly devDesktopVisible: boolean;
   /** Session generation: an async login that lands after a switch must not dial the old socket. */
   readonly getEpoch?: () => number;
+  /** Opens WeChat QR scanner for develop-only LAN shortcut. */
+  readonly scanCode?: () => Promise<ScanCodeResult>;
   readonly setData: (data: LoginPageData) => void;
 }
 
 export interface LoginController {
   start(): void;
   stop(): void;
+  dispose(): void;
   render(): void;
   toggleArm(): void;
   setHostId(raw: string): void;
@@ -106,6 +111,8 @@ export interface LoginController {
    * app-owned session (one socket) and go straight to home. No arming, no host id, no save step.
    */
   connectDevDesktop(rawToken: string, lanHost?: string): void;
+  /** Develop-only: scans terminal `--lan` QR and connects directly without Page.data token copies. */
+  scanDevDesktopLan(): void;
 }
 
 function formatCredentialMode(mode: string): string {
@@ -135,8 +142,11 @@ function formatEnvironmentName(name: string): string {
 export function createLoginController(options: LoginControllerOptions): LoginController {
   const { connection, dev, auth, runtime } = options;
   let started = false;
+  let disposed = false;
   let viewEpoch = 0;
+  let scanEpoch = 0;
   let devDesktopConnecting = false;
+  let devDesktopScanning = false;
   let devDesktopError = "";
   let unsubscribeDev: (() => void) | null = null;
   let unsubscribeConnection: (() => void) | null = null;
@@ -184,6 +194,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       tokenFieldHint: TOKEN_FIELD_HINT,
       devDesktopVisible: options.devDesktopVisible,
       devDesktopConnecting,
+      devDesktopScanning,
       devDesktopError,
       devDesktopNotice: DEV_DESKTOP_NOTICE
     };
@@ -191,15 +202,45 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
 
   function render(): void {
     // A torn-down page must never be written to: a late frame would otherwise resurrect it.
-    if (!started) {
+    if (!started || disposed) {
       return;
     }
     options.setData(build());
   }
 
+  function runDevDesktopConnect(
+    rawToken: string,
+    lanHost: string | undefined,
+    isRequested: () => boolean,
+    connectingToast: string
+  ): void {
+    devDesktopError = "";
+    devDesktopConnecting = true;
+    render();
+    void activateDevDesktop(rawToken, isRequested, { lanHost }).then(result => {
+      if (!isRequested()) return;
+      devDesktopConnecting = false;
+      if (!result.ok) {
+        const reason = result.reason ?? "无法连接本机开发版";
+        devDesktopError = reason;
+        runtime.showToast({ title: reason });
+        render();
+        return;
+      }
+      runtime.showToast({ title: connectingToast, icon: "none" });
+      runtime.reLaunch(ROUTES.home);
+    }).catch(() => {
+      if (!isRequested()) return;
+      devDesktopConnecting = false;
+      devDesktopError = "无法连接本机开发版";
+      runtime.showToast({ title: "无法连接本机开发版" });
+      render();
+    });
+  }
+
   return {
     start() {
-      if (started) {
+      if (started || disposed) {
         return;
       }
       started = true;
@@ -212,8 +253,26 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
     stop() {
       started = false;
       viewEpoch += 1;
+      if (!devDesktopScanning) {
+        devDesktopConnecting = false;
+        devDesktopError = "";
+      }
+      unsubscribeDev?.();
+      unsubscribeDev = null;
+      unsubscribeConnection?.();
+      unsubscribeConnection = null;
+      unsubscribeAuth?.();
+      unsubscribeAuth = null;
+    },
+
+    dispose() {
+      disposed = true;
+      scanEpoch += 1;
+      devDesktopScanning = false;
       devDesktopConnecting = false;
       devDesktopError = "";
+      started = false;
+      viewEpoch += 1;
       unsubscribeDev?.();
       unsubscribeDev = null;
       unsubscribeConnection?.();
@@ -272,6 +331,8 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
             return;
           }
           viewEpoch += 1;
+          scanEpoch += 1;
+          devDesktopScanning = false;
           devDesktopConnecting = false;
           devDesktopError = "";
           // Best-effort server revocation first, then unconditional local isolation. The DEV
@@ -342,31 +403,47 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
     },
 
     connectDevDesktop(rawToken, lanHost) {
-      if (!started || devDesktopConnecting) return;
+      if (disposed || !started || devDesktopConnecting || devDesktopScanning) return;
       const epoch = viewEpoch;
-      const isRequested = () => started && epoch === viewEpoch;
+      runDevDesktopConnect(rawToken, lanHost, () => !disposed && started && epoch === viewEpoch, "正在连接本机开发版");
+    },
+
+    scanDevDesktopLan() {
+      if (disposed || !started || !options.devDesktopVisible || devDesktopConnecting || devDesktopScanning || !options.scanCode) {
+        return;
+      }
+      const myScanEpoch = ++scanEpoch;
+      devDesktopScanning = true;
       devDesktopError = "";
-      devDesktopConnecting = true;
       render();
-      void activateDevDesktop(rawToken, isRequested, { lanHost }).then(result => {
-        if (!isRequested()) return;
-        devDesktopConnecting = false;
-        if (!result.ok) {
-          const reason = result.reason ?? "无法连接本机开发版";
-          devDesktopError = reason;
-          runtime.showToast({ title: reason });
+      void options.scanCode().then(
+        (result) => {
+          devDesktopScanning = false;
+          if (disposed || myScanEpoch !== scanEpoch) {
+            return;
+          }
+          const parsed = parseDevDesktopLanQrPayload(result?.result);
+          if (!parsed.ok) {
+            devDesktopError = parsed.reason;
+            runtime.showToast({ title: parsed.reason });
+            render();
+            return;
+          }
+          runDevDesktopConnect(
+            parsed.token,
+            parsed.ip,
+            () => !disposed && myScanEpoch === scanEpoch,
+            "正在连接局域网开发版"
+          );
+        },
+        () => {
+          if (disposed || myScanEpoch !== scanEpoch) {
+            return;
+          }
+          devDesktopScanning = false;
           render();
-          return;
         }
-        runtime.showToast({ title: "正在连接本机开发版", icon: "none" });
-        runtime.reLaunch(ROUTES.home);
-      }).catch(() => {
-        if (!isRequested()) return;
-        devDesktopConnecting = false;
-        devDesktopError = "无法连接本机开发版";
-        runtime.showToast({ title: "无法连接本机开发版" });
-        render();
-      });
+      );
     }
   };
 }

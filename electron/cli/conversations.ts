@@ -25,6 +25,7 @@ import {
   type RemoteWorkspace
 } from "./remoteWorkspaces.js";
 import { safeSendToWebContents } from "./ipcSend.js";
+import { broadcastEvent } from "../eventBus.js";
 import { supportsMessageQueue } from "../shared/messageQueueTypes.js";
 import {
   IPC_LIST_MESSAGES_PAGE_SIZE,
@@ -62,13 +63,15 @@ export function bindConversationDeletedNotifier(
   notifyConversationDeletedHandler = fn;
 }
 
-export function notifyConversationsChanged(): void {
+export function notifyConversationsChanged(conversationId?: string): void {
   const BrowserWindow = electronModule()?.BrowserWindow;
-  for (const win of BrowserWindow?.getAllWindows() ?? []) {
-    if (win.isDestroyed()) continue;
-    safeSendToWebContents(win.webContents, "conversations://changed", {
-      at: Date.now()
-    });
+  const windows = BrowserWindow?.getAllWindows().filter((win) => !win.isDestroyed()) ?? [];
+  const payload = { at: Date.now(), ...(conversationId ? { conversationId } : {}) };
+  if (windows.length === 0) {
+    broadcastEvent("conversations://changed", payload);
+  }
+  for (const win of windows) {
+    safeSendToWebContents(win.webContents, "conversations://changed", payload);
   }
 }
 
@@ -777,17 +780,15 @@ export function renameConversation(
   titleSource?: ConversationTitleSource | null
 ): void {
   const now = new Date().toISOString();
-  if (titleSource) {
-    getDb()
-      .prepare(
-        `UPDATE conversations SET title = ?, title_source = ?, updated_at = ? WHERE id = ?`
-      )
-      .run(title, titleSource, now, id);
-  } else {
-    getDb()
-      .prepare(`UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?`)
-      .run(title, now, id);
-  }
+  // Remote caches compare updatedAt strictly. Two title writes in one millisecond
+  // still need distinct versions.
+  getDb()
+    .prepare(
+      `UPDATE conversations SET title = ?, title_source = COALESCE(?, title_source),
+        updated_at = MAX(?, COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds'), ''))
+       WHERE id = ?`
+    )
+    .run(title, titleSource || null, now, id);
 }
 
 export function updateConversationAgentName(
@@ -883,7 +884,7 @@ function touchConversation(id: string, lastMessageAt?: string) {
   const now = new Date().toISOString();
   getDb()
     .prepare(
-      `UPDATE conversations SET updated_at = ?, last_message_at = COALESCE(?, last_message_at) WHERE id = ?`
+      `UPDATE conversations SET updated_at = MAX(updated_at, ?), last_message_at = COALESCE(?, last_message_at) WHERE id = ?`
     )
     .run(now, lastMessageAt ?? now, id);
 }

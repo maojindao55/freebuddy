@@ -137,6 +137,25 @@
           "if": {
             "properties": {
               "method": {
+                "const": "conversation.models"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/conversation.schema.json#/$defs/conversation.models.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "message.list"
               }
             },
@@ -281,6 +300,25 @@
             "properties": {
               "params": {
                 "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/conversation.schema.json#/$defs/conversation.create.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "conversation.setModel"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/conversation.schema.json#/$defs/conversation.setModel.params"
               }
             }
           }

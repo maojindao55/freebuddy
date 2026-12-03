@@ -244,6 +244,55 @@ test("TurnWriteDispatcher emits valid v1 events across send, stream, decisions, 
   assert.equal(stopMissing.error.code, "not_found");
 });
 
+test("assistant deltas keep streaming and saving between bounded message checkpoints", async (t) => {
+  const database = new Database(":memory:");
+  installHostIdempotencySchema(database);
+  t.after(() => database.close());
+  const { coordinator, runs, messages } = setupCoordinator();
+  const events = [];
+  const checkpoints = [];
+  let now = Date.now();
+  const dispatch = createTurnWriteDispatcher({
+    database,
+    hostId: HOST_ID,
+    authenticatedAdminId: ADMIN_ID,
+    coordinator,
+    now: () => now,
+    notifyMessagesChanged: () => checkpoints.push(messages.find(message => message.role === "assistant")?.content),
+    notifyConversationsChanged: () => {}
+  });
+  const result = await dispatch(requestFrame("conversation.send", { conversationId: conversation.id, content: "Run task" }),
+    event => events.push(event));
+  assert.equal(result.ok, true);
+  assert.deepEqual(checkpoints, ["[]"], "the start notification publishes the saved placeholder");
+
+  const delta = content => runs[0].sink({ type: "items", items: [{ kind: "text", role: "assistant", content, append: true }] });
+  delta("first");
+  now += 100;
+  delta(" second");
+  assert.equal(checkpoints.length, 1, "each delta must not republish the accumulated reply");
+  assert.match(messages.find(message => message.role === "assistant").content, /first second/);
+
+  now += 900;
+  runs[0].sink({ type: "items", items: [{ kind: "thinking", content: "plan" }] });
+  assert.equal(checkpoints.length, 1, "hidden activity alone does not publish a reply checkpoint");
+  delta(" third");
+  assert.equal(checkpoints.length, 2);
+  assert.match(checkpoints[1], / third/);
+  now += 100;
+  delta(" final");
+  assert.equal(checkpoints.length, 2);
+  assert.deepEqual(events.filter(event => event.name === "run.stream" && event.data.item.kind === "text")
+    .map(event => event.data.item.content), ["first", " second", " third", " final"]);
+
+  runs[0].sink({ type: "done", exitCode: 0 });
+  runs[0].resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(events.at(-1).name, "run.finished");
+  assert.equal(checkpoints.length, 3, "terminal persistence bypasses the checkpoint interval");
+  assert.match(checkpoints[2], / final/);
+});
+
 test("createReadonlyRemoteHost routes all 4 M5 writes when writeDispatcher is attached and rejects unsupported writes", async (t) => {
   const database = new Database(":memory:");
   installHostIdempotencySchema(database);

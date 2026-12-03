@@ -18,7 +18,7 @@ depends_on:
 
 ## Goal Capsule
 
-- **目标：** 建立原生 TypeScript 微信小程序，让唯一管理员安全登录、配对 FreeBuddy 主机、浏览数据、发起 Agent 运行、处理授权并使用受约束终端。
+- **目标：** 建立原生 TypeScript 微信小程序，让唯一管理员安全登录、配对 FreeBuddy 主机、浏览数据、发起 Agent 运行并处理授权。
 - **产品原则：** 面向一个 admin 的操作台，不建设注册、成员、角色、组织和多租户 UI。
 - **可靠性原则：** 小程序可随时进入后台/被系统回收；写操作必须依赖幂等键和服务端状态恢复，不能断线后盲目重发。
 - **安全原则：** AppSecret 不进入小程序；客户端自报 OpenID/管理员身份无效；生产只连接合法域名上的 HTTPS/WSS。
@@ -62,7 +62,6 @@ pages/
 ├── conversations/     # 会话列表与筛选
 ├── chat/              # 消息、流式运行、stop、权限卡片
 ├── tasks/             # 任务/工作流/委托摘要和日志
-├── terminal/          # 受约束终端
 └── settings/          # 连接状态、注销、撤销/诊断信息
 ```
 
@@ -104,8 +103,7 @@ src/stores/
 ├── hostStore.ts
 ├── conversationStore.ts
 ├── runStore.ts
-├── decisionStore.ts
-└── terminalStore.ts
+└── decisionStore.ts
 ```
 
 ### Singleton RelaySocket
@@ -186,23 +184,6 @@ src/stores/
 - 展示 desktop 返回的状态机，不在小程序自行推断已完成。
 - 一期不做复杂工作流编辑器；只查看和执行 FreeBuddy 已存在的允许动作。
 
-## Terminal UX
-
-### Phase 1 Scope
-
-- 从明确项目中创建 terminal，页面显示项目名和远程控制警示。
-- 纯文本/有限 ANSI 渲染；不因追求完整 xterm 而阻塞一期。
-- 提供单行输入、发送、Ctrl+C/Ctrl+D/Tab/方向键等明确快捷按钮。
-- 页面尺寸变化发送合理 rows/cols；输入法弹出时避免 resize 抖动。
-- terminal output 以 seq 应用，支持截断提示和 snapshot 恢复。
-- 离开页面不自动关闭，但 home/settings 显示 active session；用户可明确关闭。
-- App logout、解除配对、desktop 紧急关闭后，终端 UI 立即失效。
-
-### Deferred
-
-- 基于 WebView 的完整 xterm.js、复杂 ANSI、鼠标模式、文件上传下载、多 tab 高级终端。
-- 这些能力需单独安全/兼容方案，不能隐藏在一期 PR 中。
-
 ## Pairing UX
 
 - 已登录管理员可以用 `wx.scanCode` 扫桌面二维码，也可输入短码+secret（具体由协议决定）。
@@ -280,10 +261,9 @@ apps/wechat-miniprogram/
 - 查看摘要/日志，执行协议允许的 start/stop 动作。
 - 对主机离线、冲突和已处理状态做明确 UI。
 
-### W7：Terminal
+### W7：远程终端（已取消）
 
-- project-scoped create、input、resize、snapshot、close。
-- 有界输出、截断提示、快捷键和 active session 管理。
+对应总方案中已取消的 M7。W6 完成后进入 W8。
 
 ### W8：真机、弱网和发布加固
 
@@ -307,7 +287,6 @@ apps/wechat-miniprogram/
 - login/非管理员/主机离线/版本错误状态。
 - 会话流 item 的每种类型和超长内容折叠。
 - decision 防双击、已在别处处理。
-- terminal output 截断、快捷键、关闭确认。
 - pairing QR 非法 scheme、过期、已领取。
 
 ### DevTools and Real Device Scenarios
@@ -317,7 +296,7 @@ apps/wechat-miniprogram/
 - run 中关闭 chat 页面和小程序，再打开后恢复。
 - 发送响应未知时恢复，不重复创建消息/运行。
 - desktop 退出/休眠/重连和解除配对。
-- 大量 stream/terminal output 下页面仍可操作，内存有界。
+- 大量运行输出下页面仍可操作，内存有界。
 - 真机 WSS 合法域名和证书验证。
 
 ## Acceptance Criteria
@@ -327,9 +306,8 @@ apps/wechat-miniprogram/
 - 可发送消息、接收流式输出、停止 run、响应权限/认证，并在后台/断线后恢复。
 - 写请求断线后不会盲重试导致重复消息或重复任务。
 - 能完成一次性扫码配对，二维码不能覆盖生产 Relay 地址。
-- 终端绑定显式项目、有界输出、可关闭，desktop 紧急撤销后立即失效。
 - release 构建不含 AppSecret、真实 token、mock auth 或忽略域名/TLS 的配置。
 
 ## Handoff Prompt
 
-> 你负责 `apps/wechat-miniprogram` 原生 TypeScript 小程序。先读取总控和协议方案，先实现纯 TS 的 auth/transport/resume/store，再做页面。页面只能调用 typed RPC wrapper，不能自行传任意 method/channel。所有写操作绑定 idempotency key；断线后的未知结果必须先 resume/snapshot 确认，禁止盲目重发。AppSecret 永远不进小程序，生产只用备案 HTTPS/WSS 合法域名。交付时附协议 fixtures、状态机、断线恢复和真机 WSS 测试结果，并明确哪些终端 ANSI 能力被延期。
+> 你负责 `apps/wechat-miniprogram` 原生 TypeScript 小程序。先读取总控和协议方案，先实现纯 TS 的 auth/transport/resume/store，再做页面。页面只能调用 typed RPC wrapper，不能自行传任意 method/channel。所有写操作绑定 idempotency key；断线后的未知结果必须先 resume/snapshot 确认，禁止盲目重发。AppSecret 永远不进小程序，生产只用备案 HTTPS/WSS 合法域名。交付时附协议 fixtures、状态机、断线恢复和真机 WSS 测试结果。

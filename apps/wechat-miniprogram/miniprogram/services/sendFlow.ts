@@ -32,6 +32,7 @@ export interface SendState {
   readonly hostId: RemoteId;
   readonly messageId: RemoteId | null;
   readonly runId: RemoteId | null;
+  readonly previousRunId: RemoteId | null;
   readonly errorCode: RemoteErrorCode | null;
   readonly errorMessage: string;
   readonly unknownOutcome: boolean;
@@ -64,6 +65,7 @@ export interface SendFlow {
 export interface SendFlowOptions {
   readonly writes: WriteRpcApi;
   readonly getHostId: () => RemoteId | null;
+  readonly getLatestRunId: (conversationId: RemoteId) => RemoteId | null;
   /** Existing `AdminState.loadMessages` — the readback path, not a new protocol call. */
   readonly loadMessages: (conversationId: RemoteId) => Promise<{ readonly ok: boolean }>;
   /** Bounds drafts/entries so browsing many conversations cannot grow state forever. */
@@ -110,6 +112,7 @@ export function createSendFlow(options: SendFlowOptions): SendFlow {
       hostId: "",
       messageId: null,
       runId: null,
+      previousRunId: null,
       errorCode: null,
       errorMessage: "",
       unknownOutcome: false
@@ -163,7 +166,11 @@ export function createSendFlow(options: SendFlowOptions): SendFlow {
 
       // Publish `sending` synchronously: a second tap in the same tick sees a locked entry and
       // cannot mint a second key.
-      const inFlight: SendState = { ...blank(conversationId, text, "sending"), hostId };
+      const inFlight: SendState = {
+        ...blank(conversationId, text, "sending"),
+        hostId,
+        previousRunId: options.getLatestRunId(conversationId)
+      };
       put(conversationId, inFlight);
 
       const outcome = await options.writes.sendText({ conversationId, content: text });

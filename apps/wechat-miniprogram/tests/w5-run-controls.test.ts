@@ -20,11 +20,12 @@ import { createAdminConnection } from "../miniprogram/services/adminConnection";
 import { createOperatorTokenSession } from "../miniprogram/services/adminSession";
 import type { AuthSession } from "../miniprogram/services/authSession";
 import type { DevConnectController } from "../miniprogram/services/devConnect";
-import { buildConversationListView, buildStreamItemView } from "../miniprogram/services/pageViews";
+import { buildConversationListView } from "../miniprogram/services/pageViews";
 import { createMemoryResumeCursorStorage } from "../miniprogram/services/resumeCursorStorage";
+import { createConversationCreateFlow } from "../miniprogram/services/conversationCreateFlow";
 import type { RpcClient, RpcResult } from "../miniprogram/services/rpcClient";
 import {
-  M5_WRITE_ALLOWLIST,
+  CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
   type DecisionRespondAck,
   type RunStopAck,
@@ -115,7 +116,7 @@ function fakeClient(answer: (method: string) => RpcResult<unknown>): RpcClient &
 
 function writesWith(
   answer: (method: string) => RpcResult<unknown>,
-  overrides: { canWrite?: () => boolean; entropy?: SecureEntropy; hostId?: string | null } = {}
+  overrides: { canWrite?: () => boolean; entropy?: SecureEntropy; hostId?: string | null; isoNow?: () => string } = {}
 ) {
   const client = fakeClient(answer);
   const entropy = overrides.entropy ?? countingEntropy();
@@ -124,16 +125,18 @@ function writesWith(
     getHostId: () => (overrides.hostId === undefined ? HOST : overrides.hostId),
     entropy,
     canWrite: overrides.canWrite ?? (() => true),
-    isoNow: () => ISOTIME
+    isoNow: overrides.isoNow ?? (() => ISOTIME)
   });
   return { client, writes, entropy };
 }
 
 describe("W5 typed write seam", () => {
-  test("allowlists exactly the four M5 writes", () => {
-    assert.deepEqual([...M5_WRITE_ALLOWLIST].sort(), [
+  test("allowlists conversation writes and turn controls", () => {
+    assert.deepEqual([...CONVERSATION_WRITE_ALLOWLIST].sort(), [
       "authentication.respond",
+      "conversation.create",
       "conversation.send",
+      "conversation.setModel",
       "permission.respond",
       "run.stop"
     ]);
@@ -143,6 +146,8 @@ describe("W5 typed write seam", () => {
     const entropy = countingEntropy();
     const { client, writes } = writesWith(() => ({ ok: true, value: {} }), { canWrite: () => false, entropy });
     const outcomes = [
+      await writes.createConversation({ projectId: "project_1", agentId: "agent_1" }),
+      await writes.setConversationModel({ conversationId: CONVERSATION, modelId: "a".repeat(64) }),
       await writes.stopRun({ runId: RUN }),
       await writes.respondPermission({ decisionId: DECISION, allow: true }),
       await writes.respondAuthentication({ decisionId: DECISION, allow: false })
@@ -154,6 +159,29 @@ describe("W5 typed write seam", () => {
     }
     assert.equal(client.calls.length, 0);
     assert.equal(entropy.calls(), 0);
+  });
+
+  test("a timed-out create is confirmed with the original request and key", async () => {
+    const created = { conversationId: "conv_new", projectId: "project_1", title: "New", createdAt: new Date().toISOString() };
+    let attempts = 0;
+    const { client, writes } = writesWith(() => {
+      if (++attempts === 1) return { ok: false, error: { code: "rpc_timeout", message: "timeout", retryable: false } };
+      return { ok: true, value: created };
+    }, { isoNow: () => new Date().toISOString() });
+    const store = createAdminStores().conversations;
+    const flow = createConversationCreateFlow(writes, store);
+    flow.create({ projectId: "project_1", agentId: "agent_1", title: "New" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(flow.getState().phase, "unknown");
+    flow.create({ projectId: "project_2", agentId: "agent_2" });
+    assert.equal(client.calls.length, 1);
+    flow.confirm();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(flow.getState(), { phase: "created", ack: created });
+    assert.equal(client.calls.length, 2);
+    assert.equal(client.calls[1].options?.idempotencyKey, client.calls[0].options?.idempotencyKey);
+    assert.deepEqual(client.calls[1].params, client.calls[0].params);
+    assert.equal(store.getState().items[0]?.conversationId, created.conversationId);
   });
 
   test("missing secure entropy refuses the write locally", async () => {
@@ -258,10 +286,13 @@ describe("W5 run store streaming", () => {
   test("keeps a bounded window and terminal events end the run", () => {
     const runs = createRunStore();
     runs.onRunStarted({ runId: RUN, conversationId: CONVERSATION });
-    for (let i = 0; i < MAX_STREAM_ITEMS_PER_RUN + 20; i += 1) {
+    runs.onRunStream({ runId: RUN, index: 0, item: { kind: "text", role: "assistant", content: "Reply" } });
+    for (let i = 1; i < MAX_STREAM_ITEMS_PER_RUN + 20; i += 1) {
       runs.onRunStream({ runId: RUN, index: i, item: { kind: "command", command: `cmd-${i}` } });
     }
-    assert.equal(runs.latestRunForConversation(CONVERSATION)?.items.length, MAX_STREAM_ITEMS_PER_RUN);
+    const retained = runs.latestRunForConversation(CONVERSATION)?.items;
+    assert.equal(retained?.length, MAX_STREAM_ITEMS_PER_RUN);
+    assert.equal(retained?.[0]?.kind, "text", "tool activity must preserve the streamed reply");
     runs.onRunFailed({ runId: RUN, conversationId: CONVERSATION, message: "boom" });
     assert.equal(runs.latestRunForConversation(CONVERSATION)?.status, "failed");
     assert.equal(runs.latestRunForConversation(CONVERSATION)?.errorMessage, "boom");
@@ -274,17 +305,6 @@ describe("W5 run store streaming", () => {
     runs.replaceFromSnapshot({ baseSeq: 9 } as never);
     assert.equal(runs.getState().runsById[RUN]?.status, "finished");
     assert.equal(runs.getState().decisionsById[DECISION]?.status, "resolved");
-  });
-
-  test("stream items render as bounded plain text with collapsible thinking", () => {
-    const collapsed = buildStreamItemView({ kind: "thinking", content: "x".repeat(500) }, "run-1:0");
-    assert.equal(collapsed.collapsed, true);
-    assert.ok(collapsed.body.length <= 121);
-    const expanded = buildStreamItemView({ kind: "thinking", content: "x".repeat(500) }, "run-1:0", new Set(["run-1:0"]));
-    assert.equal(expanded.body.length, 500);
-    const output = buildStreamItemView({ kind: "command-output", stream: "stderr", content: "\u0007<b>err</b>" }, "k");
-    assert.equal(output.tone, "error");
-    assert.equal(output.body, "<b>err</b>", "control characters dropped, markup kept as inert text");
   });
 });
 
@@ -319,6 +339,8 @@ function actionFixture() {
   let snapshots = 0;
   let onSnapshot: () => void = () => undefined;
   const writes: WriteRpcApi = {
+    createConversation: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    setConversationModel: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     sendText: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     stopRun(request) {
       stopCalls.push(request);
@@ -473,7 +495,7 @@ describe("W5 action flow", () => {
 // Composition: production admin connection on the fake socket
 // ---------------------------------------------------------------------------------------------
 
-const READ_METHODS = new Set(["sync.snapshot", "message.list", "conversation.list", "host.status", "conversation.get"]);
+const READ_METHODS = new Set(["sync.snapshot", "message.list", "conversation.list", "conversation.models", "host.status", "conversation.get"]);
 
 function activeSnapshot(baseSeq: number, withRun: boolean) {
   return snapshotPayload(HOST, baseSeq, {
@@ -547,9 +569,11 @@ function writableHarness(onMessageList?: () => unknown) {
                 }
               : method === "message.list"
                 ? (onMessageList ? onMessageList() : { items: [], nextCursor: null })
-                : method === "conversation.list"
-                  ? { items: [], nextCursor: null }
-                  : {};
+                : method === "conversation.models"
+                  ? { models: [] }
+                  : method === "conversation.list"
+                    ? { items: [], nextCursor: null }
+                    : {};
         hub.deliver(rpcResponseFrame(HOST, frame.id as string, result));
       }
       await tick();
@@ -767,7 +791,8 @@ describe("W5 chat page controls", () => {
     assert.equal(view.canSend, true);
     assert.equal(view.activeRun?.isRunning, true);
     assert.equal(view.activeRun?.canStop, true);
-    assert.equal(view.activeRun?.items[0]?.collapsed, true);
+    assert.equal(view.activeRun?.statusLabel, "运行中");
+    assert.equal(view.messages.find(message => message.id === view.activeRun?.replyMessageId)?.waiting, true);
     assert.equal(view.decisions.length, 1);
     assert.equal(view.decisions[0]?.canRespond, true);
     assert.equal(view.decisions[0]?.tool, "edit");
@@ -775,12 +800,20 @@ describe("W5 chat page controls", () => {
 
   test("double-tapping stop sends one frame and the button locks while submitting", async () => {
     const { h, controller, last } = await chatFixture();
+    controller.onDraftInput({ detail: { value: "follow up" } });
+    assert.equal(last().canSubmit, false);
+    controller.onSend();
     controller.onStopRun();
     controller.onStopRun();
     await tick();
+    assert.equal(h.requests("conversation.send").length, 0);
     assert.equal(h.requests("run.stop").length, 1);
     assert.equal(last().activeRun?.canStop, false);
     assert.equal(last().activeRun?.stopping, true);
+    h.event("run.stopped", { runId: RUN, conversationId: CONVERSATION });
+    assert.equal(last().activeRun?.isRunning, false);
+    assert.equal(last().draft, "follow up");
+    assert.equal(last().canSubmit, true);
   });
 
   test("a decision tap with a forged kind or unknown id never reaches the wire", async () => {
@@ -798,14 +831,8 @@ describe("W5 chat page controls", () => {
     assert.deepEqual((frame?.payload as { params: unknown }).params, { decisionId: DECISION, allow: false });
   });
 
-  test("toggling thinking expands only that block; a closed gate hides every control", async () => {
+  test("a closed gate hides run and decision controls", async () => {
     const { h, controller, last } = await chatFixture();
-    h.event("run.stream", { runId: RUN, conversationId: CONVERSATION, index: 0, item: { kind: "thinking", content: "plan ".repeat(60) } });
-    const key = last().activeRun?.items[0]?.thinkingKey;
-    assert.ok(key);
-    controller.onToggleThinking(key);
-    assert.equal(last().activeRun?.items[0]?.collapsed, false);
-
     h.setGate(false);
     controller.render();
     assert.equal(last().canSend, false);
@@ -816,75 +843,101 @@ describe("W5 chat page controls", () => {
     assert.equal(h.requests("run.stop").length, 0);
   });
 
-  test("hides empty assistant placeholder while running, triggers message.list on run.finished, and deduplicates once persisted", async () => {
-    let phase: "running" | "persisted" = "running";
+  test("shows the agent bubble from send through the first text, even when message sync arrives before run.started", async () => {
+    const { h, controller, last } = await chatFixture(() => ({
+      items: [],
+      nextCursor: null,
+      conversationAgent: { agentId: "cli-codex-acp", name: "Codex", iconKey: "openai" }
+    }));
+    h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });
+    await h.pumpReads();
+    controller.onDraftInput({ detail: { value: "hello" } });
+    controller.onSend();
+    assert.deepEqual(last().messages.map(message => [message.roleLabel, message.waiting]), [["Codex", true]]);
+    assert.ok(last().messages[0]?.agent?.iconSrc);
+
+    const nextRunId = "run-next";
+    h.event("message.updated", {
+      messageId: "m-next", conversationId: CONVERSATION, role: "assistant",
+      runId: nextRunId, content: "", createdAt: ISOTIME
+    });
+    assert.equal(last().messages.length, 1);
+    h.event("run.started", { runId: nextRunId, conversationId: CONVERSATION, agentId: "cli-codex-acp" });
+    assert.deepEqual(last().messages.map(message => [message.id, message.waiting]), [["m-next", true]]);
+    h.event("run.stream", {
+      runId: nextRunId, conversationId: CONVERSATION, index: 0,
+      item: { kind: "text", role: "assistant", content: "hello there", append: true }
+    });
+    assert.deepEqual(last().messages.map(message => [message.id, message.waiting, message.text]), [["m-next", false, "hello there"]]);
+    h.event("run.finished", { runId: nextRunId, conversationId: CONVERSATION });
+    assert.equal(last().messages.some(message => message.waiting), false);
+    await tick();
+    const [frame] = h.requests("conversation.send");
+    assert.ok(frame);
+    h.hub.deliver(rpcResponseFrame(HOST, frame.id as string, { conversationId: CONVERSATION, runId: nextRunId, messageId: "m-user" }));
+    await h.pumpReads();
+  });
+
+  test("merges streamed tokens and live database updates into one bubble until the final readback", async () => {
+    const assistant = {
+      messageId: "m-asst",
+      conversationId: CONVERSATION,
+      role: "assistant",
+      runId: RUN,
+      createdAt: "2026-09-14T10:00:01.000Z"
+    };
+    const earlier = { ...assistant, messageId: "m-old", runId: "run-old", content: "streaming", createdAt: "2026-09-14T09:59:00.000Z" };
+    let final = false;
     const { h, last } = await chatFixture(() => ({
-      items:
-        phase === "running"
-          ? [
-              {
-                messageId: "m-user",
-                conversationId: CONVERSATION,
-                role: "user",
-                content: "hello",
-                createdAt: ISOTIME
-              },
-              {
-                messageId: "m-asst",
-                conversationId: CONVERSATION,
-                role: "assistant",
-                content: "",
-                runId: RUN,
-                createdAt: "2026-09-14T10:00:01.000Z"
-              }
-            ]
-          : [
-              {
-                messageId: "m-user",
-                conversationId: CONVERSATION,
-                role: "user",
-                content: "hello",
-                createdAt: ISOTIME
-              },
-              {
-                messageId: "m-asst",
-                conversationId: CONVERSATION,
-                role: "assistant",
-                content: "final reply",
-                runId: RUN,
-                createdAt: "2026-09-14T10:00:01.000Z"
-              }
-            ],
+      items: [
+        earlier,
+        { messageId: "m-user", conversationId: CONVERSATION, role: "user", content: "hello", createdAt: ISOTIME },
+        { ...assistant, content: final ? "final reply" : "" }
+      ],
       nextCursor: null
     }));
+    const transcript = () => last().messages.map(message => [message.id, message.text]);
+    const priorMessages = [["m-old", "streaming"], ["m-user", "hello"]];
+    assert.deepEqual(transcript(), [...priorMessages, ["m-asst", ""]]);
+    assert.equal(last().messages.at(-1)?.waiting, true);
 
-    // Streaming text lands alongside the empty placeholder: placeholder stays hidden and stream text renders.
     h.event("run.stream", {
       runId: RUN,
       conversationId: CONVERSATION,
       index: 0,
-      item: { kind: "text", role: "assistant", messageId: "m-asst", content: "streaming...", append: true }
+      item: { kind: "text", role: "assistant", content: "streaming", append: true }
     });
-    const whileRunning = last();
-    assert.deepEqual(whileRunning.messages.map((m) => m.id), ["m-user"]);
-    assert.equal(whileRunning.activeRun?.items.length, 1);
-    assert.equal(whileRunning.activeRun?.items[0]?.body, "streaming...");
+    assert.deepEqual(transcript(), [...priorMessages, ["m-asst", "streaming"]]);
+    h.event("message.updated", { ...assistant, content: "streaming" });
+    assert.deepEqual(transcript(), [...priorMessages, ["m-asst", "streaming"]]);
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 1,
+      item: { kind: "text", role: "assistant", content: " continues", append: true }
+    });
+    assert.deepEqual(transcript(), [...priorMessages, ["m-asst", "streaming continues"]]);
 
     // Terminal event automatically requests message.list and hands off to the persisted transcript.
     const messageReadsBefore = h.requests("message.list").length;
-    phase = "persisted";
+    final = true;
     h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });
     await h.pumpReads();
     assert.equal(h.requests("message.list").length, messageReadsBefore + 1);
-    const afterFinish = last();
-    assert.deepEqual(
-      afterFinish.messages.map((m) => [m.id, m.text]),
-      [
-        ["m-user", "hello"],
-        ["m-asst", "final reply"]
-      ]
-    );
-    assert.equal(afterFinish.activeRun, null);
+    assert.deepEqual(transcript(), [...priorMessages, ["m-asst", "final reply"]]);
+    assert.equal(last().activeRun, null);
+  });
+
+  test("a resumed stream suffix does not replace the stored beginning of the same reply", async () => {
+    const assistant = { messageId: "m-resumed", conversationId: CONVERSATION, role: "assistant", runId: RUN, createdAt: ISOTIME };
+    const { h, last } = await chatFixture(() => ({ items: [{ ...assistant, content: "Stored beginning" }], nextCursor: null }));
+    h.event("run.stream", {
+      runId: RUN, conversationId: CONVERSATION, index: 14,
+      item: { kind: "text", role: "assistant", content: " and resumed text", append: true }
+    });
+    assert.deepEqual(last().messages.map(message => message.text), ["Stored beginning"]);
+    h.event("message.updated", { ...assistant, content: "Stored beginning and resumed text" });
+    assert.deepEqual(last().messages.map(message => message.text), ["Stored beginning and resumed text"]);
   });
 });
 
@@ -1071,7 +1124,7 @@ describe("UI/UX view and chat ergonomics", () => {
     assert.equal(idleView.items[0]?.hasPendingDecision, false);
   });
 
-  test("ChatController syncs native nav title and scrolls on load, live stream, and send without scrolling on loadOlder", async () => {
+  test("ChatController loads the title and scrolls on load, live stream, and send without scrolling on loadOlder", async () => {
     let pageCall = 0;
     const h = writableHarness(() => {
       pageCall += 1;
@@ -1113,12 +1166,20 @@ describe("UI/UX view and chat ergonomics", () => {
             createdAt: ISOTIME
           },
           {
+            messageId: "m-reply",
+            conversationId: CONVERSATION,
+            role: "assistant",
+            runId: RUN,
+            content: "streaming delta",
+            createdAt: "2026-09-14T10:00:02.000Z"
+          },
+          ...(pageCall > 3 ? [{
             messageId: "m-sent",
             conversationId: CONVERSATION,
             role: "user",
             content: "follow up",
             createdAt: "2026-09-14T10:00:05.000Z"
-          }
+          }] : [])
         ],
         nextCursor: null
       };
@@ -1138,14 +1199,14 @@ describe("UI/UX view and chat ergonomics", () => {
     controller.start();
     await h.pumpReads();
 
-    assert.equal(runtime.titles[runtime.titles.length - 1], "Alpha");
+    assert.equal(last().title, "Alpha");
     const countAfterLoad = runtime.scrollToBottomCount();
     assert.ok(countAfterLoad >= 1, "initial message load should scroll to bottom");
 
     controller.loadOlder();
     await h.pumpReads();
     await tick();
-    assert.deepEqual(last().messages.map((m) => m.id), ["m-0", "m-1"]);
+    assert.deepEqual(last().messages.map((m) => m.id), ["m-0", "m-1", `live/${RUN}`]);
     assert.equal(runtime.scrollToBottomCount(), countAfterLoad, "loadOlder must preserve reading position");
 
     h.event("run.stream", {
@@ -1157,7 +1218,18 @@ describe("UI/UX view and chat ergonomics", () => {
     await tick();
     const countAfterStream = runtime.scrollToBottomCount();
     assert.ok(countAfterStream > countAfterLoad, "live stream delta should scroll to bottom");
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 1,
+      item: { kind: "command-output", stream: "stderr", content: "background log" }
+    });
+    await tick();
+    assert.equal(runtime.scrollToBottomCount(), countAfterStream, "hidden logs must not move the viewport");
 
+    h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });
+    await h.pumpReads();
+    const countBeforeSend = runtime.scrollToBottomCount();
     controller.onDraftInput({ detail: { value: "follow up" } });
     controller.onSend();
     await tick();
@@ -1167,19 +1239,19 @@ describe("UI/UX view and chat ergonomics", () => {
       rpcResponseFrame(HOST, sendFrame.id as string, {
         conversationId: CONVERSATION,
         messageId: "m-sent",
-        runId: RUN
+        runId: "run-follow-up"
       })
     );
     await tick();
     await h.pumpReads();
     await tick();
-    assert.ok(runtime.scrollToBottomCount() > countAfterStream, "accepted send should scroll to bottom");
+    assert.ok(runtime.scrollToBottomCount() > countBeforeSend, "accepted send should scroll to bottom");
     assert.equal(last().sendHint, "", "sendHint clears once confirmed messageId syncs into thread");
 
     controller.stop();
   });
 
-  test("filters usage, done, and empty thinking items and collapses finished run card after assistant reply persists", async () => {
+  test("groups only assistant text into one live reply and hands off to the persisted message", async () => {
     let phase: "running" | "finished" = "running";
     const h = writableHarness(() => ({
       items:
@@ -1231,13 +1303,13 @@ describe("UI/UX view and chat ergonomics", () => {
       runId: RUN,
       conversationId: CONVERSATION,
       index: 0,
-      item: { kind: "usage", usageScope: "turn" }
+      item: { kind: "text", role: "assistant", content: "第一段" }
     });
     h.event("run.stream", {
       runId: RUN,
       conversationId: CONVERSATION,
       index: 1,
-      item: { kind: "thinking", content: "   \n  " }
+      item: { kind: "tool-call", tool: "read", status: "pending", inputPreview: "private tool input" }
     });
     h.event("run.stream", {
       runId: RUN,
@@ -1249,13 +1321,24 @@ describe("UI/UX view and chat ergonomics", () => {
       runId: RUN,
       conversationId: CONVERSATION,
       index: 3,
-      item: { kind: "done", exitCode: 0 }
+      item: { kind: "tool-result", tool: "read", content: "private tool result" }
+    });
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 4,
+      item: { kind: "text", role: "assistant", content: "续写", append: true }
+    });
+    h.event("run.stream", {
+      runId: RUN,
+      conversationId: CONVERSATION,
+      index: 5,
+      item: { kind: "text", role: "assistant", content: "第二段" }
     });
     await tick();
 
-    assert.equal(last().activeRun?.items.length, 1);
-    assert.equal(last().activeRun?.items[0]?.badge, "思考");
-    assert.equal(last().activeRun?.items[0]?.body, "non-empty plan");
+    assert.equal(last().messages.at(-1)?.text, "第一段续写\n\n第二段");
+    assert.doesNotMatch(JSON.stringify(last().messages), /private tool|non-empty plan/);
 
     phase = "finished";
     h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });

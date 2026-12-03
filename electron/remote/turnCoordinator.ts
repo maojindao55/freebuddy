@@ -15,6 +15,8 @@ import { pickAutoApprovedOption } from "../cli/acp.js";
 import {
   appendMessage,
   listMessages,
+  notifyConversationsChanged,
+  renameConversation,
   requireOwnedConversation,
   updateMessage,
   type Conversation,
@@ -23,11 +25,12 @@ import {
 import { getDb } from "../cli/db.js";
 import { listCliMembers, type CLIMember } from "../cli/members.js";
 import { getProject, resolveWorkspaceRootsForConversation } from "../cli/projects.js";
-import { getToolSession, listOverrides } from "../cli/store.js";
+import { getToolSession } from "../cli/store.js";
 import { getActiveAccountContext } from "../cli/accounts/accountContext.js";
 import { getAdapterDefinition, type CLIAdapterId } from "../cli/adapters.js";
 import type { DecisionSummary, RunSummary } from "@freebuddy/protocol/remote";
 import { sanitizeRemoteSummaryText } from "./streamProjection.js";
+import { getMemberDefaultModel } from "./conversationModels.js";
 import type { CliEventSink } from "../cli/runtime.js";
 import type { CliEvent, CliRunArgs } from "../cli/runtimeShared.js";
 import {
@@ -48,6 +51,13 @@ import {
   conversationContextPromptPrefix,
   listResolvedConversationContextPayloads
 } from "../cli/conversationContext.js";
+import {
+  buildConversationTitle,
+  inferConversationTitleSource,
+  isInternalSkillAnnouncementTitle,
+  sessionTitleFromItems,
+  shouldApplyAgentSessionTitle
+} from "../shared/conversationTitle.js";
 
 type PermissionOutcome = { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
 type AuthenticationOutcome = { outcome: "selected"; methodId: string } | { outcome: "cancelled" };
@@ -82,6 +92,7 @@ export interface TurnCoordinatorDependencies {
     assistantInput: Parameters<typeof appendMessage>[0]
   ): [ConversationMessage, ConversationMessage];
   updateMessage(input: Parameters<typeof updateMessage>[0]): void;
+  renameConversation?: typeof renameConversation;
   claimConversationSend(input: { conversationId: string; sessionId: string }): boolean;
   acceptConversationSend(input: { conversationId: string; sessionId: string }): void;
   releaseConversationSend(input: { conversationId: string; sessionId: string }): void;
@@ -132,6 +143,7 @@ interface ActiveTurn {
   terminalPublished?: boolean;
   terminalRecovery?: () => boolean;
   hasTerminalError: boolean;
+  acceptsAgentTitle: boolean;
   permissionOptions: Map<string, Set<string>>;
   authenticationMethods: Map<string, Set<string>>;
   pendingDecisions: Map<string, PendingDecisionRecord>;
@@ -212,6 +224,16 @@ function latestSessionId(messages: ConversationMessage[], adapter: string): stri
     const items = parseStoredStreamItems(message.content, message.id) ?? [];
     const session = [...items].reverse().find((item) => item.kind === "session");
     if (session?.kind === "session" && session.sessionId) return session.sessionId;
+  }
+  return undefined;
+}
+
+function storedAgentTitle(messages: ConversationMessage[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role !== "assistant") continue;
+    const title = sessionTitleFromItems(parseStoredStreamItems(message.content, message.id) ?? []);
+    if (title && !isInternalSkillAnnouncementTitle(title)) return title;
   }
   return undefined;
 }
@@ -494,11 +516,14 @@ export class RemoteTurnCoordinator {
       }
     );
 
+    const titleSource = inferConversationTitleSource(conversation);
     const turn: ActiveTurn = {
       conversationId, ownerId: owner.id, agentId: member.id, messageId, runId,
       startedAt: new Date().toISOString(), cwd: conversation.cwd, workspaceRoots,
       parser: getParser(definition.streamMode), parseContext: {}, items: [], lastEmittedItems: [],
       stopped: false, terminal: false, closing: false, hasTerminalError: false,
+      acceptsAgentTitle: (titleSource === "default" || titleSource === "prompt") &&
+        !previousMessages.some(message => Boolean(message.workflowRunId)),
       permissionOptions: new Map(), authenticationMethods: new Map(), pendingDecisions: new Map(), onEvent
     };
     const runArgs: CliRunArgs = {
@@ -551,8 +576,36 @@ export class RemoteTurnCoordinator {
     this.activeByRunId.set(runId, turn);
     this.recordRunConversation(runId, conversationId);
     recordSessionOwner(runId, owner.id);
+    if (titleSource === "default" && turn.acceptsAgentTitle && this.dependencies.renameConversation) {
+      try {
+        const agentTitle = storedAgentTitle(previousMessages);
+        if (agentTitle && this.applyAgentTitle(turn, agentTitle)) {
+          turn.acceptsAgentTitle = false;
+        } else {
+          const firstPrompt = previousMessages.find(message => message.role === "user" && message.content.trim())?.content ?? content;
+          const title = buildConversationTitle({ prompt: firstPrompt, fallback: conversation.title });
+          if (!isInternalSkillAnnouncementTitle(title)) {
+            const current = this.dependencies.requireOwnedConversation(conversationId);
+            if (current && inferConversationTitleSource(current) === "default") {
+              this.dependencies.renameConversation(conversationId, title, "prompt");
+            }
+          }
+        }
+      } catch { /* A title write does not affect the accepted turn. */ }
+    }
     void this.execute(turn, runArgs);
     return { conversationId, messageId: user.id, runId };
+  }
+
+  private applyAgentTitle(turn: ActiveTurn, title: string): boolean {
+    const rename = this.dependencies.renameConversation;
+    if (!rename) return false;
+    return this.dependencies.runAsOwner(turn.ownerId, () => {
+      const current = this.dependencies.requireOwnedConversation(turn.conversationId);
+      if (!current || !shouldApplyAgentSessionTitle(current, title)) return false;
+      rename(turn.conversationId, title, "agent");
+      return true;
+    });
   }
 
   private async execute(turn: ActiveTurn, args: CliRunArgs): Promise<void> {
@@ -670,6 +723,14 @@ export class RemoteTurnCoordinator {
       return;
     }
     this.dependencies.updateMessage({ id: turn.messageId, content: serializeStreamItemsForPersist(turn.items) });
+    if (turn.acceptsAgentTitle) {
+      const title = sessionTitleFromItems(emittedItems);
+      if (title) {
+        try {
+          if (this.applyAgentTitle(turn, title)) turn.acceptsAgentTitle = false;
+        } catch { /* The session metadata is persisted even if the title write fails. */ }
+      }
+    }
     this.dependencies.conversationSendEvent(turn.conversationId, turn.runId, event);
     turn.lastEmittedItems = emittedItems;
     try { turn.onEvent?.(event, this.eventMeta(turn, emittedItems, emittedDecision)); } catch { /* consumer disconnects cannot stop a host-owned run */ }
@@ -812,6 +873,10 @@ const productionDependencies: TurnCoordinatorDependencies = {
     appendMessage(assistantInput)
   ] as [ConversationMessage, ConversationMessage])(),
   updateMessage,
+  renameConversation: (id, title, source) => {
+    renameConversation(id, title, source);
+    notifyConversationsChanged(id);
+  },
   claimConversationSend: claimHeadlessConversationSend,
   acceptConversationSend: acceptHeadlessConversationSend,
   releaseConversationSend: releaseHeadlessConversationSend,
@@ -821,20 +886,7 @@ const productionDependencies: TurnCoordinatorDependencies = {
   acknowledgeConversationSend,
   getToolSession: (agentId, workspacePath) => getToolSession(agentId, workspacePath),
   getActiveAccountId: (adapter) => getActiveAccountContext(adapter)?.accountId,
-  getMemberDefaultModel: (member) => {
-    const overrides = listOverrides();
-    const memberOverrideId = member.id.startsWith("cli-") ? member.id.slice(4) : member.cli.adapter;
-    const config = overrides.find((item) => item.id === memberOverrideId) ??
-      overrides.find((item) => item.id === member.cli.adapter);
-    if (member.cli.adapter === "codex-acp" && config?.codexByok?.enabled) {
-      return config.codexByok.models?.[0]?.id;
-    }
-    if (member.cli.adapter === "pi-acp" && config?.piByok?.enabled) {
-      const model = config.piByok.models?.[0]?.id?.trim();
-      return model ? `freebuddy-relay/${model}` : undefined;
-    }
-    return undefined;
-  },
+  getMemberDefaultModel,
   run: async (args, sink) => (await import("../cli/runtime.js")).cliRunHeadless(args, sink),
   loadStop: async () => (await import("../cli/runtime.js")).cliKill,
   resolvePermission: (sessionId, requestId, decision) => {

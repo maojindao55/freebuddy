@@ -11,9 +11,10 @@
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession, getSessionEpoch } from "../../services/appSession";
+import { attachPageTheme, getThemeStore, type ThemePageData } from "../../services/theme";
 import { createLoginController, type LoginController, type LoginPageData } from "./controller";
 
-type PageData = LoginPageData & {
+type PageData = LoginPageData & ThemePageData & {
   readonly tokenField: string;
   readonly hostIdInput: string;
   readonly showManualHostId: boolean;
@@ -27,6 +28,9 @@ type PageData = LoginPageData & {
 
 Page({
   data: {
+    theme: "light",
+    themePreference: "system",
+    themeLabel: "跟随系统",
     tokenField: "",
     hostIdInput: "",
     showManualHostId: false,
@@ -60,6 +64,7 @@ Page({
     bannerDetail: "",
     devVisible: false,
     devDesktopConnecting: false,
+    devDesktopScanning: false,
     devDesktopError: "",
     devAvailable: false,
     devArmed: false,
@@ -79,6 +84,7 @@ Page({
   } as PageData,
 
   controller: null as LoginController | null,
+  unsubscribeTheme: null as (() => void) | null,
   /** Logic-layer only. Never in `data`: a password input's raw value must not reach the view layer. */
   devDesktopTokenRaw: "",
 
@@ -93,6 +99,7 @@ Page({
       environmentName: session.environment.name,
       devDesktopVisible: session.api.getEnvVersion() === "develop",
       getEpoch: getSessionEpoch,
+      scanCode: () => session.api.scanCode(),
       setData: (data) => {
         if (hadCredential && !data.hasCredential) {
           hadCredential = false;
@@ -106,6 +113,8 @@ Page({
   },
 
   onShow() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
     this.setData({ devDesktopInputVisible: true });
     const hostId = getAppSession().connection.getHostId();
     if (hostId && !this.data.hostIdInput) {
@@ -115,6 +124,8 @@ Page({
   },
 
   onHide() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.controller?.stop();
     // Never leave a typed credential in page data once the page is not visible.
     this.devDesktopTokenRaw = "";
@@ -122,9 +133,15 @@ Page({
   },
 
   onUnload() {
-    this.controller?.stop();
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
+    this.controller?.dispose();
     this.devDesktopTokenRaw = "";
     this.setData({ tokenField: "", devDesktopHasToken: false, devDesktopInputVisible: false });
+  },
+
+  onCycleTheme(_event: DatasetEventLike) {
+    getThemeStore().cyclePreference();
   },
 
   onToggleArm(_event: DatasetEventLike) {
@@ -205,6 +222,10 @@ Page({
   onDevDesktopLanHostInput(event: InputEventLike) {
     const value = typeof event.detail.value === "string" ? event.detail.value : "";
     this.setData({ devDesktopLanHost: value });
+  },
+
+  onScanDevDesktopLan(_event: DatasetEventLike) {
+    this.controller?.scanDevDesktopLan();
   },
 
   onConnectDevDesktop(_event: DatasetEventLike) {

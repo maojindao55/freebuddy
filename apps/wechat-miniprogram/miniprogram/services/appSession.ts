@@ -18,7 +18,7 @@
  *   they ask this session, which is also what the transport's credential seam reads.
  *
  * This file decides *nothing* about what the wire means — that is `services/adminState.ts`. It only
- * supplies the single-method write gate (local + armed DEV credential) and the SDK entropy source.
+ * supplies the write gate and the SDK entropy source.
  */
 
 import { getActiveEnvironment, isLocalSendFixture, type ResolvedEnvironment } from "../config/runtimeConfig";

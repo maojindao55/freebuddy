@@ -1,21 +1,13 @@
 /**
- * Read-only page view models.
+ * Mini-program page view models.
  *
  * Pages are intentionally dumb: they render the object these builders return and forward taps to
  * a controller. Everything that decides "what does this state mean to the operator" — tone,
  * labels, empty/loading/offline/terminal messaging, whether an action is even offered — lives
  * here, where it is a pure function of the store state and can be unit-tested without WeChat.
  *
- * Two properties are structural rather than stylistic:
- *
- * 1. **Message content is plain text.** `renderMessageText` normalises line endings, removes C0
- *    control characters and bounds the length. It never produces HTML, Markdown or a link, and the
- *    WXML only ever binds it through `<text>` interpolation. There is therefore no HTML/JS
- *    execution surface and no scheme (web-view, http link, file path) that a host could smuggle
- *    into a page.
- * 2. **The only write surface is one gated plain-text composer.** `ChatView.canSend` is derived
- *    from the App-owned write gate, never from a page-local flag, and the view still has no
- *    decision/terminal fields.
+ * Chat text is bounded and rendered through native text nodes or inert Markdown blocks.
+ * Write controls derive their availability from the App-owned write gate.
  */
 
 import type { ConversationListState } from "../stores/conversationStore";
@@ -24,16 +16,19 @@ import type { HostState } from "../stores/hostStore";
 import type { MessageThreadState } from "../stores/messageStore";
 import type { RunStoreState, TrackedDecision, TrackedRun } from "../stores/runStore";
 import type {
-  ConversationSummary,
+  AgentPresentation,
+  AgentSummary,
   MessageSummary,
-  RemoteId,
-  RemoteStreamItem
+  ProjectSummary,
+  RemoteId
 } from "../protocol/remote.generated";
 import type { ConnectionStatus } from "../services/relaySocket";
 import type { SendPhase, SendState } from "../services/sendFlow";
 import type { DecisionActionState, StopActionState } from "../services/actionFlow";
-import { formatClock, previewText, shortId, type Tone } from "../utils/view";
+import { compareConversationsByActivity, conversationActivityTimestamp } from "../utils/order";
+import { formatClock, formatConversationClock, previewText, shortId, type Tone } from "../utils/view";
 import { parseMarkdown, type MarkdownBlock } from "../utils/markdown";
+import { agentAvatarSrc } from "../utils/agentAvatar";
 
 /** Routes are constants so a page cannot navigate to an arbitrary path. */
 export const ROUTES = {
@@ -327,19 +322,61 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   };
 }
 
+export const PROJECT_PREVIEW_LIMIT = 5;
+export const PROJECT_LIST_LIMIT = 6;
+export const RECENT_PREVIEW_LIMIT = 8;
+
 export interface ConversationRowView {
   readonly id: string;
+  readonly projectId: string | null;
   readonly title: string;
   readonly subtitle: string;
   readonly updatedAt: string;
   readonly archived: boolean;
   readonly isRunning: boolean;
   readonly hasPendingDecision: boolean;
+  readonly hasBadges: boolean;
+}
+
+export interface ConversationProjectGroupView {
+  readonly projectId: string;
+  readonly name: string;
+  readonly totalCount: number;
+  readonly visibleItems: readonly ConversationRowView[];
+  readonly hiddenCount: number;
+  readonly expanded: boolean;
+  readonly hasRunning: boolean;
+  readonly hasPendingDecision: boolean;
+  readonly latestAt: string;
+  readonly canLoadMore: boolean;
+  readonly loadingMore: boolean;
+}
+
+export interface ConversationListViewOptions {
+  readonly projects?: readonly ProjectSummary[];
+  readonly expandedProjectIds?: ReadonlySet<string>;
+  readonly collapsedProjectIds?: ReadonlySet<string>;
+  readonly expandedFullProjectIds?: ReadonlySet<string>;
+  readonly showAllProjects?: boolean;
+  readonly showAllRecent?: boolean;
+  readonly projectCursors?: Readonly<Record<string, string | null | undefined>>;
+  readonly loadingProjectIds?: ReadonlySet<string>;
+  readonly nowMs?: number;
 }
 
 export interface ConversationListView {
   readonly banner: ConnectionBanner;
   readonly items: readonly ConversationRowView[];
+  readonly projectGroups: readonly ConversationProjectGroupView[];
+  readonly visibleProjectGroups: readonly ConversationProjectGroupView[];
+  readonly hiddenProjectCount: number;
+  readonly showAllProjects: boolean;
+  readonly recentItems: readonly ConversationRowView[];
+  readonly visibleRecentItems: readonly ConversationRowView[];
+  readonly hiddenRecentCount: number;
+  readonly showAllRecent: boolean;
+  readonly totalProjectCount: number;
+  readonly hasContent: boolean;
   readonly loading: boolean;
   readonly refreshing: boolean;
   readonly hasMore: boolean;
@@ -355,13 +392,27 @@ export interface ConversationListView {
 export const EMPTY_CONVERSATIONS_OFFLINE = "主机离线时无法加载会话。连接恢复后会自动获取。";
 export const EMPTY_CONVERSATIONS_NONE = "该主机还没有会话。";
 
+function sliceWithUrgent(
+  rows: readonly ConversationRowView[],
+  limit: number,
+  showAll: boolean
+): { readonly visible: readonly ConversationRowView[]; readonly hiddenCount: number } {
+  if (showAll || rows.length <= limit) {
+    return { visible: rows, hiddenCount: 0 };
+  }
+  const visible = rows.filter((row, index) => index < limit || row.hasPendingDecision || row.isRunning);
+  return { visible, hiddenCount: rows.length - visible.length };
+}
+
 export function buildConversationListView(
   list: ConversationListState,
   connection: ConnectionState,
-  runs?: RunStoreState
+  runs?: RunStoreState,
+  options?: ConversationListViewOptions
 ): ConversationListView {
   const banner = buildConnectionBanner(connection);
   const readable = canReadConnection(connection.status);
+  const nowMs = options?.nowMs ?? Date.now();
 
   const runningConversationIds = new Set<string>();
   const pendingDecisionConversationIds = new Set<string>();
@@ -380,41 +431,186 @@ export function buildConversationListView(
     }
   }
 
-  const items: ConversationRowView[] = list.items.map((conversation: ConversationSummary) => {
-    const updatedAt = formatClock(conversation.lastMessageAt ?? conversation.updatedAt);
-    return {
+  const knownProjects: ProjectSummary[] = [];
+  const knownProjectIds = new Set<string>();
+  for (const project of options?.projects ?? []) {
+    if (knownProjectIds.has(project.projectId)) continue;
+    knownProjectIds.add(project.projectId);
+    knownProjects.push(project);
+  }
+
+  const sortedConversations = [...list.items].sort(compareConversationsByActivity);
+  const projectBuckets = new Map<string, ConversationRowView[]>();
+  const projectLatestMs = new Map<string, number>();
+  const projectLatestAt = new Map<string, string>();
+  const items: ConversationRowView[] = [];
+  const recentItems: ConversationRowView[] = [];
+
+  for (const conversation of sortedConversations) {
+    const rawProjectId =
+      typeof conversation.projectId === "string" && conversation.projectId.trim().length > 0
+        ? conversation.projectId.trim()
+        : null;
+    const activityTimestamp = conversationActivityTimestamp(conversation);
+    const updatedAt = formatConversationClock(activityTimestamp, nowMs);
+    const isRunning = runningConversationIds.has(conversation.conversationId);
+    const hasPendingDecision = pendingDecisionConversationIds.has(conversation.conversationId);
+    const row: ConversationRowView = {
       id: conversation.conversationId,
+      projectId: rawProjectId,
       title: previewText(conversation.title, 80),
-      subtitle: `${updatedAt} · ${shortId(conversation.conversationId)}`,
+      subtitle: shortId(conversation.conversationId),
       updatedAt,
       archived: conversation.archived,
-      isRunning: runningConversationIds.has(conversation.conversationId),
-      hasPendingDecision: pendingDecisionConversationIds.has(conversation.conversationId)
+      isRunning,
+      hasPendingDecision,
+      hasBadges: hasPendingDecision || isRunning || conversation.archived
+    };
+    items.push(row);
+
+    if (rawProjectId !== null && knownProjectIds.has(rawProjectId)) {
+      const bucket = projectBuckets.get(rawProjectId);
+      if (bucket) {
+        bucket.push(row);
+      } else {
+        projectBuckets.set(rawProjectId, [row]);
+      }
+      const parsedTs = Date.parse(activityTimestamp);
+      const activityMs = Number.isFinite(parsedTs) ? parsedTs : 0;
+      const previousMax = projectLatestMs.get(rawProjectId);
+      if (previousMax === undefined || activityMs > previousMax) {
+        projectLatestMs.set(rawProjectId, activityMs);
+        projectLatestAt.set(rawProjectId, updatedAt);
+      }
+    } else {
+      recentItems.push(row);
+    }
+  }
+
+  const sortedGroups = knownProjects
+    .map((project) => {
+      const groupItems = projectBuckets.get(project.projectId) ?? [];
+      return {
+        projectId: project.projectId,
+        name: previewText(project.name, 80) || shortId(project.projectId),
+        items: groupItems,
+        hasRunning: groupItems.some((item) => item.isRunning),
+        hasPendingDecision: groupItems.some((item) => item.hasPendingDecision),
+        latestActivityMs: projectLatestMs.get(project.projectId) ?? 0,
+        latestAt: projectLatestAt.get(project.projectId) ?? ""
+      };
+    })
+    .sort((a, b) => {
+      const aHasItems = a.items.length > 0 ? 1 : 0;
+      const bHasItems = b.items.length > 0 ? 1 : 0;
+      if (aHasItems !== bHasItems) return bHasItems - aHasItems;
+      if (a.latestActivityMs !== b.latestActivityMs) return b.latestActivityMs - a.latestActivityMs;
+      const nameCompare = a.name.localeCompare(b.name, "zh-Hans-CN");
+      if (nameCompare !== 0) return nameCompare;
+      return a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0;
+    });
+
+  const expandedSet = options?.expandedProjectIds;
+  const collapsedSet = options?.collapsedProjectIds;
+  const expandedFullSet = options?.expandedFullProjectIds;
+  const hasAnyUrgent = sortedGroups.some((group) => group.hasPendingDecision || group.hasRunning);
+  const defaultFirstId = hasAnyUrgent
+    ? null
+    : (sortedGroups.find((group) => group.items.length > 0)?.projectId ?? sortedGroups[0]?.projectId ?? null);
+
+  const projectGroups: ConversationProjectGroupView[] = sortedGroups.map((group) => {
+    const autoExpand = group.hasPendingDecision || group.hasRunning || group.projectId === defaultFirstId;
+    const expanded =
+      expandedSet?.has(group.projectId) === true ||
+      (autoExpand && collapsedSet?.has(group.projectId) !== true);
+    const sliced = expanded
+      ? sliceWithUrgent(group.items, PROJECT_PREVIEW_LIMIT, expandedFullSet?.has(group.projectId) === true)
+      : { visible: [] as readonly ConversationRowView[], hiddenCount: 0 };
+    const projectCursor = options?.projectCursors?.[group.projectId];
+    const loadingMore = options?.loadingProjectIds?.has(group.projectId) === true;
+    const canLoadMore =
+      readable &&
+      !loadingMore &&
+      (typeof projectCursor === "string" || (list.hasMore && projectCursor === undefined));
+
+    return {
+      projectId: group.projectId,
+      name: group.name,
+      totalCount: group.items.length,
+      visibleItems: sliced.visible,
+      hiddenCount: sliced.hiddenCount,
+      expanded,
+      hasRunning: group.hasRunning,
+      hasPendingDecision: group.hasPendingDecision,
+      latestAt: group.latestAt,
+      canLoadMore,
+      loadingMore
     };
   });
+
+  const showAllProjects = options?.showAllProjects === true;
+  let visibleProjectGroups: readonly ConversationProjectGroupView[];
+  if (showAllProjects || projectGroups.length <= PROJECT_LIST_LIMIT) {
+    visibleProjectGroups = projectGroups;
+  } else {
+    const picked = new Set<number>();
+    for (let i = 0; i < projectGroups.length; i += 1) {
+      const group = projectGroups[i];
+      if (group.hasPendingDecision || group.hasRunning || group.expanded) {
+        picked.add(i);
+      }
+    }
+    for (let i = 0; i < projectGroups.length && picked.size < PROJECT_LIST_LIMIT; i += 1) {
+      picked.add(i);
+    }
+    visibleProjectGroups = projectGroups.filter((_, index) => picked.has(index));
+  }
+  const hiddenProjectCount = projectGroups.length - visibleProjectGroups.length;
+
+  const showAllRecent = options?.showAllRecent === true;
+  const recentSlice = sliceWithUrgent(recentItems, RECENT_PREVIEW_LIMIT, showAllRecent);
+  const hasContent = projectGroups.length > 0 || recentItems.length > 0;
 
   return {
     banner,
     items,
+    projectGroups,
+    visibleProjectGroups,
+    hiddenProjectCount,
+    showAllProjects,
+    recentItems,
+    visibleRecentItems: recentSlice.visible,
+    hiddenRecentCount: recentSlice.hiddenCount,
+    showAllRecent,
+    totalProjectCount: projectGroups.length,
+    hasContent,
     loading: list.loading,
     refreshing: list.refreshing,
     hasMore: list.hasMore,
     cursor: list.cursor,
     truncated: list.truncated,
     error: list.error,
-    empty: list.loaded && items.length === 0 && !list.loading && list.error === null,
+    empty: list.loaded && items.length === 0 && projectGroups.length === 0 && !list.loading && list.error === null,
     emptyMessage: readable ? EMPTY_CONVERSATIONS_NONE : EMPTY_CONVERSATIONS_OFFLINE,
     loadMoreEnabled: readable && list.hasMore && !list.loading,
     refreshEnabled: readable && !list.loading
   };
 }
 
+interface ChatAgentView {
+  readonly name: string;
+  readonly iconKey?: string;
+  readonly iconSrc: string;
+}
+
 export interface ChatMessageView {
   readonly id: string;
   readonly role: MessageSummary["role"];
   readonly roleLabel: string;
+  readonly agent?: ChatAgentView;
   readonly text: string;
   readonly blocks: readonly MarkdownBlock[];
+  readonly waiting?: boolean;
   readonly truncated: boolean;
   readonly at: string;
 }
@@ -442,7 +638,7 @@ export interface ChatView {
   readonly sendPhase: SendPhase | null;
   /** Explicit status text for sending / submitted / error / unknown — never a text-based match. */
   readonly sendHint: string;
-  /** False while sending or while the outcome is unknown, so a second tap cannot start a send. */
+  /** False while a run is active, a send is in flight, or the send outcome is unknown. */
   readonly canSubmit: boolean;
   /** Header pill: 只读 / 本地 DEV / 管理员控制. */
   readonly modeLabel: string;
@@ -452,25 +648,12 @@ export interface ChatView {
   readonly decisions: readonly ChatDecisionView[];
 }
 
-export interface ChatStreamItemView {
-  readonly key: string;
-  readonly kind: RemoteStreamItem["kind"];
-  readonly badge: string;
-  readonly title: string;
-  readonly body: string;
-  readonly blocks?: readonly MarkdownBlock[];
-  readonly collapsible: boolean;
-  readonly collapsed: boolean;
-  readonly thinkingKey: string;
-  readonly tone: "neutral" | "error" | "ok" | "muted";
-}
-
 export interface ChatRunView {
   readonly runId: string;
   readonly status: TrackedRun["status"];
   readonly statusLabel: string;
   readonly isRunning: boolean;
-  readonly items: readonly ChatStreamItemView[];
+  readonly replyMessageId: string | null;
   readonly errorMessage: string;
   readonly canStop: boolean;
   readonly canConfirmStop: boolean;
@@ -496,7 +679,8 @@ export interface ChatRuntimeContext {
   readonly decisions: readonly TrackedDecision[];
   readonly stopState: StopActionState | null;
   readonly decisionState: (decisionId: RemoteId) => DecisionActionState | null;
-  readonly expandedThinkingIds?: ReadonlySet<string>;
+  readonly agents?: readonly AgentSummary[];
+  readonly failedAgentIcons?: ReadonlySet<string>;
   readonly isWechatAdmin?: boolean;
 }
 
@@ -586,8 +770,6 @@ export function roleLabelOf(role: MessageSummary["role"]): string {
 export const DEV_SEND_NOTICE = "本地 DEV 直连：可发送纯文本；消息与运行结果以服务端为准。";
 export const ADMIN_CHAT_NOTICE = "微信管理员控制：可发送纯文本、停止运行并响应审批；结果以主机确认为准。";
 
-const THINKING_PREVIEW_CHARS = 120;
-
 function runStatusLabel(status: TrackedRun["status"]): string {
   switch (status) {
     case "running":
@@ -615,141 +797,51 @@ function stopHintOf(state: StopActionState | null): string {
   }
 }
 
-function formatUsage(item: Extract<RemoteStreamItem, { kind: "usage" }>): string {
-  const parts: string[] = [];
-  if (item.inputTokens !== undefined) parts.push(`输入 ${item.inputTokens}`);
-  if (item.outputTokens !== undefined) parts.push(`输出 ${item.outputTokens}`);
-  if (item.totalTokens !== undefined) parts.push(`合计 ${item.totalTokens}`);
-  if (item.totalCost !== undefined) parts.push(`费用 ${item.totalCost}`);
-  return parts.length > 0 ? parts.join(" · ") : "无用量数据";
+function chatAgentView(agent?: AgentPresentation, failedIcons?: ReadonlySet<string>): ChatAgentView {
+  const iconKey = agent?.iconKey;
+  return {
+    name: renderMessageText(agent?.name, 120).trim() || "助手",
+    iconKey,
+    iconSrc: iconKey && !failedIcons?.has(iconKey) ? agentAvatarSrc(iconKey) : ""
+  };
 }
 
-/**
- * Plain-text projection of one stream item. Every string goes through `renderMessageText`; nothing
- * is interpreted as markup, a link or an executable surface.
- */
-export function buildStreamItemView(
-  item: RemoteStreamItem,
-  key: string,
-  expandedThinkingIds?: ReadonlySet<string>
-): ChatStreamItemView {
-  const base = { key, kind: item.kind, collapsible: false, collapsed: false, thinkingKey: "", tone: "neutral" as const };
-  switch (item.kind) {
-    case "text": {
-      const body = renderMessageText(item.content);
-      return {
-        ...base,
-        badge: item.role === "user" ? "我" : item.role === "system" ? "系统" : "助手",
-        title: "",
-        body,
-        blocks: parseMarkdown(body)
-      };
-    }
-    case "thinking": {
-      const expanded = expandedThinkingIds?.has(key) === true;
-      const full = renderMessageText(item.content);
-      return {
-        ...base,
-        badge: "思考",
-        title: expanded ? "点击收起" : "点击展开",
-        body: expanded ? full : renderMessageText(item.content, THINKING_PREVIEW_CHARS),
-        collapsible: true,
-        collapsed: !expanded,
-        thinkingKey: key,
-        tone: "muted"
-      };
-    }
-    case "tool-call": {
-      const meta = [item.toolKind, item.status].filter((part) => part !== undefined).join(" · ");
-      return {
-        ...base,
-        badge: "工具调用",
-        title: `${renderMessageText(item.tool, 128)}${meta ? ` · ${meta}` : ""}`,
-        body: item.inputPreview === undefined ? "" : renderMessageText(item.inputPreview, 600),
-        tone: item.status === "failed" ? "error" : item.status === "completed" ? "ok" : "neutral"
-      };
-    }
-    case "tool-result":
-      return {
-        ...base,
-        badge: "工具结果",
-        title: renderMessageText(item.tool, 128),
-        body: renderMessageText(item.content, 1_200),
-        tone: item.isError === true ? "error" : "neutral"
-      };
-    case "command":
-      return { ...base, badge: "命令", title: "", body: renderMessageText(item.command, 600) };
-    case "command-output":
-      return {
-        ...base,
-        badge: item.stream === "stderr" ? "输出·stderr" : "输出",
-        title: "",
-        body: renderMessageText(item.content, 1_200),
-        tone: item.stream === "stderr" ? "error" : "neutral"
-      };
-    case "file-edit":
-      return {
-        ...base,
-        badge: `文件·${item.action}`,
-        title: renderMessageText(item.path, 300),
-        body: item.patch === undefined ? "" : renderMessageText(item.patch, 1_200)
-      };
-    case "usage":
-      return { ...base, badge: "用量", title: "", body: formatUsage(item), tone: "muted" };
-    case "error":
-      return { ...base, badge: "错误", title: "", body: renderMessageText(item.message, 512), tone: "error" };
-    case "done":
-      return {
-        ...base,
-        badge: "完成",
-        title: "",
-        body: item.exitCode === undefined ? "" : `退出码 ${item.exitCode}`,
-        tone: item.exitCode === undefined || item.exitCode === 0 ? "ok" : "error"
-      };
-    default:
-      return { ...base, badge: "未知", title: "", body: "", tone: "muted" };
+function agentForRun(run: TrackedRun, thread: MessageThreadState, agents?: readonly AgentSummary[]): AgentPresentation | undefined {
+  const message = thread.items.find(item => item.runId === run.runId && thread.messageAgents?.has(item.messageId));
+  if (message) return thread.messageAgents?.get(message.messageId);
+  const agent = thread.conversationAgent;
+  if (!run.agentId || agent?.agentId === run.agentId) return agent;
+  return agents?.find(candidate => candidate.agentId === run.agentId) ?? (agent?.agentId ? undefined : agent);
+}
+
+function streamedReplyText(run: TrackedRun): string {
+  let replyText = "";
+  let lastMessageId: RemoteId | undefined;
+  for (const item of run.items) {
+    if (item.kind !== "text" || item.role !== "assistant") continue;
+    const text = renderMessageText(item.content);
+    const continuesReply = replyText.length > 0 && item.append === true &&
+      (item.messageId === undefined || item.messageId === lastMessageId);
+    if (!continuesReply && !text.trim()) continue;
+    replyText = replyText && !continuesReply ? `${replyText}\n\n${text}` : replyText + text;
+    if (!continuesReply) lastMessageId = item.messageId;
+    if (replyText.length > MAX_MESSAGE_RENDER_CHARS) return renderMessageText(replyText);
   }
+  return replyText;
 }
 
 function buildRunView(
   run: TrackedRun,
-  thread: MessageThreadState,
-  runtime: ChatRuntimeContext,
-  writable: boolean
+  stop: StopActionState | null,
+  writable: boolean,
+  replyMessageId: string | null,
+  awaitingReply: boolean
 ): ChatRunView | null {
-  const persistedNonEmpty = new Set(
-    thread.items.filter((message) => message.content.trim().length > 0).map((message) => message.messageId)
-  );
-  const persistedRunAssistant = thread.items.some(
-    (message) =>
-      message.role === "assistant" &&
-      message.runId === run.runId &&
-      message.content.trim().length > 0
-  );
-  const items: ChatStreamItemView[] = [];
-  run.items.forEach((item, index) => {
-    if (item.kind === "usage" || item.kind === "done") {
-      return;
-    }
-    if ((item.kind === "thinking" || item.kind === "text") && renderMessageText(item.content).trim().length === 0) {
-      return;
-    }
-    // The persisted transcript already shows this message: do not echo it twice.
-    if (item.kind === "text" && item.messageId !== undefined && persistedNonEmpty.has(item.messageId)) {
-      return;
-    }
-    // A finished run's assistant text is in the transcript once authoritative readback lands.
-    if (item.kind === "text" && run.status === "finished" && item.role === "assistant" && persistedRunAssistant) {
-      return;
-    }
-    items.push(buildStreamItemView(item, `${run.runId}:${index}`, runtime.expandedThinkingIds));
-  });
-  const stop = runtime.stopState;
   if (
     run.status === "finished" &&
     run.errorMessage === null &&
     stop?.phase !== "unknown" &&
-    (persistedRunAssistant || items.length === 0)
+    !awaitingReply
   ) {
     return null;
   }
@@ -759,7 +851,7 @@ function buildRunView(
     status: run.status,
     statusLabel: runStatusLabel(run.status),
     isRunning: run.status === "running",
-    items,
+    replyMessageId,
     errorMessage: run.errorMessage === null ? "" : renderMessageText(run.errorMessage, 512),
     canStop: writable && run.status === "running" && !locked,
     canConfirmStop: writable && stop?.phase === "unknown",
@@ -805,31 +897,77 @@ export function buildChatView(
   const readable = canReadConnection(connection.status);
   const writable = send?.enabled === true && readable;
   const isAdmin = runtime?.isWechatAdmin === true;
+  const run = runtime?.run ?? null;
+  const storedReply = run === null ? undefined : (
+    thread.items.find(message => message.role === "assistant" && message.runId === run.runId) ??
+    thread.items.find(message => message.role === "assistant" && message.runId === undefined &&
+      run.items.some(item => item.kind === "text" && item.role === "assistant" && item.messageId === message.messageId))
+  );
+  const storedText = renderMessageText(storedReply?.content);
+  const hasStoredReply = storedText.trim().length > 0 || storedReply?.truncated === true;
+  const liveText = run && (run.status === "running" || !hasStoredReply) ? streamedReplyText(run) : "";
+  // On reconnect the stream may contain only a suffix. Keep the stored prefix unless the
+  // stream clearly extends it. The run ID, not the text, determines which bubble to update.
+  const replyText = !hasStoredReply || liveText.startsWith(storedText) ? liveText : storedText;
+  const waitingForReply = run?.status === "running" && !hasStoredReply && !replyText.trim();
+  const waitingForStart = run?.status !== "running" && send?.state?.phase === "sending" &&
+    (run?.runId ?? null) === send.state.previousRunId;
+  const replyMessageId = run && (replyText || hasStoredReply || waitingForReply)
+    ? storedReply?.messageId ?? `live/${run.runId}` : null;
 
   const messages: ChatMessageView[] = thread.items
-    .filter(
-      (message) =>
-        !(
-          message.role === "assistant" &&
-          message.content.length === 0 &&
-          message.truncated !== true &&
-          runtime?.run?.status === "running" &&
-          message.runId === runtime.run.runId
-        )
-    )
     .map((message) => {
       // Never the raw value: control characters are removed and the length is bounded.
-      const text = renderMessageText(message.content);
+      const text = message === storedReply ? replyText : renderMessageText(message.content);
+      const agent = message.role === "assistant" ? chatAgentView(
+        thread.messageAgents?.get(message.messageId) ??
+          (run && message === storedReply ? agentForRun(run, thread, runtime?.agents) : thread.conversationAgent),
+        runtime?.failedAgentIcons
+      ) : undefined;
       return {
         id: message.messageId,
         role: message.role,
-        roleLabel: roleLabelOf(message.role),
+        roleLabel: agent?.name ?? roleLabelOf(message.role),
+        ...(agent ? { agent } : {}),
         text,
         blocks: parseMarkdown(text),
+        waiting: message === storedReply && waitingForReply,
         truncated: message.truncated === true,
         at: formatClock(message.createdAt)
       };
+    })
+    .filter(message => message.role !== "assistant" || message.waiting || message.truncated || message.text.trim());
+  if (run && !storedReply && replyMessageId) {
+    const agent = chatAgentView(agentForRun(run, thread, runtime?.agents), runtime?.failedAgentIcons);
+    messages.push({
+      id: replyMessageId,
+      role: "assistant",
+      roleLabel: agent.name,
+      agent,
+      text: replyText,
+      blocks: parseMarkdown(replyText),
+      waiting: waitingForReply,
+      truncated: false,
+      at: ""
     });
+  }
+  if (waitingForStart) {
+    const agent = chatAgentView(thread.conversationAgent, runtime?.failedAgentIcons);
+    messages.push({
+      id: `pending/${conversationId}`,
+      role: "assistant",
+      roleLabel: agent.name,
+      agent,
+      text: "",
+      blocks: [],
+      waiting: true,
+      truncated: false,
+      at: ""
+    });
+  }
+  const activeRun = run && runtime
+    ? buildRunView(run, runtime.stopState, writable, replyMessageId, !hasStoredReply && replyText.length > 0)
+    : null;
 
   return {
     banner,
@@ -842,7 +980,7 @@ export function buildChatView(
     loadedOlder: thread.loadedOlder,
     truncated: thread.truncated,
     error: thread.error,
-    empty: thread.loaded && messages.length === 0 && !thread.loading && thread.error === null,
+    empty: thread.loaded && messages.length === 0 && activeRun === null && !thread.loading && thread.error === null,
     emptyMessage: readable ? EMPTY_MESSAGES_NONE : EMPTY_MESSAGES_OFFLINE,
     loadOlderEnabled: readable && thread.hasMore && !thread.loading,
     readonlyNotice: send?.enabled === true ? (isAdmin ? ADMIN_CHAT_NOTICE : DEV_SEND_NOTICE) : READ_ONLY_NOTICE,
@@ -853,14 +991,12 @@ export function buildChatView(
     sendHint: resolveSendHint(send?.state ?? null, thread, runtime?.run ?? null),
     canSubmit:
       send?.enabled === true &&
+      run?.status !== "running" &&
       (send.state?.phase === undefined ||
         (send.state.phase !== "sending" && send.state.phase !== "unknown")) &&
       (send.draft ?? "").trim().length > 0,
     modeLabel: send?.enabled === true ? (isAdmin ? "管理员控制" : "本地 DEV") : "只读",
-    activeRun:
-      runtime?.run === null || runtime?.run === undefined
-        ? null
-        : buildRunView(runtime.run, thread, runtime, writable),
+    activeRun,
     decisions: runtime === undefined ? [] : buildDecisionViews(runtime, writable)
   };
 }

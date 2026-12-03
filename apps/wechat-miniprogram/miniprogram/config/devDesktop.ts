@@ -189,6 +189,80 @@ export function resolveDevDesktopTarget(
   };
 }
 
+export const DEV_DESKTOP_LAN_QR_PREFIX = "freebuddy-dev-lan://connect/v1?";
+export const MAX_DEV_DESKTOP_LAN_QR_CHARS = 640;
+
+export type DevDesktopLanQrParseResult =
+  | { readonly ok: true; readonly ip: string; readonly token: string }
+  | { readonly ok: false; readonly reason: string };
+
+const INVALID_LAN_QR_MESSAGE = "不是有效的局域网开发版二维码，请扫描启动端终端打印的 --lan 二维码。";
+
+/**
+ * Strictly validates a develop-only LAN connect QR payload (`freebuddy-dev-lan://connect/v1?ip=...&token=...`).
+ *
+ * Unknown query keys, formal M4 pairing QRs, public IPs, hostnames, ports, fragments, and whitespace are rejected,
+ * and neither the raw payload nor the token is ever echoed in error messages.
+ */
+export function parseDevDesktopLanQrPayload(raw: unknown): DevDesktopLanQrParseResult {
+  if (typeof raw !== "string" || raw.length === 0) {
+    return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+  }
+  if (raw.length > MAX_DEV_DESKTOP_LAN_QR_CHARS || /\s/.test(raw) || raw.includes("#")) {
+    return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+  }
+  if (!raw.startsWith(DEV_DESKTOP_LAN_QR_PREFIX)) {
+    return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+  }
+  const query = raw.slice(DEV_DESKTOP_LAN_QR_PREFIX.length);
+  if (query.length === 0) {
+    return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+  }
+
+  let ip: string | undefined;
+  let token: string | undefined;
+  for (const part of query.split("&")) {
+    if (part.length === 0) {
+      return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+    }
+    const eq = part.indexOf("=");
+    if (eq <= 0) {
+      return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+    }
+    const rawKey = part.slice(0, eq);
+    const rawVal = part.slice(eq + 1);
+    let key: string;
+    let value: string;
+    try {
+      key = decodeURIComponent(rawKey);
+      value = decodeURIComponent(rawVal);
+    } catch {
+      return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+    }
+    if (key === "ip") {
+      if (ip !== undefined) {
+        return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+      }
+      ip = value;
+    } else if (key === "token") {
+      if (token !== undefined) {
+        return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+      }
+      token = value;
+    } else {
+      return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+    }
+  }
+
+  if (ip === undefined || !isPrivateLanIpv4(ip)) {
+    return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+  }
+  if (token === undefined || token.length === 0 || token.length > 512 || /\s/.test(token)) {
+    return { ok: false, reason: INVALID_LAN_QR_MESSAGE };
+  }
+  return { ok: true, ip, token };
+}
+
 /** Shown on the entry so a DEV connection is never mistaken for a WeChat administrator login. */
 export const DEV_DESKTOP_NOTICE =
   "仅 develop 构建可用：直连固定本机地址 127.0.0.1:29082 与固定主机 host_dev_desktop。" +

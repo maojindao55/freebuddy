@@ -21,8 +21,7 @@
  * decides whether a connection resumes or takes a snapshot, whether an event may be applied, and
  * how a snapshot replaces the caches. This file only hands it the frames the transport admitted.
  *
- * Deliberately *not* here: no page, no UI state and no terminal. The only write is the gated
- * single-method seam in `services/writeRpc.ts`; the App owns its pending state in `sendFlow.ts`.
+ * The App owns pending writes and uses the typed, gated methods in `services/writeRpc.ts`.
  */
 
 import { getHostTargetRegistry, type HostTargetRegistry, type HostTargetState } from "../config/hostTarget";
@@ -40,10 +39,11 @@ import { createRpcClient, type RpcClient, type RpcFailure } from "./rpcClient";
 import { createResumeManager, type ResumeManager } from "./resumeManager";
 import type { ResumeCursorStorage } from "./resumeCursorStorage";
 import { createActionFlow, type ActionFlow } from "./actionFlow";
+import { createConversationCreateFlow } from "./conversationCreateFlow";
 import { createSendFlow, type SendFlow } from "./sendFlow";
 import {
+  CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
-  M5_WRITE_ALLOWLIST,
   type SecureEntropy,
   type WriteRpcApi
 } from "./writeRpc";
@@ -157,13 +157,14 @@ export interface AdminConnection {
    */
   suspend(): void;
   readonly reads: ReadRpcApi;
-  /** Single-method typed write seam. No generic `call(method, ...)` is exposed. */
+  /** Typed write seam. No generic `call(method, ...)` is exposed. */
   readonly writes: WriteRpcApi;
+  readonly creations: ReturnType<typeof createConversationCreateFlow>;
   /** App-owned pending send state: phases, drafts, keys and recovery hints. */
   readonly sends: SendFlow;
   /** App-owned stop/decision state: single-flight, unknown-outcome lock, same-key recovery. */
   readonly actions: ActionFlow;
-  /** Full gate for the one supported write, including online + selected host. */
+  /** Full write gate, including online + selected host. */
   canWrite(): boolean;
   /** Recovery + cache coordination. Pages read state from here, never from the socket. */
   readonly state: AdminState;
@@ -217,7 +218,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     isoNow: options.isoNow,
     nextId,
     maxPending: options.maxPending,
-    writeAllowlist: M5_WRITE_ALLOWLIST
+    writeAllowlist: CONVERSATION_WRITE_ALLOWLIST
   });
 
   const socket = createRelaySocket({
@@ -374,10 +375,12 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     canWrite: canWriteNow,
     isoNow: options.isoNow
   });
+  const creations = createConversationCreateFlow(writes, stores.conversations);
 
   const sends: SendFlow = createSendFlow({
     writes,
     getHostId: () => hostTarget.getHostId(),
+    getLatestRunId: (conversationId) => stores.runs.latestRunForConversation(conversationId)?.runId ?? null,
     // The readback is the same path the chat page already uses; no new protocol call.
     loadMessages: (conversationId) => state.loadMessages(conversationId, true)
   });
@@ -435,6 +438,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       }
       sends.onHostChanged(previous, target.hostId);
       actions.onHostChanged(previous, target.hostId);
+      creations.reset();
       // Establish the new host's baseline now, while the transport is still usable.
       if (target.hostId !== null) {
         state.onAuthenticated();
@@ -474,6 +478,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       rpcClient.rejectAll(DISCONNECTED_FAILURE);
       sends.onSessionEnded();
       actions.onSessionEnded();
+      creations.reset();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
       state.clearAll();
     },
@@ -548,6 +553,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       rpcClient.dispose();
       sends.onSessionEnded();
       actions.onSessionEnded();
+      creations.reset();
       eventListeners.clear();
       snapshotListeners.clear();
     },
@@ -568,6 +574,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
 
     reads,
     writes,
+    creations,
     sends,
     actions,
     canWrite: canWriteNow,

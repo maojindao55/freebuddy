@@ -15,14 +15,17 @@ import { createConversationStore } from "../miniprogram/stores/conversationStore
 import type { ConversationListState } from "../miniprogram/stores/conversationStore";
 import { createMessageStore } from "../miniprogram/stores/messageStore";
 import { pickSnapshotPayload } from "../miniprogram/stores/entityFields";
-import type { ConversationSummary, MessageSummary } from "../miniprogram/protocol/remote.generated";
+import type { ConversationSummary, MessageSummary, ProjectSummary } from "../miniprogram/protocol/remote.generated";
 import {
   EMPTY_CONVERSATIONS_NONE,
   EMPTY_CONVERSATIONS_OFFLINE,
   EMPTY_MESSAGES_NONE,
   EMPTY_MESSAGES_OFFLINE,
   MAX_MESSAGE_RENDER_CHARS,
+  PROJECT_LIST_LIMIT,
+  PROJECT_PREVIEW_LIMIT,
   READ_ONLY_NOTICE,
+  RECENT_PREVIEW_LIMIT,
   ROUTES,
   buildChatView,
   buildConnectionBanner,
@@ -33,6 +36,8 @@ import {
   renderMessageText,
   roleLabelOf
 } from "../miniprogram/services/pageViews";
+import { createRunStore } from "../miniprogram/stores/runStore";
+import { formatConversationClock } from "../miniprogram/utils/view";
 import type { ConnectionStatus } from "../miniprogram/services/relaySocket";
 import { ISOTIME, conversationSummary, messageSummary, snapshotPayload } from "./helpers/fakeTransport";
 
@@ -268,6 +273,164 @@ describe("conversation list view", () => {
   test("truncation is reported, not hidden", () => {
     const state = listState([conversationSummary()], { truncated: true });
     assert.equal(buildConversationListView(state, connectionState("online")).truncated, true);
+  });
+
+  test("formatConversationClock distinguishes same day, same year, and earlier years", () => {
+    const now = new Date(2026, 8, 14, 15, 30, 0).getTime();
+    const sameDay = new Date(2026, 8, 14, 9, 5, 0).toISOString();
+    const sameYear = new Date(2026, 7, 3, 21, 7, 0).toISOString();
+    const priorYear = new Date(2025, 11, 31, 23, 59, 0).toISOString();
+
+    assert.equal(formatConversationClock(sameDay, now), "09:05");
+    assert.equal(formatConversationClock(sameYear, now), "08-03 21:07");
+    assert.equal(formatConversationClock(priorYear, now), "2025-12-31");
+    assert.equal(formatConversationClock("not-a-date", now), "--:--");
+  });
+
+  test("groups conversations by project, sorts groups and rows by activity, and routes unassigned rows to recent", () => {
+    const projects: ProjectSummary[] = [
+      { projectId: "p-empty", name: "Empty Repo", updatedAt: "2026-09-14T12:00:00.000Z" },
+      { projectId: "p-older", name: "Older Project", updatedAt: "2026-09-14T08:00:00.000Z" },
+      { projectId: "p-newer", name: "Newer Project", updatedAt: "2026-09-14T09:00:00.000Z" }
+    ];
+    const items = [
+      conversationSummary({
+        conversationId: "c-old-p",
+        projectId: "p-older",
+        title: "Old project chat",
+        updatedAt: "2026-09-14T08:00:00.000Z"
+      }),
+      conversationSummary({
+        conversationId: "c-new-1",
+        projectId: "p-newer",
+        title: "Older in newer project",
+        updatedAt: "2026-09-14T09:00:00.000Z"
+      }),
+      conversationSummary({
+        conversationId: "c-new-2",
+        projectId: "p-newer",
+        title: "Latest in newer project",
+        updatedAt: "2026-09-14T09:00:00.000Z",
+        lastMessageAt: "2026-09-14T11:30:00.000Z"
+      }),
+      conversationSummary({
+        conversationId: "c-unassigned",
+        title: "Unassigned chat",
+        updatedAt: "2026-09-14T10:00:00.000Z"
+      }),
+      conversationSummary({
+        conversationId: "c-orphan",
+        projectId: "p-deleted",
+        title: "Orphan chat",
+        updatedAt: "2026-09-14T09:30:00.000Z"
+      })
+    ];
+    const view = buildConversationListView(
+      listState(items),
+      connectionState("online"),
+      undefined,
+      { projects, nowMs: Date.parse("2026-09-14T12:00:00.000Z") }
+    );
+
+    assert.deepEqual(
+      view.projectGroups.map((group) => group.projectId),
+      ["p-newer", "p-older", "p-empty"]
+    );
+    assert.deepEqual(
+      view.projectGroups[0].visibleItems.map((row) => row.id),
+      ["c-new-2", "c-new-1"]
+    );
+    assert.equal(view.projectGroups[0].expanded, true, "first active project auto-expands");
+    assert.equal(view.projectGroups[1].expanded, false);
+    assert.equal(view.projectGroups[2].expanded, false);
+    assert.deepEqual(
+      view.recentItems.map((row) => row.id),
+      ["c-unassigned", "c-orphan"]
+    );
+    assert.equal(view.items[0].subtitle, "c-new-2", "subtitle drops duplicated timestamp");
+    assert.equal(view.items[0].hasBadges, false);
+  });
+
+  test("auto-expands urgent projects, respects collapse overrides, and enforces preview limits without hiding urgent items", () => {
+    const runs = createRunStore();
+    runs.onRunStarted({ runId: "r-urgent", conversationId: "c-p2-urgent" });
+    runs.onDecisionRequested({
+      decisionId: "d-recent",
+      kind: "permission",
+      runId: "r-recent",
+      conversationId: "c-recent-9" as string,
+      summary: "Need approval"
+    });
+
+    const projects: ProjectSummary[] = [];
+    for (let i = 0; i < PROJECT_LIST_LIMIT + 2; i += 1) {
+      projects.push({
+        projectId: `p-${i}`,
+        name: `Project ${i}`,
+        updatedAt: "2026-09-14T10:00:00.000Z"
+      });
+    }
+
+    const conversations: Record<string, unknown>[] = [];
+    const baseMs = Date.parse("2026-09-14T10:00:00.000Z");
+    for (let i = 0; i < PROJECT_LIST_LIMIT + 2; i += 1) {
+      conversations.push(
+        conversationSummary({
+          conversationId: `c-p${i}-head`,
+          projectId: `p-${i}`,
+          updatedAt: new Date(baseMs - i * 60_000).toISOString()
+        })
+      );
+    }
+    for (let j = 0; j < PROJECT_PREVIEW_LIMIT + 2; j += 1) {
+      conversations.push(
+        conversationSummary({
+          conversationId: j === PROJECT_PREVIEW_LIMIT + 1 ? "c-p2-urgent" : `c-p2-${j}`,
+          projectId: "p-2",
+          updatedAt: new Date(baseMs - (j + 10) * 60_000).toISOString()
+        })
+      );
+    }
+    for (let k = 0; k < RECENT_PREVIEW_LIMIT + 2; k += 1) {
+      conversations.push(
+        conversationSummary({
+          conversationId: `c-recent-${k}`,
+          updatedAt: new Date(baseMs - k * 60_000).toISOString()
+        })
+      );
+    }
+
+    const view = buildConversationListView(
+      listState(conversations),
+      connectionState("online"),
+      runs.getState(),
+      { projects, collapsedProjectIds: new Set(["p-2"]) }
+    );
+
+    assert.equal(view.projectGroups[2].expanded, false, "collapsedProjectIds overrides auto-expand");
+    assert.equal(view.visibleProjectGroups.length, PROJECT_LIST_LIMIT);
+    assert.equal(view.hiddenProjectCount, 2);
+
+    const expandedView = buildConversationListView(
+      listState(conversations),
+      connectionState("online"),
+      runs.getState(),
+      { projects }
+    );
+    const p2 = expandedView.projectGroups.find((g) => g.projectId === "p-2");
+    assert.ok(p2);
+    assert.equal(p2.expanded, true);
+    assert.equal(p2.visibleItems.length, PROJECT_PREVIEW_LIMIT + 1, "urgent item stays visible past preview limit");
+    assert.ok(p2.visibleItems.some((item) => item.id === "c-p2-urgent"));
+    assert.equal(p2.hiddenCount, 2);
+
+    assert.equal(
+      expandedView.visibleRecentItems.length,
+      RECENT_PREVIEW_LIMIT + 1,
+      "urgent recent row stays visible past recent preview limit"
+    );
+    assert.ok(expandedView.visibleRecentItems.some((item) => item.id === "c-recent-9"));
+    assert.equal(expandedView.hiddenRecentCount, 1);
   });
 });
 

@@ -8,11 +8,29 @@
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
-import { readConversationId } from "../../services/pageViews";
-import { createChatController, type ChatController, type ChatPageData } from "./controller";
+import { readConversationId, ROUTES } from "../../services/pageViews";
+import { attachPageTheme, type ThemePageData } from "../../services/theme";
+import { createChatController, EMPTY_MODEL_PICKER, type ChatController, type ChatPageData } from "./controller";
+
+function readHeaderInsets() {
+  const window = wx.getWindowInfo?.() ?? wx.getSystemInfoSync();
+  const capsule = wx.getMenuButtonBoundingClientRect?.();
+  const top = window.statusBarHeight || 0;
+  if (!capsule || capsule.height <= 0 || capsule.top < top || capsule.left <= 0 || capsule.left >= window.windowWidth) {
+    return { top, height: 44, right: 104 };
+  }
+  return {
+    top,
+    height: Math.max(44, capsule.height + 2 * (capsule.top - top)),
+    right: window.windowWidth - capsule.left + 8
+  };
+}
 
 Page({
   data: {
+    theme: "light",
+    themePreference: "system",
+    themeLabel: "跟随系统",
     banner: {
       status: "signedOut",
       tone: "neutral",
@@ -40,20 +58,25 @@ Page({
     sendPhase: null,
     sendHint: "",
     canSubmit: false,
+    canPickModel: false,
+    modelPicker: EMPTY_MODEL_PICKER,
     modeLabel: "只读",
     activeRun: null,
-    decisions: []
-  } as ChatPageData,
+    decisions: [],
+    headerInsets: { top: 0, height: 44, right: 104 }
+  } as ChatPageData & ThemePageData & { headerInsets: ReturnType<typeof readHeaderInsets> },
 
   controller: null as ChatController | null,
+  unsubscribeTheme: null as (() => void) | null,
 
   onLoad(query: Record<string, unknown>) {
+    this.setData({ headerInsets: readHeaderInsets() });
     const conversationId = readConversationId(query);
     if (conversationId === null) {
       // A chat page without a valid id has nothing to read; refusing here beats issuing a request
       // the protocol would reject anyway.
       getPageRuntime().showToast({ title: "缺少有效的会话 ID" });
-      getPageRuntime().navigateBack(1);
+      this.onBack();
       return;
     }
     const session = getAppSession();
@@ -67,14 +90,30 @@ Page({
   },
 
   onShow() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
     this.controller?.start();
   },
 
+  onResize() {
+    this.setData({ headerInsets: readHeaderInsets() });
+  },
+
+  onBack() {
+    const runtime = getPageRuntime();
+    if (getCurrentPages().length > 1) runtime.navigateBack(1);
+    else runtime.reLaunch(ROUTES.conversations);
+  },
+
   onHide() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.controller?.stop();
   },
 
   onUnload() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.controller?.stop();
   },
 
@@ -92,6 +131,18 @@ Page({
 
   onSend() {
     this.controller?.onSend();
+  },
+
+  onOpenModelPicker() {
+    this.controller?.onOpenModelPicker();
+  },
+
+  onCloseModelPicker() {
+    this.controller?.onCloseModelPicker();
+  },
+
+  onSelectModel(event: DatasetEventLike) {
+    this.controller?.onSelectModel(event?.currentTarget?.dataset?.id);
   },
 
   onStopRun(_event: DatasetEventLike) {
@@ -116,7 +167,7 @@ Page({
     this.controller?.onConfirmDecision(event?.currentTarget?.dataset?.id);
   },
 
-  onToggleThinking(event: DatasetEventLike) {
-    this.controller?.onToggleThinking(event?.currentTarget?.dataset?.key);
+  onAgentAvatarError(event: DatasetEventLike) {
+    this.controller?.onAgentAvatarError(event?.currentTarget?.dataset?.key);
   }
 });

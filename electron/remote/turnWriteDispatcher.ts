@@ -1,15 +1,26 @@
+import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
-import type { RemoteErrorCode, RpcRequestFrame } from "@freebuddy/protocol/remote";
+import type { ConversationSummary, RemoteErrorCode, RemoteMethodParamsMap, RpcRequestFrame } from "@freebuddy/protocol/remote";
+import { getAdapterDefinition } from "../cli/adapters.js";
+import { runAsCaller } from "../cli/callerContext.js";
+import { createConversation, setConversationConfigOptionOverrides, notifyConversationsChanged as notifyDesktopConversationsChanged } from "../cli/conversations.js";
 import { getDb } from "../cli/db.js";
+import { listCliMembers } from "../cli/members.js";
+import { getProject } from "../cli/projects.js";
+import { getMessageQueue } from "../cli/messageQueue.js";
+import { getOwnerUser } from "../cli/users.js";
 import { broadcastEvent } from "../eventBus.js";
 import { createRemoteWriteGuard, type RemoteWriteGuardError, type RemoteWriteGuardResult } from "./writeRequestGuard.js";
 import type { RemoteTurnCoordinator, RemoteTurnEventMeta, RemoteTurnResult } from "./turnCoordinator.js";
 import type { RemoteEventInput } from "./eventRingBuffer.js";
 import { projectRemoteStreamItems } from "./streamProjection.js";
+import { projectRemoteConversation } from "./snapshotService.js";
+import { modelContext } from "./conversationModels.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
 
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_TRACKED_KEYS = 64;
+const REPLY_CHECKPOINT_INTERVAL_MS = 1_000;
 
 export type TurnWriteDispatcher = (
   request: RpcRequestFrame,
@@ -56,10 +67,8 @@ function mappedStartError(error: unknown): RemoteWriteGuardError {
 }
 
 /**
- * Main-process dispatcher for all M5 turn write methods (`conversation.send`,
- * `run.stop`, `permission.respond`, `authentication.respond`). Enforces protocol
- * validation, expiry checks, and durable SQLite at-most-once reservation before
- * mutating local host state.
+ * Main-process dispatcher for conversation creation and turn control. Enforces
+ * protocol validation, expiry checks and SQLite idempotency for each write.
  */
 export function createTurnWriteDispatcher(input: {
   database?: Database | (() => Database);
@@ -79,6 +88,7 @@ export function createTurnWriteDispatcher(input: {
   const notifyMessagesChanged = input.notifyMessagesChanged ?? ((conversationId: string) => {
     try { broadcastEvent("messages://changed", { conversationId }); } catch { /* event fan-out isolated */ }
   });
+  const checkpointClock = input.now ?? (() => performance.now());
   const notifyConversationsChanged = input.notifyConversationsChanged ?? ((conversationId: string) => {
     try { broadcastEvent("conversations://changed", { conversationId }); } catch { /* event fan-out isolated */ }
   });
@@ -89,6 +99,90 @@ export function createTurnWriteDispatcher(input: {
   const pendingRemoteDecisionAllow = new Map<string, boolean>();
 
   return async (request, publish) => {
+    if (request.payload.method === "conversation.setModel") {
+      let changedConversationId: string | undefined;
+      const guarded = await guard.executeWithReceipt<DispatchOutcome>(request, (validated, database) => {
+        if (database !== getDb()) throw new Error("Conversation storage differs from receipt storage");
+        const { conversationId, modelId } = validated.payload.params as RemoteMethodParamsMap["conversation.setModel"];
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, () => {
+          const context = modelContext(conversationId);
+          if (!context) {
+            return { ok: false, error: { code: "not_found", message: "Conversation was not found", retryable: false } };
+          }
+          const choice = context.choices?.get(modelId);
+          if (!choice || !context.optionId) {
+            return { ok: false, error: { code: "conflict", message: "Model is no longer available", retryable: false } };
+          }
+          if (getMessageQueue(conversationId).busy) {
+            return { ok: false, error: { code: "conflict", message: "Conversation already has an active run", retryable: false } };
+          }
+          setConversationConfigOptionOverrides(conversationId, {
+            ...context.conversation.configOptionOverrides,
+            [context.optionId]: choice.value
+          });
+          changedConversationId = conversationId;
+          return { ok: true, value: { conversationId, current: choice.model } };
+        });
+      });
+      if (guarded.ok && guarded.value.ok && changedConversationId) {
+        try { notifyDesktopConversationsChanged(changedConversationId); } catch { /* event fan-out isolated */ }
+      }
+      return guarded.ok ? guarded.value : guarded;
+    }
+
+    if (request.payload.method === "conversation.create") {
+      let created: ConversationSummary | undefined;
+      const guarded = await guard.executeWithReceipt<DispatchOutcome>(request, (validated, database) => {
+        if (database !== getDb()) throw new Error("Conversation storage differs from receipt storage");
+        const { projectId, agentId, title } = validated.payload.params as RemoteMethodParamsMap["conversation.create"];
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, () => {
+          const project = getProject(projectId);
+          if (!project) {
+            return { ok: false, error: { code: "not_found", message: "Project was not found", retryable: false } };
+          }
+          const member = listCliMembers().find(candidate =>
+            (agentId === undefined || candidate.id === agentId) && candidate.enabled === true && getAdapterDefinition(candidate.cli.adapter));
+          if (!member) {
+            return { ok: false, error: { code: "conflict", message: "Agent is unavailable", retryable: false } };
+          }
+          const chosenTitle = title?.trim();
+          const conversation = createConversation({
+            id: randomUUID(),
+            title: chosenTitle || "新会话",
+            titleSource: chosenTitle ? "user" : "default",
+            agentId: member.id,
+            agentName: member.name,
+            adapter: member.cli.adapter,
+            cwd: project.primaryPath,
+            projectId: project.id,
+            approvalMode: member.cli.approvalMode,
+            skillIds: member.cli.skillIds
+          });
+          created = projectRemoteConversation(conversation);
+          return { ok: true, value: {
+            conversationId: conversation.id,
+            projectId: project.id,
+            title: created.title,
+            createdAt: conversation.createdAt
+          } };
+        }, true);
+      });
+      if (!guarded.ok) return guarded;
+      if (guarded.value.ok && created) {
+        safePublish(publish, { name: "conversation.created", data: { ...created } });
+        try { notifyDesktopConversationsChanged(); } catch { /* event fan-out isolated */ }
+      }
+      return guarded.value;
+    }
+
     const guarded = await guard.execute<DispatchOutcome>(request, async validated => {
       const method = validated.payload.method;
 
@@ -98,6 +192,7 @@ export function createTurnWriteDispatcher(input: {
         let startedPublished = false;
         let sawError = false;
         let streamIndex = 0;
+        let replyCheckpointAt: number | undefined;
         const requestToDecision = new Map<string, string>();
 
         const ensureStarted = (runId: string, convId: string, agentId?: string) => {
@@ -197,8 +292,18 @@ export function createTurnWriteDispatcher(input: {
                 }
               });
             }
+            // A client that only received the suffix after a reconnect needs occasional
+            // stored text. The stream already carries every new chunk to caught-up clients.
+            if (projected.some(item => item.kind === "text" && item.role === "assistant" && item.content.length > 0)) {
+              const now = checkpointClock();
+              if (replyCheckpointAt === undefined) {
+                replyCheckpointAt = now;
+              } else if (now - replyCheckpointAt >= REPLY_CHECKPOINT_INTERVAL_MS) {
+                replyCheckpointAt = now;
+                try { notifyMessagesChanged(convId); } catch { /* isolated */ }
+              }
+            }
           }
-          try { notifyMessagesChanged(convId); } catch { /* event fan-out must not affect the running turn */ }
         };
 
         try {

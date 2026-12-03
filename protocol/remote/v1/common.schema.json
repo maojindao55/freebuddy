@@ -153,6 +153,7 @@
         "agent.list",
         "conversation.list",
         "conversation.get",
+        "conversation.models",
         "message.list",
         "task.list",
         "task.readLog",
@@ -166,6 +167,7 @@
       "type": "string",
       "enum": [
         "conversation.create",
+        "conversation.setModel",
         "conversation.rename",
         "conversation.archive",
         "conversation.delete",

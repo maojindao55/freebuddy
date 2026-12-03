@@ -6,10 +6,12 @@ import Database from "better-sqlite3";
 import Ajv2020 from "ajv/dist/2020.js";
 
 import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
+import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
 import { projectMessageContent, SnapshotService } from "../../dist-electron/remote/snapshotService.js";
 import { appendMessage, createConversation } from "../../dist-electron/cli/conversations.js";
 import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
-import { createProject } from "../../dist-electron/cli/projects.js";
+import { createProject, listProjects } from "../../dist-electron/cli/projects.js";
+import { upsertOverride } from "../../dist-electron/cli/store.js";
 import { createUser } from "../../dist-electron/cli/users.js";
 import { broadcastEvent } from "../../dist-electron/eventBus.js";
 
@@ -17,6 +19,9 @@ const commonSchema = JSON.parse(readFileSync(path.join(process.cwd(), "protocol/
 const validator = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
 validator.addSchema(commonSchema);
 const validateMessageSummary = validator.compile({ $ref: `${commonSchema.$id}#/$defs/MessageSummary` });
+const conversationSchema = JSON.parse(readFileSync(path.join(process.cwd(), "protocol/remote/v1/methods/conversation.schema.json"), "utf8"));
+validator.addSchema(conversationSchema);
+const validateMessagePage = validator.compile({ $ref: `${conversationSchema.$id}#/$defs/message.list.result` });
 
 const hostId = "host_projection";
 const status = () => ({
@@ -198,6 +203,25 @@ test("message summaries preserve stored message IDs and expose the linked run ID
   assert.equal(validateMessageSummary(summary), true, JSON.stringify(validateMessageSummary.errors));
 }));
 
+test("message.list carries the current Agent and honors the historical author's desktop icon", () => withStore(() => {
+  upsertOverride({ id: "cursor-agent-acp", icon: "lobehub:Gemini" });
+  appendMessage({ id: "m_cursor", conversationId: "conv_projection", role: "assistant", status: "done",
+    content: "Previous response", agentId: "cli-cursor-agent-acp", agentName: "Cursor", adapter: "cursor-agent-acp" });
+  addMessage("m_legacy", "assistant", "Legacy response");
+  addMessage("m_user", "user", "Question");
+
+  const snapshots = new SnapshotService(status, () => 0);
+  const page = snapshots.messagePage("conv_projection");
+  assert.equal(validateMessagePage(page), true, JSON.stringify(validateMessagePage.errors));
+  assert.deepEqual(page.conversationAgent, { agentId: "agent_projection", name: "Agent", iconKey: "openai" });
+  assert.deepEqual(page.messageAgents, {
+    m_cursor: { agentId: "cli-cursor-agent-acp", name: "Cursor", iconKey: "gemini" },
+    m_legacy: page.conversationAgent
+  });
+  upsertOverride({ id: "cursor-agent-acp", icon: "https://example.test/avatar.png" });
+  assert.equal(snapshots.messagePage("conv_projection").messageAgents.m_cursor.iconKey, undefined);
+}));
+
 test("message.list omits invalid legacy task IDs without dropping message content", () => withStore(() => {
   const content = JSON.stringify([{ kind: "text", role: "assistant", content: "legacy message content" }]);
   const fixtures = [
@@ -217,3 +241,88 @@ test("message.list omits invalid legacy task IDs without dropping message conten
     assert.equal(Object.hasOwn(summary, "runId"), false);
   }
 }));
+
+test("SnapshotService resolves cwd-matched projectId, respects projectDetached, and AdminDispatcher pages older project conversations", async () => {
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  try {
+    createUser({ username: "owner", password: "password123", isOwner: true });
+    const projectA = createProject({ name: "Project A", folders: ["/tmp/proj-a"], primaryPath: "/tmp/proj-a" });
+    const projectB = createProject({ name: "Project B", folders: ["/tmp/proj-b"], primaryPath: "/tmp/proj-b" });
+    listProjects();
+
+    createConversation({
+      id: "conv_cwd_fallback",
+      title: "Cwd fallback",
+      agentId: "agent_projection",
+      agentName: "Agent",
+      adapter: "codex",
+      cwd: "/tmp/proj-a"
+    }, { autoAssignProject: false });
+    database.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?").run("2026-09-02T10:00:00.000Z", "conv_cwd_fallback");
+
+    createConversation({
+      id: "conv_detached",
+      title: "Detached",
+      agentId: "agent_projection",
+      agentName: "Agent",
+      adapter: "codex",
+      cwd: "/tmp/proj-a",
+      metadata: { projectDetached: true }
+    }, { autoAssignProject: false });
+    database.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?").run("2026-09-02T09:00:00.000Z", "conv_detached");
+
+    createConversation({
+      id: "conv_old_a",
+      title: "Older Project A",
+      agentId: "agent_projection",
+      agentName: "Agent",
+      adapter: "codex",
+      projectId: projectA.id
+    });
+    database.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?").run("2020-01-01T00:00:00.000Z", "conv_old_a");
+
+    const baseMs = Date.parse("2026-09-10T00:00:00.000Z");
+    const updateStmt = database.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?");
+    for (let i = 0; i < 105; i += 1) {
+      const id = `conv_b_${String(i).padStart(3, "0")}`;
+      createConversation({
+        id,
+        title: `Project B ${i}`,
+        agentId: "agent_projection",
+        agentName: "Agent",
+        adapter: "codex",
+        projectId: projectB.id
+      });
+      updateStmt.run(new Date(baseMs + i * 1000).toISOString(), id);
+    }
+
+    const snapshots = new SnapshotService(status, () => 0);
+    assert.equal(snapshots.conversation("conv_cwd_fallback")?.projectId, projectA.id);
+    assert.equal(snapshots.conversation("conv_detached")?.projectId, undefined);
+    assert.equal(snapshots.conversations().some(item => item.projectId === projectA.id), false);
+
+    const dispatcher = new AdminDispatcher(hostId, snapshots);
+    const response = await dispatcher.dispatch({
+      v: 1,
+      type: "rpc.request",
+      id: "msg_proj_a_list",
+      hostId,
+      sentAt: new Date().toISOString(),
+      payload: {
+        method: "conversation.list",
+        params: { projectId: projectA.id, limit: 50 }
+      }
+    });
+    assert.equal(response?.type, "rpc.response");
+    assert.equal(response?.payload.ok, true);
+    if (response?.payload.ok) {
+      const ids = response.payload.result.items.map(item => item.conversationId);
+      assert.deepEqual(ids, ["conv_cwd_fallback", "conv_old_a"]);
+    }
+  } finally {
+    database.close();
+    setDbForTest(null);
+  }
+});

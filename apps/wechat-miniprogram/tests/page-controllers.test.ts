@@ -39,11 +39,13 @@ import {
   type PageHarness
 } from "./helpers/pageHarness";
 import {
+  ISOTIME,
   conversationSummary,
   errorFrame,
   eventFrame,
   messageSummary,
   requestErrorFrame,
+  rpcFailureFrame,
   rpcResponseFrame,
   snapshotFrame,
   snapshotPayload
@@ -843,6 +845,161 @@ describe("conversations page controller", () => {
     await h.pump();
 
     assert.equal(h.requests("conversation.list").length, 1, "新连接上重新读取一次");
+  });
+
+  test("supports project toggle, showAllInProject, loadMoreInProject, showAll toggles, reconnect, and host reset", async () => {
+    const h = await connectedConversations();
+    const projectA = { projectId: "p-a", name: "Alpha Project", updatedAt: "2026-09-14T10:00:00.000Z" };
+    const projectB = { projectId: "p-b", name: "Beta Project", updatedAt: "2026-09-14T09:00:00.000Z" };
+    const extraProjects = Array.from({ length: 6 }, (_, index) => ({
+      projectId: `p-extra-${index}`,
+      name: `Extra ${index}`,
+      updatedAt: "2026-09-14T08:00:00.000Z"
+    }));
+    h.responders["project.list"] = () => ({
+      items: [projectA, projectB, ...extraProjects],
+      nextCursor: null
+    });
+    h.responders["conversation.list"] = (params) => {
+      if (params.projectId === "p-b") {
+        return {
+          items: [
+            conversationSummary({
+              conversationId: "c-b-extra",
+              projectId: "p-b",
+              title: "Loaded project B row",
+              updatedAt: "2026-09-14T08:30:00.000Z"
+            })
+          ],
+          nextCursor: null
+        };
+      }
+      return {
+        items: [
+          ...Array.from({ length: 6 }, (_, idx) =>
+            conversationSummary({
+              conversationId: `c-a-${idx}`,
+              projectId: "p-a",
+              title: `A ${idx}`,
+              updatedAt: new Date(Date.parse("2026-09-14T10:00:00.000Z") - idx * 60_000).toISOString()
+            })
+          ),
+          conversationSummary({
+            conversationId: "c-b-1",
+            projectId: "p-b",
+            title: "B 1",
+            updatedAt: "2026-09-14T09:00:00.000Z"
+          }),
+          ...Array.from({ length: 10 }, (_, idx) =>
+            conversationSummary({
+              conversationId: `c-recent-${idx}`,
+              title: `Recent ${idx}`,
+              updatedAt: new Date(Date.parse("2026-09-14T07:00:00.000Z") - idx * 60_000).toISOString()
+            })
+          )
+        ],
+        nextCursor: "global-page-2"
+      };
+    };
+
+    const { controller, renders } = conversationsFixture(h);
+    controller.start();
+    await h.pump();
+
+    assert.equal(renders.last().projectGroups.length, 8);
+    assert.equal(renders.last().projectGroups[0].expanded, true);
+    assert.equal(renders.last().projectGroups[0].hiddenCount, 1);
+    assert.equal(renders.last().hiddenProjectCount, 2);
+    assert.equal(renders.last().hiddenRecentCount, 2);
+
+    controller.toggleProject("p-a");
+    assert.equal(renders.last().projectGroups[0].expanded, false);
+    controller.toggleProject("p-a");
+    assert.equal(renders.last().projectGroups[0].expanded, true);
+
+    controller.showAllInProject("p-a");
+    assert.equal(renders.last().projectGroups[0].hiddenCount, 0);
+    assert.equal(renders.last().projectGroups[0].visibleItems.length, 6);
+
+    controller.toggleProject("p-b");
+    assert.equal(renders.last().projectGroups[1].expanded, true);
+    assert.equal(renders.last().projectGroups[1].canLoadMore, true);
+
+    controller.loadMoreInProject("p-b");
+    await h.pump();
+
+    const pB = renders.last().projectGroups.find((g) => g.projectId === "p-b");
+    assert.ok(pB);
+    assert.equal(pB.totalCount, 2);
+    assert.equal(pB.canLoadMore, false);
+    assert.equal(renders.last().cursor, "global-page-2", "project load more must keep global cursor");
+
+    controller.toggleShowAllProjects();
+    assert.equal(renders.last().hiddenProjectCount, 0);
+    controller.toggleShowAllRecent();
+    assert.equal(renders.last().hiddenRecentCount, 0);
+
+    h.dropSocket();
+    assert.equal(renders.last().banner.canReconnect, true);
+    controller.reconnect();
+    assert.equal(h.hub.tasks.length, 2);
+    h.open();
+    await h.pump();
+
+    h.connection.setHostId(PAGE_HOST_2);
+    await h.pump();
+    assert.equal(renders.last().showAllProjects, false);
+    assert.equal(renders.last().showAllRecent, false);
+  });
+
+  test("openCreate presets project, auto-selects sole agent, and dismissCreateError clears idle error", async () => {
+    const h = createPageHarness({
+      canWrite: () => true,
+      entropy: { randomBytes: async (n) => new Uint8Array(n).fill(7) }
+    });
+    h.responders["project.list"] = () => ({
+      items: [
+        { projectId: "p-1", name: "First", updatedAt: ISOTIME },
+        { projectId: "p-2", name: "Second", updatedAt: ISOTIME }
+      ],
+      nextCursor: null
+    });
+    h.responders["agent.list"] = () => ({
+      items: [{ agentId: "a-sole", name: "Sole Agent", available: true }],
+      nextCursor: null
+    });
+    await h.boot(7);
+
+    const { controller, renders } = conversationsFixture(h);
+    controller.start();
+    await h.pump();
+
+    controller.openCreate("p-2");
+    await h.pump();
+
+    assert.equal(renders.last().createForm?.projectIndex, 1);
+    assert.equal(renders.last().createForm?.agentIndex, 0);
+    assert.equal(renders.last().canSubmitCreate, true);
+
+    controller.closeCreate();
+    assert.equal(renders.last().createForm, null);
+
+    // Trigger an idle create error and verify dismissCreateError clears it.
+    controller.openCreate("p-2");
+    await h.pump();
+    controller.submitCreate();
+    await settle();
+    const createReq = h.unanswered("conversation.create")[0];
+    assert.ok(createReq);
+    h.hub.deliver(
+      rpcFailureFrame(PAGE_HOST, createReq.id as string, "invalid_request")
+    );
+    await settle();
+    assert.ok(renders.last().createError);
+    controller.dismissCreateError();
+    assert.equal(renders.last().createError, null);
+    controller.closeCreate();
+    assert.equal(renders.last().createForm, null);
   });
 });
 

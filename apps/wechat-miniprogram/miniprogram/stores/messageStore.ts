@@ -15,7 +15,7 @@
  * already delivered.
  */
 
-import type { MessageSummary, RemoteId, RemotePageResult } from "../protocol/remote.generated";
+import type { AgentPresentation, MessageSummary, RemoteId, MessagePageResult } from "../protocol/remote.generated";
 import { createStore, type Store } from "./createStore";
 import { compareMessagesByCreation, isNewerTimestamp } from "../utils/order";
 
@@ -25,6 +25,8 @@ export const MAX_THREADS = 12;
 export interface MessageThreadState {
   readonly conversationId: RemoteId;
   readonly items: readonly MessageSummary[];
+  readonly conversationAgent?: AgentPresentation;
+  readonly messageAgents?: ReadonlyMap<RemoteId, AgentPresentation>;
   readonly cursor: string | null;
   readonly hasMore: boolean;
   readonly fetchSeq: number;
@@ -47,7 +49,7 @@ export interface MessageStore extends Store<MessageStoreState> {
   applyPage(
     conversationId: RemoteId,
     fetchSeq: number,
-    page: RemotePageResult<MessageSummary>,
+    page: MessagePageResult,
     refresh: boolean
   ): void;
   fail(conversationId: RemoteId, fetchSeq: number, message: string): void;
@@ -153,9 +155,17 @@ export function createMessageStore(): MessageStore {
       // Keep the newest window: the host pages older history through cursors.
       const windowed = sorted.length > MAX_MESSAGES_PER_THREAD ? sorted.slice(sorted.length - MAX_MESSAGES_PER_THREAD) : sorted;
       const nextCursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
+      const incomingAgents = new Map(Object.entries(page.messageAgents ?? {}));
+      const messageAgents = new Map<RemoteId, AgentPresentation>();
+      for (const message of windowed) {
+        const agent = incomingAgents.get(message.messageId) ?? current.messageAgents?.get(message.messageId);
+        if (agent) messageAgents.set(message.messageId, agent);
+      }
 
       writeThread(conversationId, {
         items: windowed,
+        ...(page.conversationAgent ? { conversationAgent: page.conversationAgent } : {}),
+        ...(messageAgents.size > 0 || current.messageAgents ? { messageAgents } : {}),
         cursor: nextCursor,
         hasMore: nextCursor !== null,
         loading: false,
@@ -188,8 +198,15 @@ export function createMessageStore(): MessageStore {
       const merged = index === -1 ? [...current.items, message] : current.items.map((item, i) => (i === index ? message : item));
       const sorted = sortMessages(merged);
       const windowed = sorted.length > MAX_MESSAGES_PER_THREAD ? sorted.slice(sorted.length - MAX_MESSAGES_PER_THREAD) : sorted;
+      const messageAgents = windowed.length < sorted.length && current.messageAgents
+        ? new Map(windowed.flatMap(message => {
+            const agent = current.messageAgents?.get(message.messageId);
+            return agent ? [[message.messageId, agent] as const] : [];
+          }))
+        : current.messageAgents;
       writeThread(message.conversationId, {
         items: windowed,
+        ...(messageAgents ? { messageAgents } : {}),
         truncated: windowed.length < merged.length
       });
     },

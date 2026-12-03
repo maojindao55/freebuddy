@@ -10,7 +10,7 @@ Go-based cloud relay server for FreeBuddy remote administration.
 - We remain strictly within Relay milestone boundaries and do not enter M3 desktop integration.
 - Zero Business Data Retention: Chat messages, code, terminal input/output, workspace files, and raw secrets are **never** stored or logged.
 
-Real WeChat `code2Session`, production administrator sessions, formal host pairing and terminal execution are deferred to subsequent milestones.
+Real WeChat `code2Session`, production administrator sessions, and formal host pairing are deferred beyond M1. The remote terminal milestone has been canceled.
 
 ## Directory Structure
 
@@ -152,7 +152,6 @@ This section formally records the M1 acceptance criteria, verification evidence,
 - **Explicitly Deferred (Non-M1)**:
   - Real WeChat `code2Session` authentication (M4).
   - Host pairing lifecycle and challenge signing persistence (M3).
-  - Terminal multiplexing and execution backend (M7).
   - Public CVM Docker & Caddy TLS deployment (M2).
 
 ### Acceptance Test Execution Evidence

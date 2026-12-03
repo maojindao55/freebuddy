@@ -62,6 +62,16 @@
       "events": []
     },
     {
+      "method": "conversation.models",
+      "kind": "read",
+      "timeoutMs": 30000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/conversation.schema.json",
+      "events": []
+    },
+    {
       "method": "message.list",
       "kind": "read",
       "timeoutMs": 15000,
@@ -140,6 +150,16 @@
       "expiresAtRequired": true,
       "schema": "methods/conversation.schema.json",
       "events": ["conversation.created"]
+    },
+    {
+      "method": "conversation.setModel",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/conversation.schema.json",
+      "events": ["conversation.updated"]
     },
     {
       "method": "conversation.rename",

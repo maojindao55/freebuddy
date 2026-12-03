@@ -8,7 +8,6 @@ export interface RecordedRuntime extends PageRuntime {
   readonly navigations: readonly string[];
   readonly backs: readonly number[];
   readonly relaunches: readonly string[];
-  readonly titles: readonly string[];
   readonly confirms: readonly ConfirmOptions[];
   pullDownStops(): number;
   scrollToBottomCount(): number;
@@ -21,7 +20,6 @@ export function createRecordingPageRuntime(): RecordedRuntime {
   const navigations: string[] = [];
   const backs: number[] = [];
   const relaunches: string[] = [];
-  const titles: string[] = [];
   const confirms: ConfirmOptions[] = [];
   let pullDownStopCount = 0;
   let scrollBottomCount = 0;
@@ -32,7 +30,6 @@ export function createRecordingPageRuntime(): RecordedRuntime {
     navigations,
     backs,
     relaunches,
-    titles,
     confirms,
 
     get toasts() {
@@ -57,10 +54,6 @@ export function createRecordingPageRuntime(): RecordedRuntime {
 
     reLaunch(url) {
       relaunches.push(url);
-    },
-
-    setNavigationBarTitle(title) {
-      titles.push(title);
     },
 
     scrollToBottom() {

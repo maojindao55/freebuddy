@@ -8,7 +8,7 @@
   width: 72rpx;
   height: 72rpx;
   border-radius: 18rpx;
-  background: #10b981;
+  background: var(--brand);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -19,7 +19,7 @@
   font-size: 30rpx;
   font-weight: 800;
   letter-spacing: 0.5rpx;
-  color: #032217;
+  color: var(--brand-fg);
 }
 
 .brand-head__copy {
@@ -42,8 +42,8 @@
 .host-selected {
   padding: 16rpx 18rpx;
   border-radius: 14rpx;
-  background: #0d111a;
-  border: 1rpx solid rgba(16, 185, 129, 0.2);
+  background: var(--bg-surface);
+  border: 1rpx solid var(--brand-border);
 }
 
 .host-selected__id {
@@ -53,7 +53,7 @@
 .manual-host {
   margin-top: 20rpx;
   padding-top: 16rpx;
-  border-top: 1rpx solid rgba(148, 163, 184, 0.1);
+  border-top: 1rpx solid var(--border);
 }
 
 .manual-host__body {
@@ -99,7 +99,7 @@
 .dev-lan-box {
   margin-bottom: 18rpx;
   padding-top: 14rpx;
-  border-top: 1rpx solid rgba(148, 163, 184, 0.1);
+  border-top: 1rpx solid var(--border);
 }
 
 .dev-lan-box__body {
@@ -124,9 +124,19 @@
 .field-ok {
   font-size: 22rpx;
   font-weight: 500;
-  color: #34d399;
+  color: var(--brand-text);
 }
 
 .dev-error {
   margin-bottom: 16rpx;
+}
+
+.dev-scan-btn {
+  margin-bottom: 18rpx !important;
+}
+
+.dev-or-divider {
+  margin-bottom: 14rpx;
+  padding-top: 14rpx;
+  border-top: 1rpx solid var(--border);
 }

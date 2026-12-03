@@ -29,6 +29,7 @@ import {
   eventFrame,
   framesOfMethod,
   messageSummary,
+  rpcFailureFrame,
   rpcResponseFrame,
   sentFrames,
   snapshotFrame,
@@ -771,20 +772,26 @@ describe("cached entity whitelist", () => {
     );
 
     const msgPending = h.connection.state.loadMessages("c1", true);
-    h.answerPage(
-      "message.list",
-      [
-        messageSummary({ messageId: "m1", refreshToken: "leaked-msg-token" }),
-        { messageId: "bad-msg" }
-      ],
-      null
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, h.lastRequest("message.list").id as string, {
+        items: [
+          messageSummary({ messageId: "m1", role: "assistant", refreshToken: "leaked-msg-token" }),
+          { messageId: "bad-msg" }
+        ],
+        nextCursor: null,
+        conversationAgent: { name: "Codex", iconKey: "openai" },
+        messageAgents: {
+          m1: { name: "Cursor", iconKey: "https://example.test/icon", token: "leaked-agent-token" },
+          "other-message": { name: "Unrelated Agent", iconKey: "claude" }
+        }
+      })
     );
     assert.equal((await msgPending).ok, true);
-    assert.equal(h.stores.messages.thread("c1").items.length, 1);
-    assert.equal(
-      JSON.stringify(h.stores.messages.thread("c1").items).includes("leaked-msg-token"),
-      false
-    );
+    const thread = h.stores.messages.thread("c1");
+    assert.equal(thread.items.length, 1);
+    assert.equal(JSON.stringify(thread.items).includes("leaked-msg-token"), false);
+    assert.deepEqual(thread.conversationAgent, { name: "Codex", iconKey: "openai" });
+    assert.deepEqual(Array.from(thread.messageAgents ?? []), [["m1", { name: "Cursor" }]]);
   });
 
   test("a dropped message page resets loading instead of leaving the thread spinning", async () => {
@@ -809,5 +816,154 @@ describe("cached entity whitelist", () => {
     assert.equal(outcome.ok, false);
     assert.equal(outcome.ok === false && outcome.reason, "dropped");
     assert.equal(h.stores.messages.thread("c1").loading, false);
+  });
+});
+
+describe("plan A ordering and project sync", () => {
+  test("conversation.created and conversation.deleted guard concurrent refresh against stale replace", async () => {
+    const h = harness();
+    await booted(h, 7, {
+      conversations: [conversationSummary({ conversationId: "c-stay", updatedAt: "2026-09-14T10:00:00.000Z" })]
+    });
+
+    const refreshCreated = h.connection.state.loadConversations(true);
+    const createdReq = h.lastRequest("conversation.list");
+    h.hub.deliver(
+      eventFrame(
+        HOST_ID,
+        "conversation.created",
+        8,
+        conversationSummary({ conversationId: "c-created", updatedAt: "2026-09-14T11:00:00.000Z" })
+      )
+    );
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, createdReq.id as string, {
+        items: [conversationSummary({ conversationId: "c-stay", updatedAt: "2026-09-14T10:00:00.000Z" })],
+        nextCursor: null
+      })
+    );
+    assert.equal((await refreshCreated).ok, true);
+    assert.deepEqual(
+      h.stores.conversations.getState().items.map((item) => item.conversationId),
+      ["c-created", "c-stay"]
+    );
+
+    const refreshDeleted = h.connection.state.loadConversations(true);
+    const deletedReq = h.lastRequest("conversation.list");
+    h.hub.deliver(
+      eventFrame(HOST_ID, "conversation.deleted", 9, { conversationId: "c-created" })
+    );
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, deletedReq.id as string, {
+        items: [
+          conversationSummary({ conversationId: "c-stay", updatedAt: "2026-09-14T10:00:00.000Z" }),
+          conversationSummary({ conversationId: "c-created", updatedAt: "2026-09-14T11:00:00.000Z" })
+        ],
+        nextCursor: null
+      })
+    );
+    const deleteOutcome = await refreshDeleted;
+    assert.equal(deleteOutcome.ok, false);
+    assert.equal(deleteOutcome.ok === false && deleteOutcome.reason, "dropped");
+    assert.equal(h.stores.conversations.getState().loading, false);
+    assert.deepEqual(
+      h.stores.conversations.getState().items.map((item) => item.conversationId),
+      ["c-stay"]
+    );
+  });
+
+  test("upsert re-sorts updated conversation to the top by latest activity", async () => {
+    const h = harness();
+    await booted(h, 7, {
+      conversations: [
+        conversationSummary({ conversationId: "c-newer", updatedAt: "2026-09-14T10:00:00.000Z" }),
+        conversationSummary({ conversationId: "c-older", updatedAt: "2026-09-14T09:00:00.000Z" })
+      ]
+    });
+
+    h.hub.deliver(
+      conversationEvent(8, {
+        conversationId: "c-older",
+        updatedAt: "2026-09-14T12:00:00.000Z",
+        lastMessageAt: "2026-09-14T12:00:00.000Z"
+      })
+    );
+
+    assert.deepEqual(
+      h.stores.conversations.getState().items.map((item) => item.conversationId),
+      ["c-older", "c-newer"]
+    );
+  });
+
+  test("loadProjects populates host projects across pages and preserves cached projects on failure", async () => {
+    const h = harness();
+    await booted(h, 7, {
+      projects: [{ projectId: "p-initial", name: "Initial", updatedAt: ISOTIME }]
+    });
+
+    const loadOk = h.connection.state.loadProjects();
+    h.answerPage(
+      "project.list",
+      [{ projectId: "p-1", name: "Project 1", updatedAt: ISOTIME }],
+      "proj-page-2"
+    );
+    await settle();
+    h.answerPage(
+      "project.list",
+      [{ projectId: "p-2", name: "Project 2", updatedAt: ISOTIME }],
+      null
+    );
+    assert.equal((await loadOk).ok, true);
+    assert.deepEqual(
+      h.stores.host.getState().projects.map((p) => p.projectId),
+      ["p-1", "p-2"]
+    );
+
+    const loadErr = h.connection.state.loadProjects();
+    const errReq = h.lastRequest("project.list");
+    h.hub.deliver(
+      rpcFailureFrame(HOST_ID, errReq.id as string, "internal_error")
+    );
+    assert.equal((await loadErr).ok, false);
+    assert.deepEqual(
+      h.stores.host.getState().projects.map((p) => p.projectId),
+      ["p-1", "p-2"],
+      "cached projects must remain intact when project.list fails"
+    );
+  });
+
+  test("loadProjectConversations merges items via mergeItems without touching global cursor", async () => {
+    const h = harness();
+    await booted(h, 7);
+
+    const globalFirst = h.connection.state.loadConversations(true);
+    h.answerPage(
+      "conversation.list",
+      [conversationSummary({ conversationId: "c1", projectId: "p1", updatedAt: "2026-09-14T10:00:00.000Z" })],
+      "global-cursor"
+    );
+    assert.equal((await globalFirst).ok, true);
+    assert.equal(h.stores.conversations.getState().cursor, "global-cursor");
+
+    const projectMore = h.connection.state.loadProjectConversations("p2");
+    const req = h.lastRequest("conversation.list");
+    assert.equal(paramsOf(req).projectId, "p2");
+    h.answerPage(
+      "conversation.list",
+      [conversationSummary({ conversationId: "c2", projectId: "p2", updatedAt: "2026-09-14T11:00:00.000Z" })],
+      "proj-cursor-2"
+    );
+    const outcome = await projectMore;
+    assert.equal(outcome.ok, true);
+    if (outcome.ok) {
+      assert.equal(outcome.nextCursor, "proj-cursor-2");
+      assert.equal(outcome.count, 1);
+    }
+    assert.equal(h.stores.conversations.getState().cursor, "global-cursor");
+    assert.equal(h.stores.conversations.getState().hasMore, true);
+    assert.deepEqual(
+      h.stores.conversations.getState().items.map((item) => item.conversationId),
+      ["c2", "c1"]
+    );
   });
 });

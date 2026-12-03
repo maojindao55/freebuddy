@@ -1,6 +1,11 @@
+import { createRequire } from "node:module";
 import os from "node:os";
 
+const require = createRequire(import.meta.url);
+const { QrCode, Ecc } = require("@rc-component/qrcode/lib/libs/qrcodegen.js");
+
 export const DEV_MINI_RELAY_PORT = 29082;
+export const DEV_LAN_QR_PREFIX = "freebuddy-dev-lan://connect/v1?";
 
 const PREFERRED_INTERFACES = ["en0", "en1", "wlan0", "eth0", "wi-fi"];
 
@@ -107,4 +112,48 @@ export function parseMiniProgramFlags(argv) {
     lanEnabled,
     explicitLanIp
   };
+}
+
+/**
+ * Builds the develop-only LAN scan payload (`freebuddy-dev-lan://connect/v1?ip=...&token=...`).
+ */
+export function buildDevLanQrPayload(ip, token) {
+  if (!isPrivateLanIpv4(ip)) {
+    throw new Error(`Invalid LAN QR IP "${String(ip)}": RFC1918 private IPv4 required.`);
+  }
+  if (typeof token !== "string" || token.length === 0 || token.length > 512 || /\s/.test(token)) {
+    throw new Error("Invalid LAN QR token: non-empty opaque token (<= 512 chars, no whitespace) required.");
+  }
+  return `${DEV_LAN_QR_PREFIX}ip=${encodeURIComponent(ip)}&token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * Encodes `payload` into a compact half-block terminal QR string.
+ */
+export function renderTerminalQr(payload, options = {}) {
+  const border = Number.isInteger(options.border) && options.border >= 0 ? options.border : 2;
+  const ansi = options.ansi !== false;
+  const qr = QrCode.encodeText(String(payload), Ecc.LOW);
+  const size = qr.size;
+  const isDark = (x, y) => x >= 0 && y >= 0 && x < size && y < size && qr.getModule(x, y);
+
+  const lines = [];
+  for (let y = -border; y < size + border; y += 2) {
+    let row = "";
+    for (let x = -border; x < size + border; x += 1) {
+      const top = isDark(x, y);
+      const bottom = y + 1 < size + border ? isDark(x, y + 1) : false;
+      if (top && bottom) {
+        row += "█";
+      } else if (top) {
+        row += "▀";
+      } else if (bottom) {
+        row += "▄";
+      } else {
+        row += " ";
+      }
+    }
+    lines.push(ansi ? `\x1b[30;47m${row}\x1b[0m` : row);
+  }
+  return lines.join("\n");
 }

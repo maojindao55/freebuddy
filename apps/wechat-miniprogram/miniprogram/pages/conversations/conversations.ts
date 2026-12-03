@@ -6,16 +6,22 @@
  * page that a newer fetch superseded.
  */
 
-import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
+import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import {
   createConversationsController,
   type ConversationsController,
   type ConversationsPageData
 } from "./controller";
 
+type PageData = ConversationsPageData & ThemePageData;
+
 Page({
   data: {
+    theme: "light",
+    themePreference: "system",
+    themeLabel: "跟随系统",
     banner: {
       status: "signedOut",
       tone: "neutral",
@@ -26,6 +32,16 @@ Page({
       terminal: true
     },
     items: [],
+    projectGroups: [],
+    visibleProjectGroups: [],
+    hiddenProjectCount: 0,
+    showAllProjects: false,
+    recentItems: [],
+    visibleRecentItems: [],
+    hiddenRecentCount: 0,
+    showAllRecent: false,
+    totalProjectCount: 0,
+    hasContent: false,
     loading: false,
     refreshing: false,
     hasMore: false,
@@ -35,10 +51,18 @@ Page({
     empty: false,
     emptyMessage: "",
     loadMoreEnabled: false,
-    refreshEnabled: false
-  } as ConversationsPageData,
+    refreshEnabled: false,
+    canOpenCreate: false,
+    createForm: null,
+    canSubmitCreate: false,
+    canConfirmCreate: false,
+    createPending: false,
+    createUnknown: false,
+    createError: null
+  } as PageData,
 
   controller: null as ConversationsController | null,
+  unsubscribeTheme: null as (() => void) | null,
 
   onLoad() {
     this.controller = createConversationsController({
@@ -49,14 +73,20 @@ Page({
   },
 
   onShow() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
     this.controller?.start();
   },
 
   onHide() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.controller?.stop();
   },
 
   onUnload() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.controller?.stop();
   },
 
@@ -77,5 +107,85 @@ Page({
 
   onLoadMore(_event: DatasetEventLike) {
     this.controller?.loadMore();
+  },
+
+  onReconnect() {
+    this.controller?.reconnect();
+  },
+
+  onOpenCreate() {
+    this.controller?.openCreate();
+  },
+
+  onOpenCreateInProject(event: DatasetEventLike) {
+    const projectId = event.currentTarget.dataset.projectId;
+    if (typeof projectId === "string" && projectId.length > 0) {
+      this.controller?.openCreate(projectId);
+    }
+  },
+
+  onCloseCreate() {
+    this.controller?.closeCreate();
+  },
+
+  onDismissCreateError() {
+    this.controller?.dismissCreateError();
+  },
+
+  onToggleProject(event: DatasetEventLike) {
+    const projectId = event.currentTarget.dataset.projectId;
+    if (typeof projectId === "string" && projectId.length > 0) {
+      this.controller?.toggleProject(projectId);
+    }
+  },
+
+  onShowAllInProject(event: DatasetEventLike) {
+    const projectId = event.currentTarget.dataset.projectId;
+    if (typeof projectId === "string" && projectId.length > 0) {
+      this.controller?.showAllInProject(projectId);
+    }
+  },
+
+  onLoadMoreInProject(event: DatasetEventLike) {
+    const projectId = event.currentTarget.dataset.projectId;
+    if (typeof projectId === "string" && projectId.length > 0) {
+      this.controller?.loadMoreInProject(projectId);
+    }
+  },
+
+  onToggleShowAllProjects() {
+    this.controller?.toggleShowAllProjects();
+  },
+
+  onToggleShowAllRecent() {
+    this.controller?.toggleShowAllRecent();
+  },
+
+  onLoadProjects() {
+    this.controller?.loadChoices("projects");
+  },
+
+  onLoadAgents() {
+    this.controller?.loadChoices("agents");
+  },
+
+  onSelectProject(event: InputEventLike) {
+    this.controller?.selectChoice("projects", event.detail.value);
+  },
+
+  onSelectAgent(event: InputEventLike) {
+    this.controller?.selectChoice("agents", event.detail.value);
+  },
+
+  onCreateTitle(event: InputEventLike) {
+    this.controller?.setCreateTitle(event.detail.value);
+  },
+
+  onSubmitCreate() {
+    this.controller?.submitCreate();
+  },
+
+  onConfirmCreate() {
+    this.controller?.confirmCreate();
   }
 });

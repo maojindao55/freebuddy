@@ -108,7 +108,7 @@ describe("templates have no HTML or scheme execution surface", () => {
     assert.equal(/\{\{\s*secretField/.test(textNodes), false, "secret 不得作为文本渲染");
   });
 
-  test("the chat page keeps its single plain-text send behind the write gate", () => {
+  test("the chat composer swaps send for stop behind the write gate", () => {
     const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
     for (const token of ["<textarea", "终端", "terminal", "<web-view", "<rich-text"]) {
       assert.ok(!wxml.includes(token), `chat.wxml 不得包含 ${token}`);
@@ -116,15 +116,27 @@ describe("templates have no HTML or scheme execution surface", () => {
     const composer = wxml.match(/<view class="composer" wx:if="\{\{canSend\}\}">([\s\S]*?)<\/view>/)?.[1];
     assert.ok(composer);
     assert.match(composer, /<input\s[^>]*type="text"/);
-    assert.match(composer, /<button\s[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
+    assert.doesNotMatch(composer, /onOpenModelPicker/);
+    assert.match(composer, /<button\s[^>]*wx:if="\{\{activeRun.isRunning\}\}"[^>]*disabled="\{\{!activeRun.canStop\}\}"[^>]*bindtap="onStopRun"/);
+    assert.match(composer, /<button\s[^>]*wx:else[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
     assert.equal((wxml.match(/<input\b/g) ?? []).length, 1);
     assert.equal((wxml.match(/bindtap="onSend"/g) ?? []).length, 1);
+    assert.equal((wxml.match(/bindtap="onStopRun"/g) ?? []).length, 1);
     assert.ok(wxml.includes("加载更早消息"));
+  });
+
+  test("the custom chat header contains the conversation title and gated model picker", () => {
+    const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
+    const header = wxml.slice(wxml.indexOf('<view class="chat-header"'), wxml.indexOf('<view class="page chat-page"'));
+    assert.match(header, /class="chat-header__title">\{\{title\b/);
+    assert.match(header, /<button\s[^>]*wx:if="\{\{canSend\}\}"[^>]*disabled="\{\{!canPickModel\}\}"[^>]*bindtap="onOpenModelPicker"/);
+    const config = JSON.parse(read(join(MP_ROOT, "pages", "chat", "chat.json")));
+    assert.equal(config.navigationStyle, "custom");
   });
 
   test("M5 run controls render only behind the write gate and bind fixed handlers", () => {
     const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
-    const handlers = ["onStopRun", "onConfirmStop", "onApproveDecision", "onDenyDecision", "onConfirmDecision"];
+    const handlers = ["onConfirmStop", "onApproveDecision", "onDenyDecision", "onConfirmDecision"];
     for (const handler of handlers) {
       const buttons = [...wxml.matchAll(new RegExp(`<button\\b[^>]*bindtap="${handler}"[^>]*>`, "g"))];
       assert.equal(buttons.length, 1, `${handler} 必须恰好绑定一次`);

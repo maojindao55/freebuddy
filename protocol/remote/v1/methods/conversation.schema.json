@@ -40,6 +40,50 @@
     "conversation.get.result": {
       "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/ConversationSummary"
     },
+    "conversation.models.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "conversation.models.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["models"],
+      "properties": {
+        "models": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/ConversationModel" } },
+        "current": { "$ref": "#/$defs/ConversationModel" }
+      }
+    },
+    "ConversationModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modelId", "name"],
+      "properties": {
+        "modelId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "name": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" }
+      }
+    },
+    "conversation.setModel.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId", "modelId"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "modelId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "conversation.setModel.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId", "current"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "current": { "$ref": "#/$defs/ConversationModel" }
+      }
+    },
     "message.list.params": {
       "type": "object",
       "additionalProperties": false,
@@ -64,7 +108,24 @@
           "type": ["string", "null"],
           "minLength": 1,
           "maxLength": 256
+        },
+        "conversationAgent": { "$ref": "#/$defs/AgentPresentation" },
+        "messageAgents": {
+          "type": "object",
+          "maxProperties": 100,
+          "propertyNames": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+          "additionalProperties": { "$ref": "#/$defs/AgentPresentation" }
         }
+      }
+    },
+    "AgentPresentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "agentId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "name": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+        "iconKey": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" }
       }
     },
     "conversation.create.params": {

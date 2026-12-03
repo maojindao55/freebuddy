@@ -12,6 +12,7 @@ import { createAdminConnection, type AdminConnection, type AdminCredential } fro
 import { createOperatorTokenSession, type OperatorTokenSession } from "../../miniprogram/services/adminSession";
 import { createMemoryResumeCursorStorage } from "../../miniprogram/services/resumeCursorStorage";
 import { createAdminStores, type AdminStores } from "../../miniprogram/stores/adminStores";
+import type { SecureEntropy } from "../../miniprogram/services/writeRpc";
 
 import {
   ISOTIME,
@@ -36,6 +37,8 @@ export type Responder = (params: Record<string, unknown>) => unknown;
 export interface Responders {
   "sync.snapshot"?: Responder;
   "host.status"?: Responder;
+  "project.list"?: Responder;
+  "agent.list"?: Responder;
   "conversation.list"?: Responder;
   "message.list"?: Responder;
   "conversation.get"?: Responder;
@@ -79,6 +82,8 @@ export interface PageHarnessOptions {
   readonly credential?: AdminCredential;
   /** Shared DEV credential; defaults to a fresh in-memory session. */
   readonly devSession?: OperatorTokenSession;
+  readonly canWrite?: () => boolean;
+  readonly entropy?: SecureEntropy;
 }
 
 export function createPageHarness(options: PageHarnessOptions = {}): PageHarness {
@@ -99,7 +104,9 @@ export function createPageHarness(options: PageHarnessOptions = {}): PageHarness
     credential: options.credential,
     hostTarget: createHostTargetRegistry(),
     stores,
-    resumeStorage: storage
+    resumeStorage: storage,
+    canWrite: options.canWrite,
+    entropy: options.entropy
   });
 
   const answered = new Set<string>();
@@ -127,6 +134,8 @@ export function createPageHarness(options: PageHarnessOptions = {}): PageHarness
       // is monotonic on `serverTime` and would otherwise reject an equal timestamp).
       serverTime: "2026-09-14T10:00:05.000Z"
     }),
+    "project.list": () => ({ items: [], nextCursor: null }),
+    "agent.list": () => ({ items: [], nextCursor: null }),
     "conversation.list": () => ({ items: [], nextCursor: null }),
     "message.list": () => ({ items: [], nextCursor: null }),
     "conversation.get": () => null

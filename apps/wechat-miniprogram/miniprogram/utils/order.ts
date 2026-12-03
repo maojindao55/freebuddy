@@ -31,3 +31,33 @@ export function compareMessagesByCreation(
   }
   return left.messageId < right.messageId ? -1 : left.messageId > right.messageId ? 1 : 0;
 }
+
+export function conversationActivityTimestamp(item: {
+  readonly lastMessageAt?: string;
+  readonly updatedAt?: string;
+}): string {
+  if (typeof item.lastMessageAt === "string" && item.lastMessageAt.length > 0) {
+    return item.lastMessageAt;
+  }
+  return typeof item.updatedAt === "string" ? item.updatedAt : "";
+}
+
+/** Total order for conversation rows: latest activity (`lastMessageAt ?? updatedAt`) first, then id. */
+export function compareConversationsByActivity(
+  left: { readonly conversationId: string; readonly lastMessageAt?: string; readonly updatedAt?: string },
+  right: { readonly conversationId: string; readonly lastMessageAt?: string; readonly updatedAt?: string }
+): number {
+  const leftAt = conversationActivityTimestamp(left);
+  const rightAt = conversationActivityTimestamp(right);
+  const leftParsed = Date.parse(leftAt);
+  const rightParsed = Date.parse(rightAt);
+  const leftTs = Number.isFinite(leftParsed) ? leftParsed : 0;
+  const rightTs = Number.isFinite(rightParsed) ? rightParsed : 0;
+  if (leftTs !== rightTs) {
+    return rightTs - leftTs;
+  }
+  if (leftAt !== rightAt) {
+    return leftAt > rightAt ? -1 : 1;
+  }
+  return left.conversationId < right.conversationId ? -1 : left.conversationId > right.conversationId ? 1 : 0;
+}

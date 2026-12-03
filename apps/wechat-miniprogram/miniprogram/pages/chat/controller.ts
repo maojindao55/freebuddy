@@ -3,8 +3,7 @@
  *
  * Transcript (newest window first, older history through the store cursor) plus — only when the
  * App write gate is open — a plain-text composer, the live run card with a stop control, and
- * permission/authentication decision cards. Every write goes through App-owned flows (`sends`,
- * `actions`); this controller never names a wire method, and there is no terminal affordance.
+ * permission/authentication decision cards. Writes go through the App's typed APIs.
  * Live run state lives in the App `RunStore`, so leaving the page never loses streamed progress.
  *
  * Message text is rendered through `renderMessageText`: plain text, control characters removed,
@@ -18,10 +17,27 @@
 import type { AdminConnection } from "../../services/adminConnection";
 import { buildChatView, type ChatView } from "../../services/pageViews";
 import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
-import type { RemoteId } from "../../protocol/remote.generated";
+import type { ConversationModel, RemoteId } from "../../protocol/remote.generated";
 import type { DecisionKind } from "../../services/actionFlow";
+import { isAgentIconKey } from "../../utils/agentAvatar";
 
-export type ChatPageData = ChatView;
+export interface ChatModelPicker {
+  readonly open: boolean;
+  readonly loading: boolean;
+  readonly saving: boolean;
+  readonly current: ConversationModel | null;
+  readonly models: readonly ConversationModel[];
+  readonly error: string;
+}
+
+export const EMPTY_MODEL_PICKER: ChatModelPicker = {
+  open: false, loading: false, saving: false, current: null, models: [], error: ""
+};
+
+export interface ChatPageData extends ChatView {
+  readonly modelPicker: ChatModelPicker;
+  readonly canPickModel: boolean;
+}
 
 export interface ChatControllerOptions {
   readonly connection: AdminConnection;
@@ -40,12 +56,15 @@ export interface ChatController {
   loadOlder(): void;
   onDraftInput(event: InputEventLike): void;
   onSend(): void;
+  onOpenModelPicker(): void;
+  onCloseModelPicker(): void;
+  onSelectModel(modelId: unknown): void;
   onStopRun(): void;
   onConfirmStop(): void;
   onApproveDecision(decisionId: unknown, kind: unknown): void;
   onDenyDecision(decisionId: unknown, kind: unknown): void;
   onConfirmDecision(decisionId: unknown): void;
-  onToggleThinking(thinkingKey: unknown): void;
+  onAgentAvatarError(iconKey: unknown): void;
 }
 
 function asDecisionKind(value: unknown): DecisionKind | null {
@@ -57,10 +76,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let started = false;
   let lastStatus: string | null = null;
   let lastRunStatus: string | null = null;
-  let lastNavTitle: string | null = null;
   let wasLoaded = false;
   let lastMessageCount = 0;
-  let lastRunVersion: string | null = null;
+  let lastLiveRunId: string | null = null;
+  let lastLiveReply = "";
   let lastDecisionCount = 0;
   let olderLoadsInFlight = 0;
   let loadInFlight = false;
@@ -68,11 +87,14 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeMessages: (() => void) | null = null;
   let unsubscribeConversations: (() => void) | null = null;
+  let unsubscribeHost: (() => void) | null = null;
   let unsubscribeSends: (() => void) | null = null;
   let unsubscribeRuns: (() => void) | null = null;
   let unsubscribeActions: (() => void) | null = null;
-  /** Page-local UI state: which thinking blocks the operator expanded. */
-  const expandedThinking = new Set<string>();
+  const failedAgentIcons = new Set<string>();
+  let modelPicker = EMPTY_MODEL_PICKER;
+  let modelHostId = connection.getHostId();
+  let modelOperation = 0;
 
   function titleOf(): string | null {
     const match = connection.stores.conversations
@@ -82,7 +104,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   }
 
   function build(): ChatPageData {
-    return buildChatView(
+    const view = buildChatView(
       conversationId,
       titleOf(),
       connection.stores.messages.thread(conversationId),
@@ -100,10 +122,77 @@ export function createChatController(options: ChatControllerOptions): ChatContro
           return run === null ? null : connection.actions.stopState(run.runId);
         })(),
         decisionState: (decisionId) => connection.actions.decisionState(decisionId),
-        expandedThinkingIds: expandedThinking,
+        agents: connection.stores.host.getState().agents,
+        failedAgentIcons,
         isWechatAdmin: options.isWechatAdmin?.() === true
       }
     );
+    const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;
+    return {
+      ...view,
+      modelPicker: picker,
+      canSubmit: view.canSubmit && !picker.saving,
+      canPickModel: view.canSend && !view.activeRun?.isRunning &&
+        view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving
+    };
+  }
+
+  function setModelPicker(patch: Partial<ChatModelPicker>): void {
+    modelPicker = { ...modelPicker, ...patch };
+    render();
+  }
+
+  async function loadModels(operation: number): Promise<boolean> {
+    const result = await connection.reads.listConversationModels(conversationId);
+    if (operation !== modelOperation || modelHostId !== connection.getHostId()) return false;
+    if (!result.ok) {
+      const error = result.error.code === "method_not_allowed" ? "当前桌面端或 Relay 版本还不支持模型切换" : "无法读取模型列表，请重试";
+      setModelPicker({ loading: false, models: [], error });
+      return false;
+    }
+    setModelPicker({ loading: false, models: result.value.models, current: result.value.current ?? null, error: "" });
+    return true;
+  }
+
+  function refreshModels(open = false): void {
+    if (!connection.canWrite()) return;
+    const hostId = connection.getHostId();
+    if (modelHostId !== hostId) {
+      modelHostId = hostId;
+      modelPicker = EMPTY_MODEL_PICKER;
+    }
+    if (modelPicker.saving) return;
+    if (modelPicker.loading) {
+      if (open) setModelPicker({ open: true });
+      return;
+    }
+    const operation = ++modelOperation;
+    setModelPicker({ open: open || modelPicker.open, loading: true, error: "" });
+    void loadModels(operation);
+  }
+
+  async function selectModel(model: ConversationModel): Promise<void> {
+    const operation = ++modelOperation;
+    setModelPicker({ saving: true, error: "" });
+    const result = await connection.writes.setConversationModel({ conversationId, modelId: model.modelId });
+    if (operation !== modelOperation || modelHostId !== connection.getHostId()) return;
+    if (result.ok) {
+      setModelPicker({ saving: false, open: false, current: result.ack.current });
+      return;
+    }
+    if (result.error.unknownOutcome) {
+      const refreshed = await loadModels(operation);
+      if (operation !== modelOperation || modelHostId !== connection.getHostId()) return;
+      if (refreshed && modelPicker.current?.modelId === model.modelId) {
+        setModelPicker({ saving: false, open: false });
+        return;
+      }
+      setModelPicker({ saving: false, error: "未能确认模型切换，请重新查看当前模型" });
+      return;
+    }
+    setModelPicker({ saving: false, error: result.error.code === "conflict"
+      ? "会话正在运行或该模型已不可用，请重试"
+      : "模型切换失败，请重试" });
   }
 
   function render(): void {
@@ -111,28 +200,23 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       return;
     }
     const view = build();
-    if (view.title && view.title !== lastNavTitle) {
-      lastNavTitle = view.title;
-      runtime.setNavigationBarTitle(view.title);
-    }
-
     const threadLoaded = connection.stores.messages.thread(conversationId).loaded;
-    const latestRun = connection.stores.runs.latestRunForConversation(conversationId);
-    const isLiveRun = latestRun?.status === "running";
-    const runVersion = latestRun !== null ? `${latestRun.runId}:${latestRun.revision}` : null;
+    const liveRun = view.activeRun?.isRunning ? view.activeRun : null;
+    const liveReply = liveRun ? view.messages.find(message => message.id === liveRun.replyMessageId)?.text ?? "" : "";
     const messageCount = view.messages.length;
     const decisionCount = view.decisions.length;
 
-    const becameLoaded = !wasLoaded && threadLoaded && (messageCount > 0 || isLiveRun || decisionCount > 0);
+    const becameLoaded = !wasLoaded && threadLoaded && (messageCount > 0 || liveRun !== null || decisionCount > 0);
     const hasNewMessages = wasLoaded && messageCount > lastMessageCount;
-    const hasLiveRunUpdate = isLiveRun && runVersion !== lastRunVersion;
+    const hasLiveRunUpdate = liveRun !== null && (liveRun.runId !== lastLiveRunId || liveReply !== lastLiveReply);
     const hasNewDecisions = decisionCount > lastDecisionCount;
     const shouldScroll =
       olderLoadsInFlight === 0 && (becameLoaded || hasNewMessages || hasLiveRunUpdate || hasNewDecisions);
 
     wasLoaded = threadLoaded;
     lastMessageCount = messageCount;
-    lastRunVersion = runVersion;
+    lastLiveRunId = liveRun?.runId ?? null;
+    lastLiveReply = liveReply;
     lastDecisionCount = decisionCount;
 
     options.setData(view);
@@ -171,6 +255,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     lastStatus = status;
     if (status === "online" && previous !== "online") {
       void load(true);
+      refreshModels();
     }
     render();
   }
@@ -216,9 +301,11 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeMessages = connection.stores.messages.subscribe(render);
       // The conversation title lives in another store and can be renamed on the host.
       unsubscribeConversations = connection.stores.conversations.subscribe(render);
+      unsubscribeHost = connection.stores.host.subscribe(render);
       unsubscribeSends = connection.sends.subscribe(render);
       unsubscribeRuns = connection.stores.runs.subscribe(handleRunsChange);
       unsubscribeActions = connection.actions.subscribe(render);
+      refreshModels();
       render();
       void load(true);
     },
@@ -226,19 +313,25 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     stop() {
       started = false;
       lastRunStatus = null;
-      lastNavTitle = null;
       wasLoaded = false;
       lastMessageCount = 0;
-      lastRunVersion = null;
+      lastLiveRunId = null;
+      lastLiveReply = "";
       lastDecisionCount = 0;
       olderLoadsInFlight = 0;
       pendingRefresh = false;
+      if (!modelPicker.saving) {
+        modelOperation += 1;
+        modelPicker = { ...modelPicker, open: false, loading: false };
+      }
       unsubscribeConnection?.();
       unsubscribeConnection = null;
       unsubscribeMessages?.();
       unsubscribeMessages = null;
       unsubscribeConversations?.();
       unsubscribeConversations = null;
+      unsubscribeHost?.();
+      unsubscribeHost = null;
       unsubscribeSends?.();
       unsubscribeSends = null;
       unsubscribeRuns?.();
@@ -297,6 +390,27 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       });
     },
 
+    onOpenModelPicker() {
+      if (!started || !build().canPickModel) return;
+      refreshModels(true);
+    },
+
+    onCloseModelPicker() {
+      if (modelPicker.saving) return;
+      setModelPicker({ open: false });
+    },
+
+    onSelectModel(modelId) {
+      if (!started || modelHostId !== connection.getHostId() || !modelPicker.open || modelPicker.loading || !build().canPickModel) return;
+      const model = modelPicker.models.find(option => option.modelId === modelId);
+      if (!model) return;
+      if (model.modelId === modelPicker.current?.modelId) {
+        setModelPicker({ open: false });
+        return;
+      }
+      void selectModel(model);
+    },
+
     onStopRun() {
       const view = build();
       const run = view.activeRun;
@@ -341,15 +455,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       });
     },
 
-    onToggleThinking(thinkingKey) {
-      if (typeof thinkingKey !== "string" || thinkingKey.length === 0 || thinkingKey.length > 200) {
-        return;
-      }
-      if (expandedThinking.has(thinkingKey)) {
-        expandedThinking.delete(thinkingKey);
-      } else {
-        expandedThinking.add(thinkingKey);
-      }
+    onAgentAvatarError(iconKey) {
+      if (!started || !isAgentIconKey(iconKey) || failedAgentIcons.has(iconKey)) return;
+      failedAgentIcons.add(iconKey);
       render();
     }
   };

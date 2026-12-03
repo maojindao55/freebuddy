@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveElectronCommand } from "./electron-shell.mjs";
 import { createDevMiniClipboard } from "./dev-mini-clipboard.mjs";
-import { DEV_MINI_RELAY_PORT, listPrivateLanIpv4Addresses, parseMiniProgramFlags } from "./dev-mini-lan.mjs";
+import { DEV_MINI_RELAY_PORT, buildDevLanQrPayload, listPrivateLanIpv4Addresses, parseMiniProgramFlags, renderTerminalQr } from "./dev-mini-lan.mjs";
 import { childExited, stopChild, waitForHttpOk } from "../electron/remote/electron-harness-lifecycle.mjs";
 
 const viteUrl = "http://127.0.0.1:5173";
@@ -119,12 +119,25 @@ async function showMiniProgramConnection({ adminToken, adminTokenPath }) {
   console.log(`[FreeBuddy dev] ${credentialHint} 桌面窗口打开后，在小程序里点「连接本机开发版」，粘贴令牌后连接。`);
   if (miniFlags.lanEnabled) {
     const lanIps = miniFlags.explicitLanIp ? [miniFlags.explicitLanIp] : listPrivateLanIpv4Addresses();
-    const ipSummary = lanIps.length > 0 ? lanIps.join(" / ") : "未检测到内网 IPv4，请手动查看本机局域网 IP";
+    const primaryIp = lanIps[0] ?? null;
+    if (primaryIp) {
+      const qr = renderTerminalQr(buildDevLanQrPayload(primaryIp, adminToken), {
+        ansi: process.stdout.isTTY !== false
+      });
+      console.log(`[FreeBuddy dev] 局域网真机一键扫码直连（${primaryIp}:${DEV_MINI_RELAY_PORT}，仅 develop）：`);
+      console.log(qr);
+      if (lanIps.length > 1 && !miniFlags.explicitLanIp) {
+        console.log(
+          `[FreeBuddy dev] 检测到多个内网 IP：${lanIps.join(" / ")}。若默认 IP 不通，请改用 npm run dev -- --lan=<IP> 指定。`
+        );
+      }
+    } else {
+      console.log(
+        `[FreeBuddy dev] 已开启局域网 Relay 监听 (${miniRelayListenAddress})，未自动检测到内网 IPv4，可用 npm run dev -- --lan=<IP> 指定或手动填写 IP（固定端口 ${DEV_MINI_RELAY_PORT}）。`
+      );
+    }
     console.log(
-      `[FreeBuddy dev] 已开启局域网 Relay 监听 (${miniRelayListenAddress})，可用局域网 IP：${ipSummary}（固定端口 ${DEV_MINI_RELAY_PORT}）。`
-    );
-    console.log(
-      `[FreeBuddy dev] 真机调试步骤：1) 确保手机与电脑处于同一 Wi-Fi；2) 微信打开开发版小程序右上角「...」->「打开调试」并重新进入；3) 展开「真机局域网调试（--lan）」，输入上述 IP 与临时令牌连接。`
+      `[FreeBuddy dev] 真机步骤：1) 确保手机与电脑同 Wi-Fi；2) 开发版小程序右上角「...」->「打开调试」重启；3) 点击「扫码直连本机（--lan）」扫描上方二维码。`
     );
   }
 }

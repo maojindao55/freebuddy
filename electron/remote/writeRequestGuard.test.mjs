@@ -123,6 +123,30 @@ test("write callback failure keeps the reservation for a later replay", async (t
   assert.equal(callbackCount, 0);
 });
 
+test("conversation creation rolls back with its receipt and replays a committed result", async (t) => {
+  const database = newDatabase();
+  t.after(() => database.close());
+  database.exec("CREATE TABLE created_conversations (id TEXT PRIMARY KEY)");
+  const insert = database.prepare("INSERT INTO created_conversations (id) VALUES (?)");
+  const frame = request({ method: "conversation.create", params: { projectId: "project_1", agentId: "agent_1" } });
+  const guard = setup(database);
+  const failed = await guard.executeWithReceipt(frame, () => {
+    insert.run("rolled_back");
+    throw new Error("injected failure");
+  });
+  assert.equal(failed.ok, false);
+  assert.deepEqual(database.prepare("SELECT id FROM created_conversations").all(), []);
+
+  const created = await guard.executeWithReceipt(frame, () => {
+    insert.run("created_once");
+    return { conversationId: "created_once" };
+  });
+  const replay = await setup(database).executeWithReceipt(frame, () => assert.fail("create executed twice"));
+  assert.deepEqual(created, { ok: true, value: { conversationId: "created_once" } });
+  assert.deepEqual(replay, created);
+  assert.deepEqual(database.prepare("SELECT id FROM created_conversations").all(), [{ id: "created_once" }]);
+});
+
 test("write guard isolates reservations by authenticated admin, host, method, and key", async (t) => {
   const database = newDatabase();
   t.after(() => database.close());

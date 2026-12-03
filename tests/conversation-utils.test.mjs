@@ -4,27 +4,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { build } from "esbuild";
 import { getParser } from "@freebuddy/cli-stream";
 
 const testDirectory = fileURLToPath(new URL(".", import.meta.url));
 let moduleCounter = 0;
 
 async function loadConversationUtils() {
-  const source = fs.readFileSync(
-    new URL("../src/store/conversationUtils.ts", import.meta.url),
-    "utf8"
-  );
-  const output = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022
-    }
-  }).outputText;
+  const { outputFiles: [output] } = await build({
+    entryPoints: [fileURLToPath(new URL("../src/store/conversationUtils.ts", import.meta.url))],
+    bundle: true,
+    packages: "external",
+    format: "esm",
+    write: false
+  });
   const temporaryDirectory = fs.mkdtempSync(
     path.join(testDirectory, ".conversation-utils-")
   );
   const modulePath = path.join(temporaryDirectory, "conversationUtils.mjs");
-  fs.writeFileSync(modulePath, output);
+  fs.writeFileSync(modulePath, output.text);
   try {
     moduleCounter += 1;
     return await import(`${pathToFileURL(modulePath).href}?${moduleCounter}`);

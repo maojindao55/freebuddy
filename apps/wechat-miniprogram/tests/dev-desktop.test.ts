@@ -23,9 +23,14 @@ import {
   DEV_DESKTOP_WS_BASE_URL,
   evaluateDevDesktopAccess,
   isPrivateLanIpv4,
+  parseDevDesktopLanQrPayload,
   resolveDevDesktopTarget
 } from "../miniprogram/config/devDesktop";
 import { HOST_TARGET_STORAGE_KEY } from "../miniprogram/config/hostTarget";
+import { parsePairingQrPayload } from "../miniprogram/protocol/index";
+import { createLoginController, type LoginPageData } from "../miniprogram/pages/index/controller";
+import { ROUTES } from "../miniprogram/services/pageViews";
+import { createRecordingPageRuntime } from "./helpers/fakePageRuntime";
 import { resolveEnvironment, resetActiveEnvironment } from "../miniprogram/config/runtimeConfig";
 import { resetWechatApi, setWechatApi } from "../miniprogram/platform/wechatApiProvider";
 import type {
@@ -222,7 +227,7 @@ describe("refusals and preserved send flow", () => {
     teardown();
   });
 
-  test("the App-owned send flow and its single typed write gate survive the switch", async (t) => {
+  test("the App-owned send flow and typed write gate survive the switch", async (t) => {
     t.after(teardown);
     const { hub, api } = wiring("develop");
     resetActiveEnvironment();
@@ -234,15 +239,15 @@ describe("refusals and preserved send flow", () => {
     assert.equal(typeof connection.sends.confirm, "function");
     assert.deepEqual(
       Object.keys(connection.writes).sort(),
-      ["respondAuthentication", "respondPermission", "sendText", "stopRun"],
-      "only the four typed M5 writes; no generic call(method) surface"
+      ["createConversation", "respondAuthentication", "respondPermission", "sendText", "setConversationModel", "stopRun"],
+      "the write surface contains only the explicit conversation and turn controls"
     );
     assert.equal(typeof connection.actions.stopRun, "function");
     assert.equal(typeof connection.actions.respondDecision, "function");
 
     hub.last().fireOpen();
     hub.deliver(adminAuthOkFrame());
-    assert.equal(connection.canWrite(), true, "online + fixed host + develop gate enables the one write");
+    assert.equal(connection.canWrite(), true, "online + fixed host + develop gate enables the supported writes");
     assert.equal(getAppSession().auth.getState().mode, "dev");
     const refusedLogin = await getAppSession().auth.loginWithWeChat();
     assert.equal(refusedLogin.ok, false, "the local entry never starts a real WeChat login");
@@ -423,5 +428,115 @@ describe("switch isolation regressions", () => {
     const auth = sent.find((frame) => frame.type === "admin.auth");
     assert.equal((auth?.payload as Record<string, unknown>).accessToken, TOKEN);
     assert.ok(!JSON.stringify(sent).includes(WECHAT_TOKEN));
+  });
+
+  test("parseDevDesktopLanQrPayload strictly accepts --lan QRs and rejects M4 pairing QRs and smuggling", () => {
+    const valid = parseDevDesktopLanQrPayload(`freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${TOKEN}`);
+    assert.deepEqual(valid, { ok: true, ip: "192.168.1.20", token: TOKEN });
+
+    // Formal M4 pairing QRs and --lan QRs stay strictly separated.
+    assert.equal(
+      parseDevDesktopLanQrPayload("freebuddy-remote://pair/v1?pairingId=pair_001&secret=secret-value-012345678901").ok,
+      false
+    );
+    assert.equal(
+      parsePairingQrPayload(`freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${TOKEN}`).ok,
+      false
+    );
+
+    const badPayloads = [
+      "",
+      "not-a-url",
+      `freebuddy-dev-lan://connect/v1?ip=8.8.8.8&token=${TOKEN}`,
+      `freebuddy-dev-lan://connect/v1?ip=localhost&token=${TOKEN}`,
+      `freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${TOKEN}&port=8080`,
+      `freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${TOKEN}&relay=wss://evil.example`,
+      `freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${TOKEN}#frag`,
+      `freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=bad token`,
+      `freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${"x".repeat(650)}`
+    ];
+    for (const payload of badPayloads) {
+      const parsed = parseDevDesktopLanQrPayload(payload);
+      assert.equal(parsed.ok, false, `${payload} must be rejected`);
+      if (!parsed.ok) {
+        assert.equal(parsed.reason.includes(TOKEN), false, "failure reason must never echo token");
+        assert.equal(parsed.reason.includes("evil.example"), false, "failure reason must never echo payload");
+      }
+    }
+  });
+
+  test("scanDevDesktopLan survives camera onHide/onShow lifecycle and keeps scanned token out of Page.data", async (t) => {
+    t.after(teardown);
+    const { hub, api } = wiring("develop");
+    resetActiveEnvironment();
+    const session = getAppSession();
+    const before = new Map(api.storage);
+    const writesBefore = storageWrites(api);
+
+    // 1) Rejecting an invalid QR surfaces error inline without creating any socket or echoing payload.
+    const badRuntime = createRecordingPageRuntime();
+    const badRenders: LoginPageData[] = [];
+    let answerScan!: (value: { result: string }) => void;
+    const badController = createLoginController({
+      connection: session.connection,
+      dev: session.dev,
+      auth: session.auth,
+      runtime: badRuntime,
+      environmentName: session.environment.name,
+      devDesktopVisible: true,
+      getEpoch: getSessionEpoch,
+      scanCode: () => new Promise((resolve) => { answerScan = resolve; }),
+      setData: (data) => badRenders.push(data)
+    });
+    badController.start();
+    badController.scanDevDesktopLan();
+    badController.stop(); // native camera triggers onHide
+    answerScan({ result: "freebuddy-remote://pair/v1?pairingId=pair_1&secret=SUPER_SECRET_SHOULD_NOT_ECHO" });
+    await new Promise((resolve) => setImmediate(resolve));
+    badController.start(); // returning from camera triggers onShow
+    assert.equal(hub.tasks.length, 0);
+    const badView = badRenders[badRenders.length - 1];
+    assert.ok(badView?.devDesktopError.length > 0);
+    assert.equal(badView?.devDesktopError.includes("SUPER_SECRET_SHOULD_NOT_ECHO"), false);
+    badController.dispose();
+
+    // 2) Valid --lan QR dials private LAN endpoint with zero storage writes and zero Page.data leakage.
+    const runtime = createRecordingPageRuntime();
+    const renders: LoginPageData[] = [];
+    let resolveValid!: (value: { result: string }) => void;
+    const controller = createLoginController({
+      connection: session.connection,
+      dev: session.dev,
+      auth: session.auth,
+      runtime,
+      environmentName: session.environment.name,
+      devDesktopVisible: true,
+      getEpoch: getSessionEpoch,
+      scanCode: () => new Promise((resolve) => { resolveValid = resolve; }),
+      setData: (data) => renders.push(data)
+    });
+    controller.start();
+    controller.scanDevDesktopLan();
+    assert.equal(renders[renders.length - 1]?.devDesktopScanning, true);
+    controller.stop(); // onHide while camera is open
+
+    resolveValid({ result: `freebuddy-dev-lan://connect/v1?ip=192.168.1.20&token=${TOKEN}` });
+    for (let i = 0; i < 6; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    assert.equal(hub.tasks.length, 1);
+    assert.equal(hub.tasks[0].url, "ws://192.168.1.20:29082/v1/ws/admin");
+    assert.deepEqual(runtime.relaunches, [ROUTES.home]);
+    assert.equal(storageWrites(api), writesBefore);
+    assert.deepEqual([...api.storage.entries()], [...before.entries()]);
+    assert.equal(JSON.stringify(renders).includes(TOKEN), false, "scanned token must never appear in setData");
+
+    hub.last().fireOpen();
+    const sent = frames(hub);
+    const auth = sent.find((frame) => frame.type === "admin.auth");
+    assert.equal((auth?.payload as Record<string, unknown>).accessToken, TOKEN);
+    assert.ok(!JSON.stringify(sent).includes(WECHAT_TOKEN));
+    controller.dispose();
   });
 });

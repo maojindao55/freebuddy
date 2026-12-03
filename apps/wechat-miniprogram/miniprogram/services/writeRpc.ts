@@ -1,12 +1,6 @@
 /**
- * The only write seam exposed by the mini program: the four typed M5 writes —
- * `conversation.send` (plain text only), `run.stop`, `permission.respond` and
- * `authentication.respond`.
- *
- * There is deliberately no `call(method, params)` here. The composition root allowlists exactly
- * these four methods in `services/rpcClient.ts` (`M5_WRITE_ALLOWLIST`), so `conversation.create`,
- * terminal writes and every other v1 write stay unreachable even though their names exist in the
- * generated binding.
+ * Typed conversation creation and turn controls. The RPC client enables only
+ * the methods explicitly listed in `CONVERSATION_WRITE_ALLOWLIST`.
  *
  * One user-confirmed action = one fresh >=128-bit idempotency key from a system entropy source.
  * No `Math.random`, no browser crypto, no `TextEncoder`: the bytes come from `wx.getRandomValues`
@@ -25,14 +19,18 @@ import {
 } from "../protocol/remote.generated";
 import type { WechatApi } from "../platform/wechatApi";
 import type { RpcClient, RpcFailure, RpcResult } from "./rpcClient";
+import { pickConversationModel } from "../stores/entityFields";
 
-/** The M5 write surface allowlisted on the composition root. Page code never names a method string. */
+export const CREATE_WRITE_METHOD = "conversation.create" as const;
+export const SET_MODEL_WRITE_METHOD = "conversation.setModel" as const;
 export const SEND_WRITE_METHOD = "conversation.send" as const;
 export const STOP_WRITE_METHOD = "run.stop" as const;
 export const PERMISSION_WRITE_METHOD = "permission.respond" as const;
 export const AUTHENTICATION_WRITE_METHOD = "authentication.respond" as const;
 export const SEND_WRITE_ALLOWLIST = [SEND_WRITE_METHOD] as const;
-export const M5_WRITE_ALLOWLIST = [
+export const CONVERSATION_WRITE_ALLOWLIST = [
+  CREATE_WRITE_METHOD,
+  SET_MODEL_WRITE_METHOD,
   SEND_WRITE_METHOD,
   STOP_WRITE_METHOD,
   PERMISSION_WRITE_METHOD,
@@ -42,6 +40,7 @@ export const M5_WRITE_ALLOWLIST = [
 /** 16 bytes = 128 bits, base64url-encoded without padding => 22 URL-safe characters. */
 export const IDEMPOTENCY_KEY_BYTES = 16;
 export const MAX_SEND_CONTENT_CHARS = 32_768;
+export const MAX_CONVERSATION_TITLE_CHARS = 200;
 const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 export interface SecureEntropy {
@@ -163,7 +162,17 @@ export type WriteActionOutcome<T> =
 
 export type ConversationSendOutcome = WriteActionOutcome<ConversationSendAck>;
 
+export interface ConversationCreateRequest {
+  readonly projectId: RemoteId;
+  readonly agentId: RemoteId;
+  readonly title?: string;
+}
+
+export type ConversationCreateAck = RemoteMethodResultMap[typeof CREATE_WRITE_METHOD];
+
 export interface WriteRpcApi {
+  createConversation(request: ConversationCreateRequest, retryReceipt?: WriteActionReceipt): Promise<WriteActionOutcome<ConversationCreateAck>>;
+  setConversationModel(request: RemoteMethodParamsMap["conversation.setModel"]): Promise<WriteActionOutcome<RemoteMethodResultMap["conversation.setModel"]>>;
   sendText(request: ConversationSendRequest): Promise<ConversationSendOutcome>;
   stopRun(request: RunStopRequest): Promise<WriteActionOutcome<RunStopAck>>;
   respondPermission(request: DecisionRespondRequest): Promise<WriteActionOutcome<DecisionRespondAck>>;
@@ -233,6 +242,9 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
       // Absent secure entropy is an explicit local refusal, not a weaker fallback.
       return refused("invalid_request", "设备未提供安全随机数，本次未发送");
     }
+    if (!options.canWrite() || options.getHostId() !== hostId) {
+      return refused("method_not_allowed", "连接已变更，本次未发送");
+    }
 
     const receipt: WriteActionReceipt = { idempotencyKey, expiresAt, hostId };
 
@@ -297,6 +309,44 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
   }
 
   return {
+    createConversation(request, retryReceipt) {
+      if (!isValidRemoteId(request.projectId) || !isValidRemoteId(request.agentId)) {
+        return Promise.resolve(refused("invalid_request", "请选择项目和 Agent"));
+      }
+      const title = request.title?.trim();
+      if (title && Array.from(title).length > MAX_CONVERSATION_TITLE_CHARS) {
+        return Promise.resolve(refused("invalid_request", "会话名称最多 200 字"));
+      }
+      return executeWrite(
+        CREATE_WRITE_METHOD,
+        { projectId: request.projectId, agentId: request.agentId, ...(title ? { title } : {}) },
+        "当前连接无法新建会话",
+        (raw): ConversationCreateAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const ack = raw as Partial<ConversationCreateAck>;
+          if (!isValidRemoteId(ack.conversationId) || ack.projectId !== request.projectId ||
+              typeof ack.title !== "string" || !ack.title.trim() || Array.from(ack.title).length > MAX_CONVERSATION_TITLE_CHARS ||
+              typeof ack.createdAt !== "string" || !Number.isFinite(Date.parse(ack.createdAt))) {
+            return null;
+          }
+          return { conversationId: ack.conversationId, projectId: ack.projectId, title: ack.title, createdAt: ack.createdAt };
+        },
+        retryReceipt
+      );
+    },
+
+    setConversationModel(request) {
+      const { conversationId, modelId } = request;
+      if (!isValidRemoteId(conversationId) || typeof modelId !== "string" || !/^[a-f0-9]{64}$/.test(modelId)) {
+        return Promise.resolve(refused("invalid_request", "请选择当前会话可用的模型"));
+      }
+      return executeWrite(SET_MODEL_WRITE_METHOD, { conversationId, modelId }, "当前连接无法切换模型", raw => {
+        const ack = raw as Partial<RemoteMethodResultMap["conversation.setModel"]> | null;
+        const current = pickConversationModel(ack?.current);
+        return ack?.conversationId === conversationId && current?.modelId === modelId ? { conversationId, current } : null;
+      });
+    },
+
     sendText(request) {
       if (request === null || typeof request !== "object" || !isValidRemoteId(request.conversationId)) {
         return Promise.resolve(refused("invalid_request", "会话 ID 无效"));

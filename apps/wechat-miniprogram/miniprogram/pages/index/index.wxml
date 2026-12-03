@@ -1,3 +1,4 @@
+<view class="theme-root theme--{{theme}}">
 <view class="page">
   <view class="banner banner--{{banner.tone}}" wx:if="{{banner.status !== 'signedOut' && banner.tone !== 'ok'}}">
     <view class="banner-dot" />
@@ -15,6 +16,9 @@
       <view class="brand-head__copy">
         <view class="title">{{title}}</view>
         <view class="subtitle">桌面 Agent 远程控制台</view>
+      </view>
+      <view class="theme-pill" hover-class="row--hover" bindtap="onCycleTheme">
+        <text>{{themePreference === 'system' ? '自动' : themePreference === 'light' ? '浅色' : '深色'}}</text>
       </view>
     </view>
 
@@ -82,7 +86,7 @@
         <input
           class="input mono"
           placeholder-class="input-placeholder"
-          placeholder-style="color: #64748b;"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
           value="{{hostIdInput}}"
           placeholder="例如 host-1"
           bindinput="onHostIdInput"
@@ -107,7 +111,17 @@
 
     <view class="dev-hint-box" wx:if="{{showDevDesktopHint}}">
       <text class="muted">{{devDesktopNotice}}</text>
-      <text class="muted">仅 develop · 固定 loopback；令牌只留在逻辑层内存，不写入 Page.data。</text>
+      <text class="muted">仅 develop · 支持终端 `--lan` 扫码或固定 loopback；令牌只留在逻辑层内存，不写入 Page.data。</text>
+    </view>
+
+    <button
+      class="btn btn--primary dev-scan-btn"
+      disabled="{{devDesktopScanning || devDesktopConnecting}}"
+      bindtap="onScanDevDesktopLan"
+    >{{devDesktopScanning ? "正在打开扫码…" : devDesktopConnecting ? "正在连接…" : "扫码直连本机（--lan）"}}</button>
+
+    <view class="dev-or-divider">
+      <text class="muted">或手动粘贴临时令牌</text>
     </view>
 
     <view class="field">
@@ -119,7 +133,7 @@
         wx:if="{{devDesktopInputVisible}}"
         class="input mono"
         placeholder-class="input-placeholder"
-        placeholder-style="color: #64748b;"
+        placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
         password="{{true}}"
         placeholder="粘贴桌面启动时复制的临时令牌"
         bindinput="onDevDesktopTokenInput"
@@ -137,7 +151,7 @@
         <input
           class="input mono"
           placeholder-class="input-placeholder"
-          placeholder-style="color: #64748b;"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
           value="{{devDesktopLanHost}}"
           placeholder="电脑内网 IP，如 192.168.1.20"
           bindinput="onDevDesktopLanHostInput"
@@ -186,7 +200,7 @@
         <input
           class="input mono"
           placeholder-class="input-placeholder"
-          placeholder-style="color: #64748b;"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
           value="{{hostIdInput}}"
           placeholder="例如 host-1"
           bindinput="onHostIdInput"
@@ -198,7 +212,7 @@
         <input
           class="input mono"
           placeholder-class="input-placeholder"
-          placeholder-style="color: #64748b;"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
           password="{{true}}"
           value="{{tokenField}}"
           placeholder="粘贴 Relay DEV 操作令牌"
@@ -224,4 +238,5 @@
       </view>
     </view>
   </view>
+</view>
 </view>

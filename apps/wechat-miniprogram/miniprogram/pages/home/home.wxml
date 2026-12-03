@@ -1,3 +1,4 @@
+<view class="theme-root theme--{{theme}}">
 <view class="page">
   <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok' || !hasHost}}">
     <view class="banner-dot" />
@@ -173,6 +174,30 @@
     </view>
   </view>
 
+  <view class="card card--subtle theme-card">
+    <text class="section-title">外观主题</text>
+    <view class="theme-switch">
+      <view
+        class="theme-switch__btn {{themePreference === 'system' ? 'theme-switch__btn--active' : ''}}"
+        hover-class="row--hover"
+        data-mode="system"
+        bindtap="onSelectTheme"
+      ><text>自动</text></view>
+      <view
+        class="theme-switch__btn {{themePreference === 'light' ? 'theme-switch__btn--active' : ''}}"
+        hover-class="row--hover"
+        data-mode="light"
+        bindtap="onSelectTheme"
+      ><text>浅色</text></view>
+      <view
+        class="theme-switch__btn {{themePreference === 'dark' ? 'theme-switch__btn--active' : ''}}"
+        hover-class="row--hover"
+        data-mode="dark"
+        bindtap="onSelectTheme"
+      ><text>深色</text></view>
+    </view>
+  </view>
+
   <view class="card card--subtle">
     <view class="section-toggle" bindtap="onToggleMoreDetails">
       <view class="details-head">
@@ -217,4 +242,5 @@
       >断开并清除凭证</button>
     </view>
   </view>
+</view>
 </view>

@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { MessageSummary } from "../miniprogram/protocol/remote.generated";
-import { buildChatView, buildStreamItemView } from "../miniprogram/services/pageViews";
+import { buildChatView } from "../miniprogram/services/pageViews";
 import { createConnectionStore } from "../miniprogram/stores/connectionStore";
 import { createMessageStore } from "../miniprogram/stores/messageStore";
+import { createRunStore } from "../miniprogram/stores/runStore";
 import {
   MAX_INLINE_SPANS,
   MAX_MARKDOWN_BLOCKS,
@@ -154,7 +155,7 @@ describe("inert markdown parser", () => {
 });
 
 describe("chat view markdown integration", () => {
-  test("buildChatView and buildStreamItemView attach parsed Markdown blocks while keeping plain text", () => {
+  test("history and live replies attach inert Markdown blocks while keeping plain text", () => {
     const store = createMessageStore();
     store.upsert(
       messageSummary({
@@ -184,11 +185,16 @@ describe("chat view markdown integration", () => {
       }
     ]);
 
-    const streamText = buildStreamItemView(
-      { kind: "text", role: "assistant", content: "- **step 1**" },
-      "run-1:0"
-    );
-    assert.deepEqual(streamText.blocks, [
+    const runs = createRunStore();
+    runs.onRunStarted({ runId: "run-1", conversationId: "c1" });
+    runs.onRunStream({ runId: "run-1", index: 0, item: { kind: "text", role: "assistant", content: "- **step 1**" } });
+    const live = buildChatView("c1", "Title", store.thread("c1"), conn.getState(), undefined, {
+      run: runs.latestRunForConversation("c1"),
+      decisions: [],
+      stopState: null,
+      decisionState: () => null
+    });
+    assert.deepEqual(live.messages.find(message => message.id === live.activeRun?.replyMessageId)?.blocks, [
       {
         type: "list",
         ordered: false,

@@ -1,3 +1,27 @@
+<template name="conversationRow">
+  <view
+    class="row row--tap"
+    hover-class="row--hover"
+    data-id="{{item.id}}"
+    bindtap="onOpenConversation"
+  >
+    <view class="dot {{item.hasPendingDecision ? 'dot--warn' : item.isRunning ? 'dot--ok' : 'dot--neutral'}}" />
+    <view class="row-main">
+      <view class="conv-top">
+        <view class="row-title conv-top__title">{{item.title}}</view>
+        <text class="conv-time mono">{{item.updatedAt}}</text>
+      </view>
+      <view class="conv-meta" wx:if="{{item.hasBadges}}">
+        <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
+        <view class="badge badge--ok conv-badge" wx:if="{{item.isRunning}}">运行中</view>
+        <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
+      </view>
+    </view>
+    <text class="chevron">›</text>
+  </view>
+</template>
+
+<view class="theme-root theme--{{theme}}">
 <view class="page">
   <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
     <view class="banner-dot" />
@@ -5,18 +29,104 @@
       <view class="banner-title">{{banner.label}}</view>
       <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
     </view>
+    <button
+      class="btn btn--secondary btn--sm"
+      wx:if="{{banner.canReconnect}}"
+      bindtap="onReconnect"
+    >重连</button>
   </view>
 
   <view class="list-meta">
-    <text class="section-title">{{items.length ? items.length + ' 个会话' : '会话列表'}}</text>
-    <text class="muted">下拉刷新</text>
+    <text class="section-title">{{totalProjectCount ? '项目 · ' + totalProjectCount : (items.length ? items.length + ' 个会话' : '会话列表')}}</text>
+    <button wx:if="{{canOpenCreate}}" class="btn btn--primary btn--sm" bindtap="onOpenCreate">新建会话</button>
+    <text wx:elif="{{!createForm && !createPending && !createUnknown}}" class="muted">下拉刷新</text>
+  </view>
+
+  <view class="card create-card" wx:if="{{createForm || createPending || createUnknown || createError}}">
+    <view class="create-card__head">
+      <text class="section-title">新建会话</text>
+      <button
+        class="btn btn--ghost btn--sm"
+        wx:if="{{!createForm && !createPending && !createUnknown && createError}}"
+        bindtap="onDismissCreateError"
+      >关闭</button>
+    </view>
+    <view class="callout callout--error" wx:if="{{createError}}">{{createError}}</view>
+    <text class="muted" wx:if="{{createPending}}">正在确认会话创建结果…</text>
+    <view class="callout callout--warn create-unknown" wx:if="{{createUnknown}}">
+      <text>上次创建结果待确认。连接桌面后可继续确认。</text>
+      <button class="btn btn--secondary" disabled="{{!canConfirmCreate}}" bindtap="onConfirmCreate">确认结果</button>
+    </view>
+    <block wx:if="{{createForm && !createPending && !createUnknown}}">
+      <view class="create-field">
+        <text class="create-label">项目</text>
+        <picker
+          range="{{createForm.projectNames}}"
+          value="{{createForm.projectIndex + 1}}"
+          disabled="{{!createForm.projects.items.length}}"
+          bindchange="onSelectProject"
+        >
+          <view class="create-select {{createForm.projectIndex < 0 ? 'create-select--placeholder' : ''}} {{!createForm.projects.items.length ? 'create-select--disabled' : ''}}">
+            <text class="create-select__text">{{createForm.projectIndex >= 0 ? createForm.projects.items[createForm.projectIndex].name : '选择项目'}}</text>
+            <text class="create-select__arrow">›</text>
+          </view>
+        </picker>
+        <text class="muted" wx:if="{{createForm.projects.loading}}">正在加载项目…</text>
+        <text class="create-error-hint" wx:elif="{{createForm.projects.error}}">项目加载失败，请重试</text>
+        <text class="muted" wx:elif="{{!createForm.projects.items.length && !createForm.projects.cursor}}">桌面端暂无项目</text>
+        <button
+          class="btn btn--secondary"
+          wx:if="{{(createForm.projects.cursor || createForm.projects.error) && !createForm.projects.loading}}"
+          bindtap="onLoadProjects"
+        >{{createForm.projects.error ? '重新加载项目' : '加载更多项目'}}</button>
+      </view>
+      <view class="create-field">
+        <text class="create-label">Agent</text>
+        <picker
+          range="{{createForm.agentNames}}"
+          value="{{createForm.agentIndex + 1}}"
+          disabled="{{!createForm.agents.items.length}}"
+          bindchange="onSelectAgent"
+        >
+          <view class="create-select {{createForm.agentIndex < 0 ? 'create-select--placeholder' : ''}} {{!createForm.agents.items.length ? 'create-select--disabled' : ''}}">
+            <text class="create-select__text">{{createForm.agentIndex >= 0 ? createForm.agents.items[createForm.agentIndex].name : '选择 Agent'}}</text>
+            <text class="create-select__arrow">›</text>
+          </view>
+        </picker>
+        <text class="muted" wx:if="{{createForm.agents.loading}}">正在加载 Agent…</text>
+        <text class="create-error-hint" wx:elif="{{createForm.agents.error}}">Agent 加载失败，请重试</text>
+        <text class="muted" wx:elif="{{!createForm.agents.items.length && !createForm.agents.cursor}}">桌面端暂无已启用的 Agent</text>
+        <button
+          class="btn btn--secondary"
+          wx:if="{{(createForm.agents.cursor || createForm.agents.error) && !createForm.agents.loading}}"
+          bindtap="onLoadAgents"
+        >{{createForm.agents.error ? '重新加载 Agent' : '加载更多 Agent'}}</button>
+      </view>
+      <view class="create-field">
+        <text class="create-label">会话名称（选填）</text>
+        <input
+          class="input create-input"
+          type="text"
+          placeholder="新会话"
+          placeholder-class="input-placeholder"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+          value="{{createForm.title}}"
+          maxlength="200"
+          bindinput="onCreateTitle"
+        />
+      </view>
+      <view class="create-actions">
+        <button class="btn btn--secondary" bindtap="onCloseCreate">取消</button>
+        <button class="btn btn--primary" disabled="{{!canSubmitCreate}}" bindtap="onSubmitCreate">创建会话</button>
+      </view>
+    </block>
   </view>
 
   <view class="callout callout--error conv-callout" wx:if="{{error}}">
     <text>{{error}}</text>
   </view>
 
-  <view class="loading-bar" wx:if="{{loading}}">
+  <view class="loading-bar" wx:if="{{loading && !hasContent}}">
     <text class="muted">正在同步会话…</text>
   </view>
 
@@ -29,43 +139,118 @@
     <view class="empty-desc">{{emptyMessage}}</view>
   </view>
 
-  <view class="card conv-card" wx:if="{{items.length}}">
-    <view class="row-list">
-      <view
-        class="row row--tap"
-        hover-class="row--hover"
-        wx:for="{{items}}"
-        wx:key="id"
-        data-id="{{item.id}}"
-        bindtap="onOpenConversation"
-      >
-        <view class="dot {{item.hasPendingDecision ? 'dot--warn' : item.isRunning ? 'dot--ok' : 'dot--neutral'}}" />
-        <view class="row-main">
-          <view class="conv-top">
-            <text class="row-title conv-top__title">{{item.title}}</text>
-            <text class="conv-time mono">{{item.updatedAt}}</text>
-          </view>
-          <view class="conv-meta">
-            <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
-            <view class="badge badge--ok conv-badge" wx:if="{{item.isRunning}}">运行中</view>
-            <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
-            <text class="row-subtitle mono conv-meta__sub">{{item.subtitle}}</text>
-          </view>
+  <block wx:if="{{visibleProjectGroups.length}}">
+    <view
+      class="card project-card"
+      wx:for="{{visibleProjectGroups}}"
+      wx:for-item="group"
+      wx:key="projectId"
+    >
+      <view class="project-head">
+        <view
+          class="project-head__toggle"
+          hover-class="row--hover"
+          data-project-id="{{group.projectId}}"
+          bindtap="onToggleProject"
+        >
+          <text class="project-head__caret {{group.expanded ? 'project-head__caret--open' : ''}}">▸</text>
+          <view class="project-head__name">{{group.name}}</view>
+          <view
+            class="badge badge--warn conv-badge"
+            wx:if="{{!group.expanded && group.hasPendingDecision}}"
+          >待审批</view>
+          <view
+            class="badge badge--ok conv-badge"
+            wx:elif="{{!group.expanded && group.hasRunning}}"
+          >运行中</view>
+          <text class="project-head__count mono">{{group.totalCount}}</text>
         </view>
-        <text class="chevron">›</text>
+        <view
+          class="project-head__add"
+          hover-class="row--hover"
+          wx:if="{{canOpenCreate}}"
+          data-project-id="{{group.projectId}}"
+          catchtap="onOpenCreateInProject"
+        >
+          <text>+</text>
+        </view>
+      </view>
+
+      <view class="project-body" wx:if="{{group.expanded}}">
+        <view class="row-list" wx:if="{{group.visibleItems.length}}">
+          <template
+            is="conversationRow"
+            wx:for="{{group.visibleItems}}"
+            wx:key="id"
+            data="{{item}}"
+          />
+        </view>
+        <view class="project-empty" wx:else>
+          <text class="muted">暂无会话</text>
+        </view>
+
+        <view
+          class="project-more"
+          hover-class="row--hover"
+          wx:if="{{group.hiddenCount > 0}}"
+          data-project-id="{{group.projectId}}"
+          bindtap="onShowAllInProject"
+        >
+          <text>展开其余 {{group.hiddenCount}} 条会话</text>
+        </view>
+        <view
+          class="project-more"
+          hover-class="row--hover"
+          wx:elif="{{group.canLoadMore || group.loadingMore}}"
+          data-project-id="{{group.projectId}}"
+          bindtap="onLoadMoreInProject"
+        >
+          <text>{{group.loadingMore ? '正在加载该项目会话…' : '加载该项目更多会话'}}</text>
+        </view>
       </view>
     </view>
-  </view>
+
+    <view class="projects-toggle" wx:if="{{hiddenProjectCount > 0 || (showAllProjects && totalProjectCount > 6)}}">
+      <button class="btn btn--secondary" bindtap="onToggleShowAllProjects">
+        {{hiddenProjectCount > 0 ? '显示更多项目 (' + hiddenProjectCount + ')' : '收起部分项目'}}
+      </button>
+    </view>
+  </block>
+
+  <block wx:if="{{visibleRecentItems.length}}">
+    <view class="list-subhead" wx:if="{{visibleProjectGroups.length}}">
+      <text class="section-title">其他会话 · {{recentItems.length}}</text>
+    </view>
+    <view class="card conv-card">
+      <view class="row-list">
+        <template
+          is="conversationRow"
+          wx:for="{{visibleRecentItems}}"
+          wx:key="id"
+          data="{{item}}"
+        />
+      </view>
+      <view
+        class="project-more"
+        hover-class="row--hover"
+        wx:if="{{hiddenRecentCount > 0 || (showAllRecent && recentItems.length > 8)}}"
+        bindtap="onToggleShowAllRecent"
+      >
+        <text>{{hiddenRecentCount > 0 ? '展开其余 ' + hiddenRecentCount + ' 条会话' : '收起部分会话'}}</text>
+      </view>
+    </view>
+  </block>
 
   <view class="conv-footer" wx:if="{{hasMore}}">
     <button
       class="btn btn--secondary"
       disabled="{{!loadMoreEnabled}}"
       bindtap="onLoadMore"
-    >加载更多</button>
+    >加载更多会话</button>
   </view>
 
   <view class="list-end" wx:if="{{!hasMore && items.length}}">
     <text class="muted">已加载全部</text>
   </view>
+</view>
 </view>

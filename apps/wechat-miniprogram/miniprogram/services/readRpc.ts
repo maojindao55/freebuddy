@@ -19,6 +19,7 @@ import type {
   SnapshotPayload
 } from "../protocol/remote.generated";
 import type { RpcClient, RpcResult } from "./rpcClient";
+import { pickConversationModel } from "../stores/entityFields";
 
 export interface ReadRpcApi {
   hostStatus(): Promise<RpcResult<HostStatus>>;
@@ -33,6 +34,7 @@ export interface ReadRpcApi {
   getConversation(
     conversationId: RemoteId
   ): Promise<RpcResult<RemoteMethodResultMap["conversation.get"]>>;
+  listConversationModels(conversationId: RemoteId): Promise<RpcResult<RemoteMethodResultMap["conversation.models"]>>;
   listMessages(
     conversationId: RemoteId,
     page?: RemotePageParams
@@ -95,6 +97,19 @@ export function createReadRpcApi(client: RpcClient, getHostId: () => string | nu
       return hostId === null
         ? NO_HOST_FAILURE
         : client.request("conversation.get", hostId, { conversationId });
+    },
+
+    async listConversationModels(conversationId) {
+      const hostId = getHostId();
+      if (hostId === null) return NO_HOST_FAILURE;
+      const result = await client.request("conversation.models", hostId, { conversationId });
+      if (!result.ok) return result;
+      if (!Array.isArray(result.value?.models)) {
+        return { ok: false, error: { code: "internal_error", message: "主机返回的模型列表无效", retryable: false } };
+      }
+      const models = result.value.models.slice(0, 100).flatMap(raw => pickConversationModel(raw) ?? []);
+      const current = pickConversationModel(result.value.current);
+      return { ok: true, value: { models, ...(current ? { current } : {}) } };
     },
 
     async listMessages(conversationId, page = {}) {

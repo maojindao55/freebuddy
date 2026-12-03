@@ -102,6 +102,7 @@ export interface ClientInfo {
   readonly SDKVersion: string;
   readonly version?: string;
   readonly language?: string;
+  readonly theme?: "light" | "dark";
 }
 
 export type MiniProgramEnvVersion = "develop" | "trial" | "release";
@@ -123,6 +124,7 @@ export interface WechatApi {
   request<T>(options: RequestOptions): Promise<RequestResult<T>>;
   connectSocket(options: { readonly url: string; readonly protocols?: readonly string[] }): SocketTaskLike;
   onNetworkStatusChange(listener: (status: NetworkStatus) => void): () => void;
+  onThemeChange?(listener: (theme: "light" | "dark") => void): () => void;
   getClientInfo(): ClientInfo;
   getEnvVersion(): MiniProgramEnvVersion;
   /**
@@ -274,6 +276,8 @@ export interface WechatLike {
   connectSocket(option: { url: string; protocols?: readonly string[] }): WechatSocketTask;
   onNetworkStatusChange(listener: (status: NetworkStatus) => void): void;
   offNetworkStatusChange(listener: (status: NetworkStatus) => void): void;
+  onThemeChange?(listener: (result: { theme?: string }) => void): void;
+  offThemeChange?(listener: (result: { theme?: string }) => void): void;
   getAppBaseInfo(): ClientInfo;
   getAccountInfoSync(): { miniProgram?: { envVersion?: string } };
   /** Optional on old base libraries; typed from the WeChat SDK. */
@@ -437,6 +441,17 @@ export function createWechatApi(host: WechatLike): WechatApi {
       host.onNetworkStatusChange(wrapped);
       return () => host.offNetworkStatusChange(wrapped);
     },
+
+    onThemeChange:
+      typeof host.onThemeChange === "function"
+        ? (listener) => {
+            const wrapped = (result: { theme?: string }): void => {
+              listener(result?.theme === "dark" ? "dark" : "light");
+            };
+            host.onThemeChange?.(wrapped);
+            return () => host.offThemeChange?.(wrapped);
+          }
+        : undefined,
 
     getClientInfo() {
       return host.getAppBaseInfo();

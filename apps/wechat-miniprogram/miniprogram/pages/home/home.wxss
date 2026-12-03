@@ -9,8 +9,8 @@
   margin-top: 18rpx;
   padding: 14rpx 6rpx;
   border-radius: 16rpx;
-  background: #0d111a;
-  border: 1rpx solid rgba(148, 163, 184, 0.1);
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border);
 }
 
 .metric-col {
@@ -18,7 +18,7 @@
   min-width: 0;
   text-align: center;
   padding: 4rpx 6rpx;
-  border-right: 1rpx solid rgba(148, 163, 184, 0.08);
+  border-right: 1rpx solid var(--border-subtle);
 }
 
 .metric-col:last-child {
@@ -30,18 +30,18 @@
   font-size: 32rpx;
   font-weight: 700;
   line-height: 1.2;
-  color: #eef2f6;
+  color: var(--text-primary);
 }
 
 .metric-col--active .metric-col__value {
-  color: #34d399;
+  color: var(--brand-text);
 }
 
 .metric-col__label {
   display: block;
   margin-top: 6rpx;
   font-size: 20rpx;
-  color: #8b95a7;
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -71,7 +71,7 @@
   display: block;
   margin-top: 10rpx;
   font-size: 22rpx;
-  color: #fcd34d;
+  color: var(--warn-callout-text);
   line-height: 1.5;
 }
 
@@ -87,7 +87,7 @@
   gap: 18rpx;
   margin-top: 18rpx;
   padding-top: 18rpx;
-  border-top: 1rpx solid rgba(148, 163, 184, 0.08);
+  border-top: 1rpx solid var(--border-subtle);
 }
 
 .revoke-panel {
@@ -96,8 +96,8 @@
   gap: 12rpx;
   padding: 20rpx;
   border-radius: 16rpx;
-  background: rgba(239, 68, 68, 0.05);
-  border: 1rpx solid rgba(239, 68, 68, 0.24);
+  background: var(--danger-bg-subtle);
+  border: 1rpx solid var(--danger-border);
 }
 
 .revoke-panel__head {

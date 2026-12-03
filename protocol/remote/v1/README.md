@@ -70,9 +70,15 @@ Always required: `v`, `type`, `id`, `sentAt`, `payload`.
 
 See [`methods/registry.json`](./methods/registry.json). Unregistered methods return `method_not_allowed`.
 
+The remote terminal milestone has been canceled. The `terminal.*` methods and events are reserved in v1 for schema and fixture compatibility. The desktop dispatcher rejects terminal requests with `method_not_allowed`.
+
 **Forbidden forever in this protocol:** `ipc.invoke`, `shell.exec`, `fs.*`, arbitrary Electron channels, arbitrary cwd/env/binary on terminal or run methods.
 
 Read methods may omit `idempotencyKey`. Write methods must send `idempotencyKey` and `expiresAt`. Clients must not mint a new idempotency key merely because the transport dropped.
+
+`message.list` responses may include `conversationAgent` and `messageAgents` for display. `messageAgents` is keyed by assistant message ID from the page and preserves the historical author when the conversation changes agents. An `iconKey` names an icon from the local client catalog or LobeHub. Older clients ignore these fields and Relay forwards the RPC result without interpreting its contents.
+
+`conversation.models` returns the current model and available choices for the host owner's conversation. `conversation.setModel` accepts a choice ID from that list and saves it for the next turn. The host checks current availability and rejects changes during active runs.
 
 `terminal.snapshot` is a **write** method. Envelope schema requires `idempotencyKey` and `expiresAt` on `rpc.request` frames whose `payload.method` is in `WriteMethodName`, including `terminal.snapshot`.
 
@@ -136,7 +142,7 @@ On a successful `HostRevokeResponse`, Relay must make the previous binding unusa
 1. If a host WebSocket for that `hostId` is connected, send one `error` frame with `code: "forbidden"` and `retryable: false`, then close that socket. Do **not** send `server.draining` (that would tell the host to reconnect with backoff).
 2. Later `host.auth` for that `hostId` returns the same `forbidden` / `retryable: false` error frame until a new successful `pairings/claim` re-binds the host. Desktop maps this to the revoked state and must not fast-retry.
 3. The unique admin WebSocket may stay up. In-flight or later RPCs whose `hostId` is the revoked host return `not_found` / `retryable: false`. They **must not** return `host_offline` (that code is retryable and would queue writes).
-4. The host MUST close all remote terminal sessions for this `hostId` when it receives that `forbidden` frame or the following socket close. Relay does not originate `terminal.close` and must not persist terminal contents.
+4. If a host implements the reserved terminal methods, it MUST close all remote terminal sessions for this `hostId` when it receives that `forbidden` frame or the following socket close. Relay does not originate `terminal.close` and must not persist terminal contents.
 5. Old pairing secrets and the revoked host key cannot regain control until a new start+claim. The same `hostId` MAY be re-bound by a later successful claim.
 
 Golden eviction and expiry outcomes live in `fixtures/http/runtime` (listed as `httpRuntime` in [`fixtures/manifest.json`](./fixtures/manifest.json)).

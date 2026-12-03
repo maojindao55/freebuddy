@@ -12,7 +12,7 @@
 
 import type { ConversationSummary, RemoteId, RemotePageResult } from "../protocol/remote.generated";
 import { capTail, createStore, type Store } from "./createStore";
-import { isNewerTimestamp } from "../utils/order";
+import { compareConversationsByActivity, isNewerTimestamp } from "../utils/order";
 
 export const MAX_CONVERSATION_ITEMS = 200;
 
@@ -35,6 +35,7 @@ export interface ConversationStore extends Store<ConversationListState> {
   fail(fetchSeq: number, message: string): void;
   cancelFetch(fetchSeq: number): void;
   upsert(summary: ConversationSummary): void;
+  mergeItems(items: readonly ConversationSummary[]): void;
   remove(conversationId: RemoteId): void;
   replaceFromSnapshot(items: readonly ConversationSummary[]): void;
   reset(): void;
@@ -95,6 +96,7 @@ export function createConversationStore(): ConversationStore {
         }
       }
 
+      merged.sort(compareConversationsByActivity);
       const nextCursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
       const capped = capTail(merged, MAX_CONVERSATION_ITEMS);
 
@@ -138,21 +140,55 @@ export function createConversationStore(): ConversationStore {
     upsert(summary) {
       store.setState((previous) => {
         const index = previous.items.findIndex((item) => item.conversationId === summary.conversationId);
+        let merged: ConversationSummary[];
         if (index === -1) {
-          const merged = [summary, ...previous.items];
-          const capped = capTail(merged, MAX_CONVERSATION_ITEMS);
-          return {
-            ...previous,
-            items: capped,
-            truncated: capped.length < merged.length
-          };
+          merged = [summary, ...previous.items];
+        } else {
+          if (!isNewerTimestamp(summary.updatedAt, previous.items[index].updatedAt)) {
+            return previous;
+          }
+          merged = [...previous.items];
+          merged[index] = summary;
         }
-        if (!isNewerTimestamp(summary.updatedAt, previous.items[index].updatedAt)) {
+        merged.sort(compareConversationsByActivity);
+        const capped = capTail(merged, MAX_CONVERSATION_ITEMS);
+        return {
+          ...previous,
+          items: capped,
+          truncated: previous.truncated || capped.length < merged.length
+        };
+      });
+    },
+
+    mergeItems(incoming) {
+      if (!Array.isArray(incoming) || incoming.length === 0) {
+        return;
+      }
+      store.setState((previous) => {
+        const merged = [...previous.items];
+        let changed = false;
+        for (const candidate of incoming) {
+          const index = merged.findIndex((item) => item.conversationId === candidate.conversationId);
+          if (index === -1) {
+            merged.push(candidate);
+            changed = true;
+            continue;
+          }
+          if (isNewerTimestamp(candidate.updatedAt, merged[index].updatedAt)) {
+            merged[index] = candidate;
+            changed = true;
+          }
+        }
+        if (!changed) {
           return previous;
         }
-        const items = [...previous.items];
-        items[index] = summary;
-        return { ...previous, items };
+        merged.sort(compareConversationsByActivity);
+        const capped = capTail(merged, MAX_CONVERSATION_ITEMS);
+        return {
+          ...previous,
+          items: capped,
+          truncated: previous.truncated || capped.length < merged.length
+        };
       });
     },
 
@@ -164,7 +200,8 @@ export function createConversationStore(): ConversationStore {
     },
 
     replaceFromSnapshot(items) {
-      const capped = capTail(items, MAX_CONVERSATION_ITEMS);
+      const sorted = [...items].sort(compareConversationsByActivity);
+      const capped = capTail(sorted, MAX_CONVERSATION_ITEMS);
       store.setState((previous) => ({
         ...previous,
         items: capped,
@@ -174,7 +211,7 @@ export function createConversationStore(): ConversationStore {
         refreshing: false,
         loaded: true,
         error: null,
-        truncated: capped.length < items.length
+        truncated: capped.length < sorted.length
       }));
     },
 

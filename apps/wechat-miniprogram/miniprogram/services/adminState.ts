@@ -25,7 +25,7 @@
  */
 
 import { describeErrorCode } from "../stores/connectionStore";
-import { pickConversation, pickHostStatus, pickMessage } from "../stores/entityFields";
+import { pickAgentPresentation, pickConversation, pickHostStatus, pickMessage, pickProject } from "../stores/entityFields";
 import { createRemoteStateApplier } from "../stores/remoteStateApplier";
 import type { AdminStores } from "../stores/adminStores";
 import type { ReadRpcApi } from "./readRpc";
@@ -36,6 +36,7 @@ import type {
   EventFrame,
   HostStatus,
   MessageSummary,
+  ProjectSummary,
   RemoteErrorCode,
   RemoteId,
   SnapshotFrame,
@@ -51,6 +52,10 @@ export type LoadReason = "no_host" | "dropped" | "rpc_error";
 
 export type LoadOutcome =
   | { readonly ok: true }
+  | { readonly ok: false; readonly reason: LoadReason; readonly message: string };
+
+export type ProjectConversationsLoadOutcome =
+  | { readonly ok: true; readonly nextCursor: string | null; readonly count: number }
   | { readonly ok: false; readonly reason: LoadReason; readonly message: string };
 
 export interface AdminStateOptions {
@@ -86,7 +91,9 @@ export interface AdminState {
   /** Explicit `sync.snapshot`. Coalesced while one is in flight. */
   requestSnapshot(reason: string): Promise<boolean>;
   loadHostStatus(): Promise<RpcResult<HostStatus>>;
+  loadProjects(): Promise<LoadOutcome>;
   loadConversations(refresh?: boolean): Promise<LoadOutcome>;
+  loadProjectConversations(projectId: RemoteId, cursor?: string | null): Promise<ProjectConversationsLoadOutcome>;
   loadMessages(conversationId: RemoteId, refresh?: boolean): Promise<LoadOutcome>;
   /** Persists the cursor before the process may be frozen or reclaimed. */
   flush(): void;
@@ -114,6 +121,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
   let stateGeneration = 0;
   /** Applied per-domain events since process start; detects reads racing with store-mutating events. */
   let appliedConversationEvents = 0;
+  let appliedConversationDeletes = 0;
   let appliedMessageEvents = 0;
 
   function diagnostic(scope: string, message: string): void {
@@ -217,14 +225,20 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     switch (observation.kind) {
       case "applied": {
         const eventName = frame.payload?.name;
-        const isConversationEvent = eventName === "conversation.updated";
+        const isConversationEvent =
+          eventName === "conversation.created" ||
+          eventName === "conversation.updated" ||
+          eventName === "conversation.deleted";
+        const isConversationDelete = eventName === "conversation.deleted";
         const isMessageEvent = eventName === "message.created" || eventName === "message.updated";
         // Bump before notifying subscribers so a reaction (e.g. reloading messages on run.finished)
         // does not treat its own triggering event as having arrived while the read was in flight.
         if (isConversationEvent) appliedConversationEvents += 1;
+        if (isConversationDelete) appliedConversationDeletes += 1;
         if (isMessageEvent) appliedMessageEvents += 1;
         if (!applier.applyEvent(frame)) {
           if (isConversationEvent) appliedConversationEvents -= 1;
+          if (isConversationDelete) appliedConversationDeletes -= 1;
           if (isMessageEvent) appliedMessageEvents -= 1;
         }
         break;
@@ -303,12 +317,96 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     mirror();
   }
 
-  function errorOutcome(reason: LoadReason, message: string): LoadOutcome {
+  function errorOutcome(reason: LoadReason, message: string): {
+    readonly ok: false;
+    readonly reason: LoadReason;
+    readonly message: string;
+  } {
     return { ok: false, reason, message };
   }
 
   function failureMessage(error: { readonly code: RemoteErrorCode; readonly message: string }): string {
     return describeErrorCode(error.code) || error.message;
+  }
+
+  async function loadProjects(): Promise<LoadOutcome> {
+    const hostId = options.getHostId();
+    if (hostId === null) {
+      return errorOutcome("no_host", NO_HOST_MESSAGE);
+    }
+    const generationAtStart = stateGeneration;
+    const collected: ProjectSummary[] = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+
+    for (let pageIndex = 0; pageIndex < 2; pageIndex += 1) {
+      const result = await reads.listProjects({
+        limit: 100,
+        ...(cursor === undefined ? {} : { cursor })
+      });
+      if (stateGeneration !== generationAtStart || options.getHostId() !== hostId) {
+        return errorOutcome("dropped", "主机或权威快照已变化，项目列表已丢弃");
+      }
+      if (!result.ok) {
+        return errorOutcome("rpc_error", failureMessage(result.error));
+      }
+      if (!Array.isArray(result.value?.items)) {
+        return { ok: true };
+      }
+      for (const raw of result.value.items) {
+        const clean = pickProject(raw);
+        if (clean === null || seen.has(clean.projectId)) continue;
+        seen.add(clean.projectId);
+        collected.push(clean);
+      }
+      const nextCursor =
+        typeof result.value.nextCursor === "string" && result.value.nextCursor.length > 0
+          ? result.value.nextCursor
+          : undefined;
+      if (nextCursor === undefined || nextCursor === cursor || collected.length >= 200) {
+        break;
+      }
+      cursor = nextCursor;
+    }
+
+    stores.host.setProjects(collected);
+    return { ok: true };
+  }
+
+  async function loadProjectConversations(
+    projectId: RemoteId,
+    cursor: string | null = null
+  ): Promise<ProjectConversationsLoadOutcome> {
+    const hostId = options.getHostId();
+    if (hostId === null) {
+      return errorOutcome("no_host", NO_HOST_MESSAGE);
+    }
+    const deletesAtStart = appliedConversationDeletes;
+    const generationAtStart = stateGeneration;
+    const result = await reads.listConversations({
+      projectId,
+      limit: CONVERSATION_PAGE_SIZE,
+      ...(cursor === null || cursor.length === 0 ? {} : { cursor })
+    });
+    if (
+      stateGeneration !== generationAtStart ||
+      options.getHostId() !== hostId ||
+      appliedConversationDeletes !== deletesAtStart
+    ) {
+      return errorOutcome("dropped", "主机、快照或会话状态已变化，项目会话已丢弃");
+    }
+    if (!result.ok) {
+      return errorOutcome("rpc_error", failureMessage(result.error));
+    }
+    const cleanItems = (Array.isArray(result.value?.items) ? result.value.items : [])
+      .map(pickConversation)
+      .filter((item): item is ConversationSummary => item !== null);
+    stores.conversations.mergeItems(cleanItems);
+    const nextCursor =
+      typeof result.value?.nextCursor === "string" && result.value.nextCursor.length > 0
+        ? result.value.nextCursor
+        : null;
+    return { ok: true, nextCursor, count: cleanItems.length };
   }
 
   async function loadConversations(refresh = false): Promise<LoadOutcome> {
@@ -319,6 +417,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     const store = stores.conversations;
     const fetchSeq = store.beginFetch(refresh);
     const eventsAtStart = appliedConversationEvents;
+    const deletesAtStart = appliedConversationDeletes;
     const generationAtStart = stateGeneration;
     const cursor = refresh ? null : store.getState().cursor;
     const result = await reads.listConversations({
@@ -328,6 +427,10 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     if (stateGeneration !== generationAtStart || options.getHostId() !== hostId) {
       store.cancelFetch(fetchSeq);
       return errorOutcome("dropped", "主机或权威快照已变化，分页结果已丢弃");
+    }
+    if (appliedConversationDeletes !== deletesAtStart) {
+      store.cancelFetch(fetchSeq);
+      return errorOutcome("dropped", "会话已删除，旧分页结果已丢弃");
     }
     if (!result.ok) {
       const message = failureMessage(result.error);
@@ -377,10 +480,19 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     const cleanItems = (Array.isArray(result.value.items) ? result.value.items : [])
       .map(pickMessage)
       .filter((item): item is MessageSummary => item !== null);
+    const conversationAgent = pickAgentPresentation(result.value.conversationAgent);
+    const rawAuthors = result.value.messageAgents;
+    const messageAgents = Object.fromEntries(cleanItems.flatMap(message => {
+      if (message.role !== "assistant" || !rawAuthors || !Object.prototype.hasOwnProperty.call(rawAuthors, message.messageId)) {
+        return [];
+      }
+      const author = pickAgentPresentation(rawAuthors[message.messageId]);
+      return author ? [[message.messageId, author] as const] : [];
+    }));
     store.applyPage(
       conversationId,
       fetchSeq,
-      { items: cleanItems, nextCursor: result.value.nextCursor },
+      { items: cleanItems, nextCursor: result.value.nextCursor, conversationAgent, messageAgents },
       refresh && appliedMessageEvents === eventsAtStart
     );
     return { ok: true };
@@ -410,7 +522,9 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     onSnapshotFrame,
     requestSnapshot,
     loadHostStatus,
+    loadProjects,
     loadConversations,
+    loadProjectConversations,
     loadMessages,
     flush() {
       resume.flush();

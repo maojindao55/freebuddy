@@ -36,13 +36,14 @@ app.whenReady().then(async () => {
     const [
       { getDb }, { createUser }, { createProject }, { createConversation, listMessages },
       { runAsCaller }, { createRemoteTurnCoordinator }, { ReadOnlyRemoteService }, { startPreviewServer },
-      { isDevConversationSendEnabled }, { createTurnWriteDispatcher }
+      { isDevConversationSendEnabled }, { createTurnWriteDispatcher }, { upsertOverride }
     ] = await Promise.all([
       import("../../dist-electron/cli/db.js"), import("../../dist-electron/cli/users.js"),
       import("../../dist-electron/cli/projects.js"), import("../../dist-electron/cli/conversations.js"),
       import("../../dist-electron/cli/callerContext.js"), import("../../dist-electron/remote/turnCoordinator.js"),
       import("../../dist-electron/remote/readOnlyService.js"), import("../../dist-electron/previewServer.js"),
-      import("../../dist-electron/remote/localDevelopment.js"), import("../../dist-electron/remote/turnWriteDispatcher.js")
+      import("../../dist-electron/remote/localDevelopment.js"), import("../../dist-electron/remote/turnWriteDispatcher.js"),
+      import("../../dist-electron/cli/store.js")
     ]);
 
     const database = getDb();
@@ -60,9 +61,10 @@ app.whenReady().then(async () => {
       cli: { adapter: "codex", binary: config.fixtureBinary, extraArgs: [], approvalMode: "ask", showStderr: true }
     };
     const fixtureAcpMember = {
-      id: "agent_d5_acp_fixture", name: "Offline ACP decision fixture", enabled: true,
+      id: "cli-agent_d5_acp_fixture", name: "Offline ACP decision fixture", enabled: true,
       cli: { adapter: "zcode-acp", binary: config.acpFixtureBinary, extraArgs: [], env: {}, approvalMode: "ask", showStderr: true }
     };
+    upsertOverride({ id: "agent_d5_acp_fixture", baseAdapter: "zcode-acp", label: fixtureAcpMember.name, binary: config.acpFixtureBinary, enabled: true });
     coordinator = createRemoteTurnCoordinator({
       getMembers: () => [fixtureMember, fixtureAcpMember],
       getToolSession: () => undefined,
@@ -183,7 +185,7 @@ async function handleCommand(line, stores) {
     if (command.type === "ensure_acp_conversation") {
       if (!decisionConversationCreated) {
         stores.createConversation({
-          id: "conv_d5_acp_fixture", title: "D5 local ACP decisions", agentId: "agent_d5_acp_fixture",
+          id: "conv_d5_acp_fixture", title: "新会话", titleSource: "default", agentId: "cli-agent_d5_acp_fixture",
           agentName: "Offline ACP decision fixture", adapter: "zcode-acp", cwd: config.workspace,
           ownerId
         });
@@ -270,7 +272,7 @@ async function startDecisionTurn(content, stores) {
   const conversationId = "conv_d5_acp_fixture";
   if (!decisionConversationCreated) {
     stores.createConversation({
-      id: conversationId, title: "D5 local ACP decisions", agentId: "agent_d5_acp_fixture",
+      id: conversationId, title: "D5 local ACP decisions", agentId: "cli-agent_d5_acp_fixture",
       agentName: "Offline ACP decision fixture", adapter: "zcode-acp", cwd: config.workspace,
       ownerId
     });

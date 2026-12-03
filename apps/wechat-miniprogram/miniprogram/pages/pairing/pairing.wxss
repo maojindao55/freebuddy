@@ -7,8 +7,9 @@
   margin-bottom: 18rpx;
   padding: 18rpx 22rpx;
   border-radius: 18rpx;
-  background: #131823;
-  border: 1rpx solid rgba(148, 163, 184, 0.12);
+  background: var(--bg-card);
+  border: 1rpx solid var(--border);
+  box-shadow: var(--card-shadow);
 }
 
 .step {
@@ -31,31 +32,31 @@
   text-align: center;
   font-size: 21rpx;
   font-weight: 700;
-  background: rgba(148, 163, 184, 0.16);
-  color: #cbd5e1;
+  background: var(--neutral-bg);
+  color: var(--text-secondary);
 }
 
 .step--active .step__num {
-  background: #10b981;
-  color: #032217;
+  background: var(--brand);
+  color: var(--brand-fg);
 }
 
 .step--done .step__num {
-  background: rgba(16, 185, 129, 0.18);
-  color: #34d399;
+  background: var(--brand-bg);
+  color: var(--brand-text);
 }
 
 .step__label {
   font-size: 22rpx;
   font-weight: 600;
-  color: #e2e8f0;
+  color: var(--text-primary);
 }
 
 .step__line {
   flex: 1;
   height: 2rpx;
   margin: 0 12rpx;
-  background: rgba(148, 163, 184, 0.16);
+  background: var(--border-strong);
 }
 
 .claimed-name {
@@ -63,7 +64,7 @@
   margin-top: 8rpx;
   font-size: 32rpx;
   font-weight: 700;
-  color: #f8fafc;
+  color: var(--text-primary);
 }
 
 .claimed-id {

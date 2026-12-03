@@ -150,9 +150,12 @@ function mergeStreamItems(
   }
 
   next.push(incoming);
-  return next.length > MAX_STREAM_ITEMS_PER_RUN
-    ? next.slice(next.length - MAX_STREAM_ITEMS_PER_RUN)
-    : next;
+  if (next.length > MAX_STREAM_ITEMS_PER_RUN) {
+    // Tool activity should not evict the reply the reader is following.
+    const oldestDetail = next.findIndex(item => item.kind !== "text" || item.role !== "assistant");
+    next.splice(oldestDetail < 0 ? 0 : oldestDetail, 1);
+  }
+  return next;
 }
 
 function touchOrder(order: readonly RemoteId[], id: RemoteId, max: number): readonly RemoteId[] {

@@ -1,7 +1,7 @@
 /**
  * Page/navigation seam.
  *
- * Pages need navigation, a title, a toast and a confirmation — nothing else. Keeping those calls
+ * Pages need navigation, a toast and a confirmation. Keeping those calls
  * behind one small interface means a page controller can be unit-tested in Node with a recording
  * double, exactly like the transport and RPC layers, and the number of `wx` entry points stays
  * countable: `platform/wechatApi.ts` owns login/storage/request/socket/network, this file owns
@@ -31,11 +31,11 @@ export interface PageRuntime {
   navigateTo(url: string): void;
   navigateBack(delta?: number): void;
   reLaunch(url: string): void;
-  setNavigationBarTitle(title: string): void;
   scrollToBottom?(): void;
   showToast(options: ToastOptions): void;
   showConfirm(options: ConfirmOptions): Promise<boolean>;
   stopPullDownRefresh(): void;
+  applyThemeChrome?(theme: "light" | "dark"): void;
 }
 
 /** Structural subset of the global `wx` object this module calls. */
@@ -44,7 +44,6 @@ export interface WxPageLike {
   navigateBack(option?: { delta?: number }): void;
   reLaunch(option: { url: string }): void;
   pageScrollTo?(option: { scrollTop: number; duration?: number; fail?: (error: { errMsg: string }) => void }): void;
-  setNavigationBarTitle(option: { title: string }): void;
   showToast(option: { title: string; icon?: string; duration?: number }): void;
   showModal(option: {
     title?: string;
@@ -55,6 +54,22 @@ export interface WxPageLike {
     fail?: (error: { errMsg: string }) => void;
   }): void;
   stopPullDownRefresh(option?: { fail?: (error: { errMsg: string }) => void }): void;
+  setNavigationBarColor?(option: {
+    frontColor: string;
+    backgroundColor: string;
+    animation?: { duration?: number; timingFunc?: string };
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  setBackgroundColor?(option: {
+    backgroundColor?: string;
+    backgroundColorTop?: string;
+    backgroundColorBottom?: string;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  setBackgroundTextStyle?(option: {
+    textStyle: "dark" | "light";
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
 }
 
 const DEFAULT_TOAST_DURATION_MS = 2_000;
@@ -84,9 +99,6 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
       host.reLaunch({ url });
     },
 
-    setNavigationBarTitle(title) {
-      host.setNavigationBarTitle({ title });
-    },
     scrollToBottom() {
       host.pageScrollTo?.({
         scrollTop: 999999,
@@ -130,6 +142,38 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
 
     stopPullDownRefresh() {
       host.stopPullDownRefresh({ fail: () => undefined });
+    },
+
+    applyThemeChrome(theme) {
+      const dark = theme === "dark";
+      const backgroundColor = dark ? "#0a0d14" : "#f8fafc";
+      try {
+        host.setNavigationBarColor?.({
+          frontColor: dark ? "#ffffff" : "#000000",
+          backgroundColor,
+          fail: () => undefined
+        });
+      } catch {
+        // Best-effort native navigation chrome update.
+      }
+      try {
+        host.setBackgroundColor?.({
+          backgroundColor,
+          backgroundColorTop: backgroundColor,
+          backgroundColorBottom: backgroundColor,
+          fail: () => undefined
+        });
+      } catch {
+        // Best-effort native background color update.
+      }
+      try {
+        host.setBackgroundTextStyle?.({
+          textStyle: dark ? "light" : "dark",
+          fail: () => undefined
+        });
+      } catch {
+        // Best-effort native background text style update.
+      }
     }
   };
 }

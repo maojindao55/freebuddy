@@ -45,6 +45,27 @@
   </view>
 </template>
 
+<template name="agentAvatar">
+  <image wx:if="{{agent.iconSrc}}" class="msg__agent-avatar" src="{{agent.iconSrc}}" mode="aspectFit"
+    webp="{{true}}" data-key="{{agent.iconKey}}" binderror="onAgentAvatarError" />
+  <view wx:else class="msg__agent-avatar msg__agent-avatar--fallback"><text>✦</text></view>
+</template>
+
+<view class="theme-root theme--{{theme}}">
+<view class="chat-header" style="padding-top: {{headerInsets.top}}px;">
+  <view class="chat-header__row" style="height: {{headerInsets.height}}px; padding-right: {{headerInsets.right}}px;">
+    <button class="chat-header__back" aria-label="返回" bindtap="onBack">
+      <view class="chat-header__back-icon" aria-hidden="true" />
+    </button>
+    <text class="chat-header__title">{{title || '会话'}}</text>
+    <button class="btn btn--ghost btn--sm chat-header__model" wx:if="{{canSend}}" disabled="{{!canPickModel}}"
+      aria-label="选择模型" bindtap="onOpenModelPicker">
+      <text class="chat-header__model-name">{{modelPicker.current.name || (modelPicker.loading ? '读取中…' : '模型')}}</text>
+      <view class="chat-header__model-arrow" aria-hidden="true" />
+    </button>
+  </view>
+</view>
+
 <view class="page chat-page">
   <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
     <view class="banner-dot" />
@@ -89,56 +110,38 @@
     <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="id">
       <view class="msg msg--{{item.role}}">
         <view class="msg__meta">
+          <template wx:if="{{item.agent}}" is="agentAvatar" data="{{agent: item.agent}}" />
           <text class="msg__role">{{item.roleLabel}}</text>
-          <text class="msg__time mono">{{item.at}}</text>
+          <text class="msg__time mono" wx:if="{{item.at}}">{{item.at}}</text>
         </view>
-        <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:if="{{item.blocks && item.blocks.length}}" />
+        <view class="msg__waiting" wx:if="{{item.waiting}}">
+          <text class="msg__waiting-dots" aria-hidden="true">●●●</text>
+          <text>思考中</text>
+        </view>
+        <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:elif="{{item.blocks && item.blocks.length}}" />
         <text class="msg__text" user-select="{{true}}" wx:else>{{item.text}}</text>
         <text class="msg__truncated" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
       </view>
     </view>
   </view>
 
-  <view class="card run-card" wx:if="{{activeRun}}">
-    <view class="run-card__head">
-      <view class="run-card__title-wrap">
-        <view class="dot {{activeRun.isRunning ? 'dot--ok' : 'dot--neutral'}}" />
-        <text class="section-title">实时运行</text>
-        <view class="badge {{activeRun.isRunning ? 'badge--ok' : 'badge--neutral'}}">{{activeRun.statusLabel}}</view>
+  <block wx:if="{{activeRun}}">
+    <view class="run-status" wx:if="{{!activeRun.isRunning || activeRun.canConfirmStop}}">
+      <view class="run-status__label" wx:if="{{!activeRun.isRunning}}">
+        <view class="dot {{activeRun.status === 'failed' ? 'dot--error' : 'dot--neutral'}}" />
+        <text>{{activeRun.statusLabel}}</text>
       </view>
-      <view class="run-card__btns" wx:if="{{canSend && (activeRun.isRunning || activeRun.canConfirmStop)}}">
-        <button
-          class="btn btn--danger btn--sm"
-          wx:if="{{canSend && activeRun.isRunning}}"
-          disabled="{{!activeRun.canStop}}"
-          bindtap="onStopRun"
-        >{{activeRun.stopping ? '停止中…' : '停止'}}</button>
-        <button
-          class="btn btn--secondary btn--sm"
-          wx:if="{{canSend && activeRun.canConfirmStop}}"
-          bindtap="onConfirmStop"
-        >确认结果</button>
-      </view>
+      <button
+        class="btn btn--secondary btn--sm run-status__confirm"
+        wx:if="{{canSend && activeRun.canConfirmStop}}"
+        bindtap="onConfirmStop"
+      >确认结果</button>
     </view>
-    <view
-      class="stream-item stream-item--{{item.tone}}"
-      wx:for="{{activeRun.items}}"
-      wx:key="key"
-      data-key="{{item.thinkingKey}}"
-      bindtap="onToggleThinking"
-    >
-      <view class="stream-item__meta">
-        <text class="stream-item__badge">{{item.badge}}</text>
-        <text class="stream-item__title" wx:if="{{item.title}}">{{item.title}}</text>
-      </view>
-      <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:if="{{item.blocks && item.blocks.length}}" />
-      <text class="stream-item__body" user-select="{{true}}" wx:elif="{{item.body}}">{{item.body}}</text>
-    </view>
-    <view class="callout callout--error run-card__error" wx:if="{{activeRun.errorMessage}}">
+    <view class="callout callout--error run-status__error" wx:if="{{activeRun.errorMessage}}">
       <text>{{activeRun.errorMessage}}</text>
     </view>
     <text class="run-hint" wx:if="{{activeRun.stopHint}}">{{activeRun.stopHint}}</text>
-  </view>
+  </block>
 
   <view class="card decision-card" wx:if="{{decisions.length}}">
     <view class="card-head">
@@ -186,7 +189,7 @@
       value="{{draft}}"
       placeholder="输入消息…"
       placeholder-class="input-placeholder"
-      placeholder-style="color: #64748b;"
+      placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
       maxlength="32768"
       confirm-type="send"
       disabled="{{sendPhase === 'sending' || sendPhase === 'unknown'}}"
@@ -194,14 +197,52 @@
       bindconfirm="onSend"
     />
     <button
-      class="btn btn--primary btn--sm composer__send"
+      wx:if="{{activeRun.isRunning}}"
+      class="btn btn--danger composer__action"
+      disabled="{{!activeRun.canStop}}"
+      aria-label="{{activeRun.stopping ? '停止中' : '停止回复'}}"
+      bindtap="onStopRun"
+    >
+      <view class="composer__stop-icon" aria-hidden="true" />
+    </button>
+    <button
+      wx:else
+      class="btn btn--primary composer__action"
       disabled="{{!canSubmit}}"
+      aria-label="{{sendPhase === 'sending' ? '发送中' : '发送消息'}}"
       bindtap="onSend"
-    >{{sendPhase === 'sending' ? '发送中' : '发送'}}</button>
+    >
+      <text aria-hidden="true">{{sendPhase === 'sending' ? '…' : '↑'}}</text>
+    </button>
     <text class="composer__hint" wx:if="{{sendHint}}">{{sendHint}}</text>
+  </view>
+
+  <view class="model-picker" wx:if="{{canSend && modelPicker.open}}">
+    <view class="model-picker__backdrop" bindtap="onCloseModelPicker" />
+    <view class="model-picker__panel">
+      <view class="model-picker__header">
+        <text>选择模型</text>
+        <button class="btn btn--ghost btn--sm" disabled="{{modelPicker.saving}}" bindtap="onCloseModelPicker">关闭</button>
+      </view>
+      <text class="model-picker__hint" wx:if="{{modelPicker.loading}}">正在读取模型…</text>
+      <text class="model-picker__hint" wx:elif="{{modelPicker.saving}}">正在切换模型…</text>
+      <text class="model-picker__hint model-picker__hint--error" wx:elif="{{modelPicker.error}}">{{modelPicker.error}}</text>
+      <text class="model-picker__hint" wx:elif="{{!modelPicker.models.length}}">当前 Agent 未提供可切换的模型</text>
+      <scroll-view wx:if="{{!modelPicker.loading && modelPicker.models.length}}" scroll-y="{{true}}"
+        style="height: {{modelPicker.models.length > 5 ? 390 : modelPicker.models.length * 78}}rpx;">
+        <button wx:for="{{modelPicker.models}}" wx:key="modelId" class="model-picker__option"
+          disabled="{{!canPickModel}}" data-id="{{item.modelId}}" bindtap="onSelectModel">
+          <text class="model-picker__name">{{item.name}}</text>
+          <text class="model-picker__current" wx:if="{{item.modelId === modelPicker.current.modelId}}">当前</text>
+        </button>
+      </scroll-view>
+      <button class="btn btn--secondary btn--sm" wx:if="{{modelPicker.error && !modelPicker.saving}}"
+        disabled="{{!canPickModel}}" bindtap="onOpenModelPicker">重新读取</button>
+    </view>
   </view>
 
   <view class="readonly-footer" wx:if="{{!canSend && readonlyNotice}}">
     <text class="muted">{{readonlyNotice}}</text>
   </view>
+</view>
 </view>

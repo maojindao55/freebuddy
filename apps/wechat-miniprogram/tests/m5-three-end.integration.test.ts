@@ -15,7 +15,7 @@
  * 2. Master-plan M5 exit condition: with a real hidden `BrowserWindow` (`visible: false`) and the
  *    mini program closed/disconnected mid-run, the desktop completes and persists the turn, and the
  *    mini program recovers the persisted result on reconnect;
- * 3. `run.stop` double-tap sends exactly one keyed RPC frame (`M5_WRITE_ALLOWLIST` + 128-bit
+ * 3. `run.stop` double-tap sends exactly one keyed RPC frame (write allowlist + 128-bit
  *    entropy) and settles to `stopped`;
  * 4. Relay logs and SQLite never log or persist raw tokens or chat payloads.
  */
@@ -31,9 +31,11 @@ import { after, describe, test } from "node:test";
 import { resetHostTargetRegistry } from "../miniprogram/config/hostTarget";
 import type { ResolvedEnvironment } from "../miniprogram/config/runtimeConfig";
 import { createChatController, type ChatPageData } from "../miniprogram/pages/chat/controller";
+import { createConversationsController, type ConversationsPageData } from "../miniprogram/pages/conversations/controller";
 import { createHomeController, type HomePageData } from "../miniprogram/pages/home/controller";
 import { createOperatorTokenSession, resetOperatorTokenSession } from "../miniprogram/services/adminSession";
 import { createAppSession, type AppSession } from "../miniprogram/services/appSession";
+import { chatRoute } from "../miniprogram/services/pageViews";
 import { resetAdminStores } from "../miniprogram/stores/adminStores";
 
 import { startFakeCode2Session, type FakeCode2Session } from "./helpers/fakeCode2Session";
@@ -56,6 +58,8 @@ const ELECTRON_PACKAGE = join(REPO_ROOT, "node_modules", "electron");
 const CHAT_MARKERS = [
   "D5_ACP_SELECT",
   "D5_ACP_PERMISSION_SELECTED",
+  "D5_ACP_CHECK_MODEL",
+  "D5_ACP_CURRENT_MODEL",
   "M5_HIDDEN_BARRIER_REQUEST",
   "M5_FIXTURE_BARRIER_REACHED",
   "M5_HIDDEN_FIXTURE_RESULT"
@@ -282,7 +286,11 @@ fs.appendFileSync(pidFile, String(process.pid) + "\n");
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let authenticatedMethod;
 let promptRequest;
+let model = "fixture-a";
 const sessionId = "d5-local-acp-session";
+const configOptions = () => [{ type: "select", id: "model", name: "Model", category: "model", currentValue: model, options: [
+  { value: "fixture-a", name: "Fixture A" }, { value: "fixture-b", name: "Fixture B" }
+] }];
 const reply = (request, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\n");
 const fail = (request, code, message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code, message } }) + "\n");
 const update = text => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {
@@ -295,7 +303,7 @@ input.on("line", line => {
   if (request.method === "initialize") {
     reply(request, {
       protocolVersion: 1,
-      agentCapabilities: { sessionCapabilities: { list: {}, close: {} } },
+      agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, close: {} } },
       authMethods: [
         { id: "fixture-method-alpha", type: "agent", name: "Offline fixture account A" },
         { id: "fixture-method-beta", type: "agent", name: "Offline fixture account B" }
@@ -303,7 +311,12 @@ input.on("line", line => {
     });
   } else if (request.method === "session/new") {
     if (!authenticatedMethod) fail(request, -32000, "fixture authentication required");
-    else reply(request, { sessionId });
+    else reply(request, { sessionId, configOptions: configOptions() });
+  } else if (request.method === "session/load") {
+    reply(request, { configOptions: configOptions() });
+  } else if (request.method === "session/set_config_option") {
+    model = request.params.value;
+    reply(request, { configOptions: configOptions() });
   } else if (request.method === "authenticate") {
     if (!["fixture-method-alpha", "fixture-method-beta"].includes(request.params?.methodId)) {
       fail(request, -32602, "unknown offline fixture method");
@@ -312,6 +325,11 @@ input.on("line", line => {
       reply(request, {});
     }
   } else if (request.method === "session/prompt") {
+    if (request.params?.prompt?.some(block => block.text?.includes("D5_ACP_CHECK_MODEL"))) {
+      update("D5_ACP_CURRENT_MODEL " + model);
+      reply(request, { stopReason: "end_turn" });
+      return;
+    }
     promptRequest = request;
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: "d5-permission-request", method: "session/request_permission", params: {
       sessionId,
@@ -326,6 +344,9 @@ input.on("line", line => {
       fail(promptRequest, -32001, "offline fixture permission was not explicitly selected");
       return;
     }
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: {
+      sessionId, update: { sessionUpdate: "session_info_update", title: "ACP fixture summary" }
+    } }) + "\n");
     update("D5_ACP_PERMISSION_SELECTED " + authenticatedMethod + " " + outcome.optionId);
     reply(promptRequest, { stopReason: "end_turn" });
   } else if (request.method === "session/list") {
@@ -430,6 +451,7 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
       let electron: ChildProcess | undefined;
       let session: AppSession | undefined;
       let home: ReturnType<typeof createHomeController> | undefined;
+      let conversationList: ReturnType<typeof createConversationsController> | undefined;
       let acpChat: ReturnType<typeof createChatController> | undefined;
       let barrierChat: ReturnType<typeof createChatController> | undefined;
 
@@ -583,6 +605,47 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
         );
         assert.equal(session.connection.canWrite(), true);
 
+        // Create from the mini-program UI, then confirm that replaying the same key returns the original result.
+        let listView: ConversationsPageData | undefined;
+        conversationList = createConversationsController({
+          connection: session.connection,
+          runtime,
+          setData: (data) => { listView = data; }
+        });
+        conversationList.start();
+        assert.equal(listView?.canOpenCreate, true);
+        conversationList.openCreate();
+        const form = await waitFor(() => {
+          const view = listView?.createForm;
+          return view?.projects.items.length && view.agents.items.length ? view : null;
+        }, 10_000, "projects and agents for conversation creation");
+        const project = form.projects.items.find(item => item.name === "M5 isolated fixture");
+        const agent = form.agents.items.find(item => item.id === "cli-codex-acp");
+        assert.ok(project);
+        assert.ok(agent);
+        conversationList.selectChoice("projects", String(form.projects.items.indexOf(project) + 1));
+        conversationList.selectChoice("agents", String(form.agents.items.indexOf(agent) + 1));
+        const title = "M5 remote create fixture";
+        conversationList.setCreateTitle(title);
+        conversationList.submitCreate();
+        conversationList.submitCreate();
+        await waitFor(() => runtime.navigations.at(-1), 10_000, "new chat navigation");
+        const [createFrame, secondCreateFrame] = rpcRequests(api.sentFrames, "conversation.create");
+        assert.ok(createFrame);
+        assert.equal(secondCreateFrame, undefined, "double-tap must send one create frame");
+        assert.match(String(createFrame.idempotencyKey), /^[A-Za-z0-9_-]{22}$/);
+        const replay = await session.connection.writes.createConversation({ projectId: project.id, agentId: agent.id, title }, {
+          idempotencyKey: String(createFrame.idempotencyKey),
+          expiresAt: String(createFrame.expiresAt),
+          hostId: relay.hostId
+        });
+        assert.equal(replay.ok, true);
+        if (!replay.ok) throw new Error("Create receipt could not be replayed");
+        assert.equal(runtime.navigations.at(-1), chatRoute(replay.ack.conversationId));
+        const createdPage = await session.connection.reads.listConversations({ projectId: project.id });
+        assert.equal(createdPage.ok && createdPage.value.items.filter(item => item.title === title).length, 1);
+        conversationList.stop();
+
         const homeRenders: HomePageData[] = [];
         home = createHomeController({
           connection: session.connection,
@@ -600,13 +663,14 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
         // Scenario 1: Send + ACP auth (Home) & permission (Chat) + persistence
         // ---------------------------------------------------------------------
         const acpRenders: ChatPageData[] = [];
-        acpChat = createChatController({
+        const acpChatOptions = {
           connection: session.connection,
           isWechatAdmin: () => session?.auth.getState().mode === "wechat",
           runtime,
           conversationId: ACP_CONVERSATION_ID,
-          setData: (data) => acpRenders.push(data)
-        });
+          setData: (data: ChatPageData) => acpRenders.push(data)
+        };
+        acpChat = createChatController(acpChatOptions);
         acpChat.start();
 
         const acpReady = await waitFor(
@@ -618,6 +682,7 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
           "ACP chat controller ready"
         );
         assert.equal(acpReady.modeLabel, "管理员控制");
+        assert.equal(acpReady.title, "新会话");
 
         acpChat.onDraftInput({ detail: { value: "D5_ACP_SELECT" } });
         acpChat.onSend();
@@ -632,6 +697,9 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
           20_000,
           "authentication.requested on HomeController"
         );
+        assert.equal(acpRenders.at(-1)?.title, "D5_ACP_SELECT");
+        const waiting = acpRenders.at(-1)?.messages.filter(message => message.role === "assistant");
+        assert.deepEqual(waiting?.map(message => [message.roleLabel, message.waiting]), [["Offline decision fixture", true]]);
         home.approveDecision(authDecision.id, authDecision.kind);
 
         const permDecision = await waitFor(
@@ -673,6 +741,44 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
           acpFinished.messages.some((m) => m.role === "user" && m.text === "D5_ACP_SELECT"),
           true
         );
+        assert.equal(acpFinished.title, "ACP fixture summary");
+        const updatedConversation = await session.connection.reads.getConversation(ACP_CONVERSATION_ID);
+        assert.equal(updatedConversation.ok && updatedConversation.value.title, "ACP fixture summary");
+
+        acpChat.onOpenModelPicker();
+        const picker = await waitFor(() => {
+          const view = acpRenders.at(-1)?.modelPicker;
+          return view?.models.length ? view : null;
+        }, 10_000, "ACP model choices in mini program");
+        assert.equal(picker.current?.name, "Fixture A");
+        assert.deepEqual(picker.models.map(model => model.name), ["Fixture A", "Fixture B"]);
+        const nextModel = picker.models[1];
+        acpChat.onSelectModel(nextModel.modelId);
+        acpChat.onSelectModel(nextModel.modelId);
+        await waitFor(() => acpRenders.at(-1)?.modelPicker.current?.modelId === nextModel.modelId ? true : null,
+          10_000, "ACP model selection persisted");
+        assert.equal(rpcRequests(api.sentFrames, "conversation.setModel").length, 1);
+
+        acpChat.stop();
+        acpRenders.length = 0;
+        acpChat = createChatController(acpChatOptions);
+        acpChat.start();
+        const reopenedPicker = await waitFor(() => {
+          const view = acpRenders.at(-1)?.modelPicker;
+          return view?.current?.modelId === nextModel.modelId ? view : null;
+        }, 10_000, "saved model appears when opening the chat without opening its picker");
+        assert.equal(reopenedPicker.current?.name, "Fixture B");
+        assert.equal(reopenedPicker.open, false);
+
+        acpChat.onDraftInput({ detail: { value: "D5_ACP_CHECK_MODEL" } });
+        acpChat.onSend();
+        const modelReply = await waitFor(() => {
+          const view = acpRenders.at(-1);
+          if (view?.activeRun?.status === "failed") throw new Error(view.activeRun.errorMessage || "ACP model check turn failed");
+          return view && !view.activeRun?.isRunning
+            ? view.messages.find(message => message.text.startsWith("D5_ACP_CURRENT_MODEL ")) : null;
+        }, 20_000, "next turn reported the ACP model");
+        assert.equal(modelReply.text, "D5_ACP_CURRENT_MODEL fixture-b");
         acpChat.stop();
         acpChat = undefined;
 
@@ -701,19 +807,20 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
         barrierChat.onDraftInput({ detail: { value: "M5_HIDDEN_BARRIER_REQUEST" } });
         barrierChat.onSend();
 
-        await waitFor(
+        const streaming = await waitFor(
           () => {
             const view = barrierRenders.at(-1);
-            return view?.activeRun?.isRunning &&
-              view.activeRun.items.some((item) =>
-                item.body.includes("M5_FIXTURE_BARRIER_REACHED")
-              )
-              ? view
-              : null;
+            if (!view?.activeRun?.isRunning) return null;
+            const reply = view.messages.find(message => message.id === view.activeRun?.replyMessageId);
+            return reply?.text.includes("M5_FIXTURE_BARRIER_REACHED") ? view : null;
           },
           20_000,
           "hidden-window barrier stream item on mini program"
         );
+        const streamingReplies = streaming.messages.filter(message => message.role === "assistant");
+        assert.equal(streamingReplies.length, 1);
+        assert.equal(streamingReplies[0]?.agent?.name, "Local deterministic fixture");
+        assert.equal(streamingReplies[0]?.agent?.iconSrc, "/assets/agents/openai.png");
 
         // Simulate leaving chat page and losing connection mid-run.
         barrierChat.stop();
@@ -766,6 +873,9 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
           "persisted hidden-window result recovered after reconnect"
         );
         assert.equal(recovered.activeRun === null || !recovered.activeRun.isRunning, true);
+        const recoveredReply = recovered.messages.find(message => message.text.includes("M5_HIDDEN_FIXTURE_RESULT"));
+        assert.equal(recoveredReply?.roleLabel, "Local deterministic fixture");
+        assert.equal(recoveredReply?.agent?.iconSrc, "/assets/agents/openai.png");
 
         // ---------------------------------------------------------------------
         // Scenario 3: Remote run.stop double-tap sends exactly one keyed frame
@@ -781,9 +891,8 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
             const view = barrierRenders.at(-1);
             return view?.activeRun?.isRunning &&
               view.activeRun.canStop &&
-              view.activeRun.items.some((item) =>
-                item.body.includes("M5_FIXTURE_BARRIER_REACHED")
-              )
+              view.messages.some(message => message.id === view.activeRun?.replyMessageId &&
+                message.text.includes("M5_FIXTURE_BARRIER_REACHED"))
               ? view
               : null;
           },
@@ -840,6 +949,7 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
         }
         assert.equal(session.connection.getSnapshot().violations, 0);
       } finally {
+        conversationList?.stop();
         acpChat?.stop();
         barrierChat?.stop();
         home?.stop();

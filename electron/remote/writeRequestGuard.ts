@@ -35,6 +35,10 @@ export type RemoteWriteGuardResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: RemoteWriteGuardError };
 
+type WriteAction<T> =
+  | { persistReceipt?: false; run: (request: RpcRequestFrame) => Promise<T> | T }
+  | { persistReceipt: true; run: (request: RpcRequestFrame, db: SqliteDatabase) => T };
+
 function fail<T>(code: RemoteErrorCode, message: string): RemoteWriteGuardResult<T> {
   return { ok: false, error: { code, message, retryable: false } };
 }
@@ -62,10 +66,9 @@ function timestampNanoseconds(value: string): bigint | null {
 export function createRemoteWriteGuard({
   database, hostId, authenticatedAdminId, now = Date.now
 }: RemoteWriteGuardOptions) {
-  return {
-    async execute<T>(
+  async function execute<T>(
       rawRequest: unknown,
-      callback: (request: RpcRequestFrame) => Promise<T> | T
+      action: WriteAction<T>
     ): Promise<RemoteWriteGuardResult<T>> {
       let parsed;
       try {
@@ -129,6 +132,22 @@ export function createRemoteWriteGuard({
           });
           lastPrunedAt.set(db, nowMs);
         }
+        if (action.persistReceipt) {
+          // The synchronous local write and its acknowledgement commit together. A lost
+          // response can be recovered even after a restart, and a rollback leaves no receipt.
+          return db.transaction((): RemoteWriteGuardResult<T> => {
+            const transactionTime = now();
+            if (!Number.isSafeInteger(transactionTime)) return fail("internal_error", "Write guard clock is unavailable");
+            if (expiresAt <= BigInt(transactionTime) * 1_000_000n) return fail("request_expired", "Write request has expired");
+            const receipt = db.prepare("SELECT result_json FROM host_idempotency_keys WHERE key = ?")
+              .get(scopedKey) as { result_json: string } | undefined;
+            if (receipt) return { ok: true, value: JSON.parse(receipt.result_json) as T };
+            const result = action.run(request, db);
+            db.prepare("INSERT INTO host_idempotency_keys (key, result_json, created_at) VALUES (?, ?, ?)")
+              .run(scopedKey, JSON.stringify(result), retentionAnchor);
+            return { ok: true, value: result };
+          }).immediate();
+        }
         // There is no outer transaction. SQLite commits this single statement before returning.
         if (db.prepare(RESERVE_SQL).run(scopedKey, retentionAnchor).changes !== 1) {
           return fail("duplicate_request", "Write already reserved for this idempotency key");
@@ -152,11 +171,19 @@ export function createRemoteWriteGuard({
       }
 
       try {
-        return { ok: true, value: await callback(request) };
+        return { ok: true, value: await action.run(request) };
       } catch {
         // Keep the durable reservation: retrying an action with an unknown outcome is unsafe.
         return fail("internal_error", "Write action did not complete");
       }
+  }
+
+  return {
+    execute<T>(request: unknown, run: (request: RpcRequestFrame) => Promise<T> | T) {
+      return execute<T>(request, { run });
+    },
+    executeWithReceipt<T>(request: unknown, run: (request: RpcRequestFrame, db: SqliteDatabase) => T) {
+      return execute<T>(request, { persistReceipt: true, run });
     }
   };
 }

@@ -7,9 +7,8 @@
 
 **当前处于 M5（W1–W5）阶段**：消费已冻结的 `protocol/remote/v1`，支持微信管理员登录
 （`wx.login` → `POST /v1/auth/wechat` → access/refresh 轮换）、一次性扫码配对与紧急撤销、
-主机快照与会话浏览，以及仅在 M5 写门控开放时可用的 4 个受控写操作（`conversation.send`、
-`run.stop`、`permission.respond`、`authentication.respond`）、实时流式输出与未知结果同步确认；
-**不开放任务/工作流/委托控制（W6）与受约束终端（W7）**。本地与集成链路均已在本机通过验证；
+主机快照与会话浏览、新建会话、发送消息、实时流式输出、停止运行、权限与认证审批和未知结果确认。
+任务、工作流和委托控制属于 W6。**远程终端（W7）已取消**。本地与集成链路均已在本机通过验证；
 仍未验证的是**部署后的云端 Relay / 合法域名 / 真实 TLS 证书链 / 真机**，详见下文与「微信管理员登录」。
 
 ## 当前范围（W1–W5：连接/恢复/配对/会话写与流式控制）
@@ -97,7 +96,7 @@ W3 阶段保留的边界（已由 W4/W5 接替或仍待后续单元）：
 - W3 当时未开放写方法与 `RunStore`；W5 已落地 `conversation.send` / `run.stop` /
   `permission.respond` / `authentication.respond` 与 `stores/runStore.ts`。
 - 微信登录已接入客户端与本机跨端联调，真机合法域名/TLS/弱网回归仍属 W8 验收。
-- `workflow.*` / `delegation.*` 写动作（W6）与 `terminal.*`（W7）仍未开放。
+- `workflow.*` / `delegation.*` 写动作（W6）仍未开放。
 
 W4 配对（扫码 / 手动输入 + one-time claim）已实现：
 
@@ -162,8 +161,8 @@ W4 明确未做 / 已知协议与跨组件缺口（未改协议、未越权改 R
 W5（M5 会话写入、实时流、停止运行与决策审批）已实现：
 
 - **白名单 typed write seam（`services/writeRpc.ts`）**：`services/rpcClient.ts` 由组合根显式
-  配置 `M5_WRITE_ALLOWLIST`（仅 `conversation.send`、`run.stop`、`permission.respond`、
-  `authentication.respond`），不暴露通用 `call(method, params)`。每次用户确认动作必须从
+  配置 `CONVERSATION_WRITE_ALLOWLIST`。它包含 `conversation.create`、`conversation.send`、
+  `run.stop`、`permission.respond` 和 `authentication.respond`。每次用户确认动作必须从
   `wx.getRandomValues`（`SecureEntropy`）生成 128-bit base64url 幂等键并附带 `expiresAt`；
   缺少安全随机源、写门控关闭或未选定主机时在构帧前本地拒绝。
 - **App 级写入与未知结果恢复（`services/sendFlow.ts`、`services/actionFlow.ts`）**：状态挂在
@@ -175,21 +174,24 @@ W5（M5 会话写入、实时流、停止运行与决策审批）已实现：
   `run.finished` / `run.failed` / `run.stopped` / `permission.{requested,resolved}` /
   `authentication.{requested,resolved}` / `task.updated`。流式项按窗口有界保留（每运行 80 项、
   单项 16000 字符），按 `index` 幂等合并文本增量与 `tool-call` 就地更新。
+  桌面持续保存回复并推送增量，正文持续增长时最多每秒同步一次已保存的正文，供中途接入的客户端补齐。运行结束后会立即同步最终消息。
 - **页面控制（`pages/chat` 与 `pages/home`）**：仅当 `canWrite`（微信管理员已登录、本机 DEV
   直连会话或开启写开关的 `local-send` fixture，且 socket 在线 + 已选主机）为真时展示纯文本
-  输入发送区、停止运行/确认结果按钮与权限/认证审批按钮；`thinking` 流式块默认折叠并支持展开，
-  运行结束时自动回读 `message.list` 将占位气泡平滑交接给持久化消息（`services/pageViews.ts`、
+  输入发送区、停止运行/确认结果按钮与权限/认证审批按钮。实时回复把助手正文合并为一条消息气泡，
+  用一行显示运行状态。运行结束时自动回读 `message.list`，将实时气泡交接给持久化消息（`services/pageViews.ts`、
   `miniprogram/services/adminState.ts`、`miniprogram/stores/messageStore.ts`）；首页展示运行中
   会话跳转入口与待处理决策卡片。
+- **Agent 名称和图标**沿用桌面端配置。历史回复优先使用记录中的作者，旧记录可回退到会话 Agent。常用品牌图标随包提供，LobeHub 自定义图标沿用桌面端的 CDN，加载失败时显示通用图标。[图标来源](https://github.com/lobehub/lobe-icons/tree/master/packages/static-avatar/avatars)
 - **测试覆盖**：`tests/w5-run-controls.test.ts`（单测 + 组合层 + Chat/Home 控制器）与
   `tests/m5-three-end.integration.test.ts`（小程序生产会话 ⇄ 真实 Go Relay ⇄ 真实隐藏窗口
   Electron 主机三端 M5 验收，覆盖发消息、ACP 认证/权限审批、隐藏窗口+中途断网完成持久化与
   重连恢复、双击 `run.stop` 单飞及 Relay 零泄露断言）。
 
+**新建会话**在会话列表中选择桌面端项目和已启用的 Agent，会话名称选填。桌面端在选中项目的主目录创建会话，成功后小程序进入聊天页。连接中断或请求超时时，可在同一小程序会话内用原请求确认结果。
+
 明确未实现（后续单元）：
 
 - 任务/工作流/委托控制页面与写动作（W6）。
-- 项目级受约束终端（W7）。
 - 合法域名、TLS、隐私说明、真机与弱网回归、发布加固（W8）。
 
 ## 目录结构

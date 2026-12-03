@@ -7,14 +7,18 @@
 
 import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { attachPageTheme, getThemeStore, normalizeThemePreference, type ThemePageData } from "../../services/theme";
 import { createHomeController, type HomeController, type HomePageData } from "./controller";
 
-type PageData = HomePageData & {
+type PageData = HomePageData & ThemePageData & {
   readonly showMoreDetails: boolean;
 };
 
 Page({
   data: {
+    theme: "light",
+    themePreference: "system",
+    themeLabel: "跟随系统",
     showMoreDetails: false,
     banner: {
       status: "signedOut",
@@ -51,6 +55,7 @@ Page({
   } as PageData,
 
   controller: null as HomeController | null,
+  unsubscribeTheme: null as (() => void) | null,
 
   onLoad() {
     const session = getAppSession();
@@ -67,15 +72,26 @@ Page({
   },
 
   onShow() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
     this.controller?.start();
   },
 
   onHide() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.controller?.stop();
   },
 
   onUnload() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
     this.controller?.stop();
+  },
+
+  onSelectTheme(event: DatasetEventLike) {
+    const mode = event?.currentTarget?.dataset?.mode;
+    getThemeStore().setPreference(normalizeThemePreference(mode));
   },
 
   onPullDownRefresh() {

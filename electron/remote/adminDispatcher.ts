@@ -3,6 +3,7 @@ import { getOwnerUser, listUsers } from "../cli/users.js";
 import { runAsCaller } from "../cli/callerContext.js";
 import { REMOTE_PROTOCOL_VERSION, READ_REMOTE_METHODS, isRemoteMethod, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame, type RemoteMethod, type RemoteMethodResultMap } from "@freebuddy/protocol/remote";
 import { SnapshotService } from "./snapshotService.js";
+import { listConversationModels } from "./conversationModels.js";
 
 type ErrorCode = "invalid_request" | "method_not_allowed" | "not_found" | "internal_error";
 const allowed = new Set<string>(READ_REMOTE_METHODS);
@@ -49,7 +50,7 @@ export class AdminDispatcher {
     if (method === "sync.snapshot") return only(params, ["conversationLimit"]) && (params.conversationLimit === undefined || typeof params.conversationLimit === "number" && Number.isInteger(params.conversationLimit) && params.conversationLimit >= 1 && params.conversationLimit <= 100);
     if (["project.list", "workflow.list", "delegation.list"].includes(method)) return page(params) && only(params, ["cursor", "limit"]);
     if (method === "agent.list" || method === "conversation.list" || method === "task.list") return page(params) && only(params, method === "task.list" ? ["cursor", "limit", "projectId", "conversationId"] : ["cursor", "limit", "projectId"]) && Object.values(params).every(v => v === undefined || typeof v === "string" || Number.isInteger(v));
-    if (["conversation.get"].includes(method)) return only(params, ["conversationId"]) && id(params.conversationId);
+    if (method === "conversation.get" || method === "conversation.models") return only(params, ["conversationId"]) && id(params.conversationId);
     if (["message.list"].includes(method)) return page(params) && only(params, ["cursor", "limit", "conversationId"]) && id(params.conversationId);
     if (["task.readLog"].includes(method)) return page(params) && only(params, ["cursor", "limit", "taskId"]) && id(params.taskId);
     if (["workflow.get"].includes(method)) return only(params, ["workflowId"]) && id(params.workflowId);
@@ -64,11 +65,26 @@ export class AdminDispatcher {
       case "agent.list":
         if (params.projectId && !this.snapshots.project(params.projectId as string)) throw new NotFound();
         return this.snapshots.paged(this.snapshots.agents(), params.cursor as string | undefined, params.limit as number | undefined);
-      case "conversation.list":
-        if (params.projectId && !this.snapshots.project(params.projectId as string)) throw new NotFound();
-        return this.snapshots.paged(this.snapshots.conversations().filter(c => !params.projectId || c.projectId === params.projectId), params.cursor as string | undefined, params.limit as number | undefined);
+      case "conversation.list": {
+        const projectId = params.projectId as string | undefined;
+        if (projectId && !this.snapshots.project(projectId)) throw new NotFound();
+        return this.snapshots.paged(
+          this.snapshots.conversations(projectId),
+          params.cursor as string | undefined,
+          params.limit as number | undefined
+        );
+      }
       case "conversation.get": { const result = this.snapshots.conversation(params.conversationId as string); if (!result) throw new NotFound(); return result; }
-      case "message.list": { if (!this.snapshots.conversation(params.conversationId as string)) throw new NotFound(); return this.snapshots.paged(this.snapshots.messages(params.conversationId as string), params.cursor as string | undefined, params.limit as number | undefined); }
+      case "conversation.models": {
+        const result = await listConversationModels(params.conversationId as string);
+        if (!result) throw new NotFound();
+        return result;
+      }
+      case "message.list": {
+        const result = this.snapshots.messagePage(params.conversationId as string, params.cursor as string | undefined, params.limit as number | undefined);
+        if (!result) throw new NotFound();
+        return result;
+      }
       case "task.list": {
         if (params.projectId && !this.snapshots.project(params.projectId as string)) throw new NotFound();
         if (params.conversationId) {

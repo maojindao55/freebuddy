@@ -855,7 +855,7 @@ test("production coordinator resolves owner, project and agent from local stores
   const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
   const project = createProject({ name: "Local project", folders: [root], primaryPath: root });
   const localConversation = createConversation({
-    id: "headless-local-conversation", title: "Existing conversation",
+    id: "headless-local-conversation", title: "Existing conversation", titleSource: "user",
     agentId: "cli-codex-acp", agentName: "Codex", adapter: "codex-acp",
     projectId: project.id, cwd: root, ownerId: user.id
   });
@@ -869,6 +869,7 @@ test("production coordinator resolves owner, project and agent from local stores
   const coordinator = createRemoteTurnCoordinator({
     run: async (args, sink) => {
       runs.push(args);
+      sink({ type: "items", items: [{ kind: "session", sessionId: "tool-session", title: "Automatic title" }] });
       sink({ type: "items", items: [{ kind: "text", role: "assistant", content: "persisted from host" }] });
       sink({ type: "done", exitCode: 0 });
     }
@@ -903,6 +904,7 @@ test("production coordinator resolves owner, project and agent from local stores
   assert.equal(messages[1].taskId, result.runId);
   assert.equal(messages[1].status, "done");
   assert.match(messages[1].content, /persisted from host/);
+  assert.equal(requireOwnedConversation(localConversation.id)?.title, "Existing conversation");
   const nextLocalClaim = { conversationId: localConversation.id, sessionId: "next-local-run" };
   assert.equal(runAsCaller(user.id, () => claimConversationSend(nextLocalClaim, 10)), true);
   runAsCaller(user.id, () => releaseConversationSend(nextLocalClaim, 10));

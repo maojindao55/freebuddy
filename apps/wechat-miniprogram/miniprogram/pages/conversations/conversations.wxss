@@ -10,9 +10,196 @@
   margin-bottom: 16rpx;
 }
 
+.create-card,
+.create-field {
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+}
+
+.create-card {
+  margin-bottom: 18rpx;
+  gap: 22rpx;
+}
+
+.create-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+}
+
+.create-unknown {
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.create-label {
+  color: var(--text-secondary);
+  font-size: 24rpx;
+}
+
+.create-select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  box-sizing: border-box;
+  height: 84rpx;
+  padding: 0 24rpx;
+  border: 1rpx solid var(--border-strong);
+  border-radius: 16rpx;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 27rpx;
+}
+
+.create-select--placeholder {
+  color: var(--text-subtle);
+}
+
+.create-select--disabled {
+  opacity: 0.6;
+}
+
+.create-select__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.create-select__arrow {
+  flex-shrink: 0;
+  color: var(--text-subtle);
+  font-size: 32rpx;
+  line-height: 1;
+}
+
+.create-input {
+  font-size: 27rpx;
+}
+
+.create-error-hint {
+  font-size: 23rpx;
+  color: var(--danger-text);
+}
+
+.create-actions {
+  display: flex;
+  gap: 12rpx;
+}
+
+.create-actions .btn {
+  flex: 1;
+  min-width: 0;
+  width: auto !important;
+}
+
 .loading-bar {
   padding: 14rpx 0 18rpx;
   text-align: center;
+}
+
+.project-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.project-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  padding: 18rpx 22rpx 18rpx 26rpx;
+}
+
+.project-head__toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  padding: 4rpx 0;
+}
+
+.project-head__caret {
+  flex-shrink: 0;
+  width: 24rpx;
+  text-align: center;
+  font-size: 24rpx;
+  color: var(--text-subtle);
+  transition: transform 0.16s ease;
+}
+
+.project-head__caret--open {
+  transform: rotate(90deg);
+  color: var(--text-secondary);
+}
+
+.project-head__name {
+  flex: 1;
+  min-width: 0;
+  font-size: 29rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-head__count {
+  flex-shrink: 0;
+  min-width: 36rpx;
+  text-align: right;
+  font-size: 22rpx;
+  color: var(--text-subtle);
+}
+
+.project-head__add {
+  flex-shrink: 0;
+  width: 56rpx;
+  height: 56rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14rpx;
+  background: var(--brand-bg);
+  border: 1rpx solid var(--brand-border);
+  color: var(--brand-text);
+  font-size: 34rpx;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.project-body {
+  padding: 8rpx 26rpx 14rpx;
+  border-top: 1rpx solid var(--border-subtle);
+}
+
+.project-empty {
+  padding: 18rpx 0 10rpx;
+  text-align: center;
+}
+
+.project-more {
+  margin-top: 8rpx;
+  padding: 14rpx 0 6rpx;
+  border-top: 1rpx solid var(--border-subtle);
+  text-align: center;
+  font-size: 24rpx;
+  font-weight: 500;
+  color: var(--brand-text);
+}
+
+.projects-toggle {
+  margin-bottom: 20rpx;
+}
+
+.list-subhead {
+  padding: 8rpx 6rpx 14rpx;
 }
 
 .conv-card {
@@ -27,14 +214,18 @@
 }
 
 .conv-top__title {
+  display: block;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .conv-time {
   flex-shrink: 0;
   font-size: 21rpx;
-  color: #64748b;
+  color: var(--text-subtle);
 }
 
 .conv-meta {
@@ -48,12 +239,6 @@
 .conv-badge {
   padding: 2rpx 12rpx;
   font-size: 20rpx;
-}
-
-.conv-meta__sub {
-  margin-top: 0;
-  flex: 1;
-  min-width: 0;
 }
 
 .conv-footer {

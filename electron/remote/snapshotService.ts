@@ -1,10 +1,14 @@
 import { listCliMembers } from "../cli/members.js";
-import { listConversations, getConversation, listMessages } from "../cli/conversations.js";
-import { listProjects } from "../cli/projects.js";
+import { listConversations, getConversation, listMessages, type Conversation, type ConversationMessage } from "../cli/conversations.js";
+import { getAdapterDefinition } from "../cli/adapters.js";
+import { BUTLERBUDDY_AGENT_ID } from "../cli/agentProfiles.js";
+import { listOverrides } from "../cli/store.js";
+import { listProjects, projectKeyFromCwd, type Project } from "../cli/projects.js";
 import { listTasks, readTaskLog } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
-import { MAX_CHUNK_BYTES, type DecisionSummary, type HostStatus, type RemoteMethodResultMap, type RunSummary } from "@freebuddy/protocol/remote";
+import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary } from "@freebuddy/protocol/remote";
+import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresentation.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
 
 const PAGE_MAX = 100;
@@ -41,6 +45,48 @@ const safeText = (value: string, max = 8_192) => value
   .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=[redacted]")
   .slice(0, max);
 const MAX_PERSISTED_STREAM_BYTES = 256 * 1024;
+
+function buildFolderToProjectIdMap(projects: readonly Project[]): Map<string, string> {
+  const folderToProjectId = new Map<string, string>();
+  for (const project of projects) {
+    for (const folder of project.folders) {
+      const trimmed = folder.trim();
+      if (!trimmed) continue;
+      const key = projectKeyFromCwd(trimmed);
+      if (!folderToProjectId.has(key)) {
+        folderToProjectId.set(key, project.id);
+      }
+    }
+  }
+  return folderToProjectId;
+}
+
+function resolveEffectiveProjectId(
+  conversation: Conversation,
+  folderToProjectId?: ReadonlyMap<string, string>
+): string | undefined {
+  const explicit = conversation.projectId?.trim();
+  if (explicit) return explicit;
+  if (conversation.metadata?.projectDetached) return undefined;
+  const cwd = conversation.sourceCwd?.trim() || conversation.cwd?.trim();
+  if (!cwd || !folderToProjectId) return undefined;
+  return folderToProjectId.get(projectKeyFromCwd(cwd));
+}
+
+export function projectRemoteConversation(
+  conversation: Conversation,
+  folderToProjectId?: ReadonlyMap<string, string>
+): ConversationSummary {
+  const projectId = resolveEffectiveProjectId(conversation, folderToProjectId);
+  return {
+    conversationId: conversation.id,
+    ...(projectId ? { projectId } : {}),
+    title: safeText(conversation.title, 200) || "新会话",
+    archived: conversation.archived,
+    updatedAt: conversation.updatedAt,
+    ...(conversation.lastMessageAt ? { lastMessageAt: conversation.lastMessageAt } : {})
+  };
+}
 
 type ProjectedMessageContent = { content: string; truncated: boolean };
 
@@ -105,6 +151,37 @@ export function projectMessageContent(role: "user" | "assistant" | "system", sto
   }
   return limitChunkText(parts.join("\n\n"));
 }
+
+function projectRemoteMessage(message: ConversationMessage): MessageSummary {
+  const projected = projectMessageContent(message.role, message.content);
+  return {
+    messageId: message.id,
+    conversationId: message.conversationId,
+    role: message.role,
+    ...(message.taskId && ID.test(message.taskId) ? { runId: message.taskId } : {}),
+    content: projected.content,
+    ...(projected.truncated ? { truncated: true } : {}),
+    createdAt: message.createdAt
+  };
+}
+
+function projectAgentPresentation(
+  agent: { agentId?: string; agentName?: string; adapter?: string },
+  icons: ReadonlyMap<string, string | undefined>
+): AgentPresentation {
+  const override = agent.agentId?.startsWith("cli-") ? icons.get(agent.agentId.slice(4)) : undefined;
+  const icon = agent.agentId === BUTLERBUDDY_AGENT_ID
+    ? "Bilibili"
+    : getAgentIconId(agent.adapter, override || (agent.adapter ? icons.get(agent.adapter) : undefined));
+  const iconKey = icon?.toLowerCase();
+  const adapterLabel = agent.adapter ? getAdapterDefinition(agent.adapter)?.label : undefined;
+  return {
+    ...(agent.agentId && ID.test(agent.agentId) ? { agentId: agent.agentId } : {}),
+    name: safeText(resolveAgentDisplayName(agent.agentName, adapterLabel), 120).trim() || "Agent",
+    ...(iconKey && /^[a-z0-9][a-z0-9-]{0,63}$/.test(iconKey) ? { iconKey } : {})
+  };
+}
+
 function page<T>(items: T[], cursor?: string, limit?: number) { const start = cursor ? Number.parseInt(cursor, 10) : 0; const size = Math.max(1, Math.min(PAGE_MAX, limit ?? 50)); const list = items.slice(Number.isSafeInteger(start) && start >= 0 ? start : 0, (Number.isSafeInteger(start) && start >= 0 ? start : 0) + size); const next = start + size < items.length ? String(start + size) : null; return { items: list, nextCursor: next }; }
 
 /** Host-local state deliberately excludes Relay time. Snapshot output owns it. */
@@ -172,22 +249,39 @@ export class SnapshotService {
   projects() { return listProjects().map(p => ({ projectId: p.id, name: safeText(p.name, 120), updatedAt: p.updatedAt })); }
   project(id: string) { return this.projects().find(project => project.projectId === id); }
   agents() { return listCliMembers().map(a => ({ agentId: a.id, name: safeText(a.name, 120), kind: "cli", available: a.enabled === true })); }
-  conversations() { return listConversations({ limit: PAGE_MAX }).map(c => ({ conversationId: c.id, ...(c.projectId ? { projectId: c.projectId } : {}), title: safeText(c.title, 240), archived: c.archived, updatedAt: c.updatedAt, ...(c.lastMessageAt ? { lastMessageAt: c.lastMessageAt } : {}) })); }
-  conversation(id: string) { const c = getConversation(id); return c ? { conversationId: c.id, ...(c.projectId ? { projectId: c.projectId } : {}), title: safeText(c.title, 240), archived: c.archived, updatedAt: c.updatedAt, ...(c.lastMessageAt ? { lastMessageAt: c.lastMessageAt } : {}) } : undefined; }
+  conversations(projectId?: string) {
+    const folderMap = buildFolderToProjectIdMap(listProjects());
+    const projected = listConversations({ limit: projectId ? 1000 : PAGE_MAX })
+      .map(c => projectRemoteConversation(c, folderMap));
+    return projectId ? projected.filter(c => c.projectId === projectId) : projected;
+  }
+  conversation(id: string) {
+    const c = getConversation(id);
+    if (!c) return undefined;
+    const needsFolderLookup = !c.projectId?.trim() && !c.metadata?.projectDetached && Boolean(c.sourceCwd?.trim() || c.cwd?.trim());
+    const folderMap = needsFolderLookup ? buildFolderToProjectIdMap(listProjects()) : undefined;
+    return projectRemoteConversation(c, folderMap);
+  }
   messages(conversationId: string) {
-    return listMessages(conversationId).map(m => {
-      const projected = projectMessageContent(m.role, m.content);
-      const runId = this.validId(m.taskId) ? m.taskId : undefined;
-      return {
-        messageId: m.id,
-        conversationId: m.conversationId,
-        role: m.role,
-        ...(runId ? { runId } : {}),
-        content: projected.content,
-        ...(projected.truncated ? { truncated: true } : {}),
-        createdAt: m.createdAt
-      };
-    });
+    return listMessages(conversationId).map(projectRemoteMessage);
+  }
+  messagePage(conversationId: string, cursor?: string, limit?: number): RemoteMethodResultMap["message.list"] | undefined {
+    const conversation = getConversation(conversationId);
+    if (!conversation) return undefined;
+    const { items, nextCursor } = this.paged(listMessages(conversationId), cursor, limit);
+    const icons = new Map(listOverrides().map(override => [override.id, override.icon]));
+    const members = listCliMembers();
+    const conversationAgent = projectAgentPresentation(conversation, icons);
+    const messageAgents = Object.fromEntries(items.filter(message => message.role === "assistant" && ID.test(message.id)).map(message => {
+      const member = (message.agentId ? members.find(candidate => candidate.id === message.agentId) : undefined) ??
+        (message.agentName ? members.find(candidate => candidate.name === message.agentName) : undefined);
+      return [message.id, projectAgentPresentation({
+        agentId: message.agentId ?? member?.id ?? conversation.agentId,
+        agentName: message.agentName ?? member?.name ?? conversation.agentName,
+        adapter: message.adapter ?? member?.cli.adapter ?? conversation.adapter
+      }, icons)];
+    }));
+    return { items: items.map(projectRemoteMessage), nextCursor, conversationAgent, messageAgents };
   }
   tasks() { return listTasks({ limit: PAGE_MAX }).map(t => ({ taskId: t.id, title: safeText(t.promptSummary || t.prompt, 240), status: normalizeTaskStatus(t.status), updatedAt: t.updatedAt })); }
   task(id: string) { return this.tasks().find(task => task.taskId === id); }
@@ -196,7 +290,6 @@ export class SnapshotService {
   delegations() { return listDelegationTeams().map(t => ({ delegationId: t.id, name: safeText(t.name, 120), status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() })); }
   delegation(id: string) { const t = getDelegationTeam(id); return t ? { delegationId: t.id, name: safeText(t.name, 120), status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() } : undefined; }
   paged<T>(items: T[], cursor?: string, limit?: number) { return page(items, cursor, limit); }
-  validId(value: unknown): value is string { return typeof value === "string" && ID.test(value); }
 }
 function normalizeTaskStatus(value: string): "pending" | "running" | "blocked" | "completed" | "failed" | "cancelled" {
   if (value === "done") return "completed";

@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 
 export const TURN_WRITE_METHODS = [
+  "conversation.create",
+  "conversation.setModel",
   "conversation.send",
   "run.stop",
   "permission.respond",
@@ -33,6 +35,8 @@ function loadValidators() {
   const runSchema = addSchema("methods/run.schema.json");
   const decisionSchema = addSchema("methods/decision.schema.json");
   return {
+    "conversation.create": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.create.params` }),
+    "conversation.setModel": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.setModel.params` }),
     "conversation.send": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.send.params` }),
     "run.stop": ajv.compile({ $ref: `${runSchema}#/$defs/run.stop.params` }),
     "permission.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/permission.respond.params` }),

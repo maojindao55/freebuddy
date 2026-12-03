@@ -39,6 +39,36 @@ export function formatClock(value: string | undefined | null): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/**
+ * Formats a conversation timestamp relative to `nowMs`:
+ * - Same local day -> `HH:mm`
+ * - Same local year -> `MM-DD HH:mm`
+ * - Different year -> `YYYY-MM-DD`
+ */
+export function formatConversationClock(value: string | undefined | null, nowMs: number = Date.now()): string {
+  if (typeof value !== "string" || value.length === 0) {
+    return "--:--";
+  }
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return "--:--";
+  }
+  const date = new Date(parsed);
+  const now = new Date(nowMs);
+  const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  if (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  ) {
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 export type Tone = "neutral" | "ok" | "warn" | "error";
 
 export function toneOf(online: boolean | undefined): Tone {

@@ -28,6 +28,8 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"delegation.list":        `{"cursor":"next","limit":100}`,
 		"delegation.get":         `{"delegationId":"delegation_1"}`,
 		"conversation.create":    `{"projectId":"project_1","title":"Title","agentId":"agent_1"}`,
+		"conversation.models":    `{"conversationId":"conversation_1"}`,
+		"conversation.setModel":  `{"conversationId":"conversation_1","modelId":"model_1"}`,
 		"conversation.rename":    `{"conversationId":"conversation_1","title":"Title"}`,
 		"conversation.archive":   `{"conversationId":"conversation_1"}`,
 		"conversation.delete":    `{"conversationId":"conversation_1"}`,

@@ -3,11 +3,25 @@ import type { CliStreamItem } from "@freebuddy/cli-stream";
 import type { CLIMember } from "@/config/aiMembers";
 import type {
   Conversation,
-  ConversationMessage,
-  ConversationTitleSource
+  ConversationMessage
 } from "@/services/cli/types";
 
-export type { ConversationTitleSource };
+import {
+  buildConversationTitle,
+  defaultTitleForConversation,
+  inferConversationTitleSource,
+  isInternalSkillAnnouncementTitle,
+  normalizeTitleText,
+  type ConversationForTitleSource
+} from "../../electron/shared/conversationTitle";
+
+export type { ConversationTitleSource } from "@/services/cli/types";
+export {
+  buildConversationTitle,
+  inferConversationTitleSource,
+  isInternalSkillAnnouncementTitle,
+  shouldApplyAgentSessionTitle
+} from "../../electron/shared/conversationTitle";
 
 export {
   appendItems,
@@ -273,21 +287,6 @@ export function sanitizeUserConversationTitle(value: string): string {
     .join("");
 }
 
-export function buildConversationTitle(input: {
-  prompt?: string;
-  attachmentName?: string;
-  fallback: string;
-  maxLength?: number;
-}): string {
-  const maxLength = input.maxLength ?? 80;
-  const source =
-    normalizeTitleText(input.prompt) ||
-    normalizeTitleText(input.attachmentName) ||
-    normalizeTitleText(input.fallback) ||
-    "New chat";
-  return Array.from(source).slice(0, maxLength).join("");
-}
-
 export function buildDelegationConversationTitle(
   teamName: string,
   goal: string,
@@ -299,22 +298,6 @@ export function buildDelegationConversationTitle(
     fallback: teamName,
     maxLength
   });
-}
-
-function normalizeTitleText(value: string | undefined): string {
-  return value?.replace(/\s+/g, " ").trim() ?? "";
-}
-
-export function isInternalSkillAnnouncementTitle(
-  title: string | undefined
-): boolean {
-  const normalized = normalizeTitleText(title);
-  if (!normalized) return false;
-  const lower = normalized.toLowerCase();
-  if (lower.includes("[freebuddy active skills]")) return true;
-  if (lower.includes("freebuddy-skills mcp")) return true;
-  if (lower.includes("self-organizing delegation")) return true;
-  return /^[-\s]*delegation\s+\([^)]+\):/i.test(normalized);
 }
 
 export function isDelegationSkillAnnouncementTitle(
@@ -337,15 +320,6 @@ export function isDelegationConversation(
     conversation.kind === "delegation" ||
     isDelegationSkillAnnouncementTitle(conversation.title)
   );
-}
-
-function defaultTitleForConversation(
-  conversation: Pick<Conversation, "agentName" | "cwd">
-): string {
-  const tail = conversation.cwd
-    ? conversation.cwd.split(/[/\\]/).filter(Boolean).slice(-1)[0]
-    : undefined;
-  return tail ? `${conversation.agentName} · ${tail}` : conversation.agentName;
 }
 
 export function displayConversationTitle(
@@ -380,42 +354,6 @@ export function recoverConversationTitleFromMessages(
   if (!recovered || recovered === conversation.title) return undefined;
   if (isInternalSkillAnnouncementTitle(recovered)) return undefined;
   return recovered;
-}
-
-type ConversationForTitleSource = Pick<
-  Conversation,
-  "title" | "agentName" | "cwd" | "titleSource"
->;
-
-export function inferConversationTitleSource(
-  conversation: ConversationForTitleSource
-): ConversationTitleSource {
-  if (conversation.titleSource) return conversation.titleSource;
-  if (!conversation.agentName) return "prompt";
-  const defaultTitle = defaultTitleForConversation({
-    agentName: conversation.agentName,
-    cwd: conversation.cwd
-  });
-  return conversation.title === defaultTitle ? "default" : "prompt";
-}
-
-export function shouldApplyAgentSessionTitle(
-  conversation: ConversationForTitleSource,
-  messagesOrTitle:
-    | Pick<ConversationMessage, "workflowRunId">[]
-    | string
-    | undefined,
-  maybeTitle?: string
-): boolean {
-  const messages = Array.isArray(messagesOrTitle) ? messagesOrTitle : [];
-  const title = normalizeTitleText(
-    Array.isArray(messagesOrTitle) ? maybeTitle : messagesOrTitle
-  );
-  if (!title || conversation.title === title) return false;
-  if (isInternalSkillAnnouncementTitle(title)) return false;
-  if (messages.some((message) => Boolean(message.workflowRunId))) return false;
-  const source = inferConversationTitleSource(conversation);
-  return source === "default" || source === "prompt";
 }
 
 function clipConversationTitle(value: string, max = 80): string {

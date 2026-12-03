@@ -1,3 +1,4 @@
+<view class="theme-root theme--{{theme}}">
 <view class="page">
   <view class="stepper">
     <view class="step {{stage === 'idle' || stage === 'error' ? 'step--active' : 'step--done'}}">
@@ -101,7 +102,7 @@
         <input
           class="input mono"
           placeholder-class="input-placeholder"
-          placeholder-style="color: #64748b;"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
           value="{{pairingIdField}}"
           placeholder="例如 pair_…"
           bindinput="onPairingIdInput"
@@ -112,7 +113,7 @@
         <input
           class="input mono"
           placeholder-class="input-placeholder"
-          placeholder-style="color: #64748b;"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
           password="{{true}}"
           value="{{secretField}}"
           placeholder="输入高熵 secret"
@@ -137,4 +138,5 @@
     disabled="{{!canSubmit}}"
     bindtap="onReset"
   >清除本次配对信息</button>
+</view>
 </view>

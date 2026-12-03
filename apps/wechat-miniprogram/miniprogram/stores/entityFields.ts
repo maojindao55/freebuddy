@@ -17,7 +17,9 @@
 
 import {
   exceedsChunkLimit,
+  type AgentPresentation,
   type AgentSummary,
+  type ConversationModel,
   type ConversationSummary,
   type DecisionSummary,
   type HostStatus,
@@ -30,6 +32,7 @@ import {
   type SnapshotPayload,
   type TaskSummary
 } from "../protocol/remote.generated";
+import { isAgentIconKey } from "../utils/agentAvatar";
 
 /** Bounded cache arrays: a snapshot is authoritative, not a licence to grow without limit. */
 export const MAX_SNAPSHOT_ITEMS = 200;
@@ -48,6 +51,12 @@ function optionalId(value: unknown): RemoteId | undefined {
 
 function text(value: unknown): string | null {
   return typeof value === "string" ? value : null;
+}
+
+export function pickConversationModel(value: unknown): ConversationModel | null {
+  if (!isRecord(value) || typeof value.modelId !== "string" || !/^[a-f0-9]{64}$/.test(value.modelId)) return null;
+  const name = text(value.name)?.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  return name ? { modelId: value.modelId, name: Array.from(name).slice(0, 120).join("") } : null;
 }
 
 function optionalText(value: unknown): string | undefined {
@@ -122,6 +131,18 @@ export function pickAgent(value: unknown): AgentSummary | null {
     name,
     available: value.available === true,
     ...(optionalText(value.kind) === undefined ? {} : { kind: value.kind as string })
+  };
+}
+
+export function pickAgentPresentation(value: unknown): AgentPresentation | undefined {
+  if (!isRecord(value) || typeof value.name !== "string") return undefined;
+  const name = value.name.trim();
+  if (!name || Array.from(name).length > 120) return undefined;
+  const agentId = optionalId(value.agentId);
+  return {
+    name,
+    ...(agentId === undefined ? {} : { agentId }),
+    ...(isAgentIconKey(value.iconKey) ? { iconKey: value.iconKey } : {})
   };
 }
 

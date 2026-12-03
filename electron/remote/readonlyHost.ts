@@ -19,8 +19,8 @@ function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService)
   if (!name) return undefined;
   // Do not forward arbitrary internal payloads. Only stable IDs are allowed.
   const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
-  if (name === "conversation.updated" && typeof record.conversationId === "string") { const item = snapshots.conversation(record.conversationId); return item ? { name, data: item } : undefined; }
-  if (name === "message.updated" && typeof record.conversationId === "string") { const item = snapshots.messages(record.conversationId).at(-1); return item ? { name, data: item } : undefined; }
+  if (name === "conversation.updated" && typeof record.conversationId === "string") { const item = snapshots.conversation(record.conversationId); return item ? { name, data: { ...item } } : undefined; }
+  if (name === "message.updated" && typeof record.conversationId === "string") { const item = snapshots.messages(record.conversationId).at(-1); return item ? { name, data: { ...item } } : undefined; }
   if (name === "task.updated" && typeof record.taskId === "string") { const item = snapshots.tasks().find(x => x.taskId === record.taskId); return item ? { name, data: item } : undefined; }
   if (name === "workflow.updated" && typeof record.workflowId === "string") { const item = snapshots.workflows().find(x => x.workflowId === record.workflowId); return item ? { name, data: item } : undefined; }
   if (name === "delegation.updated" && typeof record.delegationId === "string") { const item = snapshots.delegation(record.delegationId); return item ? { name, data: item } : undefined; }

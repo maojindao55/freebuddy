@@ -1757,7 +1757,7 @@ export function registerCliIpc() {
     ) => {
       if (!requireOwnedConversation(args.id)) return;
       renameConversation(args.id, args.title, args.titleSource);
-      notifyConversationsChanged();
+      notifyConversationsChanged(args.id);
     }
   );
   registerHandler(

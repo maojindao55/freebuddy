@@ -36,6 +36,7 @@ export interface HostState {
 export interface HostStore extends Store<HostState> {
   replaceFromSnapshot(payload: SnapshotPayload, nowMs: number): void;
   setHostStatus(status: HostStatus, nowMs: number): boolean;
+  setProjects(projects: readonly ProjectSummary[]): void;
   upsertActiveRun(run: RunSummary): void;
   removeActiveRun(runId: RemoteId): void;
   upsertPendingDecision(decision: DecisionSummary): void;
@@ -92,6 +93,14 @@ export function createHostStore(): HostStore {
         revision: previous.revision + 1
       }));
       return true;
+    },
+
+    setProjects(projects) {
+      store.setState((previous) => ({
+        ...previous,
+        projects: [...projects],
+        revision: previous.revision + 1
+      }));
     },
 
     upsertActiveRun(run) {

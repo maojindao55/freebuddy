@@ -2171,3 +2171,78 @@ export function shouldEmitAcpUpdate(
   }
   return true;
 }
+
+/** Recognize `yield_to_delegates` across ACP adapter naming conventions. */
+export function isYieldDelegateToolCall(call: Record<string, unknown>): boolean {
+  const input = call.input as { server?: unknown; tool?: unknown } | undefined;
+  if (
+    typeof input?.server === "string" &&
+    input.server.trim().toLowerCase().replace(/-+/g, "_") === "freebuddy_delegate" &&
+    typeof input?.tool === "string" &&
+    input.tool.trim().toLowerCase() === "yield_to_delegates"
+  ) {
+    return true;
+  }
+  if (typeof call.tool !== "string") return false;
+  const raw = call.tool.trim().toLowerCase();
+  if (raw === "yield to accepted delegates") return true;
+  const normalized = raw
+    .replace(/^tool\s*:\s*/i, "")
+    .replace(/[\s:/.-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_");
+  return /^(?:(?:mcp_)?(?:freebuddy_)?(?:delegate_)?)?yield_to_delegates$/.test(normalized);
+}
+
+function parsePossibleJsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return parsed as Record<string, unknown>;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Extract normalized `request_ids` from direct or adapter-wrapped tool inputs. */
+export function extractYieldRequestIds(input: unknown): string[] | undefined {
+  const obj = parsePossibleJsonObject(input);
+  if (!obj) return undefined;
+  const candidates = [
+    obj.request_ids,
+    parsePossibleJsonObject(obj.arguments)?.request_ids,
+    parsePossibleJsonObject(obj.params)?.request_ids
+  ];
+  for (const raw of candidates) {
+    if (!Array.isArray(raw)) continue;
+    const ids = [
+      ...new Set(
+        raw
+          .map((id) => (typeof id === "string" || typeof id === "number" ? String(id).trim() : ""))
+          .filter(Boolean)
+      )
+    ];
+    if (ids.length > 0) return ids;
+  }
+  return undefined;
+}
+
+/** Compare two request_id lists as unordered sets. */
+export function sameYieldRequestIdSet(
+  a: readonly string[],
+  b: readonly string[]
+): boolean {
+  const setA = new Set(a.map((id) => id.trim()).filter(Boolean));
+  const setB = new Set(b.map((id) => id.trim()).filter(Boolean));
+  return setA.size === setB.size && [...setA].every((id) => setB.has(id));
+}

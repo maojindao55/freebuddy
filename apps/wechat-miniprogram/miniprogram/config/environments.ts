@@ -21,10 +21,7 @@ export interface RelayEnvironment {
   readonly debugLogging: boolean;
 }
 
-/**
- * The `dev` host is the M4 device-test domain. Set the `prod` host to the approved
- * release domain before publishing. `project.config.json` keeps `urlCheck` enabled.
- */
+/** The device-test and release builds use the same Relay. */
 export const ENVIRONMENTS: Readonly<Record<EnvironmentName, RelayEnvironment>> = {
   local: {
     name: "local",
@@ -42,8 +39,8 @@ export const ENVIRONMENTS: Readonly<Record<EnvironmentName, RelayEnvironment>> =
   },
   prod: {
     name: "prod",
-    httpBaseUrl: "https://relay.example.com",
-    wsBaseUrl: "wss://relay.example.com",
+    httpBaseUrl: "https://fb.okrd.cn",
+    wsBaseUrl: "wss://fb.okrd.cn",
     allowInsecureTransport: false,
     debugLogging: false
   }

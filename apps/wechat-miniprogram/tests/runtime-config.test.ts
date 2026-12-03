@@ -28,8 +28,12 @@ function environment(overrides: Partial<RelayEnvironment>): RelayEnvironment {
 }
 
 describe("environment resolution", () => {
-  test("release builds resolve to prod", () => {
-    assert.equal(resolveEnvironment({ envVersion: "release" }).name, "prod");
+  test("release builds use the production Relay with debug logging disabled", () => {
+    const resolved = resolveEnvironment({ envVersion: "release" });
+    assert.equal(resolved.name, "prod");
+    assert.equal(resolved.httpBaseUrl, "https://fb.okrd.cn");
+    assert.equal(resolved.wsBaseUrl, "wss://fb.okrd.cn");
+    assert.equal(resolved.debugLogging, false);
   });
 
   test("release builds ignore every override", () => {

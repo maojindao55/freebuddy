@@ -416,8 +416,7 @@ Relay、微信公众平台 request/socket 合法域名、真实 TLS 证书链、
    AppSecret 只在 Relay 环境变量中，永不进小程序包。
 4. `setting.urlCheck` 保持 `true`，不要依赖「不校验合法域名」。
 5. `project.private.config.json` 属于个人配置，已在 `.gitignore` 中忽略。
-6. TODO（W8）：在微信公众平台配置 request / socket 合法域名，并把 `config/environments.ts` 中
-   `dev`、`prod` 的示例主机名替换为已备案域名。
+6. 发布前在微信公众平台确认 `request` 合法域名为 `https://fb.okrd.cn`，`socket` 合法域名为 `wss://fb.okrd.cn`。
 
 
 ## 本机运行与联调现状（2026-09-16 实测）

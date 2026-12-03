@@ -165,4 +165,3 @@ This section formally records the M1 acceptance criteria, verification evidence,
 ## Public CVM Deployment (Deferred)
 
 Public M2 CVM deployment is deferred. Pre-existing Docker Compose, Caddy configuration, and deployment documentation remain archived in [`DEPLOYMENT.md`](./DEPLOYMENT.md) and `deploy/` for future reference when public CVM rollout is resumed.
-

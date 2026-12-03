@@ -1015,82 +1015,14 @@ const debugLogs = {
     }>
 };
 
-const remote = {
-  whoami: () => ipcRenderer.invoke("remote:whoami"),
-  getStatus: () => ipcRenderer.invoke("remote:getStatus"),
-  getServerConfig: () => ipcRenderer.invoke("remote:getServerConfig"),
-  setServerConfig: (input: { port?: number; bindMode?: "local" | "lan" }) =>
-    ipcRenderer.invoke("remote:setServerConfig", input),
-  setEnabled: (enabled: boolean) => ipcRenderer.invoke("remote:setEnabled", enabled),
-  listUsers: () => ipcRenderer.invoke("remote:listUsers"),
-  createUser: (input: {
-    username: string;
-    password?: string;
-    strictIsolation?: boolean;
-  }) => ipcRenderer.invoke("remote:createUser", input),
-  renameUser: (input: { id: string; username: string }) =>
-    ipcRenderer.invoke("remote:renameUser", input),
-  setUserDisabled: (input: { id: string; disabled: boolean }) =>
-    ipcRenderer.invoke("remote:setUserDisabled", input),
-  setUserStrictIsolation: (input: { id: string; strictIsolation: boolean }) =>
-    ipcRenderer.invoke("remote:setUserStrictIsolation", input),
-  resetUserPassword: (id: string) => ipcRenderer.invoke("remote:resetUserPassword", id),
-  setUserPassword: (input: { id: string; password: string }) =>
-    ipcRenderer.invoke("remote:setUserPassword", input),
-  getUserDataFootprint: (id: string) =>
-    ipcRenderer.invoke("remote:getUserDataFootprint", id),
-  deleteUser: (id: string) => ipcRenderer.invoke("remote:deleteUser", id),
-  listUserRoots: (userId: string) => ipcRenderer.invoke("remote:listUserRoots", userId),
-  setUserRoots: (args: { userId: string; roots: string[] }) =>
-    ipcRenderer.invoke("remote:setUserRoots", args),
-  checkRootsExist: (roots: string[]) =>
-    ipcRenderer.invoke("remote:checkRootsExist", roots),
-  listSessions: () => ipcRenderer.invoke("remote:listSessions"),
-  revokeSession: (tokenHash: string) =>
-    ipcRenderer.invoke("remote:revokeSession", tokenHash),
-  revokeUserSessions: (userId: string) =>
-    ipcRenderer.invoke("remote:revokeUserSessions", userId),
-  revokeAllSessions: () => ipcRenderer.invoke("remote:revokeAllSessions"),
-  listAuditLog: (limit?: number) => ipcRenderer.invoke("remote:listAuditLog", limit)
-};
-
-const game = {
-  getState: (conversationId: string) => ipcRenderer.invoke("game:getState", conversationId),
-  playerMove: (conversationId: string, actionId: string) =>
-    ipcRenderer.invoke("game:playerMove", { conversationId, actionId }),
-  agentMove: (
-    conversationId: string,
-    actionId: string,
-    reason?: string,
-    speech?: string,
-    mood?: "confident" | "mocking" | "nervous" | "calm" | "admiring"
-  ) =>
-    ipcRenderer.invoke("game:agentMove", {
-      conversationId,
-      actionId,
-      reason,
-      speech,
-      mood
-    }),
-  sendChat: (
-    conversationId: string,
-    message: string,
-    mood?: "confident" | "mocking" | "nervous" | "calm" | "admiring"
-  ) =>
-    ipcRenderer.invoke("game:sendChat", {
-      conversationId,
-      message,
-      mood
-    }),
-  resetGame: (conversationId: string) => ipcRenderer.invoke("game:resetGame", conversationId),
-  playerResign: (conversationId: string) =>
-    ipcRenderer.invoke("game:playerResign", conversationId),
-  onGameEvent: (cb: (event: unknown) => void): (() => void) => {
-    const channel = "freebuddy://game-event";
-    const handler = (_e: IpcRendererEvent, payload: unknown) => cb(payload);
-    ipcRenderer.on(channel, handler);
-    return () => ipcRenderer.off(channel, handler);
-  }
+const cloudRemote = {
+  status: () => ipcRenderer.invoke("cloudRemote:status"),
+  startPairing: (input: { endpoint: string; displayName: string }) =>
+    ipcRenderer.invoke("cloudRemote:startPairing", input),
+  cancelPairing: () => ipcRenderer.invoke("cloudRemote:cancelPairing"),
+  clearLocalCredentials: () => ipcRenderer.invoke("cloudRemote:clearLocalCredentials"),
+  connect: () => ipcRenderer.invoke("cloudRemote:connect"),
+  disconnect: () => ipcRenderer.invoke("cloudRemote:disconnect")
 };
 
 const providers = {
@@ -1217,8 +1149,7 @@ contextBridge.exposeInMainWorld("freebuddy", {
   runtimePack,
   debugLogs,
   shell: shellApi,
-  remote,
+  cloudRemote,
   butlerBuddy,
-  game,
   docStudio
 });

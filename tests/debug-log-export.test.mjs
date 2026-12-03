@@ -7,7 +7,6 @@ const read = (p) => fs.readFileSync(new URL(p, import.meta.url), "utf8");
 const ipc = read("../electron/cli/ipc.ts");
 const preload = read("../electron/preload.ts");
 const types = read("../src/types/freebuddy.d.ts");
-const policy = read("../electron/shared/remoteChannelPolicy.ts");
 const main = read("../electron/main.ts");
 const debugLog = read("../electron/debugLog.ts");
 const exporter = read("../electron/debugLogExport.ts");
@@ -29,15 +28,6 @@ test("debug log IPC channels are registered and exposed via preload", () => {
   assert.match(preload, /ipcRenderer\.invoke\("debugLogs:export"/);
   assert.match(preload, /^\s+debugLogs,$/m);
   assert.match(types, /FreebuddyDebugLogs/);
-});
-
-test("debug log channels are explicitly denied for remote callers (privacy)", () => {
-  const denyMatch = policy.match(/const DENY = \[([\s\S]*?)\]/);
-  assert.ok(denyMatch, "DENY array exists in remoteChannelPolicy");
-  const denyList = denyMatch[1];
-  assert.ok(denyList.includes('"debugLog:write"'));
-  assert.ok(denyList.includes('"debugLogs:preview"'));
-  assert.ok(denyList.includes('"debugLogs:export"'));
 });
 
 test("main process logger initializes with crash hooks", () => {

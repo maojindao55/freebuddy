@@ -1,10 +1,6 @@
 import { create } from "zustand";
 
 import type { BrowserLoadState } from "@/services/cli/types";
-import {
-  attachmentPreviewUrl,
-  withWebMediaAuth
-} from "@/utils/chatAttachments";
 
 export interface BrowserEntry {
   cwd: string;
@@ -59,10 +55,6 @@ const LOCAL_FILE_PREVIEW_EXTENSIONS = new Set([
 
 /** Absolute HTML/Markdown previewed via freebuddy-browser with the file's directory as root. */
 const LOCAL_BROWSER_DOCUMENT_EXTENSIONS = new Set(["html", "htm", "md"]);
-
-function isWebPlatform(): boolean {
-  return typeof window !== "undefined" && window.freebuddy?.platform === "web";
-}
 
 function withBrowserNonce(target: string, nonce: number): string {
   const url = new URL(target);
@@ -193,11 +185,6 @@ export function splitAbsoluteLocalFile(target: string): { root: string; rel: str
 
 function filePreviewUrl(target: string, nonce: number): string {
   const normalized = target.trim().replace(/\\/g, "/");
-  if (isWebPlatform()) {
-    return withWebMediaAuth(attachmentPreviewUrl(normalized), {
-      freebuddyBrowser: String(nonce)
-    });
-  }
   const url = new URL("freebuddy-file://open");
   url.searchParams.set("path", normalized);
   url.searchParams.set("freebuddyBrowser", String(nonce));
@@ -207,12 +194,6 @@ function filePreviewUrl(target: string, nonce: number): string {
 function browserRenderUrl(root: string, rel: string, nonce: number): string {
   const encodedRoot = encodeURIComponent(root);
   const encodedRel = rel.split("/").map(encodeURIComponent).join("/");
-  if (isWebPlatform()) {
-    return withWebMediaAuth(
-      `/api/browser-render/${encodedRoot}/${encodedRel}`,
-      { v: String(nonce) }
-    );
-  }
   return `freebuddy-browser://render/${encodedRoot}/${encodedRel}?v=${nonce}`;
 }
 
@@ -241,31 +222,6 @@ export function pathFromFileUrl(target: string): string | null {
     return stripLocalPathAnchor(pathname).replace(/\\/g, "/");
   } catch {
     return null;
-  }
-}
-
-export function isBundledGameType(value: unknown): value is "gomoku" | "xiangqi" {
-  return value === "gomoku" || value === "xiangqi";
-}
-
-/**
- * Preview target for the packaged Gomoku / Xiangqi boards.
- * Packaged Electron loads `file://.../app.asar/dist/index.html`, which the
- * built-in browser cannot iframe; convert that to an absolute path so
- * `composeBrowserUrl` serves it through `freebuddy-browser` without a workspace.
- * WebUI / Vite keep a same-origin HTTP URL under `/games/`.
- */
-export function bundledGameEntry(gamePath: string): string {
-  const rel = `games/${gamePath}/index.html`;
-  if (typeof window === "undefined") return `/${rel}`;
-  if (isWebPlatform()) {
-    return new URL(`/${rel}`, `${window.location.origin}/`).href;
-  }
-  try {
-    const href = new URL(rel, window.location.href).href;
-    return pathFromFileUrl(href) || href;
-  } catch {
-    return `/${rel}`;
   }
 }
 
@@ -331,9 +287,6 @@ export function composeBrowserUrl(
       const ext = localFileExtension(filePath);
       if (!LOCAL_FILE_PREVIEW_EXTENSIONS.has(ext)) {
         return composeBrowserUrl(cwd, filePath, nonce);
-      }
-      if (isWebPlatform()) {
-        return filePreviewUrl(filePath, nonce);
       }
     }
     return withBrowserNonce(normalized, nonce);

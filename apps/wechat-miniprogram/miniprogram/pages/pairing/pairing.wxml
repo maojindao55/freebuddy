@@ -1,0 +1,74 @@
+<view class="theme-root theme--{{theme}}">
+<view class="page onboarding-page">
+  <view class="card onboarding-card">
+    <block wx:if="{{!hasCredential}}">
+      <text class="title">连接电脑</text>
+      <text class="muted onboarding-copy">{{credentialMessage}}</text>
+      <button class="btn btn--primary" bindtap="onLogin">微信登录</button>
+    </block>
+    <block wx:elif="{{hasClaimedHost}}">
+      <text class="title">{{title}}</text>
+      <text class="muted onboarding-copy">{{message}}</text>
+      <button class="btn btn--primary" bindtap="onEnterHost">进入控制台</button>
+    </block>
+    <block wx:elif="{{checkingComputer}}">
+      <text class="title">核对电脑</text>
+      <text class="muted onboarding-copy" aria-live="polite">正在读取电脑信息…</text>
+    </block>
+    <block wx:elif="{{stage === 'claiming'}}">
+      <text class="title" aria-live="polite">{{title}}…</text>
+    </block>
+    <block wx:elif="{{stage === 'error'}}">
+      <text class="title">{{title}}</text>
+      <text class="muted onboarding-copy" aria-live="polite">{{message}}</text>
+      <button class="btn btn--primary" wx:if="{{canRetry}}" bindtap="onRetry">重试</button>
+      <button class="btn {{canRetry ? 'btn--ghost' : 'btn--primary'}}" bindtap="onScan">重新扫码</button>
+    </block>
+    <block wx:elif="{{hasCandidate}}">
+      <text class="title">{{title}}</text>
+      <text class="pairing-computer">{{computerName}}</text>
+      <text class="muted onboarding-copy">{{message}}</text>
+      <button class="btn btn--primary" disabled="{{!canClaim}}" bindtap="onClaim">{{claimLabel}}</button>
+      <button class="btn btn--ghost" bindtap="onReset">取消</button>
+    </block>
+    <block wx:else>
+      <text class="title">{{title}}</text>
+      <text class="muted onboarding-copy">{{message}}</text>
+      <button class="btn btn--primary" disabled="{{!canScan}}" bindtap="onScan">扫描电脑二维码</button>
+    </block>
+  </view>
+
+  <view wx:if="{{hasCredential && !hasClaimedHost && !hasCandidate && !checkingComputer && stage !== 'claiming'}}">
+    <button class="btn btn--ghost" bindtap="onToggleManual">{{manualExpanded ? '收起手动连接' : '无法扫码？手动连接'}}</button>
+    <view wx:if="{{manualExpanded}}" class="card onboarding-card">
+      <view class="field">
+        <text class="field-label">连接编号</text>
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+          placeholder="输入电脑显示的连接编号"
+          value="{{pairingIdField}}"
+          bindinput="onPairingIdInput"
+        />
+      </view>
+      <view class="field">
+        <text class="field-label">连接密钥</text>
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+          password="{{true}}"
+          placeholder="输入电脑显示的连接密钥"
+          value="{{secretField}}"
+          bindinput="onSecretInput"
+        />
+      </view>
+      <button class="btn btn--secondary" disabled="{{!canSubmit}}" bindtap="onSubmitManual">核对电脑</button>
+    </view>
+    <view wx:if="{{!hasClaimedHost && !hasCandidate && !checkingComputer && stage !== 'claiming'}}" class="pairing-demo-entry">
+    <button class="btn btn--ghost pairing-demo-btn" bindtap="onStartDemo">暂未安装桌面端？先体验演示模式</button>
+  </view>
+</view>
+</view>
+</view>

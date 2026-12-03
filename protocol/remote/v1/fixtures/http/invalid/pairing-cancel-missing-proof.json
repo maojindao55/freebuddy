@@ -1,0 +1,10 @@
+{
+  "reason": "pairing cancel must include proof binding hostId, pairingId, and secretHash",
+  "reject": "schema",
+  "def": "PairingCancelRequest",
+  "body": {
+    "hostId": "host_fixture_001",
+    "pairingId": "pair_fixture_001",
+    "secretHash": "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g"
+  }
+}

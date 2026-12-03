@@ -710,7 +710,7 @@ export interface ProjectInput {
   primaryPath: string;
 }
 
-export type ConversationKind = "default" | "game" | "workflow" | "scheduled" | string;
+export type ConversationKind = "default" | "workflow" | "scheduled" | string;
 
 export interface Conversation {
   id: string;

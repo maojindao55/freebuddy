@@ -1302,7 +1302,7 @@ export function registerCliIpc() {
       // external browser can load all resources (HTML, CSS, JS) normally.
       if (filePath.includes("app.asar") || filePath.includes("app.asar.unpacked")) {
         try {
-          const tempBase = path.join(os.tmpdir(), "freebuddy-games");
+          const tempBase = path.join(os.tmpdir(), "freebuddy-browser-preview");
           const relFromDist = filePath.split(/[\\/]app\.asar[\\/]dist[\\/]/i)[1] || rel;
           const targetTempFile = path.join(tempBase, relFromDist);
           const targetTempDir = path.dirname(targetTempFile);
@@ -1757,7 +1757,7 @@ export function registerCliIpc() {
     ) => {
       if (!requireOwnedConversation(args.id)) return;
       renameConversation(args.id, args.title, args.titleSource);
-      notifyConversationsChanged();
+      notifyConversationsChanged(args.id);
     }
   );
   registerHandler(

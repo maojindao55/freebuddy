@@ -251,7 +251,7 @@ export function initDocStudioBridge(): void {
     if (!isAllowedDocSender(event.sender)) return null;
     if (typeof conversationId !== "string" || !conversationId) return null;
     // Same conversation-ownership gate as the other conversation-scoped
-    // channels (game:*, cli:*): a sender may only resolve files for
+    // channels (cli:*): a sender may only resolve files for
     // conversations it owns.
     if (!requireOwnedConversation(conversationId)) return null;
     return resolveDocStudioOfficeFile(conversationId);

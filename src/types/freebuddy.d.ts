@@ -533,6 +533,13 @@ declare global {
         result: "success" | "failure";
         completedAt: string;
       }>;
+      unreadConversations?: Record<
+        string,
+        {
+          kind: "message" | "success" | "failure";
+          at: string;
+        }
+      >;
       unreadCount: number;
       updatedAt: string;
     }): void;
@@ -547,10 +554,6 @@ declare global {
       dataUrl: string;
       suggestedName?: string;
     }): Promise<{ path?: string }>;
-  }
-
-  interface FreebuddySession {
-    logout(): void;
   }
 
   interface ButlerBuddyPreferences {
@@ -994,107 +997,31 @@ declare global {
     ) => Promise<{ path?: string; canceled?: boolean }>;
   }
 
-  type RemoteBindMode = "local" | "lan";
-
-  interface RemoteStatus {
-    running: boolean;
+  interface CloudRemoteStatus {
     enabled: boolean;
-    bindMode: RemoteBindMode;
-    port: number;
-    requestedPort: number;
-    host: string;
-    lanIp: string;
-    accessUrl: string;
-    hasPassword: boolean;
-    exposedOverPlainHttp: boolean;
+    endpoint: string;
+    hostId: string | null;
+    pendingPairingId: string | null;
+    state: "disabled" | "unpaired" | "pairing" | "disconnected" | "connecting" | "authenticating" | "online" | "backoff" | "stopped" | "revoked" | "protocol_incompatible" | "auth_failed";
+    detail?: string;
+    errorCode?: import("@freebuddy/protocol/remote").RemoteErrorCode;
+    recovery: "none" | "start_pairing" | "complete_pairing" | "connect_paired" | "re_pair" | "upgrade_client" | "retry_backoff";
   }
 
-  interface RemoteUser {
-    id: string;
-    username: string;
-    isOwner: boolean;
-    createdAt: number;
-    disabled: boolean;
-    strictIsolation: boolean;
+  interface CloudRemotePairing {
+    pairingId: string;
+    displayCode: string;
+    expiresAt: string;
+    qrPayload: string;
   }
 
-  interface RemoteServerConfig {
-    port: number;
-    bindMode: RemoteBindMode;
-    defaultPort: number;
-  }
-
-  interface RemoteSessionInfo {
-    tokenHash: string;
-    userId: string;
-    username: string | null;
-    createdAt: number;
-    expiresAt: number;
-    lastSeenAt: number | null;
-    ip: string | null;
-    userAgent: string | null;
-    online: boolean;
-    current: boolean;
-  }
-
-  interface RemoteAuditEntry {
-    id: string;
-    createdAt: number;
-    event: string;
-    actorId: string | null;
-    actorName: string | null;
-    targetId: string | null;
-    targetName: string | null;
-    ip: string | null;
-    detail: string | null;
-  }
-
-  interface RemoteUserDataFootprint {
-    conversations: number;
-    scheduledTasks: number;
-  }
-
-  interface FreebuddyRemote {
-    whoami(): Promise<RemoteUser | null>;
-    getStatus(): Promise<RemoteStatus | null>;
-    getServerConfig(): Promise<RemoteServerConfig>;
-    setServerConfig(input: {
-      port?: number;
-      bindMode?: RemoteBindMode;
-    }): Promise<RemoteStatus>;
-    setEnabled(
-      enabled: boolean
-    ): Promise<{ status: RemoteStatus | null; initialPassword: string | null }>;
-    listUsers(): Promise<RemoteUser[]>;
-    createUser(input: {
-      username: string;
-      password?: string;
-      strictIsolation?: boolean;
-    }): Promise<{
-      user: RemoteUser;
-      password: string;
-    }>;
-    renameUser(input: { id: string; username: string }): Promise<RemoteUser | null>;
-    setUserDisabled(input: {
-      id: string;
-      disabled: boolean;
-    }): Promise<RemoteUser | null>;
-    setUserStrictIsolation(input: {
-      id: string;
-      strictIsolation: boolean;
-    }): Promise<RemoteUser | null>;
-    resetUserPassword(id: string): Promise<{ user: RemoteUser; password: string } | null>;
-    setUserPassword(input: { id: string; password: string }): Promise<boolean>;
-    getUserDataFootprint(id: string): Promise<RemoteUserDataFootprint>;
-    deleteUser(id: string): Promise<boolean>;
-    listUserRoots(userId: string): Promise<string[]>;
-    setUserRoots(args: { userId: string; roots: string[] }): Promise<string[]>;
-    checkRootsExist(roots: string[]): Promise<Record<string, boolean>>;
-    listSessions(): Promise<RemoteSessionInfo[]>;
-    revokeSession(tokenHash: string): Promise<boolean>;
-    revokeUserSessions(userId: string): Promise<boolean>;
-    revokeAllSessions(): Promise<boolean>;
-    listAuditLog(limit?: number): Promise<RemoteAuditEntry[]>;
+  interface FreebuddyCloudRemote {
+    status(): Promise<CloudRemoteStatus>;
+    startPairing(input: { endpoint: string; displayName: string }): Promise<CloudRemotePairing | null>;
+    cancelPairing(): Promise<CloudRemoteStatus>;
+    clearLocalCredentials(): Promise<CloudRemoteStatus>;
+    connect(): Promise<CloudRemoteStatus>;
+    disconnect(): Promise<CloudRemoteStatus>;
   }
 
   interface FreebuddyMcpServers {
@@ -1130,8 +1057,6 @@ declare global {
       node?: string;
     };
     appVersion: string;
-    /** WebUI only: bearer token for media URLs that cannot send Authorization headers. */
-    sessionToken?: () => string;
     cli: FreebuddyCli;
     providers?: FreebuddyProviders;
     mcpServers?: FreebuddyMcpServers;
@@ -1145,14 +1070,12 @@ declare global {
     feed: FreebuddyFeed;
     infoCards: FreebuddyInfoCards;
     window: FreebuddyWindow;
-    session?: FreebuddySession;
     updater: FreebuddyUpdater;
     runtimePack?: FreebuddyRuntimePack;
     debugLogs: FreebuddyDebugLogs;
     shell: FreebuddyShell;
-    remote: FreebuddyRemote;
+    cloudRemote: FreebuddyCloudRemote;
     butlerBuddy: FreebuddyButlerBuddy;
-    game: FreebuddyGame;
     docStudio: FreebuddyDocStudio;
   }
 
@@ -1191,26 +1114,6 @@ declare global {
     onOfficeEngineDownloadProgress(cb: (progress: { receivedBytes: number; totalBytes: number | null }) => void): () => void;
     onFileChanged(cb: (filePath: string) => void): () => void;
     onFileSavedAs(cb: (filePath: string) => void): () => void;
-  }
-
-  interface FreebuddyGame {
-    getState(conversationId: string): Promise<any>;
-    playerMove(conversationId: string, actionId: string): Promise<any>;
-    agentMove(
-      conversationId: string,
-      actionId: string,
-      reason?: string,
-      speech?: string,
-      mood?: string
-    ): Promise<any>;
-    sendChat(
-      conversationId: string,
-      message: string,
-      mood?: string
-    ): Promise<any>;
-    resetGame(conversationId: string): Promise<any>;
-    playerResign(conversationId: string): Promise<any>;
-    onGameEvent(cb: (event: any) => void): () => void;
   }
 
   interface Window {

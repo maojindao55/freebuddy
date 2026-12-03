@@ -45,6 +45,13 @@ export interface MainWindowPresence {
     result: "success" | "failure";
     completedAt: string;
   }>;
+  unreadConversations?: Record<
+    string,
+    {
+      kind: "message" | "success" | "failure";
+      at: string;
+    }
+  >;
   unreadCount: number;
   updatedAt: string;
 }
@@ -193,6 +200,49 @@ export function parseMainWindowPresence(
     }
   }
 
+  let unreadConversations: MainWindowPresence["unreadConversations"];
+  if (
+    value.unreadConversations !== null &&
+    value.unreadConversations !== undefined
+  ) {
+    if (
+      typeof value.unreadConversations !== "object" ||
+      Array.isArray(value.unreadConversations)
+    ) {
+      return null;
+    }
+    const entries = Object.entries(
+      value.unreadConversations as Record<string, unknown>
+    );
+    if (entries.length > 200) {
+      return null;
+    }
+    unreadConversations = {};
+    for (const [convId, rawEntry] of entries) {
+      if (
+        !isNonEmptyString(convId) ||
+        !rawEntry ||
+        typeof rawEntry !== "object" ||
+        Array.isArray(rawEntry)
+      ) {
+        return null;
+      }
+      const entry = rawEntry as Record<string, unknown>;
+      if (
+        (entry.kind !== "message" &&
+          entry.kind !== "success" &&
+          entry.kind !== "failure") ||
+        !isNonEmptyString(entry.at)
+      ) {
+        return null;
+      }
+      unreadConversations[convId] = {
+        kind: entry.kind,
+        at: entry.at
+      };
+    }
+  }
+
   // unreadCount is optional for backward compatibility with older renderers
   // that don't send it yet; default to 0 when missing or invalid.
   let unreadCount = 0;
@@ -211,6 +261,7 @@ export function parseMainWindowPresence(
     streaming: value.streaming,
     runningTasks,
     completedUnreadTasks,
+    ...(unreadConversations !== undefined ? { unreadConversations } : {}),
     unreadCount,
     updatedAt: value.updatedAt
   };

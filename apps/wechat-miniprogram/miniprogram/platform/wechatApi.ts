@@ -1,0 +1,473 @@
+/**
+ * Thin WeChat API adapter.
+ *
+ * Pages and services never touch `wx` directly: they depend on `WechatApi`, so the same code
+ * runs unchanged in Node unit tests with an injected fake. W1 only needs login, storage and
+ * the network basics; transport, resume and RPC (W2+) will extend this same seam.
+ *
+ * The adapter is intentionally dumb: it normalises callbacks into promises, wraps failures
+ * with redacted messages, and does not interpret payloads, status codes or business errors.
+ */
+
+import { safeMessage } from "../utils/redact";
+
+export type HttpMethod = "GET" | "POST";
+
+export interface LoginTicket {
+  /** Short-lived `wx.login` code. Never persisted; consumed server-side by the Relay. */
+  readonly code: string;
+}
+
+export interface ScanCodeResult {
+  /** Raw scanned text. W4 admits it only through `parsePairingQrPayload`. */
+  readonly result: string;
+}
+
+export interface RequestOptions {
+  readonly url: string;
+  readonly method: HttpMethod;
+  readonly header?: Readonly<Record<string, string>>;
+  readonly data?: unknown;
+  readonly timeout?: number;
+}
+
+export interface RequestResult<T> {
+  readonly statusCode: number;
+  readonly data: T;
+}
+
+export interface SocketMessageEvent {
+  readonly data: unknown;
+}
+
+export interface SocketCloseEvent {
+  readonly code: number;
+  readonly reason: string;
+}
+
+export interface SocketErrorEvent {
+  readonly errMsg: string;
+}
+
+export interface SocketTaskLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  onOpen(listener: () => void): void;
+  onMessage(listener: (event: SocketMessageEvent) => void): void;
+  onError(listener: (event: SocketErrorEvent) => void): void;
+  onClose(listener: (event: SocketCloseEvent) => void): void;
+}
+
+/** Object-form argument the real `wx` `SocketTask.send` requires. */
+export interface WechatSocketTaskSendOptions {
+  readonly data: string | ArrayBuffer;
+  readonly success?: () => void;
+  readonly fail?: (error: SocketErrorEvent) => void;
+  readonly complete?: () => void;
+}
+
+export interface WechatSocketTaskCloseOptions {
+  readonly code?: number;
+  readonly reason?: string;
+  readonly success?: () => void;
+  readonly fail?: (error: SocketErrorEvent) => void;
+  readonly complete?: () => void;
+}
+
+/**
+ * The raw `SocketTask` returned by `wx.connectSocket`.
+ *
+ * Real WeChat is object-form: `send({ data })` and `close({ code, reason })`. This is deliberately
+ * declared separately from `SocketTaskLike` (primitive-form `send(string)` / `close(code, reason)`):
+ * treating the raw task as if it already spoke the business interface is what let the DEV
+ * `admin.auth` frame fail to leave the device while every Node fake — which implemented
+ * `SocketTaskLike` — kept passing. The adapter below is the single place that bridges the two.
+ */
+export interface WechatSocketTask {
+  send(options: WechatSocketTaskSendOptions): void;
+  /** The real `wx` signature requires the options object (it is not optional). */
+  close(options: WechatSocketTaskCloseOptions): void;
+  onOpen(listener: () => void): void;
+  onMessage(listener: (event: SocketMessageEvent) => void): void;
+  onError(listener: (event: SocketErrorEvent) => void): void;
+  onClose(listener: (event: SocketCloseEvent) => void): void;
+}
+
+export interface NetworkStatus {
+  readonly isConnected: boolean;
+  readonly networkType: string;
+}
+
+export interface ClientInfo {
+  readonly SDKVersion: string;
+  readonly version?: string;
+  readonly language?: string;
+  readonly theme?: "light" | "dark";
+}
+
+export type MiniProgramEnvVersion = "develop" | "trial" | "release";
+
+/** Result of `wx.getRandomValues` (base library >= 2.15.0). Only the bytes are used. */
+export interface RandomValuesResult {
+  readonly randomValues: ArrayBuffer;
+}
+
+export interface WechatApi {
+  /** Identifier of the implementation; useful in diagnostics and test assertions. */
+  readonly kind: string;
+  login(): Promise<LoginTicket>;
+  /** Opens the WeChat scanner. The returned text is untrusted input, not a credential. */
+  scanCode(): Promise<ScanCodeResult>;
+  getStorageSync(key: string): unknown;
+  setStorageSync(key: string, value: unknown): void;
+  removeStorageSync(key: string): void;
+  request<T>(options: RequestOptions): Promise<RequestResult<T>>;
+  connectSocket(options: { readonly url: string; readonly protocols?: readonly string[] }): SocketTaskLike;
+  onNetworkStatusChange(listener: (status: NetworkStatus) => void): () => void;
+  onThemeChange?(listener: (theme: "light" | "dark") => void): () => void;
+  getClientInfo(): ClientInfo;
+  getEnvVersion(): MiniProgramEnvVersion;
+  /**
+   * Cryptographically secure entropy from the WeChat SDK. Absent on old base libraries or in
+   * tests that deliberately model "no secure entropy": the write seam then refuses to send.
+   */
+  getRandomValues?(options: { readonly length: number }):
+    | Promise<RandomValuesResult>
+    | RandomValuesResult
+    | undefined;
+}
+
+function isArrayBufferLike(value: unknown): value is ArrayBuffer {
+  return (
+    value instanceof ArrayBuffer ||
+    Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+  );
+}
+
+function invokeWxRandomValues(
+  fn: (options: {
+    readonly length: number;
+    readonly success?: (result: unknown) => void;
+    readonly fail?: (error: unknown) => void;
+  }) => unknown,
+  length: number
+): Promise<RandomValuesResult> {
+  return new Promise<RandomValuesResult>((resolve, reject) => {
+    let settled = false;
+    const succeed = (value: unknown): void => {
+      if (settled) return;
+      if (value !== null && typeof value === "object" && "randomValues" in value) {
+        const bytes = (value as RandomValuesResult).randomValues;
+        if (isArrayBufferLike(bytes) && bytes.byteLength === length) {
+          settled = true;
+          resolve({ randomValues: bytes });
+          return;
+        }
+      }
+      settled = true;
+      reject(new Error("wx.getRandomValues returned no ArrayBuffer"));
+    };
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      reject(toError(error));
+    };
+
+    let ret: unknown;
+    try {
+      ret = fn({ length, success: succeed, fail });
+    } catch (error) {
+      fail(error);
+      return;
+    }
+
+    if (ret !== null && ret !== undefined && typeof (ret as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(ret).then(
+        (value) => {
+          if (!settled) succeed(value);
+        },
+        (error) => {
+          if (!settled) fail(error);
+        }
+      );
+    }
+  });
+}
+
+/**
+ * Production CSPRNG adapter: tries `wx.getRandomValues` (callback or Promise),
+ * then `wx.getUserCryptoManager().getRandomValues`, then Web Crypto `crypto.getRandomValues`
+ * (e.g. DevTools simulator). Never falls back to `Math.random`.
+ */
+export function getWechatRandomValues(
+  wxLike: {
+    getRandomValues?: (options: {
+      readonly length: number;
+      readonly success?: (result: unknown) => void;
+      readonly fail?: (error: unknown) => void;
+    }) => unknown;
+    getUserCryptoManager?: () => {
+      getRandomValues?: (options: {
+        readonly length: number;
+        readonly success?: (result: unknown) => void;
+        readonly fail?: (error: unknown) => void;
+      }) => unknown;
+    };
+  }
+): ((options: { readonly length: number }) => Promise<RandomValuesResult>) | undefined {
+  const hasWxRandom = typeof wxLike.getRandomValues === "function";
+  const hasCryptoManager = typeof wxLike.getUserCryptoManager === "function";
+  const webCrypto = (globalThis as { crypto?: { getRandomValues?: (view: Uint8Array) => Uint8Array } }).crypto;
+  const hasWebCrypto = typeof webCrypto?.getRandomValues === "function";
+  if (!hasWxRandom && !hasCryptoManager && !hasWebCrypto) {
+    return undefined;
+  }
+
+  return async (options) => {
+    if (typeof wxLike.getRandomValues === "function") {
+      try {
+        return await invokeWxRandomValues(wxLike.getRandomValues.bind(wxLike), options.length);
+      } catch {
+        // Fall through to UserCryptoManager / WebCrypto when DevTools simulator omits wx.getRandomValues.
+      }
+    }
+    if (typeof wxLike.getUserCryptoManager === "function") {
+      try {
+        const manager = wxLike.getUserCryptoManager();
+        if (manager && typeof manager.getRandomValues === "function") {
+          return await invokeWxRandomValues(manager.getRandomValues.bind(manager), options.length);
+        }
+      } catch {
+        // Fall through to WebCrypto if available.
+      }
+    }
+    if (webCrypto && typeof webCrypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(options.length);
+      webCrypto.getRandomValues(bytes);
+      return { randomValues: bytes.buffer };
+    }
+    throw new Error("wx.getRandomValues returned no ArrayBuffer");
+  };
+}
+
+/** Structural subset of the global `wx` object this adapter actually calls. */
+export interface WechatLike {
+  login(option: {
+    success?: (result: { code: string }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  scanCode(option: {
+    scanType?: readonly string[];
+    success?: (result: { result: string }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  getStorageSync(key: string): unknown;
+  setStorageSync(key: string, value: unknown): void;
+  removeStorageSync(key: string): void;
+  request(option: {
+    url: string;
+    method?: HttpMethod;
+    header?: Record<string, string>;
+    data?: unknown;
+    timeout?: number;
+    success?: (result: { statusCode: number; data: unknown }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  connectSocket(option: { url: string; protocols?: readonly string[] }): WechatSocketTask;
+  onNetworkStatusChange(listener: (status: NetworkStatus) => void): void;
+  offNetworkStatusChange(listener: (status: NetworkStatus) => void): void;
+  onThemeChange?(listener: (result: { theme?: string }) => void): void;
+  offThemeChange?(listener: (result: { theme?: string }) => void): void;
+  getAppBaseInfo(): ClientInfo;
+  getAccountInfoSync(): { miniProgram?: { envVersion?: string } };
+  /** Optional on old base libraries; typed from the WeChat SDK. */
+  getRandomValues?(option: { length: number }): unknown;
+}
+
+function toError(cause: unknown): Error {
+  return new Error(safeMessage(cause));
+}
+
+/** Fixed prefix so a failure message can never carry the (token-bearing) frame itself. */
+const SEND_FAILURE_PREFIX = "socket send failed";
+
+/**
+ * Normalises the real object-form `wx` `SocketTask` into the business `SocketTaskLike`.
+ *
+ * Both failure channels are preserved:
+ * - a *raw* socket error (network drop, handshake failure) is forwarded to the business `onError`
+ *   that `relaySocket.ts` registered — without this the state machine would never learn about the
+ *   error and never reconnect;
+ * - a *send* failure, which real `wx` reports asynchronously through `send`'s `fail` callback, is
+ *   surfaced through the same `onError` listener because `SocketTaskLike.send` returns `void`.
+ *
+ * Either channel reports at most once per connection. Every message is a fixed prefix plus
+ * `safeMessage(cause)` — never the frame — so the access token inside the outbound `admin.auth`
+ * payload cannot leak through the failure path.
+ */
+export function adaptWechatSocketTask(task: WechatSocketTask): SocketTaskLike {
+  let errorListener: ((event: SocketErrorEvent) => void) | null = null;
+  let errorReported = false;
+
+  const reportError = (message: string): void => {
+    if (errorReported || errorListener === null) {
+      return;
+    }
+    errorReported = true;
+    errorListener({ errMsg: message });
+  };
+
+  // The business listener is registered later (relaySocket wires it after createSocket returns),
+  // so the raw error is forwarded through the stored reference rather than directly.
+  task.onError((event) => {
+    reportError(`socket error: ${safeMessage(event)}`);
+  });
+
+  return {
+    send(data) {
+      try {
+        task.send({
+          data,
+          fail: (cause) => reportError(`${SEND_FAILURE_PREFIX}: ${safeMessage(cause)}`)
+        });
+      } catch (error) {
+        // A synchronous parameter error must reach the caller's try/catch, still redacted.
+        throw toError(error);
+      }
+    },
+
+    close(code, reason) {
+      try {
+        task.close({
+          code: code ?? 1000,
+          reason: reason ?? "client_close",
+          fail: () => {
+            // The transport has already detached this task.
+          }
+        });
+      } catch {
+        // Mirror the previous contract: a socket that refuses to close must not take down the caller.
+      }
+    },
+
+    onOpen(listener) {
+      task.onOpen(listener);
+    },
+
+    onMessage(listener) {
+      task.onMessage(listener);
+    },
+
+    onError(listener) {
+      errorListener = listener;
+    },
+
+    onClose(listener) {
+      task.onClose(listener);
+    }
+  };
+}
+
+export function createWechatApi(host: WechatLike): WechatApi {
+  return {
+    kind: "wx",
+
+    login() {
+      return new Promise<LoginTicket>((resolve, reject) => {
+        host.login({
+          success: (result) => resolve({ code: result.code }),
+          fail: (error) => reject(toError(error))
+        });
+      });
+    },
+
+    scanCode() {
+      return new Promise<ScanCodeResult>((resolve, reject) => {
+        host.scanCode({
+          // Only a QR code can carry a pairing payload; a barcode or a photo is not a credential.
+          scanType: ["qrCode"],
+          success: (result) => {
+            if (typeof result?.result !== "string") {
+              reject(new Error("scanCode returned no text"));
+              return;
+            }
+            resolve({ result: result.result });
+          },
+          fail: (error) => reject(toError(error))
+        });
+      });
+    },
+
+    getStorageSync(key) {
+      try {
+        return host.getStorageSync(key);
+      } catch (error) {
+        throw toError(error);
+      }
+    },
+
+    setStorageSync(key, value) {
+      try {
+        host.setStorageSync(key, value);
+      } catch (error) {
+        throw toError(error);
+      }
+    },
+
+    removeStorageSync(key) {
+      try {
+        host.removeStorageSync(key);
+      } catch (error) {
+        throw toError(error);
+      }
+    },
+
+    request<T>(options: RequestOptions): Promise<RequestResult<T>> {
+      return new Promise<RequestResult<T>>((resolve, reject) => {
+        host.request({
+          url: options.url,
+          method: options.method,
+          header: options.header ? { ...options.header } : undefined,
+          data: options.data,
+          timeout: options.timeout,
+          success: (result) => resolve({ statusCode: result.statusCode, data: result.data as T }),
+          fail: (error) => reject(toError(error))
+        });
+      });
+    },
+
+    connectSocket(options) {
+      return adaptWechatSocketTask(host.connectSocket({ url: options.url, protocols: options.protocols }));
+    },
+
+    onNetworkStatusChange(listener) {
+      const wrapped = (status: NetworkStatus): void => {
+        listener({ isConnected: status.isConnected, networkType: status.networkType });
+      };
+      host.onNetworkStatusChange(wrapped);
+      return () => host.offNetworkStatusChange(wrapped);
+    },
+
+    onThemeChange:
+      typeof host.onThemeChange === "function"
+        ? (listener) => {
+            const wrapped = (result: { theme?: string }): void => {
+              listener(result?.theme === "dark" ? "dark" : "light");
+            };
+            host.onThemeChange?.(wrapped);
+            return () => host.offThemeChange?.(wrapped);
+          }
+        : undefined,
+
+    getClientInfo() {
+      return host.getAppBaseInfo();
+    },
+
+    getEnvVersion() {
+      const envVersion = host.getAccountInfoSync()?.miniProgram?.envVersion;
+      return envVersion === "develop" || envVersion === "trial" ? envVersion : "release";
+    },
+
+    getRandomValues: getWechatRandomValues(host)
+  };
+}

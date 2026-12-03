@@ -100,10 +100,6 @@ import {
   suspendBrowserToolSession
 } from "../browserToolService.js";
 import {
-  registerGameToolSession,
-  unregisterGameToolSession
-} from "../gameToolService.js";
-import {
   registerSkillToolSession,
   unregisterSkillToolSession
 } from "../skillToolService.js";
@@ -242,7 +238,7 @@ function contextWindowExceededAfterResetError(err: unknown): Error {
 
 export interface AcpRuntimeInput {
   child: ChildProcessByStdio<Writable, Readable, Readable>;
-  webContents: WebContents;
+  webContents?: WebContents | null;
   args: CliRunArgs;
   pid: number;
   logStream: fs.WriteStream | null;
@@ -341,7 +337,9 @@ export async function runAcpAgent({
   const redactMcpLog = (text: string) =>
     mcpSecretValues.length > 0 ? redactSecrets(text, mcpSecretValues) : text;
   let officeFileForSession: string | null = null;
-  const standaloneDocStudio = isDocStudioWindowSender(webContents);
+  const standaloneDocStudio = webContents
+    ? isDocStudioWindowSender(webContents)
+    : false;
   let contextResetAttempted = false;
   let emptySessionResetAttempted = false;
   let nonRetryableUpstreamError: string | undefined;
@@ -632,7 +630,6 @@ export async function runAcpAgent({
     running.delete(args.sessionId);
     if (keepWarm) suspendBrowserToolSession(args.sessionId);
     else unregisterBrowserToolSession(args.sessionId);
-    unregisterGameToolSession(args.sessionId);
     unregisterSkillToolSession(args.sessionId);
     unregisterButlerToolSession(args.sessionId);
     unregisterDelegateToolSession(args.sessionId);
@@ -671,7 +668,7 @@ export async function runAcpAgent({
           }
           for (const filePath of savedOfficeFiles) {
             try {
-              webContents.send?.("docStudio:fileSavedAs", { filePath });
+              webContents?.send?.("docStudio:fileSavedAs", { filePath });
             } catch {
               break;
             }
@@ -1956,7 +1953,7 @@ export async function runAcpAgent({
         const browserInput = {
           taskSessionId: args.sessionId, conversationId: args.conversationId,
           // Preserve the user's explicit workspace boundary.
-          cwd: args.cwd ?? "", webContents,
+          cwd: args.cwd ?? "", ...(webContents ? { webContents } : {}),
         };
         const previousRunId = warmConnection?.previousRunId;
         const rebound = warmConnection?.browserServer && previousRunId &&
@@ -1964,23 +1961,6 @@ export async function runAcpAgent({
         const browserServer = rebound ? warmConnection!.browserServer! : await registerBrowserToolSession(browserInput);
         if (warmConnection) warmConnection.browserServer = browserServer;
         mcpServers.push(browserServer);
-      }
-      if (args.conversationId) {
-        const conv = getConversation(args.conversationId);
-        const isGameSession =
-          conv?.kind === "game" ||
-          args.skills?.some((s) => s.id === "game-arena" || s.name === "game-arena");
-        if (isGameSession) {
-          const gameType = (conv?.metadata?.gameType as any) || "gomoku";
-          mcpServers.push(
-            await registerGameToolSession({
-              taskSessionId: args.sessionId,
-              conversationId: args.conversationId,
-              gameType,
-              webContents
-            })
-          );
-        }
       }
       if (args.skills?.length) {
         mcpServers.push(registerSkillToolSession(args.sessionId, args.skills));
@@ -1991,7 +1971,7 @@ export async function runAcpAgent({
             taskSessionId: args.sessionId,
             agentId: args.agentId,
             userId: getCallerUserId(),
-            webContents
+            webContents: webContents ?? undefined
           })
         );
       }
@@ -2005,7 +1985,7 @@ export async function runAcpAgent({
             selfAgentId: args.delegation.selfAgentId,
             selfLabel: args.delegation.selfLabel,
             ownerId: getCallerUserId(),
-            webContents
+            webContents: webContents ?? undefined
           })
         );
       }
@@ -2533,7 +2513,7 @@ export async function runAcpAgent({
           binary: args.binary,
           approvalMode: args.approvalMode,
           ownerUserId: getCallerUserId(),
-          webContents,
+          webContents: webContents ?? undefined,
           running,
           activeToolCallIds
         });

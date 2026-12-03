@@ -1,0 +1,68 @@
+{
+  "$id": "https://freebuddy.dev/protocol/remote/v1/http.paths.json",
+  "title": "Remote protocol v1 companion HTTP endpoints",
+  "description": "Frozen v1 companion HTTP paths. These are not a general REST or host CRUD API. Relay must implement exactly these JSON endpoints for v1 companion HTTP and must not add generic IPC, shell, cwd, env, or arbitrary host update routes. Tokens, pairing secrets, proofs, and AppSecret must never be logged.",
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/v1/auth/wechat",
+      "auth": "wechatLoginCode",
+      "request": "WeChatAuthRequest",
+      "response": "WeChatAuthResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/auth/refresh",
+      "auth": "refreshToken",
+      "request": "RefreshRequest",
+      "response": "RefreshResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/sessions/logout",
+      "auth": "adminBearer",
+      "request": "LogoutRequest"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/pairings/start",
+      "auth": "hostPairingProof",
+      "request": "PairingStartRequest",
+      "response": "PairingStartResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/pairings/claim",
+      "auth": "adminBearer",
+      "request": "PairingClaimRequest",
+      "response": "PairingClaimResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/pairings/preview",
+      "auth": "adminBearer",
+      "request": "PairingClaimRequest",
+      "response": "PairingPreviewResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/pairings/cancel",
+      "auth": "hostPairingProof",
+      "request": "PairingCancelRequest",
+      "response": "PairingCancelResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/hosts",
+      "auth": "adminBearer",
+      "response": "OwnedHostsResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/hosts/revoke",
+      "auth": "adminBearer",
+      "request": "HostRevokeRequest",
+      "response": "HostRevokeResponse"
+    }
+  ]
+}

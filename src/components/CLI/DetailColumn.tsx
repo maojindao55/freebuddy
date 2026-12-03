@@ -53,10 +53,10 @@ export function DetailColumn({
     const openingDiff = useDetailLayoutStore.getState().activeTab === "diff"
       && useFileDiffStore.getState().selection?.conversationId === activeId;
     const docMode = conv?.kind === "doc-studio";
-    if (previousId.current !== activeId || (!openingDiff && (conv?.kind === "game" || docMode))) {
-      if (!openingDiff || conv?.kind === "game" || docMode) {
+    if (previousId.current !== activeId || (!openingDiff && docMode)) {
+      if (!openingDiff || docMode) {
         useDetailLayoutStore.getState().setActiveTab(
-          docMode ? "document" : conv?.kind === "game" ? "preview" : "overview"
+          docMode ? "document" : "overview"
         );
       }
     }

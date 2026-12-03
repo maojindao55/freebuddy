@@ -1,0 +1,241 @@
+.home-page {
+  padding-top: 16rpx;
+}
+
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18rpx;
+  padding: 20rpx 24rpx;
+  margin-bottom: 18rpx;
+  border-radius: 22rpx;
+  background: var(--brand-bg-subtle);
+  border: 1rpx solid var(--brand-border);
+}
+
+.demo-banner__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.demo-banner__title {
+  font-size: 25rpx;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--brand-text);
+}
+
+.demo-banner__desc {
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.demo-banner__action {
+  flex-shrink: 0;
+  padding: 10rpx 18rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--brand-text);
+  background: var(--bg-card);
+  border: 1rpx solid var(--brand-border);
+}
+
+.hero-card {
+  padding: 28rpx;
+}
+
+.hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.host-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.hero-badges {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  flex-shrink: 0;
+}
+
+.switch-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border);
+}
+
+.computer-picker {
+  margin-top: 18rpx;
+  padding: 6rpx 18rpx;
+  border-radius: 16rpx;
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border);
+}
+
+.computer-picker__row {
+  padding: 16rpx 0;
+}
+
+.kpi-strip {
+  display: flex;
+  align-items: stretch;
+  margin-top: 22rpx;
+  padding: 18rpx 8rpx;
+  border-radius: 18rpx;
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border);
+}
+
+.kpi-col {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  padding: 4rpx 8rpx;
+  border-right: 1rpx solid var(--border-subtle);
+}
+
+.kpi-col:last-child {
+  border-right: none;
+}
+
+.kpi-col__value {
+  display: block;
+  font-size: 40rpx;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--text-primary);
+}
+
+.kpi-col--ok .kpi-col__value {
+  color: var(--brand-text);
+}
+
+.kpi-col--warn .kpi-col__value {
+  color: var(--warn-text);
+}
+
+.kpi-col__label {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.kpi-col--tap .kpi-col__label {
+  color: var(--brand-text);
+  font-weight: 500;
+}
+
+.hero-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-top: 18rpx;
+  padding-top: 16rpx;
+  border-top: 1rpx solid var(--border-subtle);
+}
+
+.hero-footer__meta {
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.hero-footer__link {
+  font-size: 23rpx;
+  font-weight: 600;
+  color: var(--brand-text);
+}
+
+.home-callout,
+.home-empty {
+  margin-top: 18rpx;
+}
+
+.decision-row {
+  align-items: flex-start;
+}
+
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 14rpx;
+}
+
+.decision-actions__btn {
+  min-width: 120rpx;
+}
+
+.decision-hint {
+  display: block;
+  margin-top: 10rpx;
+  font-size: 22rpx;
+  color: var(--warn-callout-text);
+  line-height: 1.5;
+}
+
+.home-section-label {
+  margin-top: 4rpx;
+}
+
+.home-conv-sheet {
+  margin-bottom: 22rpx;
+  border-color: var(--border);
+  box-shadow: var(--card-shadow);
+}
+
+.idle-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 44rpx 28rpx;
+}
+
+.idle-card__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 21rpx;
+  font-weight: 500;
+  color: var(--brand-text);
+  background: var(--brand-bg);
+}
+
+.idle-card__title {
+  margin-top: 16rpx;
+  font-size: 32rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.idle-card__desc {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: var(--text-muted);
+}
+
+.idle-card__cta {
+  margin-top: 24rpx !important;
+  padding: 0 36rpx !important;
+  min-height: 68rpx !important;
+  font-size: 25rpx !important;
+}

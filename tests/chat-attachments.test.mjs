@@ -149,27 +149,6 @@ test("attachmentPreviewUrl uses query-based freebuddy-file URLs", async () => {
   }
 });
 
-test("attachmentPreviewUrl uses /api/attachment on the web platform", async () => {
-  const { attachmentPreviewUrl } = await loadModule();
-  const previous = globalThis.window;
-  globalThis.window = {
-    freebuddy: { platform: "web", sessionToken: () => "tok-123" }
-  };
-  try {
-    const url = attachmentPreviewUrl("/tmp/photo.png");
-    assert.match(url, /^\/api\/attachment\?/);
-    const parsed = new URL(url, "http://local.invalid");
-    assert.equal(parsed.pathname, "/api/attachment");
-    assert.equal(
-      decodeURIComponent(parsed.searchParams.get("path") ?? ""),
-      "/tmp/photo.png"
-    );
-    assert.equal(parsed.searchParams.get("token"), "tok-123");
-  } finally {
-    globalThis.window = previous;
-  }
-});
-
 test("resolveLocalFilePath joins workspace-relative image paths", async () => {
   const { resolveLocalFilePath, attachmentPreviewUrl } = await loadModule();
   assert.equal(

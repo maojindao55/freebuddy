@@ -1,0 +1,6 @@
+{
+  "reason": "host revoke must name hostId in the JSON body; an empty object is not a revoke",
+  "reject": "schema",
+  "def": "HostRevokeRequest",
+  "body": {}
+}

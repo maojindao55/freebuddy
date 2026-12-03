@@ -1,0 +1,469 @@
+/**
+ * Chat page controller (route `pages/chat/chat?conversationId=...`).
+ *
+ * Transcript (newest window first, older history through the store cursor) plus — only when the
+ * App write gate is open — a plain-text composer, the live run card with a stop control, and
+ * permission/authentication decision cards. Writes go through the App's typed APIs.
+ * Live run state lives in the App `RunStore`, so leaving the page never loses streamed progress.
+ *
+ * Message text is rendered through `renderMessageText`: plain text, control characters removed,
+ * length bounded. Nothing is interpreted as HTML, Markdown or a URL.
+ *
+ * Lifecycle notes: the page is torn down on `onUnload`; a message page that was already in flight
+ * then resolves into the App-owned store but never calls `setData` here, because every render is
+ * gated on `started`.
+ */
+
+import type { AdminConnection } from "../../services/adminConnection";
+import { buildChatView, type ChatView } from "../../services/pageViews";
+import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
+import type { ConversationModel, RemoteId } from "../../protocol/remote.generated";
+import type { DecisionKind } from "../../services/actionFlow";
+import { isAgentIconKey } from "../../utils/agentAvatar";
+
+export interface ChatModelPicker {
+  readonly open: boolean;
+  readonly loading: boolean;
+  readonly saving: boolean;
+  readonly current: ConversationModel | null;
+  readonly models: readonly ConversationModel[];
+  readonly error: string;
+}
+
+export const EMPTY_MODEL_PICKER: ChatModelPicker = {
+  open: false, loading: false, saving: false, current: null, models: [], error: ""
+};
+
+export interface ChatPageData extends ChatView {
+  readonly modelPicker: ChatModelPicker;
+  readonly canPickModel: boolean;
+}
+
+export interface ChatControllerOptions {
+  readonly connection: AdminConnection;
+  readonly runtime: PageRuntime;
+  readonly conversationId: RemoteId;
+  readonly setData: (data: ChatPageData) => void;
+  /** True when the credential in force is the WeChat administrator (labels only, not a gate). */
+  readonly isWechatAdmin?: () => boolean;
+  /** True when the local Demo Sandbox session is active (labels only, not a gate). */
+  readonly isDemo?: () => boolean;
+}
+
+export interface ChatController {
+  start(): void;
+  stop(): void;
+  render(): void;
+  refresh(): void;
+  loadOlder(): void;
+  onDraftInput(event: InputEventLike): void;
+  onSend(): void;
+  onOpenModelPicker(): void;
+  onCloseModelPicker(): void;
+  onSelectModel(modelId: unknown): void;
+  onStopRun(): void;
+  onConfirmStop(): void;
+  onApproveDecision(decisionId: unknown, kind: unknown): void;
+  onDenyDecision(decisionId: unknown, kind: unknown): void;
+  onConfirmDecision(decisionId: unknown): void;
+  onAgentAvatarError(iconKey: unknown): void;
+}
+
+function asDecisionKind(value: unknown): DecisionKind | null {
+  return value === "permission" || value === "authentication" ? value : null;
+}
+
+export function createChatController(options: ChatControllerOptions): ChatController {
+  const { connection, runtime, conversationId } = options;
+  let started = false;
+  let lastStatus: string | null = null;
+  let lastRunStatus: string | null = null;
+  let wasLoaded = false;
+  let lastMessageCount = 0;
+  let lastLiveRunId: string | null = null;
+  let lastLiveReply = "";
+  let lastDecisionCount = 0;
+  let olderLoadsInFlight = 0;
+  let loadInFlight = false;
+  let pendingRefresh = false;
+  let unsubscribeConnection: (() => void) | null = null;
+  let unsubscribeMessages: (() => void) | null = null;
+  let unsubscribeConversations: (() => void) | null = null;
+  let unsubscribeHost: (() => void) | null = null;
+  let unsubscribeSends: (() => void) | null = null;
+  let unsubscribeRuns: (() => void) | null = null;
+  let unsubscribeActions: (() => void) | null = null;
+  const failedAgentIcons = new Set<string>();
+  let modelPicker = EMPTY_MODEL_PICKER;
+  let modelHostId = connection.getHostId();
+  let modelOperation = 0;
+
+  function titleOf(): string | null {
+    const match = connection.stores.conversations
+      .getState()
+      .items.find((item) => item.conversationId === conversationId);
+    return match === undefined ? null : match.title;
+  }
+
+  function build(): ChatPageData {
+    const view = buildChatView(
+      conversationId,
+      titleOf(),
+      connection.stores.messages.thread(conversationId),
+      connection.stores.connection.getState(),
+      {
+        enabled: connection.canWrite(),
+        draft: connection.sends.draft(conversationId),
+        state: connection.sends.state(conversationId)
+      },
+      {
+        run: connection.stores.runs.latestRunForConversation(conversationId),
+        decisions: connection.stores.runs.decisionsForConversation(conversationId),
+        stopState: (() => {
+          const run = connection.stores.runs.latestRunForConversation(conversationId);
+          return run === null ? null : connection.actions.stopState(run.runId);
+        })(),
+        decisionState: (decisionId) => connection.actions.decisionState(decisionId),
+        agents: connection.stores.host.getState().agents,
+        failedAgentIcons,
+        isWechatAdmin: options.isWechatAdmin?.() === true,
+        isDemo: options.isDemo?.() === true
+      }
+    );
+    const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;
+    return {
+      ...view,
+      modelPicker: picker,
+      canSubmit: view.canSubmit && !picker.saving,
+      canPickModel: view.canSend && !view.activeRun?.isRunning &&
+        view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving
+    };
+  }
+
+  function setModelPicker(patch: Partial<ChatModelPicker>): void {
+    modelPicker = { ...modelPicker, ...patch };
+    render();
+  }
+
+  async function loadModels(operation: number): Promise<boolean> {
+    const result = await connection.reads.listConversationModels(conversationId);
+    if (operation !== modelOperation || modelHostId !== connection.getHostId()) return false;
+    if (!result.ok) {
+      const error = result.error.code === "method_not_allowed" ? "当前桌面端或 Relay 版本还不支持模型切换" : "无法读取模型列表，请重试";
+      setModelPicker({ loading: false, models: [], error });
+      return false;
+    }
+    setModelPicker({ loading: false, models: result.value.models, current: result.value.current ?? null, error: "" });
+    return true;
+  }
+
+  function refreshModels(open = false): void {
+    if (!connection.canWrite()) return;
+    const hostId = connection.getHostId();
+    if (modelHostId !== hostId) {
+      modelHostId = hostId;
+      modelPicker = EMPTY_MODEL_PICKER;
+    }
+    if (modelPicker.saving) return;
+    if (modelPicker.loading) {
+      if (open) setModelPicker({ open: true });
+      return;
+    }
+    const operation = ++modelOperation;
+    setModelPicker({ open: open || modelPicker.open, loading: true, error: "" });
+    void loadModels(operation);
+  }
+
+  async function selectModel(model: ConversationModel): Promise<void> {
+    const operation = ++modelOperation;
+    setModelPicker({ saving: true, error: "" });
+    const result = await connection.writes.setConversationModel({ conversationId, modelId: model.modelId });
+    if (operation !== modelOperation || modelHostId !== connection.getHostId()) return;
+    if (result.ok) {
+      setModelPicker({ saving: false, open: false, current: result.ack.current });
+      return;
+    }
+    if (result.error.unknownOutcome) {
+      const refreshed = await loadModels(operation);
+      if (operation !== modelOperation || modelHostId !== connection.getHostId()) return;
+      if (refreshed && modelPicker.current?.modelId === model.modelId) {
+        setModelPicker({ saving: false, open: false });
+        return;
+      }
+      setModelPicker({ saving: false, error: "未能确认模型切换，请重新查看当前模型" });
+      return;
+    }
+    setModelPicker({ saving: false, error: result.error.code === "conflict"
+      ? "会话正在运行或该模型已不可用，请重试"
+      : "模型切换失败，请重试" });
+  }
+
+  function render(): void {
+    if (!started) {
+      return;
+    }
+    const view = build();
+    const threadLoaded = connection.stores.messages.thread(conversationId).loaded;
+    const liveRun = view.activeRun?.isRunning ? view.activeRun : null;
+    const liveReply = liveRun ? view.messages.find(message => message.id === liveRun.replyMessageId)?.text ?? "" : "";
+    const messageCount = view.messages.length;
+    const decisionCount = view.decisions.length;
+
+    const becameLoaded = !wasLoaded && threadLoaded && (messageCount > 0 || liveRun !== null || decisionCount > 0);
+    const hasNewMessages = wasLoaded && messageCount > lastMessageCount;
+    const hasLiveRunUpdate = liveRun !== null && (liveRun.runId !== lastLiveRunId || liveReply !== lastLiveReply);
+    const hasNewDecisions = decisionCount > lastDecisionCount;
+    const shouldScroll =
+      olderLoadsInFlight === 0 && (becameLoaded || hasNewMessages || hasLiveRunUpdate || hasNewDecisions);
+
+    wasLoaded = threadLoaded;
+    lastMessageCount = messageCount;
+    lastLiveRunId = liveRun?.runId ?? null;
+    lastLiveReply = liveReply;
+    lastDecisionCount = decisionCount;
+
+    options.setData(view);
+    if (shouldScroll) {
+      runtime.scrollToBottom?.();
+    }
+  }
+
+  async function load(refresh: boolean): Promise<void> {
+    if (loadInFlight) {
+      if (refresh) {
+        pendingRefresh = true;
+      }
+      return;
+    }
+    if (connection.stores.connection.getState().status !== "online") {
+      render();
+      return;
+    }
+    loadInFlight = true;
+    try {
+      await connection.state.loadMessages(conversationId, refresh);
+    } finally {
+      loadInFlight = false;
+    }
+    render();
+    if (pendingRefresh && started) {
+      pendingRefresh = false;
+      void load(true);
+    }
+  }
+
+  function handleConnectionChange(): void {
+    const status = connection.stores.connection.getState().status;
+    const previous = lastStatus;
+    lastStatus = status;
+    if (status === "online" && previous !== "online") {
+      void load(true);
+      refreshModels();
+    }
+    render();
+  }
+
+  function handleRunsChange(): void {
+    const runStatus = connection.stores.runs.latestRunForConversation(conversationId)?.status ?? null;
+    const previous = lastRunStatus;
+    lastRunStatus = runStatus;
+    if (
+      previous === "running" &&
+      (runStatus === "finished" || runStatus === "failed" || runStatus === "stopped")
+    ) {
+      void load(true);
+    }
+    render();
+  }
+
+  function respond(decisionId: unknown, kind: unknown, allow: boolean): void {
+    const decisionKind = asDecisionKind(kind);
+    // Only a decision the current view offers (pending, gate open, not locked) can be answered.
+    const target = build().decisions.find((item) => item.decisionId === decisionId);
+    if (!started || decisionKind === null || target === undefined || !target.canRespond || target.kind !== decisionKind) {
+      return;
+    }
+    void connection.actions.respondDecision(target.decisionId, decisionKind, allow).then((outcome) => {
+      if (!outcome.started && outcome.reason !== undefined) {
+        runtime.showToast({ title: outcome.reason, icon: "none" });
+      }
+      render();
+    });
+  }
+
+  return {
+    start() {
+      if (started) {
+        return;
+      }
+      started = true;
+      lastStatus = connection.stores.connection.getState().status;
+      lastRunStatus = connection.stores.runs.latestRunForConversation(conversationId)?.status ?? null;
+      pendingRefresh = false;
+      connection.stores.conversations.setViewingConversation(conversationId, true);
+      unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
+      unsubscribeMessages = connection.stores.messages.subscribe(render);
+      // The conversation title lives in another store and can be renamed on the host.
+      unsubscribeConversations = connection.stores.conversations.subscribe(render);
+      unsubscribeHost = connection.stores.host.subscribe(render);
+      unsubscribeSends = connection.sends.subscribe(render);
+      unsubscribeRuns = connection.stores.runs.subscribe(handleRunsChange);
+      unsubscribeActions = connection.actions.subscribe(render);
+      refreshModels();
+      render();
+      void load(true);
+    },
+
+    stop() {
+      started = false;
+      connection.stores.conversations.setViewingConversation(conversationId, false);
+      lastRunStatus = null;
+      wasLoaded = false;
+      lastMessageCount = 0;
+      lastLiveRunId = null;
+      lastLiveReply = "";
+      lastDecisionCount = 0;
+      olderLoadsInFlight = 0;
+      pendingRefresh = false;
+      if (!modelPicker.saving) {
+        modelOperation += 1;
+        modelPicker = { ...modelPicker, open: false, loading: false };
+      }
+      unsubscribeConnection?.();
+      unsubscribeConnection = null;
+      unsubscribeMessages?.();
+      unsubscribeMessages = null;
+      unsubscribeConversations?.();
+      unsubscribeConversations = null;
+      unsubscribeHost?.();
+      unsubscribeHost = null;
+      unsubscribeSends?.();
+      unsubscribeSends = null;
+      unsubscribeRuns?.();
+      unsubscribeRuns = null;
+      unsubscribeActions?.();
+      unsubscribeActions = null;
+    },
+
+    render,
+
+    refresh() {
+      // Refresh is the operator's explicit confirmation step after an unknown outcome; it reads
+      // the existing message list and keeps the idempotency key instead of resending.
+      void connection.sends
+        .confirm(conversationId)
+        .then((outcome) => {
+          if (!outcome.ok) {
+            runtime.showToast({ title: outcome.message, icon: "none" });
+          }
+        })
+        .then(() => {
+          // Store-driven settlement for any stop/decision whose outcome was unknown.
+          connection.actions.reconcileFromStores();
+          runtime.stopPullDownRefresh();
+        });
+    },
+
+    loadOlder() {
+      if (!build().loadOlderEnabled) {
+        return;
+      }
+      olderLoadsInFlight += 1;
+      void load(false).finally(() => {
+        olderLoadsInFlight = Math.max(0, olderLoadsInFlight - 1);
+      });
+    },
+
+    onDraftInput(event) {
+      const value = event?.detail?.value;
+      connection.sends.setDraft(conversationId, typeof value === "string" ? value : "");
+      render();
+    },
+
+    onSend() {
+      if (!build().canSubmit || !started) {
+        return;
+      }
+      void connection.sends.send(conversationId).then((outcome) => {
+        if (!outcome.started && outcome.reason !== undefined) {
+          runtime.showToast({ title: outcome.reason, icon: "none" });
+        }
+        render();
+        if (started && outcome.started) {
+          runtime.scrollToBottom?.();
+        }
+      });
+    },
+
+    onOpenModelPicker() {
+      if (!started || !build().canPickModel) return;
+      refreshModels(true);
+    },
+
+    onCloseModelPicker() {
+      if (modelPicker.saving) return;
+      setModelPicker({ open: false });
+    },
+
+    onSelectModel(modelId) {
+      if (!started || modelHostId !== connection.getHostId() || !modelPicker.open || modelPicker.loading || !build().canPickModel) return;
+      const model = modelPicker.models.find(option => option.modelId === modelId);
+      if (!model) return;
+      if (model.modelId === modelPicker.current?.modelId) {
+        setModelPicker({ open: false });
+        return;
+      }
+      void selectModel(model);
+    },
+
+    onStopRun() {
+      const view = build();
+      const run = view.activeRun;
+      if (!started || run === null || !run.canStop) {
+        return;
+      }
+      void connection.actions.stopRun(run.runId).then((outcome) => {
+        if (!outcome.started && outcome.reason !== undefined) {
+          runtime.showToast({ title: outcome.reason, icon: "none" });
+        }
+        render();
+      });
+    },
+
+    onConfirmStop() {
+      const run = build().activeRun;
+      if (!started || run === null || !run.canConfirmStop) {
+        return;
+      }
+      void connection.actions.confirmStop(run.runId).then((outcome) => {
+        runtime.showToast({ title: outcome.message, icon: "none" });
+        render();
+      });
+    },
+
+    onApproveDecision(decisionId, kind) {
+      respond(decisionId, kind, true);
+    },
+
+    onDenyDecision(decisionId, kind) {
+      respond(decisionId, kind, false);
+    },
+
+    onConfirmDecision(decisionId) {
+      const target = build().decisions.find((item) => item.decisionId === decisionId);
+      if (!started || target === undefined || !target.canConfirm) {
+        return;
+      }
+      void connection.actions.confirmDecision(target.decisionId).then((outcome) => {
+        runtime.showToast({ title: outcome.message, icon: "none" });
+        render();
+      });
+    },
+
+    onAgentAvatarError(iconKey) {
+      if (!started || !isAgentIconKey(iconKey) || failedAgentIcons.has(iconKey)) return;
+      failedAgentIcons.add(iconKey);
+      render();
+    }
+  };
+}

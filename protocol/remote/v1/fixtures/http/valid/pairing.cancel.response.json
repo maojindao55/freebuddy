@@ -1,0 +1,7 @@
+{
+  "def": "PairingCancelResponse",
+  "body": {
+    "pairingId": "pair_fixture_001",
+    "cancelled": true
+  }
+}

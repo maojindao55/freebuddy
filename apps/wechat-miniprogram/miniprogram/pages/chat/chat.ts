@@ -1,0 +1,174 @@
+/**
+ * Chat page (route `pages/chat/chat?conversationId=...`).
+ *
+ * Plain-text transcript. The composer, the stop control and the decision buttons are rendered only
+ * when `canSend` is true (App write gate). There is no terminal affordance; every string is rendered
+ * through `renderMessageText` as plain text.
+ */
+
+import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
+import { getAppSession } from "../../services/appSession";
+import { readConversationId, ROUTES } from "../../services/pageViews";
+import { attachPageTheme, type ThemePageData } from "../../services/theme";
+import { createChatController, EMPTY_MODEL_PICKER, type ChatController, type ChatPageData } from "./controller";
+
+function readHeaderInsets() {
+  const window = wx.getWindowInfo?.() ?? wx.getSystemInfoSync();
+  const capsule = wx.getMenuButtonBoundingClientRect?.();
+  const top = window.statusBarHeight || 0;
+  if (!capsule || capsule.height <= 0 || capsule.top < top || capsule.left <= 0 || capsule.left >= window.windowWidth) {
+    return { top, height: 44, right: 104 };
+  }
+  return {
+    top,
+    height: Math.max(44, capsule.height + 2 * (capsule.top - top)),
+    right: window.windowWidth - capsule.left + 8
+  };
+}
+
+Page({
+  data: {
+    theme: "light",
+    themePreference: "system",
+    themeLabel: "跟随系统",
+    banner: {
+      status: "signedOut",
+      tone: "neutral",
+      label: "",
+      detail: "",
+      canReconnect: false,
+      needsCredential: true,
+      terminal: true
+    },
+    conversationId: "",
+    title: "",
+    subtitle: "",
+    messages: [],
+    loading: false,
+    hasMore: false,
+    loadedOlder: false,
+    truncated: false,
+    error: null,
+    empty: false,
+    emptyMessage: "",
+    loadOlderEnabled: false,
+    readonlyNotice: "",
+    canSend: false,
+    draft: "",
+    sendPhase: null,
+    sendHint: "",
+    canSubmit: false,
+    canPickModel: false,
+    modelPicker: EMPTY_MODEL_PICKER,
+    modeLabel: "只读",
+    activeRun: null,
+    decisions: [],
+    headerInsets: { top: 0, height: 44, right: 104 }
+  } as ChatPageData & ThemePageData & { headerInsets: ReturnType<typeof readHeaderInsets> },
+
+  controller: null as ChatController | null,
+  unsubscribeTheme: null as (() => void) | null,
+
+  onLoad(query: Record<string, unknown>) {
+    this.setData({ headerInsets: readHeaderInsets() });
+    const conversationId = readConversationId(query);
+    if (conversationId === null) {
+      // A chat page without a valid id has nothing to read; refusing here beats issuing a request
+      // the protocol would reject anyway.
+      getPageRuntime().showToast({ title: "缺少有效的会话 ID" });
+      this.onBack();
+      return;
+    }
+    const session = getAppSession();
+    this.controller = createChatController({
+      connection: session.connection,
+      isWechatAdmin: () => session.auth.getState().mode === "wechat",
+      isDemo: () => session.auth.getState().mode === "demo",
+      runtime: getPageRuntime(),
+      conversationId,
+      setData: (data) => this.setData(data)
+    });
+  },
+
+  onShow() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
+    this.controller?.start();
+  },
+
+  onResize() {
+    this.setData({ headerInsets: readHeaderInsets() });
+  },
+
+  onBack() {
+    const runtime = getPageRuntime();
+    if (getCurrentPages().length > 1) runtime.navigateBack(1);
+    else runtime.reLaunch(ROUTES.conversations);
+  },
+
+  onHide() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
+    this.controller?.stop();
+  },
+
+  onUnload() {
+    this.unsubscribeTheme?.();
+    this.unsubscribeTheme = null;
+    this.controller?.stop();
+  },
+
+  onPullDownRefresh() {
+    this.controller?.refresh();
+  },
+
+  onLoadOlder(_event: DatasetEventLike) {
+    this.controller?.loadOlder();
+  },
+
+  onDraftInput(event: InputEventLike) {
+    this.controller?.onDraftInput(event);
+  },
+
+  onSend() {
+    this.controller?.onSend();
+  },
+
+  onOpenModelPicker() {
+    this.controller?.onOpenModelPicker();
+  },
+
+  onCloseModelPicker() {
+    this.controller?.onCloseModelPicker();
+  },
+
+  onSelectModel(event: DatasetEventLike) {
+    this.controller?.onSelectModel(event?.currentTarget?.dataset?.id);
+  },
+
+  onStopRun(_event: DatasetEventLike) {
+    this.controller?.onStopRun();
+  },
+
+  onConfirmStop(_event: DatasetEventLike) {
+    this.controller?.onConfirmStop();
+  },
+
+  onApproveDecision(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onApproveDecision(dataset.id, dataset.kind);
+  },
+
+  onDenyDecision(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onDenyDecision(dataset.id, dataset.kind);
+  },
+
+  onConfirmDecision(event: DatasetEventLike) {
+    this.controller?.onConfirmDecision(event?.currentTarget?.dataset?.id);
+  },
+
+  onAgentAvatarError(event: DatasetEventLike) {
+    this.controller?.onAgentAvatarError(event?.currentTarget?.dataset?.key);
+  }
+});

@@ -122,6 +122,98 @@ test('an expired preparation lease pauses and releases the unsent item',async t=
   try{Date.now=()=>now()+60_000;const q=c.snapshot();assert.equal(q.paused,true);assert.equal(q.reason,'interrupted');assert.equal(q.entries[0].sending,false);assert.equal(q.busy,false);}finally{Date.now=now;}
 });
 
+test('headless terminal recovery composes task and message writes and holds its claim past the lease',async t=>{
+  const c=await setup(t);if(!c)return;
+  const claim={conversationId:'chat',sessionId:'headless-recovery'};
+  assert.equal(c.as('alice',()=>c.queue.claimHeadlessConversationSend(claim)),true);
+  c.persist({userMessageId:'recovery-user',assistantMessageId:'recovery-assistant',prompt:'recover',attachments:[]},claim.sessionId);
+  c.as('alice',()=>c.queue.acceptHeadlessConversationSend(claim));
+  c.db.prepare(`INSERT INTO cli_tasks(id,agent_id,agent_name,adapter,status,prompt,created_at,updated_at)
+    VALUES (?,'agent','Agent','codex-acp','running','recover','now','now')`).run(claim.sessionId);
+  c.queue.conversationSendEvent('chat',claim.sessionId,{type:'done',exitCode:0});
+
+  let storageReady=false;
+  let taskAttempts=0;
+  let messageAttempts=0;
+  c.queue.retainHeadlessConversationSendRecovery(claim,()=>{
+    taskAttempts++;
+    if(!storageReady)return false;
+    c.db.prepare("UPDATE cli_tasks SET status='failed' WHERE id=? AND status='running'").run(claim.sessionId);
+    return c.db.prepare("SELECT status FROM cli_tasks WHERE id=?").get(claim.sessionId).status!=='running';
+  });
+  c.queue.retainHeadlessConversationSendRecovery(claim,()=>{
+    messageAttempts++;
+    if(!storageReady)return false;
+    c.as('alice',()=>c.conversations.updateMessage({id:'recovery-assistant',status:'done'}));
+    return true;
+  });
+  let wrongOwnerAttempted=false;
+  c.queue.retainHeadlessConversationSendRecovery({conversationId:'chat',sessionId:'different-request'},()=>{
+    wrongOwnerAttempted=true;
+    return true;
+  });
+
+  const now=Date.now;
+  try {
+    Date.now=()=>now()+60_000;
+    assert.equal(c.snapshot().busy,true);
+    assert.equal(c.db.prepare("SELECT status FROM cli_tasks WHERE id=?").get(claim.sessionId).status,'running');
+    assert.equal(c.db.prepare("SELECT status FROM conversation_messages WHERE id='recovery-assistant'").get().status,'running');
+  } finally { Date.now=now; }
+  assert.equal(taskAttempts,1);
+  assert.equal(messageAttempts,1);
+  assert.equal(wrongOwnerAttempted,false);
+
+  storageReady=true;
+  assert.equal(c.snapshot().busy,false);
+  assert.equal(c.db.prepare("SELECT status FROM cli_tasks WHERE id=?").get(claim.sessionId).status,'failed');
+  assert.equal(c.db.prepare("SELECT status FROM conversation_messages WHERE id='recovery-assistant'").get().status,'done');
+  assert.equal(taskAttempts,2);
+  assert.equal(messageAttempts,2);
+  assert.equal(c.claim('desktop-after-recovery','',7),true);
+  c.as('alice',()=>c.queue.releaseConversationSend({conversationId:'chat',sessionId:'desktop-after-recovery'},7));
+  assert.equal(c.as('alice',()=>c.queue.claimHeadlessConversationSend({conversationId:'chat',sessionId:'headless-after-recovery'})),true);
+  c.as('alice',()=>c.queue.releaseHeadlessConversationSend({conversationId:'chat',sessionId:'headless-after-recovery'}));
+});
+
+test('accepted stop stays stopped through headless message recovery and lease expiry',async t=>{
+  const c=await setup(t);if(!c)return;
+  c.enqueue('stop-one');c.enqueue('stop-two');
+  const queued=c.snapshot().entries[0];
+  const claim={conversationId:'chat',sessionId:'headless-stop',queueId:'stop-one'};
+  assert.equal(c.as('alice',()=>c.queue.claimHeadlessConversationSend(claim)),true);
+  c.persist(queued,claim.sessionId);
+  c.db.prepare(`INSERT INTO cli_tasks(id,agent_id,agent_name,adapter,status,prompt,created_at,updated_at)
+    VALUES (?,'agent','Agent','codex-acp','killed','stop','now','now')`).run(claim.sessionId);
+  c.as('alice',()=>c.queue.acceptHeadlessConversationSend(claim));
+  c.queue.cancelConversationSend(claim.sessionId);
+  c.queue.conversationSendEvent('chat',claim.sessionId,{type:'done',exitCode:130});
+
+  let storageReady=false;
+  c.queue.retainHeadlessConversationSendRecovery(claim,()=>{
+    if(!storageReady)return false;
+    c.as('alice',()=>c.conversations.updateMessage({id:queued.assistantMessageId,status:'killed'}));
+    return true;
+  });
+  const now=Date.now;
+  try {
+    Date.now=()=>now()+60_000;
+    const pending=c.snapshot();
+    assert.equal(pending.busy,true);
+    assert.equal(pending.paused,true);
+    assert.equal(pending.reason,'stopped');
+    assert.equal(pending.entries[0].id,'stop-two');
+  } finally { Date.now=now; }
+
+  storageReady=true;
+  const recovered=c.snapshot();
+  assert.equal(recovered.busy,false);
+  assert.equal(recovered.paused,true);
+  assert.equal(recovered.reason,'stopped');
+  assert.equal(c.conversations.getMessage(queued.assistantMessageId).status,'killed');
+  assert.equal(c.db.prepare("SELECT status FROM cli_tasks WHERE id=?").get(claim.sessionId).status,'killed');
+});
+
 test('managed attachment references include queued items and are released on removal',async t=>{
   const c=await setup(t);if(!c)return;
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'freebuddy-queue-'));
@@ -172,6 +264,56 @@ test('dispatch waits for persisted terminal output and respects renderer-parsed 
   c.conversations.updateMessage({id:first.assistantMessageId,status:'failed',content:'[{"kind":"error","terminal":true,"message":"parsed failure"}]'});
   c.queue.acknowledgeConversationSend(first.assistantMessageId);
   assert.equal(c.snapshot().busy,false);assert.equal(c.snapshot().paused,true);assert.equal(c.claim('next','two'),false);
+});
+
+test('failed headless terminal persistence holds both send entrypoints until retry commits both terminal rows',async t=>{
+  const c=await setup(t);if(!c)return;
+  const queue=c.queue, conversationId='chat', sessionId='headless-failed-terminal';
+  const claim={conversationId,sessionId};
+  assert.equal(c.as('alice',()=>queue.claimHeadlessConversationSend(claim)),true);
+  c.as('alice',()=>queue.acceptHeadlessConversationSend(claim));
+  c.as('alice',()=>c.conversations.appendMessage({id:'assistant-failed-terminal',conversationId,role:'assistant',status:'running',content:'[]',taskId:sessionId}));
+  c.db.prepare(`INSERT INTO cli_tasks(id,agent_id,agent_name,adapter,status,prompt,created_at,updated_at)
+    VALUES (?,'agent','Agent','codex-acp','done','work','now','now')`).run(sessionId);
+  queue.conversationSendEvent(conversationId,sessionId,{type:'done',exitCode:-1});
+  let storageRecovered=false, writes=0;
+  queue.retainHeadlessConversationSendRecovery(claim,()=>{
+    if(!storageRecovered)return false;
+    writes++;
+    c.as('alice',()=>c.conversations.updateMessage({id:'assistant-failed-terminal',status:'failed',content:'[{"kind":"error","terminal":true},{"kind":"done","exitCode":-1}]'}));
+    return true;
+  });
+
+  assert.equal(c.snapshot().busy,true);
+  assert.equal(c.claim('desktop-next'),false);
+  assert.equal(c.as('alice',()=>queue.claimHeadlessConversationSend({conversationId,sessionId:'headless-next'})),false);
+  assert.equal(c.conversations.getMessage('assistant-failed-terminal').status,'running');
+
+  storageRecovered=true;
+  assert.equal(c.snapshot().busy,false);
+  assert.equal(c.conversations.getMessage('assistant-failed-terminal').status,'failed');
+  assert.equal(c.db.prepare("SELECT COUNT(*) AS count FROM conversation_messages WHERE task_id = ? AND role = 'assistant'").get(sessionId).count,1);
+  assert.equal(writes,1);
+  assert.equal(c.claim('desktop-after-recovery'),true);
+  c.as('alice',()=>queue.releaseConversationSend({conversationId,sessionId:'desktop-after-recovery'},1));
+});
+
+test('a terminal assistant does not release its shared claim while its task is still running',async t=>{
+  const c=await setup(t);if(!c)return;
+  const sessionId='task-terminal-order';
+  assert.equal(c.claim(sessionId),true);c.accept(sessionId);
+  c.as('alice',()=>c.conversations.appendMessage({id:'assistant-task-order',conversationId:'chat',role:'assistant',status:'running',content:'[]',taskId:sessionId}));
+  c.db.prepare(`INSERT INTO cli_tasks(id,agent_id,agent_name,adapter,status,prompt,created_at,updated_at)
+    VALUES (?,'agent','Agent','codex-acp','running','work','now','now')`).run(sessionId);
+  c.queue.conversationSendEvent('chat',sessionId,{type:'done',exitCode:0});
+  c.as('alice',()=>c.conversations.updateMessage({id:'assistant-task-order',status:'done'}));
+  c.as('alice',()=>c.queue.acknowledgeConversationSend('assistant-task-order'));
+  assert.equal(c.snapshot().busy,true);
+  assert.equal(c.claim('blocked-by-task'),false);
+
+  c.db.prepare("UPDATE cli_tasks SET status = 'done' WHERE id = ?").run(sessionId);
+  assert.equal(c.snapshot().busy,false);
+  assert.equal(c.claim('released-after-task'),true);
 });
 
 test('an unacknowledged completed turn recovers its spinning placeholder and pauses pending prompts',async t=>{

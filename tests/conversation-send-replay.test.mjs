@@ -213,8 +213,11 @@ async function loadConversationStoreHarness() {
         module: ts.ModuleKind.ES2022,
         target: ts.ScriptTarget.ES2022
       }
-    }).outputText.replace(
+    }).outputText.replaceAll(
       '"@freebuddy/cli-stream"', JSON.stringify(import.meta.resolve("@freebuddy/cli-stream"))
+    ).replaceAll(
+      '"../../electron/shared/conversationTitle"',
+      JSON.stringify(import.meta.resolve("../dist-electron/shared/conversationTitle.js"))
     )
   );
   const skillCommandsUrl = toDataUrl(ts.transpileModule(

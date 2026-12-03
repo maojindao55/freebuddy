@@ -243,37 +243,17 @@ export function resolveLocalFilePath(filePath: string, cwd = ""): string {
 export function attachmentPreviewUrl(filePath: string): string {
   const normalized = filePath.trim().replace(/\\/g, "/");
   if (!normalized) return "";
-  if (typeof window !== "undefined" && window.freebuddy?.platform === "web") {
-    const params = new URLSearchParams({ path: normalized });
-    // <img> / <iframe> cannot send Authorization; include the session token so
-    // restored localStorage logins still load workspace files.
-    const token = window.freebuddy.sessionToken?.()?.trim();
-    if (token) params.set("token", token);
-    return `/api/attachment?${params.toString()}`;
-  }
   return `freebuddy-file://open?path=${encodeURIComponent(normalized)}`;
 }
 
-/** Append auth + cache-buster query params for WebUI Draft image URLs. */
+/** Append optional query params for preview URLs. */
 export function withWebMediaAuth(url: string, extra?: Record<string, string>): string {
-  if (!url) return "";
-  if (typeof window === "undefined" || window.freebuddy?.platform !== "web") {
-    if (!extra) return url;
-    const parsed = new URL(url, "http://local.invalid");
-    for (const [key, value] of Object.entries(extra)) {
-      parsed.searchParams.set(key, value);
-    }
-    return parsed.protocol.startsWith("http")
-      ? `${parsed.pathname}${parsed.search}${parsed.hash}`
-      : parsed.toString();
-  }
+  if (!url || !extra) return url;
   const parsed = new URL(url, "http://local.invalid");
-  const token = window.freebuddy.sessionToken?.()?.trim();
-  if (token) parsed.searchParams.set("token", token);
-  if (extra) {
-    for (const [key, value] of Object.entries(extra)) {
-      parsed.searchParams.set(key, value);
-    }
+  for (const [key, value] of Object.entries(extra)) {
+    parsed.searchParams.set(key, value);
   }
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  return parsed.protocol.startsWith("http")
+    ? `${parsed.pathname}${parsed.search}${parsed.hash}`
+    : parsed.toString();
 }

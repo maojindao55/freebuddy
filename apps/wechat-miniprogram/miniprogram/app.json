@@ -1,0 +1,47 @@
+{
+  "pages": [
+    "pages/index/index",
+    "pages/pairing/pairing",
+    "pages/home/home",
+    "pages/conversations/conversations",
+    "pages/settings/settings",
+    "pages/chat/chat"
+  ],
+  "darkmode": true,
+  "themeLocation": "theme.json",
+  "window": {
+    "navigationBarBackgroundColor": "@navBgColor",
+    "navigationBarTextStyle": "@navTxtStyle",
+    "navigationBarTitleText": "FreeBuddy",
+    "backgroundColor": "@bgColor",
+    "backgroundTextStyle": "@bgTxtStyle"
+  },
+  "tabBar": {
+    "color": "@tabColor",
+    "selectedColor": "@tabSelectedColor",
+    "backgroundColor": "@tabBgColor",
+    "borderStyle": "@tabBorderStyle",
+    "list": [
+      {
+        "pagePath": "pages/home/home",
+        "text": "概览",
+        "iconPath": "@tabOverviewIcon",
+        "selectedIconPath": "@tabOverviewSelectedIcon"
+      },
+      {
+        "pagePath": "pages/conversations/conversations",
+        "text": "会话",
+        "iconPath": "@tabConversationsIcon",
+        "selectedIconPath": "@tabConversationsSelectedIcon"
+      },
+      {
+        "pagePath": "pages/settings/settings",
+        "text": "我的",
+        "iconPath": "@tabSettingsIcon",
+        "selectedIconPath": "@tabSettingsSelectedIcon"
+      }
+    ]
+  },
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents"
+}

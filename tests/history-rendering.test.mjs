@@ -12,7 +12,10 @@ const compile = source => ts.transpileModule(source, {compilerOptions:{
 const resolveImports = source => {
   for (const name of ["react", "react/jsx-runtime", "@freebuddy/cli-stream"])
     source = source.replaceAll(JSON.stringify(name), JSON.stringify(import.meta.resolve(name)));
-  return source;
+  return source.replaceAll(
+    '"../../electron/shared/conversationTitle"',
+    JSON.stringify(import.meta.resolve("../dist-electron/shared/conversationTitle.js"))
+  );
 };
 const { DeferredDetails } = await import(dataUrl(resolveImports(compile(fs.readFileSync(
   new URL("../src/components/CLI/DeferredDetails.tsx", import.meta.url), "utf8"

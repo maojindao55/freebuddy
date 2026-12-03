@@ -1,0 +1,13 @@
+.pairing-computer {
+  font-size: 34rpx;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pairing-demo-entry {
+  margin-top: 12rpx;
+}
+
+.pairing-demo-btn {
+  width: 100% !important;
+}

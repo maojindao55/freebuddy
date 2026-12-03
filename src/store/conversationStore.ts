@@ -728,14 +728,6 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const list = await cliClient.listConversations({ archived: false });
     const synced = syncConversationAgentNames(list, members);
     persistSyncedConversationAgentNames(synced);
-    try {
-      const me = await window.freebuddy?.remote?.whoami();
-      if (me?.username) {
-        set({ currentUser: { username: me.username, isOwner: !!me.isOwner } });
-      }
-    } catch {
-      // current user unavailable; non-fatal
-    }
     const stored = getStoredActiveId();
     const cur = get().activeId || stored;
     const matchedCur =
@@ -817,7 +809,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     if (id && typeof window !== "undefined" &&
       (typeof document === "undefined" || document.documentElement.dataset.surface !== "doc-studio")) {
       const conversation = get().conversations.find((item) => item.id === id);
-      if (conversation?.kind === "doc-studio" && window.freebuddy?.platform !== "web") {
+      if (conversation?.kind === "doc-studio") {
         // A conversation docked into this window's embedded viewer must stay
         // embedded; only undocked ones pop the standalone DocStudio window.
         const embedded = await window.freebuddy?.docStudio?.isConversationEmbedded?.(id)?.catch(() => false) ?? false;

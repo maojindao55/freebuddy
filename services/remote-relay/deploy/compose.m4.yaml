@@ -1,0 +1,28 @@
+name: freebuddy-remote-relay-m4
+
+services:
+  relay:
+    image: ${RELAY_IMAGE:-freebuddy/remote-relay:m4}
+    env_file: !override
+      - ${RELAY_ENV_FILE:?set RELAY_ENV_FILE to the dedicated M4 environment file}
+    environment:
+      DEV_AUTH_MODE: "false"
+    volumes:
+      - type: bind
+        source: ${RELAY_DATA_DIR:-/var/lib/freebuddy/remote-relay-m4}
+        target: /data
+    networks:
+      - relay_internal
+      - relay_outbound
+  caddy:
+    volumes:
+      - type: bind
+        source: ${CADDY_DATA_DIR:-/var/lib/freebuddy/caddy-data-m4}
+        target: /data
+      - type: bind
+        source: ${CADDY_CONFIG_DIR:-/var/lib/freebuddy/caddy-config-m4}
+        target: /config
+
+networks:
+  relay_outbound:
+    driver: bridge

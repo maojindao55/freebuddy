@@ -212,7 +212,7 @@ electron/remote/pairing.ts
 - challenge 按协议 canonical bytes 签名，使用 golden fixtures 测试。
 - 设置页生成一次性 QR/短码，显示到期倒计时和取消入口。
 - 完成配对后立即清理本地临时 pairing secret。
-- revoke/disable 清理 Relay session、关闭终端和当前连接；是否保留主机密钥应有明确行为。推荐“停用”保留密钥，“解除配对”删除密钥并要求重新配对。
+- revoke/disable 清理 Relay session 并关闭当前连接。推荐“停用”保留密钥，“解除配对”删除密钥并要求重新配对。
 
 ## AdminDispatcher
 
@@ -261,7 +261,7 @@ type RemoteAdminHandler<M extends RemoteMethod> = (
 - handler 仍是显式方法映射，而不是把远端 `method` 当 channel。
 - 本地构造 admin context。
 - 对参数和资源关系做额外校验。
-- 复杂 `conversation.send`、run/decision/terminal 必须走专用 service，不能只调用单个 raw IPC。
+- `conversation.send`、运行和授权决策由专用 service 处理。
 
 ## Snapshot and Event Mapping
 
@@ -274,7 +274,6 @@ type RemoteAdminHandler<M extends RemoteMethod> = (
 - 最近会话及其游标，不默认发送全部历史。
 - active runs、pending permission/auth decisions。
 - active workflow/delegation/task 摘要。
-- active terminal session 元数据（不默认返回无限输出）。
 - `baseSeq`。
 
 消息历史由 `message.list` cursor 分页读取。snapshot 不能把所有工作区和日志一次塞入单 frame。
@@ -286,30 +285,7 @@ type RemoteAdminHandler<M extends RemoteMethod> = (
 - 事件映射时只发送小程序需要的字段，避免把内部配置、系统路径、环境变量和凭证对象透传。
 - 生成单调 seq，放入有界 ring buffer：建议 2048 条或 10 分钟，以先达到者为准。
 - chunk 超过 32 KiB 时分片，并确保重放顺序一致。
-- ring buffer 只在本机内存中；必要时可把最新 base state 从数据库重建，不持久化完整终端/聊天事件副本。
-
-## Remote Terminal
-
-终端是高风险能力，必须晚于会话控制和恢复机制实施。
-
-### API Boundary
-
-- `terminal.create` 必须接收 `projectId`，由本地解析项目根目录。
-- 客户端不能传任意启动 binary、cwd 或完整 env。
-- shell 使用 FreeBuddy 当前可信终端配置/平台默认，环境变量使用既有净化策略。
-- `terminal.input` 只对当前管理员拥有且仍 active 的 session 有效。
-- `terminal.resize` 限制合理 rows/cols。
-- `terminal.snapshot` 返回有界最近输出和当前 seq。
-- `terminal.close` 幂等。
-
-### Lifecycle and Limits
-
-- 使用仓库已有 `node-pty` 能力，不另起系统服务。
-- 每主机/项目设并发上限；空闲 TTL 和最大生命周期可配置。
-- 输出采用 bounded ring buffer，持续慢消费触发截断标记而不是无限内存。
-- 远程总开关关闭、解除配对、应用退出时关闭所有远程 terminal。
-- 桌面设置页显示 active terminal 数和一键全部关闭。
-- 一期明确展示这是命令行控制；不声称是桌面屏幕远控。
+- ring buffer 只在本机内存中。必要时可从数据库重建最新状态。
 
 ## Settings UI
 
@@ -321,8 +297,8 @@ type RemoteAdminHandler<M extends RemoteMethod> = (
 - 主机名称、host ID 缩略显示、最后在线时间。
 - 生成/刷新/取消配对二维码。
 - 已绑定管理员设备/会话摘要和撤销入口。
-- 当前 active runs/terminal 指示。
-- “立即断开”“全部关闭远程终端”“解除配对”。
+- 当前运行任务指示。
+- “立即断开”和“解除配对”。
 
 preload 只暴露这些设置所需的狭窄 API，不把 RelayClient 或 credentials 对象暴露给 renderer。
 
@@ -343,8 +319,7 @@ electron/remote/
 ├── snapshotService.ts
 ├── turnCoordinator.ts
 ├── turnCoordinator.test.ts
-├── idempotencyStore.ts
-└── terminalService.ts
+└── idempotencyStore.ts
 ```
 
 实际命名服从仓库约定，但职责必须保持分离，避免一个 `remote.ts` 同时承担 transport、auth、dispatch 和 orchestration。
@@ -392,10 +367,9 @@ electron/remote/
 - 实现设置 UI、二维码、状态、断开/撤销/紧急关闭。
 - 保证默认关闭和升级后不自动暴露远程能力。
 
-### D8：受约束终端
+### D8：远程终端（已取消）
 
-- 独立 terminal service、limits、events、snapshot 和设置指示。
-- 完成项目范围/环境净化/生命周期测试后才默认展示入口。
+对应总方案中已取消的 M7。
 
 ## Test Plan
 
@@ -407,7 +381,6 @@ electron/remote/
 - method registry 未知方法/非法参数/伪造 userId/cwd/binary 拒绝。
 - idempotency：完成、in-flight、过期、不同管理员/host 隔离。
 - event seq/ring buffer 边界、过旧 resume 触发 snapshot。
-- terminal 项目约束、resize 限制、TTL、输出截断和总开关。
 
 ### Integration
 
@@ -417,7 +390,7 @@ electron/remote/
 - 小程序/模拟 admin 在运行中断连，desktop 继续完成，重连恢复。
 - 权限 request → remote respond → run continue；重复 respond 不重复执行。
 - host sleep/wake 后状态恢复，无重复 active run。
-- 解除配对即时关闭 WSS 和终端，旧 host/session 无法继续。
+- 解除配对即时关闭 WSS，旧 host/session 无法继续。
 
 ### Regression
 
@@ -434,9 +407,8 @@ electron/remote/
 - 远程发送消息在没有 renderer 时完整创建、运行、流式发布和持久化。
 - client 断线不终止 host run，也不导致自动重复执行写请求。
 - 现有 WebUI 不被新 Relay broadcaster 覆盖。
-- 终端只能从 projectId 推导 cwd，有限流、TTL、截断、可见状态和紧急关闭。
-- 日志不包含 token、private key、pairing secret、消息正文或终端内容。
+- 日志不包含 token、private key、pairing secret、消息正文或运行输出。
 
 ## Handoff Prompt
 
-> 你负责 FreeBuddy Electron 远程管理员 Host。请先阅读总控、协议和本方案。第一步单独把 `electron/eventBus.ts` 改为可取消的多订阅并保证 WebUI 回归；第二步提取可在 main/renderer 共享的 CLI stream 累积逻辑。不要把 Relay 请求简单转成原始 IPC。必须实现不依赖 BrowserWindow/WebContents 的 turn coordinator，由桌面端完成消息、运行、授权和最终持久化。所有请求固定映射为本机 owner/admin、操作原工作区，拒绝远端 userId/cwd/binary/env。交付时附无窗口、断线恢复、幂等、WebUI 共存和终端约束测试结果。
+> 你负责 FreeBuddy Electron 远程管理员 Host。请先阅读总控、协议和本方案。第一步单独把 `electron/eventBus.ts` 改为可取消的多订阅并保证 WebUI 回归；第二步提取可在 main/renderer 共享的 CLI stream 累积逻辑。不要把 Relay 请求简单转成原始 IPC。必须实现不依赖 BrowserWindow/WebContents 的 turn coordinator，由桌面端完成消息、运行、授权和最终持久化。所有请求固定映射为本机 owner/admin、操作原工作区，拒绝远端 userId/cwd/binary/env。交付时附无窗口、断线恢复、幂等和 WebUI 共存测试结果。

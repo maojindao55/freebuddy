@@ -1,5 +1,5 @@
 import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, protocol, screen, shell } from "electron";
-import type { WebContents } from "electron";
+import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -23,17 +23,13 @@ import { getWindowFullscreenState, setWindowFullscreen } from "./shared/windowFu
 import { handleFreebuddyFileRequest, resolveAttachmentFilePath } from "./freebuddyFileProtocol.js";
 import { handleBrowserRequest, parseBrowserUrl } from "./browserProtocol.js";
 import { startPreviewServer } from "./previewServer.js";
-import { startWebUIServer } from "./webUIServer.js";
-import { setLocalInvokeWindowGetter, registerHandler } from "./invokeRegistry.js";
+import { registerHandler } from "./invokeRegistry.js";
 import { setButlerAppWindowGetter } from "./butlerToolService.js";
 import { ensureOwnerUser, getOwnerUser } from "./cli/users.js";
 import {
   bindConversationDeletedNotifier,
   bindConversationNotifier,
-  bindConversationTurnFinishedNotifier,
-  getConversation,
-  requireOwnedConversation,
-  updateConversationMetadata
+  bindConversationTurnFinishedNotifier
 } from "./cli/conversations.js";
 import {
   bindConversationDigestNotifier,
@@ -59,26 +55,24 @@ import {
 import { getDb, getDataDir } from "./cli/db.js";
 import { getSetting, setSetting } from "./cli/settings.js";
 import { migrateLegacyDocStudioConversations } from "./officeEngineToolService.js";
-import {
-  handleGetGameState,
-  handlePlayerMove,
-  handlePlayerResign,
-  handleAgentMove,
-  handleSendChat,
-  handleResetGame,
-  initGamePersistence
-} from "./gameToolService.js";
-import {
-  initRemoteControl,
-  getConfiguredBindMode,
-  getConfiguredPort
-} from "./cli/remoteControl.js";
 import { cleanupOrphanManagedAttachments, prepareAttachmentFiles } from "./cli/attachments.js";
 import { seedBuiltinWorkflowTeams } from "./cli/workflowTeams.js";
 import { seedBuiltinDelegationTeams } from "./cli/delegationTeams.js";
 import { seedBuiltinSkills } from "./cli/skills.js";
 import { initApplicationMenu, setupContextMenu } from "./menu.js";
 import { APP_NAME, APP_VERSION } from "./app-meta.js";
+import {
+  captureRemoteDevelopmentStartupConfiguration,
+  isCloudRemoteActionAllowed,
+  isCloudRemoteSettingsAvailable,
+  prepareDevDesktopRemoteOwner,
+  startDevDesktopRemoteDevelopment,
+  type DevDesktopRemoteConfiguration,
+  type ReadOnlyRemoteDevelopmentConfiguration,
+  startReadOnlyRemoteDevelopment,
+  shouldMergeLoginShellVariable
+} from "./remote/localDevelopment.js";
+import { CloudRemoteControl, type CloudRemoteStatus } from "./remote/cloudControl.js";
 import { initAutoUpdater, registerUpdaterIpc } from "./updater.js";
 import { initializeScheduledTaskScheduler } from "./cli/scheduledTasks.js";
 import { initializeTelemetry, shutdownTelemetry } from "./telemetry.js";
@@ -128,14 +122,39 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
+const remoteDevelopmentStartupConfiguration = captureRemoteDevelopmentStartupConfiguration({
+  isPackaged: app.isPackaged,
+  isDev,
+  environment: process.env
+});
+const readOnlyRemoteDevelopment = !app.isPackaged && remoteDevelopmentStartupConfiguration.readOnlyRequested;
+const devDesktopRemoteRequested = remoteDevelopmentStartupConfiguration.devDesktopRequested;
+const devDesktopRemoteConfiguration: DevDesktopRemoteConfiguration | undefined = remoteDevelopmentStartupConfiguration.devDesktop;
+const readOnlyRemoteDevelopmentConfiguration: ReadOnlyRemoteDevelopmentConfiguration | undefined = remoteDevelopmentStartupConfiguration.readOnly;
+const devDesktopRemoteEnabled = devDesktopRemoteConfiguration !== undefined;
+
+function readOnlyRemoteDevelopmentUserDataPath(): string {
+  const repositoryRoot = fs.realpathSync(path.resolve(process.cwd()));
+  if (!fs.existsSync(path.join(repositoryRoot, "package.json"))) {
+    throw new Error("Read-only remote development must start from a repository root");
+  }
+  const userDataPath = path.resolve(repositoryRoot, ".local", "readonly-remote-desktop-user-data");
+  const relativePath = path.relative(repositoryRoot, userDataPath);
+  if (!relativePath || relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
+    throw new Error("Read-only remote development userData path is outside the repository");
+  }
+  return userDataPath;
+}
 
 const isPackagedDev = app.isPackaged && (process.execPath.includes("FreeBuddy Dev") || process.env.FB_ENV === "dev");
 const isDevInstance = !app.isPackaged || isPackagedDev;
 
 if (!app.isPackaged) {
-  app.setName("FreeBuddy Dev");
-  app.setPath("userData", path.join(app.getPath("appData"), "freebuddy-dev"));
-  app.setAppUserModelId("dev.freebuddy.app.dev");
+  app.setName(readOnlyRemoteDevelopment ? "FreeBuddy Read-only Remote Dev" : "FreeBuddy Dev");
+  app.setPath("userData", readOnlyRemoteDevelopment
+    ? readOnlyRemoteDevelopmentUserDataPath()
+    : path.join(app.getPath("appData"), "freebuddy-dev"));
+  app.setAppUserModelId(readOnlyRemoteDevelopment ? "dev.freebuddy.app.readonly-remote" : "dev.freebuddy.app.dev");
 } else if (isPackagedDev) {
   app.setName("FreeBuddy Dev");
   app.setPath("userData", path.join(app.getPath("appData"), "freebuddy-dev"));
@@ -619,6 +638,7 @@ async function injectShellPath() {
   try {
     const env = await shellEnv();
     for (const [k, v] of Object.entries(env)) {
+      if (!shouldMergeLoginShellVariable(k)) continue;
       if (typeof v === "string" && !process.env[k]) {
         process.env[k] = v;
       }
@@ -1686,77 +1706,6 @@ function registerButlerBuddyWindowIpc() {
     if (!isButlerBuddyTaskResultSender(event.sender)) return;
     butlerBuddyStateCoordinator.reportTaskResult(result);
   });
-  registerHandler("game:getState", (_event, conversationId: string) => {
-    if (!requireOwnedConversation(conversationId)) return undefined;
-    return handleGetGameState(conversationId, _event.sender);
-  });
-  registerHandler(
-    "game:playerMove",
-    (event, payload: { conversationId: string; actionId: string }) => {
-      if (!requireOwnedConversation(payload.conversationId)) {
-        return { ok: false, error: "conversation_not_found" };
-      }
-      return handlePlayerMove(payload.conversationId, payload.actionId, event.sender);
-    }
-  );
-  registerHandler(
-    "game:agentMove",
-    (
-      event,
-      payload: {
-        conversationId: string;
-        actionId: string;
-        reason?: string;
-        speech?: string;
-        mood?: "confident" | "mocking" | "nervous" | "calm" | "admiring";
-      }
-    ) => {
-      if (!requireOwnedConversation(payload.conversationId)) {
-        return { ok: false, error: "conversation_not_found" };
-      }
-      return handleAgentMove(
-        payload.conversationId,
-        payload.actionId,
-        payload.reason,
-        payload.speech,
-        payload.mood,
-        event.sender
-      );
-    }
-  );
-  registerHandler(
-    "game:sendChat",
-    (
-      event,
-      payload: {
-        conversationId: string;
-        message: string;
-        mood?: "confident" | "mocking" | "nervous" | "calm" | "admiring";
-      }
-    ) => {
-      if (!requireOwnedConversation(payload.conversationId)) {
-        return { ok: false, error: "conversation_not_found" };
-      }
-      return handleSendChat(
-        payload.conversationId,
-        payload.message,
-        payload.mood,
-        event.sender
-      );
-    }
-  );
-  registerHandler("game:resetGame", (event, conversationId: string) => {
-    if (!requireOwnedConversation(conversationId)) {
-      return { ok: false, error: "conversation_not_found" };
-    }
-    return handleResetGame(conversationId, event.sender);
-  });
-  registerHandler("game:playerResign", (event, conversationId: string) => {
-    if (!requireOwnedConversation(conversationId)) {
-      return { ok: false, error: "conversation_not_found" };
-    }
-    return handlePlayerResign(conversationId, event.sender);
-  });
   ipcMain.handle(
     "butlerBuddy:updatePreferences",
     (
@@ -1802,10 +1751,83 @@ function revealMainWindow() {
 }
 
 let appServicesShutdownPromise: Promise<void> | null = null;
+let appShutdownStarted = false;
+let readOnlyRemoteDevelopmentService: ReturnType<typeof startReadOnlyRemoteDevelopment>;
+let devDesktopRemoteDevelopmentService: ReturnType<typeof startDevDesktopRemoteDevelopment>;
+const cloudRemoteControl = new CloudRemoteControl();
+const DEV_DESKTOP_CLOUD_REMOTE_STATUS: CloudRemoteStatus = {
+  enabled: false,
+  endpoint: "",
+  hostId: null,
+  pendingPairingId: null,
+  state: "disabled",
+  recovery: "none"
+};
+
+function assertCloudRemoteSettingsAvailable(): void {
+  if (appShutdownStarted) {
+    throw new Error("Cloud remote settings are unavailable while the application is shutting down");
+  }
+  if (!isCloudRemoteActionAllowed({ devDesktopRemoteEnabled, appShutdownStarted })) {
+    throw new Error("Cloud pairing settings are unavailable in local DEV desktop mode");
+  }
+}
+
+function registerCloudRemoteIpc(): void {
+  const requireDesktopWindow = (event: IpcMainInvokeEvent) => {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) {
+      throw new Error("Cloud remote settings require the desktop owner window");
+    }
+  };
+  registerHandler("cloudRemote:status", event => {
+    requireDesktopWindow(event);
+    if (appShutdownStarted || !isCloudRemoteSettingsAvailable(devDesktopRemoteEnabled)) {
+      return { ...DEV_DESKTOP_CLOUD_REMOTE_STATUS };
+    }
+    return cloudRemoteControl.status();
+  });
+  registerHandler("cloudRemote:startPairing", (event, input: unknown) => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Invalid pairing input");
+    const { endpoint, displayName } = input as Record<string, unknown>;
+    if (typeof endpoint !== "string" || typeof displayName !== "string") throw new Error("Invalid pairing input");
+    return cloudRemoteControl.startPairing(endpoint, displayName);
+  });
+  registerHandler("cloudRemote:cancelPairing", event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    return cloudRemoteControl.cancelPendingPairing();
+  });
+  registerHandler("cloudRemote:clearLocalCredentials", async event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    return (await cloudRemoteControl.clearLocalCredentials()).status;
+  });
+  registerHandler("cloudRemote:connect", event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    const { user } = ensureOwnerUser();
+    applyOwnerBackfill(user.id);
+    return cloudRemoteControl.connect();
+  });
+  registerHandler("cloudRemote:disconnect", event => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    return cloudRemoteControl.disconnect();
+  });
+}
 
 function shutdownAppServices(): Promise<void> {
   if (!appServicesShutdownPromise) {
+    appShutdownStarted = true;
     appServicesShutdownPromise = (async () => {
+      readOnlyRemoteDevelopmentService?.disable();
+      readOnlyRemoteDevelopmentService = undefined;
+      devDesktopRemoteDevelopmentService?.disable();
+      devDesktopRemoteDevelopmentService = undefined;
+      cloudRemoteControl.shutdown();
       if (!telemetryShutdownStarted) {
         telemetryShutdownStarted = true;
         await shutdownTelemetry().catch(() => {});
@@ -2233,6 +2255,7 @@ async function bootstrap(): Promise<void> {
     arch: process.arch
   });
   await injectShellPath();
+  if (appShutdownStarted) return;
   void ensureManagedNodeRuntime(getDataDir()).catch(error => {
     logMain().error("managed-node", "Bundled Node preparation failed; tool operations will retry", { error: String(error) });
   });
@@ -2247,6 +2270,14 @@ async function bootstrap(): Promise<void> {
   );
   initDocStudioBridge();
   getDb();
+  // D4's only startup path is an explicit local-development opt-in. It is
+  // independent from the legacy LAN WebUI switch and remains disabled by default.
+  readOnlyRemoteDevelopmentService = devDesktopRemoteRequested
+    ? undefined
+    : startReadOnlyRemoteDevelopment({
+        isPackaged: app.isPackaged,
+        configuration: readOnlyRemoteDevelopmentConfiguration
+      });
   migrateLegacyDocStudioConversations();
   const initialLaunchPaths = collectLaunchShellOpenPaths(process.argv);
   const initialDocPaths = initialLaunchPaths.filter(isDocStudioOpenableFile);
@@ -2280,53 +2311,38 @@ async function bootstrap(): Promise<void> {
     });
   });
   logAllCliRuntimes();
-  const existingOwner = getOwnerUser();
-  if (existingOwner) {
-    applyOwnerBackfill(existingOwner.id);
+  if (devDesktopRemoteEnabled) {
+    prepareDevDesktopRemoteOwner(true);
+  } else {
+    const existingOwner = getOwnerUser();
+    if (existingOwner) {
+      applyOwnerBackfill(existingOwner.id);
+    }
   }
-  setLocalInvokeWindowGetter(() =>
-    mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
-  );
   setButlerAppWindowGetter(() =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
   );
-  const remoteEnabled =
-    getSetting("remote.enabled") === "1" || process.env.FB_REMOTE === "1";
-  if (remoteEnabled) {
-    const customPw = process.env.FB_REMOTE_PASSWORD;
-    const { user, password } = ensureOwnerUser({
-      password: customPw && customPw.length >= 8 ? customPw : undefined
-    });
-    applyOwnerBackfill(user.id);
-    if (customPw && customPw.length >= 8) {
-      console.log("[FreeBuddy] Remote access password (FB_REMOTE_PASSWORD):", customPw);
-    } else if (password) {
-      console.log("[FreeBuddy] Remote owner initial password:", password);
-    } else {
-      console.log("[FreeBuddy] Remote access enabled (owner already configured).");
-    }
-  }
-  const distDir = path.join(__dirname, "..", "dist");
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  initRemoteControl({ distDir, devServerUrl });
-  void startWebUIServer({
-    allowRemote: remoteEnabled,
-    bindMode: getConfiguredBindMode(),
-    port: getConfiguredPort(),
-    distDir,
-    devServerUrl
+  devDesktopRemoteDevelopmentService = startDevDesktopRemoteDevelopment({
+    configuration: devDesktopRemoteConfiguration,
+    isShuttingDown: () => appShutdownStarted
   });
   initializeAgentUsageReconciler();
   initializeTelemetry();
   cleanupOrphanManagedAttachments();
-  initGamePersistence(getConversation, updateConversationMetadata);
   seedBuiltinSkills();
   seedBuiltinWorkflowTeams();
   seedBuiltinDelegationTeams();
   registerCliIpc();
+  registerCloudRemoteIpc();
+  if (!devDesktopRemoteEnabled && getSetting("cloudRemote.enabled.v1") === "1") {
+    const { user } = ensureOwnerUser();
+    applyOwnerBackfill(user.id);
+  }
+  if (!devDesktopRemoteEnabled) cloudRemoteControl.restore();
   registerTaskNotificationIpc();
   registerButlerBuddyWindowIpc();
   bindConversationNotifier((conversationId) => {
+    broadcastEvent("messages://changed", { conversationId });
     for (const win of BrowserWindow.getAllWindows()) {
       safeSendToWebContents(win.webContents, "messages://changed", { conversationId });
     }

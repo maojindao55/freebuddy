@@ -1,0 +1,98 @@
+/** Recording `PageRuntime` double. Lives under `tests/` so it can never reach a bundle. */
+
+import type { ConfirmOptions, PageRuntime, ToastOptions } from "../../miniprogram/platform/pageRuntime";
+
+export interface RecordedRuntime extends PageRuntime {
+  readonly toasts: readonly string[];
+  readonly toastOptions: readonly ToastOptions[];
+  readonly navigations: readonly string[];
+  readonly backs: readonly number[];
+  readonly relaunches: readonly string[];
+  readonly tabSwitches: readonly string[];
+  readonly tabBadges: ReadonlyArray<{ readonly index: number; readonly count: number }>;
+  readonly confirms: readonly ConfirmOptions[];
+  pullDownStops(): number;
+  scrollToBottomCount(): number;
+  /** Answer used by `showConfirm`. Defaults to `true` so destructive flows can be exercised. */
+  confirmResult: boolean;
+}
+
+export function createRecordingPageRuntime(): RecordedRuntime {
+  const toasts: ToastOptions[] = [];
+  const navigations: string[] = [];
+  const backs: number[] = [];
+  const relaunches: string[] = [];
+  const tabSwitches: string[] = [];
+  const tabBadges: Array<{ index: number; count: number }> = [];
+  const confirms: ConfirmOptions[] = [];
+  let pullDownStopCount = 0;
+  let scrollBottomCount = 0;
+  let confirmResult = true;
+
+  return {
+    toastOptions: toasts,
+    navigations,
+    backs,
+    relaunches,
+    tabSwitches,
+    tabBadges,
+    confirms,
+
+    get toasts() {
+      return toasts.map((toast) => toast.title);
+    },
+
+    get confirmResult() {
+      return confirmResult;
+    },
+
+    set confirmResult(value: boolean) {
+      confirmResult = value;
+    },
+
+    navigateTo(url) {
+      navigations.push(url);
+    },
+
+    navigateBack(delta) {
+      backs.push(delta ?? 1);
+    },
+
+    reLaunch(url) {
+      relaunches.push(url);
+    },
+
+    switchTab(url) {
+      tabSwitches.push(url);
+    },
+
+    setTabBarBadge(index, count) {
+      tabBadges.push({ index, count });
+    },
+
+    scrollToBottom() {
+      scrollBottomCount += 1;
+    },
+
+    showToast(options) {
+      toasts.push(options);
+    },
+
+    async showConfirm(options) {
+      confirms.push(options);
+      return confirmResult;
+    },
+
+    stopPullDownRefresh() {
+      pullDownStopCount += 1;
+    },
+
+    pullDownStops() {
+      return pullDownStopCount;
+    },
+
+    scrollToBottomCount() {
+      return scrollBottomCount;
+    }
+  };
+}

@@ -21,7 +21,6 @@ import { getDataDir } from "./db.js";
 import { ensurePackagedPiRuntime } from "./piRuntimePackage.js";
 import { waitForCodexToolchainAutoUpdate } from "./check.js";
 import { killProcessTree } from "./process-kill.js";
-import { mergeBuiltEnv } from "./runtime.js";
 import { getActiveAccountContext } from "./accounts/accountContext.js";
 import {
   cliByokModelSignature,
@@ -231,6 +230,7 @@ async function probeSessionConfigOptions(
   if (built.protocol !== "acp") return [];
 
   await ensureCodexChatBridge();
+  const { mergeBuiltEnv } = await import("./runtime.js");
   const env = mergeBuiltEnv(
     mergeBuiltEnv(
       { ...process.env, ...(input.env ?? {}) },

@@ -1,0 +1,268 @@
+/**
+ * Static safety scan for the read-only page unit.
+ *
+ * Runtime tests prove behaviour; this file proves the *absence* of the things that must never
+ * exist in these files:
+ *
+ * - no HTML/scheme rendering surface in any template (`rich-text`, `web-view`, `href`, `srcdoc`),
+ *   so a host cannot smuggle markup into a page;
+ * - no send/stop/decision/terminal affordance on the chat page;
+ * - no direct WeChat socket or HTTP usage from the page layer, and no `wx.login` anywhere: the
+ *   transport goes through the App-owned adapter, and login stays unimplemented rather than faked;
+ * - no page reaching around the typed read API into `rpcClient`/`readRpc`.
+ *
+ * The scan is deliberately limited to the page runtime surface for the write-method names, because
+ * comments elsewhere legitimately name the deferred methods (`services/readRpc.ts` documents that
+ * they are refused). Everywhere in `miniprogram/` is still scanned for `wx.login`/`wx.request`.
+ */
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { REPO_ROOT } from "./helpers/paths";
+
+const APP_ROOT = join(REPO_ROOT, "apps", "wechat-miniprogram");
+const MP_ROOT = join(APP_ROOT, "miniprogram");
+
+function walk(dir: string, extension: string): string[] {
+  const result: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      result.push(...walk(full, extension));
+      continue;
+    }
+    if (entry.name.endsWith(extension)) {
+      result.push(full);
+    }
+  }
+  return result;
+}
+
+function read(path: string): string {
+  return readFileSync(path, "utf8");
+}
+
+const APP_JSON = JSON.parse(read(join(MP_ROOT, "app.json"))) as {
+  pages: string[];
+  tabBar?: { list: Array<{ pagePath: string }> };
+};
+const PAGES = APP_JSON.pages;
+
+/** Files that make up the page runtime surface: templates, page adapters and page-facing services. */
+const PAGE_SURFACE_TS = [
+  join(MP_ROOT, "app.ts"),
+  join(MP_ROOT, "services", "pageViews.ts"),
+  join(MP_ROOT, "services", "devConnect.ts"),
+  join(MP_ROOT, "services", "appSession.ts"),
+  join(MP_ROOT, "platform", "pageRuntime.ts"),
+  ...walk(join(MP_ROOT, "pages"), ".ts")
+];
+
+describe("declared pages are complete", () => {
+  test("every page in app.json has a ts, wxml and json file", () => {
+    for (const page of PAGES) {
+      for (const extension of [".ts", ".wxml", ".json", ".wxss"]) {
+        assert.ok(existsSync(join(MP_ROOT, `${page}${extension}`)), `缺少 ${page}${extension}`);
+      }
+    }
+  });
+
+  test("the launch page is the connect page, and the read-only pages are inside the app", () => {
+    assert.equal(PAGES[0], "pages/index/index");
+    for (const expected of [
+      "pages/home/home",
+      "pages/pairing/pairing",
+      "pages/conversations/conversations",
+      "pages/settings/settings",
+      "pages/chat/chat"
+    ]) {
+      assert.ok(PAGES.includes(expected), `app.json 未声明 ${expected}`);
+    }
+    for (const tab of APP_JSON.tabBar?.list ?? []) {
+      assert.ok(PAGES.includes(tab.pagePath), `tabBar 页面 ${tab.pagePath} 未在 pages 中声明`);
+    }
+  });
+
+  test("every page ts registers a Page and no template escapes the page runtime", () => {
+    for (const page of PAGES) {
+      const source = read(join(MP_ROOT, `${page}.ts`));
+      assert.ok(source.includes("Page("), `${page}.ts 未注册 Page`);
+    }
+  });
+
+  test("conversations template uses open/closed folder and agent fallback PNG assets and places no arrow after project + action", () => {
+    for (const prefix of ["folder", "folder-open"]) {
+      for (const variant of ["default", "active", "warn"]) {
+        for (const theme of ["light", "dark"]) {
+          const icon = join(MP_ROOT, "assets", "icons", `${prefix}-${variant}-${theme}.png`);
+          assert.ok(existsSync(icon), `缺少项目图标 ${icon}`);
+        }
+      }
+    }
+    for (const theme of ["light", "dark"]) {
+      const fallback = join(MP_ROOT, "assets", "icons", `agent-fallback-${theme}.png`);
+      assert.ok(existsSync(fallback), `缺少会话默认兜底图标 ${fallback}`);
+    }
+    const wxml = read(join(MP_ROOT, "pages", "conversations", "conversations.wxml"));
+    assert.ok(!wxml.includes("▸") && !wxml.includes("›"), "会话页不得使用粗糙文本箭头字符");
+    assert.ok(wxml.includes("group.expanded ? '-open' : ''"), "项目文件夹应具备开合状态切换");
+    assert.ok(wxml.includes("conv-row__avatar"), "会话行应展示 Agent 头像");
+    const projectHead = wxml.match(/<view class="project-head">([\s\S]*?)<\/view>\s*<view class="project-sheet"/)?.[1] ?? "";
+    assert.ok(projectHead.includes("project-head__add"), "项目头部应包含新建入口");
+    const afterAdd = projectHead.slice(projectHead.indexOf("project-head__add"));
+    assert.ok(!afterAdd.includes("chevron"), "项目 + 按钮右侧不得再放折叠箭头");
+
+    const homeWxml = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    const activeRunsBlock = homeWxml.match(/wx:if="\{\{activeRuns\.length\}\}">([\s\S]*?)<\/block>/)?.[1] ?? "";
+    assert.ok(activeRunsBlock.includes("conv-row__avatar"), "概览页运行中的会话应与会话列表一致展示 Agent 头像");
+    assert.ok(!activeRunsBlock.includes("›"), "概览页运行中的会话行不得使用粗糙文本箭头字符");
+    const unreadBlock = homeWxml.match(/wx:if="\{\{unreadConversations\.length\}\}">([\s\S]*?)<\/block>/)?.[1] ?? "";
+    assert.ok(unreadBlock.includes("conv-row__avatar"), "概览页未读会话应与会话列表一致展示 Agent 头像");
+    assert.ok(!unreadBlock.includes("›"), "概览页未读会话行不得使用粗糙文本箭头字符");
+
+    for (const tone of ["ok", "warn", "neutral"]) {
+      for (const theme of ["light", "dark"]) {
+        const shield = join(MP_ROOT, "assets", "icons", `shield-${tone}-${theme}.png`);
+        assert.ok(existsSync(shield), `缺少账号安全图标 ${shield}`);
+      }
+    }
+    const settingsWxml = read(join(MP_ROOT, "pages", "settings", "settings.wxml"));
+    assert.ok(settingsWxml.includes("account-shield-icon"), "我的页账号安全模块应展示盾牌状态图标");
+    assert.ok(settingsWxml.includes("account-logout-card"), "退出登录应独立成危险操作卡片");
+    assert.ok(!settingsWxml.includes("连接设置"), "我的页已涵盖电脑管理与退出登录，不应再展示重复的连接设置入口");
+    assert.ok(!settingsWxml.includes("›"), "我的页不得使用粗糙文本箭头字符");
+
+    assert.ok(existsSync(join(MP_ROOT, "assets", "icons", "brand-app-icon.png")), "缺少未登录页品牌图标 brand-app-icon.png");
+    for (const icon of ["welcome-chat", "welcome-approval", "welcome-scan"]) {
+      for (const theme of ["light", "dark"]) {
+        const asset = join(MP_ROOT, "assets", "icons", `${icon}-${theme}.png`);
+        assert.ok(existsSync(asset), `缺少未登录页能力图标 ${asset}`);
+      }
+    }
+    const indexWxml = read(join(MP_ROOT, "pages", "index", "index.wxml"));
+    assert.ok(indexWxml.includes("welcome-shell"), "未登录页应采用全屏欢迎页结构");
+    assert.ok(indexWxml.includes("brand-app-icon.png"), "未登录页应使用正式品牌图标");
+    assert.ok(indexWxml.includes("onStartDemo"), "未登录页应提供公开的体验演示模式入口");
+    assert.ok(indexWxml.includes("connect-computer-row"), "连接设置页应采用精致列表项展示电脑");
+    assert.ok(indexWxml.includes("connect-logout-card"), "连接设置页退出操作应独立成卡片");
+    assert.ok(!indexWxml.includes("›"), "连接设置页不得使用粗糙文本箭头字符");
+
+    const pairingWxml = read(join(MP_ROOT, "pages", "pairing", "pairing.wxml"));
+    assert.ok(pairingWxml.includes("onStartDemo"), "扫码配对页应提供体验演示模式入口");
+  });
+});
+
+describe("templates have no HTML or scheme execution surface", () => {
+  const forbiddenTags = ["rich-text", "web-view", "srcdoc", "innerHTML", "href=", "<a ", "open-url"];
+
+  test("no page template contains an HTML rendering or navigation escape", () => {
+    for (const page of PAGES) {
+      const wxml = read(join(MP_ROOT, `${page}.wxml`));
+      for (const token of forbiddenTags) {
+        assert.ok(!wxml.includes(token), `${page}.wxml 不得包含 ${token}`);
+      }
+    }
+  });
+
+  test("the pairing template keeps the secret inside a password input only", () => {
+    const wxml = read(join(MP_ROOT, "pages", "pairing", "pairing.wxml"));
+    assert.ok(wxml.includes('password="{{true}}"'), "secret 输入必须使用 password");
+    const textNodes = [...wxml.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g)]
+      .map((match) => match[1])
+      .join("\n");
+    assert.equal(/\{\{\s*secretField/.test(textNodes), false, "secret 不得作为文本渲染");
+  });
+
+  test("the chat composer swaps send for stop behind the write gate", () => {
+    const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
+    for (const token of ["<textarea", "终端", "terminal", "<web-view", "<rich-text"]) {
+      assert.ok(!wxml.includes(token), `chat.wxml 不得包含 ${token}`);
+    }
+    const composer = wxml.match(/<view class="composer" wx:if="\{\{canSend\}\}">([\s\S]*?)<\/view>/)?.[1];
+    assert.ok(composer);
+    assert.match(composer, /<input\s[^>]*type="text"/);
+    assert.doesNotMatch(composer, /onOpenModelPicker/);
+    assert.match(composer, /<button\s[^>]*wx:if="\{\{activeRun.isRunning\}\}"[^>]*disabled="\{\{!activeRun.canStop\}\}"[^>]*bindtap="onStopRun"/);
+    assert.match(composer, /<button\s[^>]*wx:else[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
+    assert.equal((wxml.match(/<input\b/g) ?? []).length, 1);
+    assert.equal((wxml.match(/bindtap="onSend"/g) ?? []).length, 1);
+    assert.equal((wxml.match(/bindtap="onStopRun"/g) ?? []).length, 1);
+    assert.ok(wxml.includes("加载更早消息"));
+  });
+
+  test("the custom chat header contains the conversation title and gated model picker", () => {
+    const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
+    const header = wxml.slice(wxml.indexOf('<view class="chat-header"'), wxml.indexOf('<view class="page chat-page"'));
+    assert.match(header, /class="chat-header__title">\{\{title\b/);
+    assert.match(header, /<button\s[^>]*wx:if="\{\{canSend\}\}"[^>]*disabled="\{\{!canPickModel\}\}"[^>]*bindtap="onOpenModelPicker"/);
+    const config = JSON.parse(read(join(MP_ROOT, "pages", "chat", "chat.json")));
+    assert.equal(config.navigationStyle, "custom");
+  });
+
+  test("M5 run controls render only behind the write gate and bind fixed handlers", () => {
+    const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
+    const handlers = ["onConfirmStop", "onApproveDecision", "onDenyDecision", "onConfirmDecision"];
+    for (const handler of handlers) {
+      const buttons = [...wxml.matchAll(new RegExp(`<button\\b[^>]*bindtap="${handler}"[^>]*>`, "g"))];
+      assert.equal(buttons.length, 1, `${handler} 必须恰好绑定一次`);
+      assert.match(buttons[0][0], /wx:if="\{\{canSend && /, `${handler} 必须受 canSend 门控`);
+    }
+    // Every bindtap names a fixed page handler; nothing is dispatched by a template string.
+    for (const match of wxml.matchAll(/bindtap="([^"]*)"/g)) {
+      assert.match(match[1], /^on[A-Z][A-Za-z]+$/, `bindtap 必须是固定处理函数：${match[1]}`);
+    }
+    // Decision buttons carry only an id and a kind; the controller re-validates both.
+    for (const match of wxml.matchAll(/data-([a-z-]+)=/g)) {
+      assert.ok(["id", "kind", "key"].includes(match[1]), `chat.wxml 不得携带 data-${match[1]}`);
+    }
+  });
+
+  test("the chat controller renders text only", () => {
+    const source = read(join(MP_ROOT, "pages", "chat", "controller.ts"));
+    assert.ok(source.includes("renderMessageText"), "消息必须走纯文本渲染");
+  });
+});
+
+describe("no fake login, socket or HTTP from the page surface", () => {
+  test("the whole mini program never calls wx.login, wx.request or wx.connectSocket", () => {
+    const sources = walk(MP_ROOT, ".ts").filter((file) => !file.includes(join("miniprogram", "protocol")));
+    for (const file of sources) {
+      const source = read(file);
+      for (const token of ["wx.login(", "wx.request(", "wx.connectSocket("]) {
+        assert.ok(!source.includes(token), `${file} 不得直接调用 ${token}`);
+      }
+    }
+  });
+
+  test("the page surface names no write method and imports no raw RPC client", () => {
+    const forbidden = [
+      "conversation.send",
+      "run.stop",
+      "terminal.",
+      "decision.respond",
+      "permission.respond",
+      "services/rpcClient",
+      "services/readRpc",
+      "ipc"
+    ];
+    for (const file of PAGE_SURFACE_TS) {
+      const source = read(file);
+      for (const token of forbidden) {
+        assert.ok(!source.includes(token), `${file} 不得包含 ${token}`);
+      }
+    }
+  });
+
+  test("pages read state only through the App session", () => {
+    for (const page of PAGES) {
+      const source = read(join(MP_ROOT, `${page}.ts`));
+      assert.ok(
+        source.includes("getAppSession") || source.includes("readConversationId"),
+        `${page}.ts 必须通过 App session 取数据`
+      );
+    }
+  });
+});

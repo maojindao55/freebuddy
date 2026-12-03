@@ -741,6 +741,16 @@ function App() {
       }, [])
     )
   );
+  const unreadConversationsJson = useConversationStore((s) =>
+    JSON.stringify(
+      Object.fromEntries(
+        s.conversations.flatMap((conversation) => {
+          const unread = s.unreadConversations[conversation.id];
+          return unread ? [[conversation.id, { kind: unread.kind, at: unread.at }] as const] : [];
+        })
+      )
+    )
+  );
   const members = useConversationStore((s) => s.members);
   const activeId = useConversationStore((s) => s.activeId);
   const setActive = useConversationStore((s) => s.setActive);
@@ -852,6 +862,13 @@ function App() {
         result: "success" | "failure";
         completedAt: string;
       }>,
+      unreadConversations: JSON.parse(unreadConversationsJson) as Record<
+        string,
+        {
+          kind: "message" | "success" | "failure";
+          at: string;
+        }
+      >,
       unreadCount,
       updatedAt: new Date().toISOString()
     };
@@ -869,6 +886,7 @@ function App() {
     activeConversationRunning,
     runningConversationIds,
     completedUnreadTasksJson,
+    unreadConversationsJson,
     unreadCount,
     members,
     conversations,
@@ -1328,7 +1346,6 @@ function App() {
             <div className="sidebar-footer">
               <SidebarUserMenu
                 onOpenSettings={() => openSettings("cli")}
-                showLogout={platform === "web"}
               />
               {appVersion && (
                 <span className="footer-version-wrap">

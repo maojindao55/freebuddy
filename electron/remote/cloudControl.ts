@@ -1,0 +1,489 @@
+import { getSetting, setSetting } from "../cli/settings.js";
+import { electronModule } from "../shared/electronModule.js";
+import { APP_VERSION } from "../app-meta.js";
+import { createHostCredentials, decryptPrivateKey, SettingsCredentialStore, type HostCredentialRecord, type HostCredentialStore, type SafeStoragePort } from "./credentials.js";
+import {
+  cancelPairing,
+  createFetchPairingCancelPoster,
+  createFetchPairingStartPoster,
+  createPairingStartSession,
+  PairingOperationGuard,
+  RemotePairingError,
+  refreshPairing,
+  type LocalUnclaimedPairing,
+  type PairingCancelPoster,
+  type PairingQrMaterial,
+  type PairingStartPoster,
+  type PairingResolution,
+  visiblePendingPairingId
+} from "./pairing.js";
+import { ReadOnlyRemoteService } from "./readOnlyService.js";
+import type { HostStatusSource } from "./snapshotService.js";
+import { remoteTurnCoordinator } from "./turnCoordinator.js";
+import {
+  validateRelayEndpoint,
+  type RelayClientState,
+  type RelayClientStatus,
+  type RelayRecoveryAction
+} from "./relayClient.js";
+import { PAIRING_TTL_MS, type RemoteErrorCode } from "@freebuddy/protocol/remote";
+
+const ENDPOINT_SETTING = "cloudRemote.endpoint.v1";
+const ENABLED_SETTING = "cloudRemote.enabled.v1";
+const PAIRING_CONNECT_INTERVAL_MS = 4_000;
+const PAIRING_ATTEMPT_TIMEOUT_MS = 8_000;
+const credentialStore = new SettingsCredentialStore();
+
+type ClearableCredentialStore = HostCredentialStore & { clear(): void };
+type RemoteServicePort = Pick<ReadOnlyRemoteService, "enabled" | "enablePaired" | "disable">;
+type CloudRecoveryAction = RelayRecoveryAction | "connect_paired";
+
+interface PairingWait {
+  endpoint: string;
+  credentials: HostCredentialRecord;
+  expiresAt: number;
+  service?: RemoteServicePort;
+  clearRetry?: () => void;
+  clearExpiry?: () => void;
+  clearAttempt?: () => void;
+}
+
+export interface CloudRemoteControlDependencies {
+  storage: SafeStoragePort;
+  credentialStore: ClearableCredentialStore;
+  getSetting(key: string): string | null;
+  setSetting(key: string, value: string): void;
+  now(): number;
+  schedule(callback: () => void, delayMs: number): () => void;
+  postStart: PairingStartPoster;
+  postCancel: PairingCancelPoster;
+  createService(input: { hostId: string; status: () => HostStatusSource }): RemoteServicePort;
+}
+
+export interface CloudRemoteStatus {
+  enabled: boolean;
+  endpoint: string;
+  hostId: string | null;
+  pendingPairingId: string | null;
+  state: RelayClientState;
+  detail?: string;
+  errorCode?: RemoteErrorCode;
+  recovery: CloudRecoveryAction;
+}
+
+/**
+ * This reports a local key deletion only. The Relay binding may still exist;
+ * admin-Bearer host revocation is intentionally a mini-program-only action.
+ */
+export interface LocalCredentialClearResult {
+  localCredentialsCleared: true;
+  relayBinding: "unknown";
+  status: CloudRemoteStatus;
+}
+
+/** Local desktop owner control. Cloud access is independent from the LAN WebUI. */
+export class CloudRemoteControl {
+  private readonly dependencies: CloudRemoteControlDependencies;
+  private service: RemoteServicePort | undefined;
+  private state: RelayClientState = "disabled";
+  private detail: string | undefined;
+  private errorCode: RemoteErrorCode | undefined;
+  private recovery: CloudRecoveryAction = "none";
+  private pendingPairing: LocalUnclaimedPairing | undefined;
+  private pairingWait: PairingWait | undefined;
+  private pairingIntent: symbol | undefined;
+  private readonly pairingOperations = new PairingOperationGuard();
+
+  constructor(dependencies: Partial<CloudRemoteControlDependencies> = {}) {
+    this.dependencies = {
+      storage: dependencies.storage ?? getSafeStorage(),
+      credentialStore,
+      getSetting,
+      setSetting,
+      now: Date.now,
+      schedule(callback, delayMs) {
+        const timer = setTimeout(callback, delayMs);
+        timer.unref();
+        return () => clearTimeout(timer);
+      },
+      postStart: createFetchPairingStartPoster(),
+      postCancel: createFetchPairingCancelPoster(),
+      createService: input => new ReadOnlyRemoteService(input),
+      ...dependencies
+    };
+  }
+
+  status(): CloudRemoteStatus {
+    const credentials = this.dependencies.credentialStore.load();
+    const pendingPairingId = visiblePendingPairingId(this.pendingPairing, this.dependencies.now());
+    const expiredPairing = this.state === "pairing" && this.pendingPairing !== undefined &&
+      pendingPairingId === null && !this.pairingOperations.busy;
+    const unpaired = expiredPairing || (!credentials && this.state === "disabled");
+    return {
+      enabled: this.service?.enabled === true,
+      endpoint: this.dependencies.getSetting(ENDPOINT_SETTING) ?? "",
+      hostId: credentials?.hostId ?? null,
+      pendingPairingId,
+      state: unpaired ? "unpaired" : this.state,
+      ...(!expiredPairing && this.detail ? { detail: this.detail } : {}),
+      ...(!expiredPairing && this.errorCode ? { errorCode: this.errorCode } : {}),
+      recovery: unpaired ? "start_pairing" : this.recovery
+    };
+  }
+
+  async startPairing(endpoint: string, displayName: string): Promise<PairingQrMaterial | null> {
+    if (this.service?.enabled) throw new Error("Disconnect cloud remote before starting a new pairing");
+    if (typeof endpoint !== "string" || endpoint.length > 2048 || typeof displayName !== "string") {
+      throw new Error("Invalid cloud pairing input");
+    }
+    const url = validateRelayEndpoint(endpoint);
+    if (url.pathname !== "/v1/ws/host" || url.search || url.hash) {
+      throw new Error("Cloud relay endpoint must be the host WebSocket route");
+    }
+    const release = this.pairingOperations.enter("start");
+    this.stopPairingWait();
+    const intent = Symbol();
+    this.pairingIntent = intent;
+    const hadPendingPairing = this.pendingPairing !== undefined;
+    try {
+      const credentials = createHostCredentials(this.dependencies.storage, this.dependencies.credentialStore);
+      this.setLocalStatus("pairing", undefined, undefined, "complete_pairing");
+      const result = await refreshPairing(
+        endpoint,
+        this.pendingPairing,
+        this.dependencies.storage,
+        credentials,
+        () => createPairingStartSession(this.dependencies.storage, credentials, displayName.trim()),
+        this.dependencies.postStart,
+        this.dependencies.postCancel,
+        this.dependencies.now,
+        (resolution: PairingResolution) => {
+          if (this.pairingIntent !== intent) return;
+          this.pendingPairing = undefined;
+          if (resolution === "claimed" && !this.service?.enabled) {
+            this.setLocalStatus("disconnected", undefined, undefined, "connect_paired");
+          }
+        }
+      );
+      if (this.pairingIntent !== intent) return null;
+      this.pendingPairing = result.pending;
+      this.dependencies.setSetting(ENDPOINT_SETTING, endpoint);
+      this.waitForPairing(endpoint, credentials, Date.parse(result.pending.pairing.expiresAt));
+      return result.material;
+    } catch (error) {
+      if (this.pairingIntent !== intent) return null;
+      if (isPairingConflict(error)) {
+        if (error.operation === "start" && this.dependencies.getSetting(ENDPOINT_SETTING) === endpoint) {
+          this.setLocalStatus("disconnected", undefined, "conflict", "connect_paired");
+          return null;
+        }
+        if (error.operation === "cancel" && this.recovery === "connect_paired") {
+          return null;
+        }
+        if (error.operation !== "cancel") {
+          this.setLocalStatus(
+            "auth_failed",
+            "Relay could not start pairing because of a host binding conflict",
+            "conflict",
+            "re_pair"
+          );
+        }
+      } else if (hadPendingPairing && this.pendingPairing) {
+        this.setLocalStatus("disconnected", "previous pairing was not cancelled");
+      } else {
+        this.setLocalStatus("unpaired", "pairing did not complete", undefined, "start_pairing");
+      }
+      throw error;
+    } finally {
+      if (this.pairingIntent === intent) this.pairingIntent = undefined;
+      release();
+    }
+  }
+
+  /** Cancels the active unclaimed pairing using host-key proof, never a Bearer token. */
+  async cancelPendingPairing(): Promise<CloudRemoteStatus> {
+    const release = this.pairingOperations.enter("cancel");
+    this.stopPairingWait();
+    const intent = Symbol();
+    this.pairingIntent = intent;
+    let cancelAttempted = false;
+    try {
+      const pending = this.pendingPairing;
+      if (!pending) throw new Error("No local unclaimed pairing is available");
+      const credentials = this.dependencies.credentialStore.load();
+      if (!credentials) throw new Error("Local host credentials are unavailable");
+      cancelAttempted = true;
+      await cancelPairing(
+        pending.relayEndpoint,
+        this.dependencies.storage,
+        credentials,
+        pending.pairing,
+        this.dependencies.postCancel
+      );
+      this.pendingPairing = undefined;
+      if (this.pairingIntent === intent && !this.service?.enabled) {
+        this.setLocalStatus("unpaired", undefined, undefined, "start_pairing");
+      }
+      return this.status();
+    } catch (error) {
+      if (isPairingConflict(error)) {
+        this.pendingPairing = undefined;
+        if (this.pairingIntent !== intent) return this.status();
+        if (!this.service?.enabled) {
+          this.setLocalStatus("disconnected", "pairing was already claimed; connect this desktop");
+        }
+        throw new Error("Pairing was already claimed; connect this desktop");
+      }
+      if (this.pairingIntent !== intent) return this.status();
+      // Preserve the handle: Relay may not have accepted the cancellation.
+      if (cancelAttempted && !this.service?.enabled) {
+        this.setLocalStatus("disconnected", "pairing was not cancelled");
+      }
+      throw error;
+    } finally {
+      if (this.pairingIntent === intent) this.pairingIntent = undefined;
+      release();
+    }
+  }
+
+  connect(): CloudRemoteStatus {
+    if (this.pairingOperations.busy) throw new Error("Wait for the pairing operation to finish before connecting");
+    if (this.pairingWait) throw new Error("Wait for WeChat pairing confirmation or cancel pairing");
+    if (this.service?.enabled) return this.status();
+    const endpoint = this.dependencies.getSetting(ENDPOINT_SETTING);
+    const credentials = this.dependencies.credentialStore.load();
+    if (!endpoint || !credentials) throw new Error("Start pairing on this desktop first");
+    const url = validateRelayEndpoint(endpoint);
+    if (url.pathname !== "/v1/ws/host" || url.search || url.hash) {
+      throw new Error("Cloud relay endpoint must be the host WebSocket route");
+    }
+    if (!this.dependencies.storage.isEncryptionAvailable()) throw new Error("OS credential encryption is unavailable");
+    decryptPrivateKey(this.dependencies.storage, credentials);
+    const { service, enable } = this.createPairedConnection(credentials);
+    this.service = service;
+    let confirmed = false;
+    try {
+      enable(endpoint, next => {
+        if (this.service !== service) return;
+        if (next.state === "online" && !confirmed) {
+          if (!this.saveEnablement()) {
+            this.stopConnection();
+            return;
+          }
+          confirmed = true;
+          this.pendingPairing = undefined;
+        }
+        this.setLocalStatus(next.state, next.detail, next.errorCode, next.recovery);
+      });
+    } catch (error) {
+      this.stopConnection();
+      throw error;
+    }
+    return this.status();
+  }
+
+  private createPairedConnection(credentials: HostCredentialRecord) {
+    let online = false;
+    const service = this.dependencies.createService({
+      hostId: credentials.hostId,
+      status: () => ({
+        hostId: credentials.hostId,
+        online,
+        appVersion: APP_VERSION,
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: (() => { try { return remoteTurnCoordinator.activeRuns().length; } catch { return 0; } })(),
+        pendingDecisionCount: (() => { try { return remoteTurnCoordinator.pendingDecisions().length; } catch { return 0; } })(),
+        activeTerminalCount: 0
+      })
+    });
+    return {
+      service,
+      enable: (endpoint: string, onStatus: (status: RelayClientStatus) => void) => {
+        service.enablePaired(credentials, this.dependencies.storage, {
+          endpoint,
+          onStatus: next => {
+            online = next.state === "online";
+            onStatus(next);
+          }
+        });
+      }
+    };
+  }
+
+  private waitForPairing(endpoint: string, credentials: HostCredentialRecord, expiresAt: number): void {
+    const now = this.dependencies.now();
+    const wait: PairingWait = { endpoint, credentials, expiresAt: Math.min(expiresAt, now + PAIRING_TTL_MS) };
+    this.pairingWait = wait;
+    wait.clearExpiry = this.dependencies.schedule(() => {
+      if (this.pairingWait !== wait) return;
+      this.stopPairingWait();
+      if (visiblePendingPairingId(this.pendingPairing, this.dependencies.now())) {
+        this.setLocalStatus("disconnected");
+      }
+    }, Math.max(0, wait.expiresAt - now));
+    this.schedulePairingAttempt(wait);
+  }
+
+  private schedulePairingAttempt(wait: PairingWait): void {
+    if (this.dependencies.now() + PAIRING_CONNECT_INTERVAL_MS >= wait.expiresAt) return;
+    wait.clearRetry = this.dependencies.schedule(() => {
+      wait.clearRetry = undefined;
+      if (this.pairingWait !== wait || this.dependencies.now() >= wait.expiresAt) return;
+      try {
+        const { service, enable } = this.createPairedConnection(wait.credentials);
+        wait.service = service;
+        const attemptExpiresAt = this.dependencies.now() + PAIRING_ATTEMPT_TIMEOUT_MS;
+        // Bound both the WSS upgrade and authentication, including a socket
+        // that never emits a status. The regular client has a longer timeout.
+        wait.clearAttempt = this.dependencies.schedule(
+          () => this.retryPairingAttempt(wait, service),
+          PAIRING_ATTEMPT_TIMEOUT_MS
+        );
+        enable(wait.endpoint, next => this.handlePairingStatus(wait, service, attemptExpiresAt, next));
+      } catch {
+        if (this.pairingWait === wait) {
+          this.stopPairingWait();
+          this.setLocalStatus("auth_failed", "Could not open a signed pairing connection", undefined, "re_pair");
+        }
+      }
+    }, PAIRING_CONNECT_INTERVAL_MS);
+  }
+
+  private handlePairingStatus(
+    wait: PairingWait,
+    service: RemoteServicePort,
+    attemptExpiresAt: number,
+    next: RelayClientStatus
+  ): void {
+    if (this.service === service) {
+      this.setLocalStatus(next.state, next.detail, next.errorCode, next.recovery);
+      return;
+    }
+    if (this.pairingWait !== wait || wait.service !== service) return;
+    const now = this.dependencies.now();
+    if (now >= wait.expiresAt) {
+      this.stopPairingWait();
+      return;
+    }
+    if (now >= attemptExpiresAt) {
+      this.retryPairingAttempt(wait, service);
+      return;
+    }
+
+    if (next.state === "online") {
+      if (!this.saveEnablement()) {
+        this.stopPairingWait();
+        return;
+      }
+      this.pendingPairing = undefined;
+      this.service = service;
+      wait.service = undefined;
+      this.stopPairingWait();
+      this.setLocalStatus(next.state, next.detail, next.errorCode, next.recovery);
+    } else if (next.state === "backoff" || (next.state === "unpaired" && next.errorCode === "unauthorized")) {
+      this.retryPairingAttempt(wait, service);
+    } else if (next.state === "revoked" || next.state === "protocol_incompatible" || next.state === "auth_failed" || next.state === "unpaired") {
+      this.stopPairingWait();
+      this.setLocalStatus(next.state, next.detail, next.errorCode, next.recovery);
+    }
+  }
+
+  private retryPairingAttempt(wait: PairingWait, service: RemoteServicePort): void {
+    if (this.pairingWait !== wait || wait.service !== service) return;
+    wait.clearAttempt?.();
+    wait.clearAttempt = undefined;
+    wait.service = undefined;
+    service.disable();
+    this.schedulePairingAttempt(wait);
+  }
+
+  private saveEnablement(): boolean {
+    try {
+      this.dependencies.setSetting(ENABLED_SETTING, "1");
+      return true;
+    } catch {
+      this.setLocalStatus("auth_failed", "Could not save cloud remote enablement", undefined, "re_pair");
+      return false;
+    }
+  }
+
+  private stopPairingWait(): void {
+    const wait = this.pairingWait;
+    this.pairingWait = undefined;
+    wait?.clearRetry?.();
+    wait?.clearExpiry?.();
+    wait?.clearAttempt?.();
+    wait?.service?.disable();
+  }
+
+  private stopConnection(): void {
+    const service = this.service;
+    this.service = undefined;
+    service?.disable();
+  }
+
+  disconnect(): CloudRemoteStatus {
+    this.pairingIntent = undefined;
+    this.stopPairingWait();
+    this.stopConnection();
+    this.setLocalStatus("disabled");
+    this.dependencies.setSetting(ENABLED_SETTING, "0");
+    return this.status();
+  }
+
+  /**
+   * Drops only local access to the safeStorage-encrypted key. It closes the
+   * local WSS session but does not assert or perform Relay host revocation.
+   */
+  clearLocalCredentials(): LocalCredentialClearResult {
+    if (this.pairingOperations.busy) throw new Error("Wait for the pairing operation to finish before clearing local credentials");
+    this.disconnect();
+    this.pendingPairing = undefined;
+    this.dependencies.credentialStore.clear();
+    this.setLocalStatus("disabled");
+    return {
+      localCredentialsCleared: true,
+      relayBinding: "unknown",
+      status: this.status()
+    };
+  }
+
+  restore(): void {
+    if (this.dependencies.getSetting(ENABLED_SETTING) !== "1") return;
+    try {
+      this.connect();
+    } catch {
+      this.disconnect();
+    }
+  }
+
+  shutdown(): void {
+    this.pairingIntent = undefined;
+    this.stopPairingWait();
+    this.stopConnection();
+    this.setLocalStatus("stopped");
+  }
+
+  private setLocalStatus(
+    state: RelayClientState,
+    detail?: string,
+    errorCode?: RemoteErrorCode,
+    recovery: CloudRecoveryAction = "none"
+  ): void {
+    this.state = state;
+    this.detail = detail;
+    this.errorCode = errorCode;
+    this.recovery = recovery;
+  }
+}
+
+function isPairingConflict(error: unknown): error is RemotePairingError {
+  return error instanceof RemotePairingError && error.code === "conflict";
+}
+
+function getSafeStorage(): SafeStoragePort {
+  const storage = electronModule()?.safeStorage;
+  if (!storage) throw new Error("Electron safeStorage is unavailable");
+  return storage;
+}

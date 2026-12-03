@@ -17,7 +17,14 @@
 import type { AdminConnection } from "../../services/adminConnection";
 import type { AuthSession } from "../../services/authSession";
 import type { DevConnectController } from "../../services/devConnect";
-import { activateDevDesktop } from "../../services/appSession";
+import {
+  activateDemoSession,
+  activateDevDesktop,
+  deactivateDemoSession,
+  deactivateDevDesktop,
+  isDemoSessionActive,
+  isDevDesktopActive
+} from "../../services/appSession";
 import { DEV_DESKTOP_NOTICE, parseDevDesktopLanQrPayload } from "../../config/devDesktop";
 import { buildConnectionBanner, ROUTES, type ConnectionBanner } from "../../services/pageViews";
 import type { PageRuntime } from "../../platform/pageRuntime";
@@ -70,6 +77,7 @@ export interface LoginPageData {
   readonly tokenFieldHint: string;
   /** Develop-only shortcut to the fixed local `npm run dev` desktop. Never true in trial/release. */
   readonly devDesktopVisible: boolean;
+  readonly devDesktopActive: boolean;
   readonly devDesktopConnecting: boolean;
   readonly devDesktopScanning: boolean;
   readonly devDesktopError: string;
@@ -114,6 +122,8 @@ export interface LoginController {
   selectComputer(hostId: unknown): void;
   /** Starts a WeChat administrator login. Single-flight inside the auth session. */
   wechatLogin(): void;
+  /** Enters the public in-memory Demo Sandbox so anyone can try the app without a desktop host. */
+  startDemo(): void;
   /** Rotates the stored session in place; only offered when a stored pair exists. */
   refreshSession(): void;
   /**
@@ -131,6 +141,8 @@ function formatCredentialMode(mode: string): string {
       return "微信管理员";
     case "dev":
       return "本地 DEV（非微信登录）";
+    case "demo":
+      return "体验演示模式";
     default:
       return "未登录";
   }
@@ -211,6 +223,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       computers,
       tokenFieldHint: TOKEN_FIELD_HINT,
       devDesktopVisible: options.devDesktopVisible,
+      devDesktopActive: isDevDesktopActive(),
       devDesktopConnecting,
       devDesktopScanning,
       devDesktopError,
@@ -411,6 +424,16 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
             openedPairing = false;
             autoConnect = true;
             dev.signOut();
+            if (isDemoSessionActive()) {
+              deactivateDemoSession();
+              runtime.reLaunch(ROUTES.login);
+              return;
+            }
+            if (isDevDesktopActive()) {
+              deactivateDevDesktop();
+              runtime.reLaunch(ROUTES.login);
+              return;
+            }
             render();
           });
         });
@@ -457,6 +480,11 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
         }
         render();
       });
+    },
+
+    startDemo() {
+      activateDemoSession();
+      runtime.reLaunch(ROUTES.home);
     },
 
     refreshSession() {

@@ -19,6 +19,8 @@ type PageData = LoginPageData & ThemePageData & {
   readonly tokenField: string;
   readonly hostIdInput: string;
   readonly showDeveloperTools: boolean;
+  /** Opened from Settings -> 开发者调试连接: jump straight to dev tools without duplicating computers. */
+  readonly devToolsOnly: boolean;
   /** Non-secret flag only: the token itself never enters Page.data / the view layer. */
   readonly devDesktopHasToken: boolean;
   readonly devDesktopInputVisible: boolean;
@@ -35,6 +37,7 @@ Page({
     tokenField: "",
     hostIdInput: "",
     showDeveloperTools: false,
+    devToolsOnly: false,
     devDesktopHasToken: false,
     devDesktopInputVisible: true,
     showDevDesktopHint: false,
@@ -65,6 +68,7 @@ Page({
     bannerDetail: "",
     devVisible: false,
     devDesktopVisible: false,
+    devDesktopActive: false,
     devDesktopConnecting: false,
     devDesktopScanning: false,
     devDesktopError: "",
@@ -94,21 +98,30 @@ Page({
   /** Logic-layer only. Never in `data`: a password input's raw value must not reach the view layer. */
   devDesktopTokenRaw: "",
 
-  onLoad() {
+  onLoad(query?: Record<string, unknown>) {
     const session = getAppSession();
     const pairingClient = createPairingClient({ api: session.api, environment: session.environment });
+    const runtime = getPageRuntime();
+    const devToolsOnly = query?.dev === "1";
+    const manualReturn = consumeManualLoginReturn() || devToolsOnly;
+    if (devToolsOnly) {
+      runtime.setNavigationBarTitle?.("开发者连接");
+      this.setData({ showDeveloperTools: true, devToolsOnly: true });
+    } else if (manualReturn) {
+      runtime.setNavigationBarTitle?.("登录账号");
+    }
     let hadCredential = false;
     this.controller = createLoginController({
       connection: session.connection,
       dev: session.dev,
       auth: session.auth,
-      runtime: getPageRuntime(),
+      runtime,
       environmentName: session.environment.name,
       devDesktopVisible: session.api.getEnvVersion() === "develop",
       getEpoch: getSessionEpoch,
       scanCode: () => session.api.scanCode(),
-      listComputers: () => listWeChatComputers(session.auth, pairingClient),
-      autoConnect: !consumeManualLoginReturn(),
+      listComputers: devToolsOnly ? undefined : () => listWeChatComputers(session.auth, pairingClient),
+      autoConnect: !manualReturn,
       setData: (data) => {
         if (hadCredential && !data.hasCredential) {
           hadCredential = false;
@@ -199,6 +212,10 @@ Page({
 
   onWechatLogin(_event: DatasetEventLike) {
     this.controller?.wechatLogin();
+  },
+
+  onStartDemo(_event: DatasetEventLike) {
+    this.controller?.startDemo();
   },
 
   onRefreshSession(_event: DatasetEventLike) {

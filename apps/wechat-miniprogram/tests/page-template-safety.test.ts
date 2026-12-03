@@ -122,6 +122,36 @@ describe("declared pages are complete", () => {
     const unreadBlock = homeWxml.match(/wx:if="\{\{unreadConversations\.length\}\}">([\s\S]*?)<\/block>/)?.[1] ?? "";
     assert.ok(unreadBlock.includes("conv-row__avatar"), "概览页未读会话应与会话列表一致展示 Agent 头像");
     assert.ok(!unreadBlock.includes("›"), "概览页未读会话行不得使用粗糙文本箭头字符");
+
+    for (const tone of ["ok", "warn", "neutral"]) {
+      for (const theme of ["light", "dark"]) {
+        const shield = join(MP_ROOT, "assets", "icons", `shield-${tone}-${theme}.png`);
+        assert.ok(existsSync(shield), `缺少账号安全图标 ${shield}`);
+      }
+    }
+    const settingsWxml = read(join(MP_ROOT, "pages", "settings", "settings.wxml"));
+    assert.ok(settingsWxml.includes("account-shield-icon"), "我的页账号安全模块应展示盾牌状态图标");
+    assert.ok(settingsWxml.includes("account-logout-card"), "退出登录应独立成危险操作卡片");
+    assert.ok(!settingsWxml.includes("连接设置"), "我的页已涵盖电脑管理与退出登录，不应再展示重复的连接设置入口");
+    assert.ok(!settingsWxml.includes("›"), "我的页不得使用粗糙文本箭头字符");
+
+    assert.ok(existsSync(join(MP_ROOT, "assets", "icons", "brand-app-icon.png")), "缺少未登录页品牌图标 brand-app-icon.png");
+    for (const icon of ["welcome-chat", "welcome-approval", "welcome-scan"]) {
+      for (const theme of ["light", "dark"]) {
+        const asset = join(MP_ROOT, "assets", "icons", `${icon}-${theme}.png`);
+        assert.ok(existsSync(asset), `缺少未登录页能力图标 ${asset}`);
+      }
+    }
+    const indexWxml = read(join(MP_ROOT, "pages", "index", "index.wxml"));
+    assert.ok(indexWxml.includes("welcome-shell"), "未登录页应采用全屏欢迎页结构");
+    assert.ok(indexWxml.includes("brand-app-icon.png"), "未登录页应使用正式品牌图标");
+    assert.ok(indexWxml.includes("onStartDemo"), "未登录页应提供公开的体验演示模式入口");
+    assert.ok(indexWxml.includes("connect-computer-row"), "连接设置页应采用精致列表项展示电脑");
+    assert.ok(indexWxml.includes("connect-logout-card"), "连接设置页退出操作应独立成卡片");
+    assert.ok(!indexWxml.includes("›"), "连接设置页不得使用粗糙文本箭头字符");
+
+    const pairingWxml = read(join(MP_ROOT, "pages", "pairing", "pairing.wxml"));
+    assert.ok(pairingWxml.includes("onStartDemo"), "扫码配对页应提供体验演示模式入口");
   });
 });
 

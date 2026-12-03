@@ -774,13 +774,13 @@ describe("home page controller", () => {
     assert.equal(runtime.tabBadges.at(-1)?.count, 0);
   });
 
-  test("openPairing navigates to pairing and openLogin relaunches connect", async () => {
+  test("openPairing and openLogin navigate on top of the stack so back returns cleanly", async () => {
     const { controller, runtime } = await homeFixture();
     controller.start();
     controller.openPairing();
     controller.openLogin();
-    assert.deepEqual(runtime.navigations, [ROUTES.pairing]);
-    assert.deepEqual(runtime.relaunches, [ROUTES.login]);
+    assert.deepEqual(runtime.navigations, [ROUTES.pairing, ROUTES.login]);
+    assert.deepEqual(runtime.relaunches, []);
   });
 
   test("refresh reloads host status and stops pull-down refresh", async () => {
@@ -1340,10 +1340,17 @@ describe("settings page controller", () => {
 
     const first = renders.last();
     assert.equal(first.identityLabel, "微信已登录");
+    assert.equal(first.identityDetail, "已授权管理名下电脑 · 仅本人可控制");
     assert.equal(first.identityTone, "ok");
+    assert.equal(first.needsRelogin, false);
+    assert.equal(first.canOpenDevConnect, true);
     assert.equal(first.environmentLabel, "本机环境");
     assert.equal(first.computerCount, 2);
     assert.equal(first.canRevokeHost, true);
+
+    controller.openDevConnect();
+    assert.deepEqual(runtime.navigations, [`${ROUTES.login}?dev=1`]);
+    runtime.navigations.length = 0;
 
     assert.equal(controller.selectComputer(PAGE_HOST), true);
     h.open();

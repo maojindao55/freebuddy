@@ -34,7 +34,7 @@ import {
 } from "../config/devDesktop";
 import type { AdminConnection } from "./adminConnection";
 import { createAdminConnection } from "./adminConnection";
-import type { WechatApi } from "../platform/wechatApi";
+import type { SocketTaskLike, WechatApi } from "../platform/wechatApi";
 import { getWechatApi } from "../platform/wechatApiProvider";
 import {
   createMemoryResumeCursorStorage,
@@ -43,10 +43,17 @@ import {
 } from "./resumeCursorStorage";
 import { createDefaultScheduler, nextIdFactory, type IdFactory, type Scheduler } from "../utils/scheduler";
 import { createDevConnectController, type DevConnectController } from "./devConnect";
-import { createWechatEntropy } from "./writeRpc";
+import { createWechatEntropy, type SecureEntropy } from "./writeRpc";
 import { createAuthSession, type AuthSession } from "./authSession";
 import { createOperatorTokenSession, getOperatorTokenSession, type OperatorTokenSession } from "./adminSession";
 import { createDevDesktopAuth } from "./devDesktopSession";
+import {
+  createDemoAuth,
+  createDemoEntropy,
+  createDemoSandboxHost,
+  DEMO_HOST_ID,
+  type DemoSandboxHost
+} from "./demoSandbox";
 import type { AuthTokenStore } from "./tokenStore";
 import { createAdminStores, type AdminStores } from "../stores/adminStores";
 
@@ -79,6 +86,12 @@ export interface AppSessionOptions {
   readonly canWrite?: () => boolean;
   /** Lock the fixed local desktop target against the legacy DEV panel. */
   readonly lockTarget?: boolean;
+  /** Explicit host id to lock when `lockTarget` is true. Defaults to `DEV_DESKTOP_HOST_ID`. */
+  readonly lockedHostId?: string;
+  /** Optional socket factory seam (used by the local in-memory Demo Sandbox). */
+  readonly createSocket?: (url: string) => SocketTaskLike;
+  /** Optional write-entropy seam (used by the local in-memory Demo Sandbox). */
+  readonly entropy?: SecureEntropy;
 }
 
 export interface AppSession {
@@ -150,7 +163,7 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     createAdminConnection({
       adminSocketUrl: adminSocketUrlFor(environment.wsBaseUrl),
       clientVersion,
-      createSocket: (url) => api.connectSocket({ url }),
+      createSocket: options.createSocket ?? ((url) => api.connectSocket({ url })),
       scheduler: options.scheduler ?? createDefaultScheduler(),
       isoNow: () => new Date().toISOString(),
       nextId: options.nextId ?? nextIdFactory,
@@ -162,7 +175,7 @@ export function createAppSession(options: AppSessionOptions): AppSession {
       lockHostId: options.lockTarget === true,
       // The legacy DEV panel can send only through the explicitly selected send fixture.
       // The normal development desktop uses its own fixed session and write gate.
-      entropy: createWechatEntropy(api),
+      entropy: options.entropy ?? createWechatEntropy(api),
       canWrite:
         options.canWrite ??
         (() => {
@@ -193,7 +206,7 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     envVersion,
     httpBaseUrl: environment.httpBaseUrl,
     wsBaseUrl: environment.wsBaseUrl,
-    lockedHostId: options.lockTarget === true ? DEV_DESKTOP_HOST_ID : undefined
+    lockedHostId: options.lockTarget === true ? (options.lockedHostId ?? DEV_DESKTOP_HOST_ID) : undefined
   });
   devController = dev;
 
@@ -282,6 +295,8 @@ export function createAppSession(options: AppSessionOptions): AppSession {
 
 let normalSession: AppSession | null = null;
 let devDesktopSession: AppSession | null = null;
+let demoSession: AppSession | null = null;
+let demoSandboxHost: DemoSandboxHost | null = null;
 let sessionEpoch = 0;
 let desktopActivation = 0;
 let manualLoginReturn = false;
@@ -307,12 +322,20 @@ export function isDevDesktopActive(): boolean {
   return devDesktopSession !== null;
 }
 
+export function isDemoSessionActive(): boolean {
+  return demoSession !== null;
+}
+
 /**
  * The active App session for this launch. Created on first use so importing this module never
- * needs `wx`. While the develop-only local-desktop shortcut is active, this returns the isolated
- * session instead — pages keep using the same getter and never see two sockets.
+ * needs `wx`. While the isolated Demo Sandbox or develop-only local-desktop session is active,
+ * this returns that isolated session instead — pages keep using the same getter and never see
+ * two sockets.
  */
 export function getAppSession(): AppSession {
+  if (demoSession) {
+    return demoSession;
+  }
   if (devDesktopSession) {
     return devDesktopSession;
   }
@@ -369,7 +392,15 @@ export async function activateDevDesktop(
     return { ok: false, reason: "本机开发版连接已取消" };
   }
 
-  // Replace an earlier dev-desktop session if one is already active. Same isolation rules.
+  // Replace an earlier demo or dev-desktop session if one is already active. Same isolation rules.
+  if (demoSession) {
+    demoSession.dispose();
+    demoSession = null;
+  }
+  if (demoSandboxHost) {
+    demoSandboxHost.dispose();
+    demoSandboxHost = null;
+  }
   if (devDesktopSession) {
     devDesktopSession.dispose();
     devDesktopSession = null;
@@ -416,10 +447,87 @@ export function deactivateDevDesktop(): void {
   normalSession?.resume();
 }
 
+/**
+ * Switch, in memory only, to the public interactive Demo Sandbox.
+ *
+ * Uses the exact same reversible isolation seam as `activateDevDesktop`: the normal session is
+ * suspended (zero persisted WeChat tokens/hosts/cursors touched), zero real network requests are
+ * made, and every real Mini Program page runs against an in-memory protocol-v1 demo host.
+ */
+export function activateDemoSession(): AppSession {
+  desktopActivation += 1;
+  if (demoSession) {
+    demoSession.dispose();
+    demoSession = null;
+  }
+  if (demoSandboxHost) {
+    demoSandboxHost.dispose();
+    demoSandboxHost = null;
+  }
+  if (devDesktopSession) {
+    devDesktopSession.dispose();
+    devDesktopSession = null;
+  }
+  if (normalSession) {
+    normalSession.suspend();
+  }
+
+  const api = getWechatApi();
+  const environment = getActiveEnvironment();
+  const host = createDemoSandboxHost();
+  const hostTarget = createHostTargetRegistry();
+  hostTarget.setHostId(DEMO_HOST_ID);
+
+  const session = createAppSession({
+    api,
+    environment,
+    auth: createDemoAuth(),
+    stores: createAdminStores(),
+    hostTarget,
+    resumeStorage: createMemoryResumeCursorStorage(),
+    createSocket: (url) => host.createSocket(url),
+    entropy: createDemoEntropy(api),
+    canWrite: () => true,
+    lockTarget: true,
+    lockedHostId: DEMO_HOST_ID
+  });
+  session.start();
+  session.connection.connect("体验演示模式");
+  demoSandboxHost = host;
+  demoSession = session;
+  sessionEpoch += 1;
+  return session;
+}
+
+/** Restore the normal app session. The memory-only Demo Sandbox is cleanly disposed. */
+export function deactivateDemoSession(): void {
+  if (!demoSession && !demoSandboxHost) {
+    return;
+  }
+  if (demoSession) {
+    demoSession.dispose();
+    demoSession = null;
+  }
+  if (demoSandboxHost) {
+    demoSandboxHost.dispose();
+    demoSandboxHost = null;
+  }
+  sessionEpoch += 1;
+  normalSession?.resume();
+}
+
 /** Test/teardown hook. Production never calls it: a session lasts the whole launch. */
 export function resetAppSession(): void {
   desktopActivation += 1;
   manualLoginReturn = false;
+  if (demoSession) {
+    demoSession.dispose();
+    demoSession = null;
+  }
+  if (demoSandboxHost) {
+    demoSandboxHost.dispose();
+    demoSandboxHost = null;
+  }
   if (devDesktopSession) {
     devDesktopSession.dispose();
     devDesktopSession = null;

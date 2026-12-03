@@ -2,6 +2,48 @@
   padding-top: 16rpx;
 }
 
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18rpx;
+  padding: 20rpx 24rpx;
+  margin-bottom: 18rpx;
+  border-radius: 22rpx;
+  background: var(--brand-bg-subtle);
+  border: 1rpx solid var(--brand-border);
+}
+
+.demo-banner__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.demo-banner__title {
+  font-size: 25rpx;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--brand-text);
+}
+
+.demo-banner__desc {
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.demo-banner__action {
+  flex-shrink: 0;
+  padding: 10rpx 18rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--brand-text);
+  background: var(--bg-card);
+  border: 1rpx solid var(--brand-border);
+}
+
 .hero-card {
   padding: 28rpx;
 }

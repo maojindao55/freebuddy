@@ -1,40 +1,221 @@
 <view class="theme-root theme--{{theme}}">
-<view class="page onboarding-page">
-  <view class="card onboarding-card">
-    <view class="brand-head">
-      <view class="brand-mark"><text class="brand-mark__text">FB</text></view>
-      <view class="brand-head__copy"><view class="title">{{title}}</view></view>
+<view class="page connect-page {{!devToolsOnly && !hasCredential ? 'connect-page--welcome' : ''}}">
+  <block wx:if="{{!devToolsOnly}}">
+  <block wx:if="{{credentialMode === 'wechat' && hasCredential}}">
+    <view class="card connect-status-card">
+      <view class="connect-shield-box connect-shield-box--ok">
+        <image
+          class="connect-shield-icon"
+          mode="aspectFit"
+          src="/assets/icons/shield-ok-{{theme}}.png"
+        />
+      </view>
+      <view class="row-main">
+        <view class="connect-status__title-row">
+          <text class="connect-status__title">微信已登录</text>
+          <text class="connect-env-tag" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
+        </view>
+        <view class="connect-status__desc">选择下方电脑进入远程会话，或扫码连接新电脑</view>
+      </view>
     </view>
 
-    <text class="muted onboarding-copy" wx:if="{{findingComputers}}" aria-live="polite">正在找已连接的电脑…</text>
-    <block wx:elif="{{credentialMode === 'wechat' && hasCredential}}">
-      <block wx:if="{{computersError}}">
-        <text class="muted onboarding-copy" aria-live="polite">{{computersError}}</text>
-        <button class="btn btn--primary" bindtap="onFindComputers">重试</button>
-      </block>
+    <view class="group-label connect-section-head">
+      <view class="connect-section-title">
+        <text>可连接的电脑</text>
+        <text class="mono" wx:if="{{computers.length > 0}}">{{computers.length}}</text>
+      </view>
+      <text
+        class="connect-refresh-link"
+        hover-class="row--hover"
+        wx:if="{{!findingComputers}}"
+        bindtap="onFindComputers"
+      >刷新</text>
+    </view>
+
+    <view class="card card--list connect-list-card">
+      <view class="connect-state-box" wx:if="{{findingComputers}}" aria-live="polite">
+        <view class="dot dot--ok dot--pulse" />
+        <text class="muted">正在查找已连接的电脑…</text>
+      </view>
+
+      <view class="connect-error-box" wx:elif="{{computersError}}" aria-live="polite">
+        <view class="callout callout--error">{{computersError}}</view>
+        <button class="btn btn--primary" bindtap="onFindComputers">重新加载</button>
+      </view>
+
       <block wx:elif="{{computers.length}}">
-        <text class="muted onboarding-copy">选择要使用的电脑。</text>
-        <button class="btn btn--secondary computer-row" wx:for="{{computers}}" wx:key="hostId"
-          data-id="{{item.hostId}}" bindtap="onSelectComputer">{{item.displayName}} · {{item.online ? '在线' : '离线'}}</button>
-        <button class="btn btn--ghost" bindtap="onOpenPairing">连接新电脑</button>
+        <view class="connect-computer-list">
+          <view
+            class="connect-computer-row"
+            hover-class="connect-computer-row--hover"
+            wx:for="{{computers}}"
+            wx:key="hostId"
+            data-id="{{item.hostId}}"
+            bindtap="onSelectComputer"
+          >
+            <view class="dot {{item.online ? 'dot--ok' : 'dot--neutral'}}" />
+            <view class="row-main">
+              <view class="connect-computer-row__name">{{item.displayName}}</view>
+              <view class="connect-computer-row__meta">{{item.online ? '在线 · 点击即可进入' : '离线 · 电脑端未在线'}}</view>
+            </view>
+            <view class="connect-computer-row__right">
+              <view class="badge badge--ok" wx:if="{{item.hostId === selectedHostId}}">当前</view>
+              <view class="icon-chevron icon-chevron--right connect-computer-row__arrow" />
+            </view>
+          </view>
+        </view>
+        <view class="connect-footer-action" hover-class="row--hover" bindtap="onOpenPairing">
+          <view class="icon-plus icon-plus--sm connect-footer-action__icon" />
+          <text class="connect-footer-action__text">扫码连接新电脑</text>
+        </view>
       </block>
-      <block wx:else>
-        <text class="muted onboarding-copy">扫码连接电脑，随时继续你的会话。</text>
-        <button class="btn btn--primary" bindtap="onOpenPairing">连接电脑</button>
-      </block>
-    </block>
-    <block wx:else>
-      <text class="muted onboarding-copy" aria-live="polite">{{message}}</text>
-      <button class="btn btn--primary" disabled="{{!wechatActionEnabled}}"
-        bindtap="onWechatLogin">{{wechatActionLabel}}</button>
-      <button class="btn btn--secondary" wx:if="{{credentialMode === 'dev' && canEnterConsole}}"
-        bindtap="onEnterConsole">进入开发控制台</button>
-    </block>
+
+      <view class="connect-empty-box" wx:else>
+        <view class="empty-box">
+          <view class="empty-title">暂未绑定电脑</view>
+          <view class="empty-desc">在电脑端 FreeBuddy 打开「连接手机」即可扫码配对。</view>
+        </view>
+        <button class="btn btn--primary connect-empty-cta" bindtap="onOpenPairing">扫码连接电脑</button>
+        <button class="btn btn--secondary connect-empty-cta" bindtap="onStartDemo">先用演示电脑体验</button>
+      </view>
+    </view>
+  </block>
+
+  <block wx:elif="{{credentialMode === 'dev' && hasCredential}}">
+    <view class="card connect-status-card">
+      <view class="connect-shield-box connect-shield-box--warn">
+        <image
+          class="connect-shield-icon"
+          mode="aspectFit"
+          src="/assets/icons/shield-warn-{{theme}}.png"
+        />
+      </view>
+      <view class="row-main">
+        <view class="connect-status__title-row">
+          <text class="connect-status__title">{{devDesktopActive ? '本机开发版直连' : '本地 DEV 直连'}}</text>
+          <text class="connect-env-tag" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
+        </view>
+        <view class="connect-status__desc">{{devDesktopActive ? '仅用于本机联调，断开后可切换为微信登录' : message}}</view>
+      </view>
+    </view>
+
+    <view class="card connect-actions-card">
+      <button
+        class="btn btn--primary"
+        wx:if="{{canEnterConsole}}"
+        bindtap="onEnterConsole"
+      >进入开发控制台</button>
+      <button
+        class="btn btn--secondary"
+        wx:if="{{!devDesktopActive}}"
+        disabled="{{!wechatActionEnabled}}"
+        bindtap="onWechatLogin"
+      >{{wechatActionLabel}}</button>
+    </view>
+  </block>
+
+  <view class="welcome-shell" wx:else>
+    <view class="welcome-hero">
+      <view class="welcome-brand">
+        <view class="welcome-brand__halo" />
+        <image
+          class="welcome-brand__icon"
+          mode="aspectFit"
+          src="/assets/icons/brand-app-icon.png"
+        />
+      </view>
+      <view class="welcome-hero__title">{{title}}</view>
+      <text
+        class="welcome-hero__subtitle"
+        aria-live="polite"
+      >{{wechatTone === 'warn' || wechatTone === 'error' ? '用手机继续电脑上的 FreeBuddy 会话。' : message}}</text>
+    </view>
+
+    <view class="welcome-features">
+      <view class="welcome-feature">
+        <view class="welcome-feature__icon-wrap">
+          <image
+            class="welcome-feature__icon"
+            mode="aspectFit"
+            src="/assets/icons/welcome-chat-{{theme}}.png"
+          />
+        </view>
+        <view class="welcome-feature__body">
+          <view class="welcome-feature__title">续写电脑端会话</view>
+          <view class="welcome-feature__desc">同步查看运行中与未读的 Agent 对话，随时接力发送</view>
+        </view>
+      </view>
+
+      <view class="welcome-feature">
+        <view class="welcome-feature__icon-wrap">
+          <image
+            class="welcome-feature__icon"
+            mode="aspectFit"
+            src="/assets/icons/welcome-approval-{{theme}}.png"
+          />
+        </view>
+        <view class="welcome-feature__body">
+          <view class="welcome-feature__title">随时处理权限审批</view>
+          <view class="welcome-feature__desc">电脑端等待确认时，手机直接批准或拒绝</view>
+        </view>
+      </view>
+
+      <view class="welcome-feature">
+        <view class="welcome-feature__icon-wrap">
+          <image
+            class="welcome-feature__icon"
+            mode="aspectFit"
+            src="/assets/icons/welcome-scan-{{theme}}.png"
+          />
+        </view>
+        <view class="welcome-feature__body">
+          <view class="welcome-feature__title">扫码安全配对</view>
+          <view class="welcome-feature__desc">仅授权连接你自己的电脑，随时可一键撤销</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="welcome-bottom">
+      <view
+        class="callout {{wechatTone === 'error' ? 'callout--error' : 'callout--warn'}} welcome-alert"
+        wx:if="{{wechatTone === 'warn' || wechatTone === 'error'}}"
+        aria-live="polite"
+      >{{message}}</view>
+      <button
+        class="btn btn--primary welcome-cta"
+        disabled="{{!wechatActionEnabled}}"
+        bindtap="onWechatLogin"
+      >{{wechatActionLabel}}</button>
+      <button
+        class="btn btn--secondary welcome-demo-cta"
+        bindtap="onStartDemo"
+      >先体验演示模式</button>
+      <view class="welcome-footnote">登录后可扫码绑定你的 FreeBuddy 桌面端</view>
+    </view>
   </view>
 
-  <button class="btn btn--ghost" wx:if="{{canSignOut && !findingComputers}}" bindtap="onSignOut">退出登录</button>
-  <button class="btn btn--ghost" wx:if="{{devDesktopVisible || devVisible}}"
-    bindtap="onToggleDeveloperTools">{{showDeveloperTools ? '收起开发工具' : '开发工具'}}</button>
+  <view
+    class="card connect-logout-card"
+    wx:if="{{canSignOut && !findingComputers}}"
+    hover-class="connect-logout-card--hover"
+    bindtap="onSignOut"
+  >
+    <text class="connect-logout-card__text">{{credentialMode === 'dev' ? '断开开发连接' : '退出登录'}}</text>
+  </view>
+  </block>
+
+  <view
+    class="connect-dev-toggle {{!hasCredential ? 'connect-dev-toggle--welcome' : ''}}"
+    hover-class="row--hover"
+    wx:if="{{!devToolsOnly && (devDesktopVisible || devVisible)}}"
+    bindtap="onToggleDeveloperTools"
+  >
+    <text class="connect-dev-toggle__label">开发者调试连接</text>
+    <view class="connect-dev-toggle__right">
+      <text class="connect-dev-toggle__state" wx:if="{{hasCredential}}">{{showDeveloperTools ? '收起' : '展开'}}</text>
+      <view class="icon-chevron connect-dev-toggle__chevron {{showDeveloperTools ? 'connect-dev-toggle__chevron--open' : ''}}" />
+    </view>
+  </view>
 
   <view class="card card--warn" wx:if="{{showDeveloperTools && devDesktopVisible}}">
     <view class="card-head">

@@ -1,0 +1,293 @@
+import assert from "node:assert/strict";
+import { afterEach, describe, test } from "node:test";
+
+import {
+  activateDemoSession,
+  deactivateDemoSession,
+  getAppSession,
+  isDemoSessionActive,
+  resetAppSession
+} from "../miniprogram/services/appSession";
+import { DEMO_HOST_ID, DEMO_HOST_DISPLAY_NAME, DEMO_LOGIN_REFUSED } from "../miniprogram/services/demoSandbox";
+import { createHomeController, type HomePageData } from "../miniprogram/pages/home/controller";
+import { createSettingsController, type SettingsPageData } from "../miniprogram/pages/settings/controller";
+import { createChatController, type ChatPageData } from "../miniprogram/pages/chat/controller";
+import { ROUTES } from "../miniprogram/services/pageViews";
+import { resetWechatApi, setWechatApi } from "../miniprogram/platform/wechatApiProvider";
+import type { WechatApi } from "../miniprogram/platform/wechatApi";
+import type { PageRuntime } from "../miniprogram/platform/pageRuntime";
+
+interface SpyCounters {
+  connectSocket: number;
+  request: number;
+  login: number;
+  setStorage: number;
+  removeStorage: number;
+}
+
+function createZeroIoApi(): { api: WechatApi; calls: SpyCounters } {
+  const calls: SpyCounters = {
+    connectSocket: 0,
+    request: 0,
+    login: 0,
+    setStorage: 0,
+    removeStorage: 0
+  };
+  const api: WechatApi = {
+    kind: "test",
+    getEnvVersion: () => "release",
+    getClientInfo: () => ({ version: "1.0.0", platform: "ios", SDKVersion: "3.0.0" }),
+    getStorageSync: () => undefined,
+    setStorageSync: () => {
+      calls.setStorage += 1;
+    },
+    removeStorageSync: () => {
+      calls.removeStorage += 1;
+    },
+    login: async () => {
+      calls.login += 1;
+      throw new Error("must not call wx.login in demo sandbox");
+    },
+    scanCode: async () => {
+      throw new Error("must not call wx.scanCode in demo sandbox");
+    },
+    request: async () => {
+      calls.request += 1;
+      throw new Error("must not call wx.request in demo sandbox");
+    },
+    connectSocket: () => {
+      calls.connectSocket += 1;
+      throw new Error("must not call wx.connectSocket in demo sandbox");
+    },
+    onNetworkStatusChange: () => () => {}
+  };
+  return { api, calls };
+}
+
+function createMockRuntime(confirmResult = true): {
+  runtime: PageRuntime;
+  reLaunches: string[];
+  navigations: string[];
+  toasts: string[];
+} {
+  const reLaunches: string[] = [];
+  const navigations: string[] = [];
+  const toasts: string[] = [];
+  const runtime: PageRuntime = {
+    navigateTo: (url) => {
+      navigations.push(url);
+    },
+    reLaunch: (url) => {
+      reLaunches.push(url);
+    },
+    switchTab: () => {},
+    navigateBack: () => {},
+    showToast: ({ title }) => {
+      toasts.push(title);
+    },
+    showConfirm: async () => confirmResult,
+    stopPullDownRefresh: () => {}
+  };
+  return { runtime, reLaunches, navigations, toasts };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 4_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.fail(`timed out after ${timeoutMs}ms waiting for demo sandbox condition`);
+}
+
+afterEach(() => {
+  resetAppSession();
+  resetWechatApi();
+});
+
+describe("public interactive Demo Sandbox", () => {
+  test("runs full protocol-v1 flow in memory with zero network or storage writes even in release builds", async () => {
+    const { api, calls } = createZeroIoApi();
+    setWechatApi(api);
+
+    // Prime the normal session first so we can prove reversible suspension/restoration.
+    const normal = getAppSession();
+    assert.equal(isDemoSessionActive(), false);
+
+    const demo = activateDemoSession();
+    assert.equal(isDemoSessionActive(), true);
+    assert.equal(getAppSession(), demo);
+    assert.equal(demo.auth.getState().mode, "demo");
+    assert.equal(demo.connection.getHostId(), DEMO_HOST_ID);
+
+    // WeChat login is refused inside demo auth stub without touching wx.login.
+    const loginAttempt = await demo.auth.loginWithWeChat();
+    assert.equal(loginAttempt.ok, false);
+    assert.equal(loginAttempt.message, DEMO_LOGIN_REFUSED);
+
+    // Wait for in-memory auth.ok + sync.snapshot materialization.
+    await waitUntil(() => demo.connection.stores.host.getState().host !== null);
+
+    const hostState = demo.connection.stores.host.getState();
+    assert.equal(hostState.host?.displayName, DEMO_HOST_DISPLAY_NAME);
+    assert.equal(hostState.projects.length, 2);
+    assert.equal(hostState.agents.length, 2);
+    const initialDecisions = demo.connection.stores.runs.decisionsForConversation("conv-build");
+    assert.equal(initialDecisions.length, 1);
+
+    // Hydrate conversations list (agent icons & unread badges).
+    const convList = await demo.connection.state.loadConversations(true);
+    assert.equal(convList.ok, true);
+    const convState = demo.connection.stores.conversations.getState();
+    assert.ok(convState.items.length >= 4);
+    assert.equal(convState.conversationAgents?.["conv-build"]?.iconKey, "codebuddy");
+    assert.equal(convState.conversationAgents?.["conv-css"]?.iconKey, "qoder");
+    assert.ok(convState.unreadConversations?.["conv-css"] !== undefined);
+
+    // Approve the seeded permission decision and verify the run completes cleanly.
+    const decisionId = initialDecisions[0]!.decisionId;
+    const approveOutcome = await demo.connection.actions.respondDecision(decisionId, "permission", true);
+    assert.equal(approveOutcome.started, true);
+    await waitUntil(
+      () =>
+        demo.connection.stores.runs
+          .decisionsForConversation("conv-build")
+          .every((d) => d.status === "resolved") &&
+        demo.connection.stores.runs.latestRunForConversation("conv-build")?.status === "finished"
+    );
+
+    // Create a new demo conversation under proj-web.
+    demo.connection.creations.create({
+      projectId: "proj-web",
+      agentId: "codebuddy-acp",
+      title: "审核体验新建会话"
+    });
+    await waitUntil(() => demo.connection.creations.getState().phase === "created");
+    const createdState = demo.connection.creations.getState();
+    assert.equal(createdState.phase, "created");
+    const createdId = createdState.ack.conversationId;
+
+    // List and switch models on the newly created conversation.
+    const modelsBefore = await demo.connection.reads.listConversationModels(createdId);
+    assert.equal(modelsBefore.ok, true);
+    assert.ok(modelsBefore.value.models.length >= 2);
+    const nextModel = modelsBefore.value.models[1]!;
+    const setModel = await demo.connection.writes.setConversationModel({
+      conversationId: createdId,
+      modelId: nextModel.modelId
+    });
+    assert.equal(setModel.ok, true);
+    assert.equal(setModel.ack.current.modelId, nextModel.modelId);
+
+    // Send a message and verify streamed + persisted assistant reply.
+    demo.connection.sends.setDraft(createdId, "检查当前构建结果");
+    const sendOutcome = await demo.connection.sends.send(createdId);
+    assert.equal(sendOutcome.started, true);
+    await waitUntil(() => {
+      const msgs = demo.connection.stores.messages.thread(createdId).items;
+      return (
+        msgs.some((m) => m.role === "user" && m.content.includes("检查当前构建结果")) &&
+        msgs.some((m) => m.role === "assistant" && m.content.includes("演示沙箱"))
+      );
+    });
+
+    // Send another message and stop it mid-stream via run.stop.
+    demo.connection.sends.setDraft(createdId, "触发一次可中断的运行");
+    const stopSend = await demo.connection.sends.send(createdId);
+    assert.equal(stopSend.started, true);
+    await waitUntil(() => demo.connection.stores.runs.latestRunForConversation(createdId)?.status === "running");
+    const liveRunId = demo.connection.stores.runs.latestRunForConversation(createdId)!.runId;
+    const stopOutcome = await demo.connection.actions.stopRun(liveRunId);
+    assert.equal(stopOutcome.started, true);
+    await waitUntil(() => demo.connection.stores.runs.latestRunForConversation(createdId)?.status === "stopped");
+
+    // Deactivate demo and verify normal session is restored cleanly.
+    deactivateDemoSession();
+    assert.equal(isDemoSessionActive(), false);
+    assert.equal(getAppSession(), normal);
+
+    // Zero network I/O and zero wx.storage persistence throughout the entire demo lifecycle.
+    assert.deepEqual(calls, {
+      connectSocket: 0,
+      request: 0,
+      login: 0,
+      setStorage: 0,
+      removeStorage: 0
+    });
+  });
+
+  test("home, settings and chat controllers surface demo labels and exit cleanly", async () => {
+    const { api } = createZeroIoApi();
+    setWechatApi(api);
+    const demo = activateDemoSession();
+    await waitUntil(() => demo.connection.stores.host.getState().host !== null);
+
+    const homeBox: { data: HomePageData | null } = { data: null };
+    const homeRt = createMockRuntime();
+    const home = createHomeController({
+      connection: demo.connection,
+      dev: demo.dev,
+      auth: demo.auth,
+      runtime: homeRt.runtime,
+      environmentName: demo.environment.name,
+      api: demo.api,
+      environment: demo.environment,
+      preloadConversations: true,
+      setData: (data) => {
+        homeBox.data = data;
+      }
+    });
+    home.start();
+    assert.ok(homeBox.data);
+    assert.equal(homeBox.data.isDemoConnection, true);
+    assert.equal(homeBox.data.isDevConnection, false);
+    assert.equal(homeBox.data.canOpenPairing, false);
+    assert.equal(homeBox.data.canRevokeHost, false);
+    assert.equal(homeBox.data.canWrite, true);
+
+    const settingsBox: { data: SettingsPageData | null } = { data: null };
+    const settingsRt = createMockRuntime();
+    const settings = createSettingsController({
+      connection: demo.connection,
+      dev: demo.dev,
+      auth: demo.auth,
+      runtime: settingsRt.runtime,
+      environmentName: demo.environment.name,
+      api: demo.api,
+      environment: demo.environment,
+      setData: (data) => {
+        settingsBox.data = data;
+      }
+    });
+    settings.start();
+    assert.ok(settingsBox.data);
+    assert.equal(settingsBox.data.isDemoConnection, true);
+    assert.equal(settingsBox.data.identityLabel, "体验演示模式");
+    assert.equal(settingsBox.data.environmentLabel, "演示沙箱");
+    assert.equal(settingsBox.data.needsRelogin, false);
+
+    const chatBox: { data: ChatPageData | null } = { data: null };
+    const chatRt = createMockRuntime();
+    const chat = createChatController({
+      connection: demo.connection,
+      runtime: chatRt.runtime,
+      conversationId: "conv-build",
+      isWechatAdmin: () => demo.auth.getState().mode === "wechat",
+      isDemo: () => demo.auth.getState().mode === "demo",
+      setData: (data) => {
+        chatBox.data = data;
+      }
+    });
+    chat.start();
+    assert.ok(chatBox.data);
+    assert.equal(chatBox.data.modeLabel, "演示模式");
+    assert.equal(chatBox.data.canSend, true);
+
+    chat.stop();
+    settings.stop();
+    home.exitDemo();
+    home.stop();
+    assert.equal(isDemoSessionActive(), false);
+    assert.deepEqual(homeRt.reLaunches, [ROUTES.login]);
+  });
+});

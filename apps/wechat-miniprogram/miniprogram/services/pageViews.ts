@@ -210,6 +210,7 @@ export interface HomeView {
   readonly canWrite: boolean;
   readonly credentialNotice: string;
   readonly isDevConnection: boolean;
+  readonly isDemoConnection: boolean;
   /** The host the operator selected (pairing claim or explicit DEV target); empty when none. */
   readonly selectedHostId: string;
   /** WeChat administrators can always jump to pairing when unlinked or switching hosts. */
@@ -227,8 +228,8 @@ export interface HomeViewInput {
   readonly failedAgentIcons?: ReadonlySet<string>;
   readonly nowMs?: number;
   readonly environmentName: string;
-  /** Where the current credential came from; DEV is never presented as a WeChat login. */
-  readonly credentialSource: "wechat_code" | "dev_operator_token" | "none";
+  /** Where the current credential came from; DEV and demo are never presented as a WeChat login. */
+  readonly credentialSource: "wechat_code" | "dev_operator_token" | "demo" | "none";
   /** `AdminConnection.getHostId()`: the selected target, not the snapshot's echoed host. */
   readonly selectedHostId: RemoteId | null;
   /** App write gate; omitted means read-only. */
@@ -242,6 +243,9 @@ export const READ_ONLY_NOTICE =
 
 export const ADMIN_CONTROL_NOTICE =
   "已通过微信管理员登录：可发送消息、查看实时流、停止运行并处理权限或认证请求（不含远程终端）。";
+
+export const DEMO_CHAT_NOTICE =
+  "演示模式 · 本地示例电脑数据，可自由体验发送、停止、切换模型与审批交互。";
 
 export function decisionHintOf(state: DecisionActionState | null): string {
   if (state === null) return "";
@@ -488,6 +492,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   }));
 
   const isDevConnection = input.credentialSource === "dev_operator_token";
+  const isDemoConnection = input.credentialSource === "demo";
   const selectedHostId = input.selectedHostId ?? null;
 
   return {
@@ -508,12 +513,15 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     unreadConversations,
     hasPendingDecisions: pendingDecisions.length > 0,
     canWrite,
-    credentialNotice: isDevConnection
-      ? `环境 ${input.environmentName}：本地 DEV 直连，非微信管理员登录。${canWrite ? DEV_SEND_NOTICE : READ_ONLY_NOTICE}`
-      : canWrite
-        ? ADMIN_CONTROL_NOTICE
-        : `${READ_ONLY_NOTICE}`,
+    credentialNotice: isDemoConnection
+      ? "体验演示模式：当前使用本地示例电脑数据，可随时退出并连接你的真实电脑。"
+      : isDevConnection
+        ? `环境 ${input.environmentName}：本地 DEV 直连，非微信管理员登录。${canWrite ? DEV_SEND_NOTICE : READ_ONLY_NOTICE}`
+        : canWrite
+          ? ADMIN_CONTROL_NOTICE
+          : `${READ_ONLY_NOTICE}`,
     isDevConnection,
+    isDemoConnection,
     selectedHostId: selectedHostId ?? "",
     canOpenPairing: input.credentialSource === "wechat_code",
     canRevokeHost: input.credentialSource === "wechat_code" && selectedHostId !== null
@@ -918,6 +926,7 @@ export interface ChatRuntimeContext {
   readonly agents?: readonly AgentSummary[];
   readonly failedAgentIcons?: ReadonlySet<string>;
   readonly isWechatAdmin?: boolean;
+  readonly isDemo?: boolean;
 }
 
 export interface ChatSendContext {
@@ -1133,6 +1142,7 @@ export function buildChatView(
   const readable = canReadConnection(connection.status);
   const writable = send?.enabled === true && readable;
   const isAdmin = runtime?.isWechatAdmin === true;
+  const isDemo = runtime?.isDemo === true;
   const run = runtime?.run ?? null;
   const storedReply = run === null ? undefined : (
     thread.items.find(message => message.role === "assistant" && message.runId === run.runId) ??
@@ -1219,7 +1229,9 @@ export function buildChatView(
     empty: thread.loaded && messages.length === 0 && activeRun === null && !thread.loading && thread.error === null,
     emptyMessage: readable ? EMPTY_MESSAGES_NONE : EMPTY_MESSAGES_OFFLINE,
     loadOlderEnabled: readable && thread.hasMore && !thread.loading,
-    readonlyNotice: send?.enabled === true ? (isAdmin ? ADMIN_CHAT_NOTICE : DEV_SEND_NOTICE) : READ_ONLY_NOTICE,
+    readonlyNotice: send?.enabled === true
+      ? (isDemo ? DEMO_CHAT_NOTICE : isAdmin ? ADMIN_CHAT_NOTICE : DEV_SEND_NOTICE)
+      : READ_ONLY_NOTICE,
     canSend: send?.enabled === true,
     // Plain text only: the draft is bound as text, never interpreted as markup or a scheme.
     draft: send?.draft ?? "",
@@ -1231,7 +1243,7 @@ export function buildChatView(
       (send.state?.phase === undefined ||
         (send.state.phase !== "sending" && send.state.phase !== "unknown")) &&
       (send.draft ?? "").trim().length > 0,
-    modeLabel: send?.enabled === true ? (isAdmin ? "管理员控制" : "本地 DEV") : "只读",
+    modeLabel: send?.enabled === true ? (isDemo ? "演示模式" : isAdmin ? "管理员控制" : "本地 DEV") : "只读",
     activeRun,
     decisions: runtime === undefined ? [] : buildDecisionViews(runtime, writable)
   };

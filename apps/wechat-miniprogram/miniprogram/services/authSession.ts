@@ -40,7 +40,7 @@ import { safeMessage } from "../utils/redact";
 /** Refresh this long before the access token actually expires, to absorb clock skew and RTT. */
 export const REFRESH_SKEW_MS = 60_000;
 
-export type AuthMode = "none" | "dev" | "wechat";
+export type AuthMode = "none" | "dev" | "wechat" | "demo";
 
 export type AuthStatus =
   | "signedOut"

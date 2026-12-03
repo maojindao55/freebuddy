@@ -87,7 +87,8 @@
       wx:if="{{canOpenPairing}}"
       bindtap="onOpenPairing"
     >
-      <text class="card-footer-action__text">+ 连接新电脑</text>
+      <view class="icon-plus icon-plus--sm card-footer-action__icon" />
+      <text class="card-footer-action__text">连接新电脑</text>
     </view>
   </view>
 
@@ -120,35 +121,57 @@
   </view>
 
   <view class="group-label">
-    <text>账号与连接</text>
+    <text>账号与安全</text>
   </view>
 
-  <view class="card card--list">
-    <view class="settings-account-summary">
-      <view class="row-main">
-        <text class="settings-account-caption">登录状态</text>
-        <view class="settings-account-identity">
-          <view class="dot dot--{{identityTone}}" />
-          <text class="row-title">{{identityLabel}}</text>
-        </view>
+  <view class="card card--list account-card">
+    <view class="account-hero">
+      <view class="account-shield-box account-shield-box--{{identityTone}}">
+        <image
+          class="account-shield-icon"
+          mode="aspectFit"
+          src="/assets/icons/shield-{{identityTone}}-{{theme}}.png"
+        />
       </view>
-      <text class="badge badge--neutral" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
+      <view class="row-main">
+        <view class="account-hero__title-row">
+          <text class="account-hero__title">{{identityLabel}}</text>
+          <text class="account-env-tag" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
+        </view>
+        <view class="account-hero__detail" wx:if="{{identityDetail}}">{{identityDetail}}</view>
+      </view>
     </view>
 
-    <button class="btn settings-account-action" hover-class="row--hover" bindtap="onOpenLogin">
-      <view class="row-main">
-        <view class="row-title">连接设置</view>
-        <view class="row-subtitle">前往登录与电脑连接页面</view>
+    <block wx:if="{{needsRelogin}}">
+      <view class="account-divider" />
+      <view class="account-row" hover-class="account-row--hover" bindtap="onOpenLogin">
+        <view class="row-main">
+          <view class="account-row__title">{{identityTone === 'warn' ? '重新登录' : '微信登录'}}</view>
+          <view class="account-row__desc">重新授权以同步并管理你的电脑</view>
+        </view>
+        <view class="icon-chevron icon-chevron--right account-row__arrow" />
       </view>
-      <text class="chevron">›</text>
-    </button>
+    </block>
 
-    <button
-      class="btn settings-account-action settings-account-action--logout"
-      wx:if="{{canOpenPairing || isDevConnection || selectedHostId}}"
-      hover-class="row--hover"
-      bindtap="onLogout"
-    >{{isDevConnection ? '断开开发连接' : canOpenPairing ? '退出登录' : '清除本机连接'}}</button>
+    <block wx:if="{{canOpenDevConnect}}">
+      <view class="account-divider" />
+      <view class="account-row" hover-class="account-row--hover" bindtap="onOpenDevConnect">
+        <view class="row-main">
+          <view class="account-row__title">开发者调试连接</view>
+          <view class="account-row__desc">连接本机开发版或本地 Relay</view>
+        </view>
+        <view class="icon-chevron icon-chevron--right account-row__arrow" />
+      </view>
+    </block>
+  </view>
+
+  <view
+    class="card account-logout-card"
+    wx:if="{{canOpenPairing || isDevConnection || isDemoConnection || selectedHostId}}"
+    hover-class="account-logout-card--hover"
+    bindtap="onLogout"
+  >
+    <text class="account-logout-card__text">{{isDemoConnection ? '退出演示模式' : isDevConnection ? '断开开发连接' : canOpenPairing ? '退出登录' : '清除本机连接'}}</text>
   </view>
 </view>
 </view>

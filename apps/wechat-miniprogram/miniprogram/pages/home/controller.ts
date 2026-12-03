@@ -21,7 +21,7 @@ import {
 } from "../../services/hostRevokeClient";
 import { ROUTES, buildHomeView, chatRoute, type HomeView } from "../../services/pageViews";
 import type { DecisionKind } from "../../services/actionFlow";
-import { deactivateDevDesktop, markManualLoginReturn } from "../../services/appSession";
+import { deactivateDemoSession, deactivateDevDesktop, markManualLoginReturn } from "../../services/appSession";
 import type { PageRuntime } from "../../platform/pageRuntime";
 import type { RemoteErrorCode } from "../../protocol/remote.generated";
 import { describeErrorCode } from "../../stores/connectionStore";
@@ -77,6 +77,7 @@ export interface HomeController {
   openPairing(): void;
   selectComputer(hostId: unknown): boolean;
   openLogin(): void;
+  exitDemo(): void;
   logout(): void;
   /** Confirms and revokes a listed computer, defaulting to the current target. Single-flight. */
   revokeHost(requestedHostId?: string): Promise<void>;
@@ -134,8 +135,11 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
   let unsubscribeActions: (() => void) | null = null;
   const failedAgentIcons = new Set<string>();
 
-  function credentialSource(): "wechat_code" | "dev_operator_token" | "none" {
+  function credentialSource(): "wechat_code" | "dev_operator_token" | "demo" | "none" {
     const mode = auth.getState().mode;
+    if (mode === "demo") {
+      return "demo";
+    }
     if (mode === "dev") {
       return "dev_operator_token";
     }
@@ -471,11 +475,10 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     },
 
     openLogin() {
-      // Returning to the account page restores the normal session (and its own connection), so the
-      // legacy DEV panel can never repoint the locked local desktop target.
-      deactivateDevDesktop();
+      // Push the connect/settings page on top of the current tab so WeChat's native back button
+      // returns directly to the previous page without dropping the active session.
       markManualLoginReturn();
-      runtime.reLaunch(ROUTES.login);
+      runtime.navigateTo(ROUTES.login);
     },
 
     async revokeHost(requestedHostId) {
@@ -614,7 +617,28 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       }
     },
 
+    exitDemo() {
+      deactivateDemoSession();
+      runtime.reLaunch(ROUTES.login);
+    },
+
     logout() {
+      if (auth.getState().mode === "demo") {
+        void runtime
+          .showConfirm({
+            title: "退出演示模式",
+            content: "将退出本地示例电脑演示，返回登录页以连接你的真实电脑。",
+            confirmText: "退出"
+          })
+          .then((confirmed) => {
+            if (!confirmed) {
+              return;
+            }
+            deactivateDemoSession();
+            runtime.reLaunch(ROUTES.login);
+          });
+        return;
+      }
       void runtime
         .showConfirm({
           title: "确认退出",

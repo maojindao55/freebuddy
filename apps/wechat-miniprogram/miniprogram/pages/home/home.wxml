@@ -1,5 +1,13 @@
 <view class="theme-root theme--{{theme}}">
 <view class="page page--tab home-page">
+  <view class="demo-banner" wx:if="{{isDemoConnection}}">
+    <view class="demo-banner__info">
+      <view class="demo-banner__title">体验演示模式</view>
+      <view class="demo-banner__desc">当前为本地示例电脑数据，可自由体验审批、对话与新建会话</view>
+    </view>
+    <text class="demo-banner__action" hover-class="row--hover" bindtap="onExitDemo">连接真实电脑</text>
+  </view>
+
   <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
     <view class="banner-dot" />
     <view class="banner-body">

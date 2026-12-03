@@ -46,6 +46,8 @@ export interface ChatControllerOptions {
   readonly setData: (data: ChatPageData) => void;
   /** True when the credential in force is the WeChat administrator (labels only, not a gate). */
   readonly isWechatAdmin?: () => boolean;
+  /** True when the local Demo Sandbox session is active (labels only, not a gate). */
+  readonly isDemo?: () => boolean;
 }
 
 export interface ChatController {
@@ -124,7 +126,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         decisionState: (decisionId) => connection.actions.decisionState(decisionId),
         agents: connection.stores.host.getState().agents,
         failedAgentIcons,
-        isWechatAdmin: options.isWechatAdmin?.() === true
+        isWechatAdmin: options.isWechatAdmin?.() === true,
+        isDemo: options.isDemo?.() === true
       }
     );
     const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;

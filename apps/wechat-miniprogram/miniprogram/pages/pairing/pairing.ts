@@ -7,7 +7,7 @@
  */
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
-import { getAppSession } from "../../services/appSession";
+import { activateDemoSession, getAppSession } from "../../services/appSession";
 import { ROUTES } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createPairingController, type PairingController, type PairingPageData } from "./controller";
@@ -128,6 +128,11 @@ Page({
 
   onLogin() {
     getPageRuntime().reLaunch(ROUTES.login);
+  },
+
+  onStartDemo() {
+    activateDemoSession();
+    getPageRuntime().reLaunch(ROUTES.home);
   },
 
   onEnterHost(_event: DatasetEventLike) {

@@ -18,9 +18,12 @@ Page({
     themePreference: "system",
     themeLabel: "跟随系统",
     identityLabel: "未登录",
+    identityDetail: "",
     identityTone: "neutral",
     environmentLabel: "",
     computerCount: 0,
+    needsRelogin: false,
+    canOpenDevConnect: false,
     computers: [],
     currentComputerName: "",
     activeRunCount: 0,
@@ -54,6 +57,7 @@ Page({
     canWrite: false,
     credentialNotice: "",
     isDevConnection: false,
+    isDemoConnection: false,
     selectedHostId: "",
     canOpenPairing: false,
     canRevokeHost: false,
@@ -77,6 +81,7 @@ Page({
       environmentName: session.environment.name,
       api: session.api,
       environment: session.environment,
+      devDesktopVisible: session.api.getEnvVersion() === "develop",
       listComputers: () => listWeChatComputers(session.auth, pairingClient),
       setData: (data) => this.setData(data)
     });
@@ -123,6 +128,10 @@ Page({
 
   onOpenLogin(_event: DatasetEventLike) {
     this.controller?.openLogin();
+  },
+
+  onOpenDevConnect(_event: DatasetEventLike) {
+    this.controller?.openDevConnect();
   },
 
   onComputerLongPress(event: DatasetEventLike) {

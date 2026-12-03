@@ -37,6 +37,7 @@ export interface PageRuntime {
   showToast(options: ToastOptions): void;
   showConfirm(options: ConfirmOptions): Promise<boolean>;
   stopPullDownRefresh(): void;
+  setNavigationBarTitle?(title: string): void;
   applyThemeChrome?(theme: "light" | "dark"): void;
 }
 
@@ -80,6 +81,7 @@ export interface WxPageLike {
     fail?: (error: { errMsg: string }) => void;
   }): void;
   stopPullDownRefresh(option?: { fail?: (error: { errMsg: string }) => void }): void;
+  setNavigationBarTitle?(option: { title: string; fail?: (error: { errMsg: string }) => void }): void;
   setNavigationBarColor?(option: {
     frontColor: string;
     backgroundColor: string;
@@ -192,6 +194,14 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
 
     stopPullDownRefresh() {
       host.stopPullDownRefresh({ fail: () => undefined });
+    },
+
+    setNavigationBarTitle(title) {
+      try {
+        host.setNavigationBarTitle?.({ title, fail: () => undefined });
+      } catch {
+        // Unsupported in older runtimes.
+      }
     },
 
     applyThemeChrome(theme) {

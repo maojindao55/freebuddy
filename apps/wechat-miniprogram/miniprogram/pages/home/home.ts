@@ -54,6 +54,7 @@ Page({
     canWrite: false,
     credentialNotice: "",
     isDevConnection: false,
+    isDemoConnection: false,
     selectedHostId: "",
     canOpenPairing: false,
     canRevokeHost: false,
@@ -155,5 +156,9 @@ Page({
 
   onAgentAvatarError(event: DatasetEventLike) {
     this.controller?.onAgentAvatarError(event?.currentTarget?.dataset?.key);
+  },
+
+  onExitDemo(_event: DatasetEventLike) {
+    this.controller?.exitDemo();
   }
 });

@@ -83,6 +83,7 @@ Page({
     this.controller = createChatController({
       connection: session.connection,
       isWechatAdmin: () => session.auth.getState().mode === "wechat",
+      isDemo: () => session.auth.getState().mode === "demo",
       runtime: getPageRuntime(),
       conversationId,
       setData: (data) => this.setData(data)

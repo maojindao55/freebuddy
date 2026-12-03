@@ -42,5 +42,6 @@
       }
     ]
   },
-  "style": "v2"
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents"
 }

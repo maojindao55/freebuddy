@@ -6,11 +6,34 @@ import {
   resolveAgentRunError
 } from "@freebuddy/agent-runtime";
 import { cliRun } from "./runtime.js";
+import {
+  extractYieldRequestIds,
+  isYieldDelegateToolCall,
+  sameYieldRequestIdSet
+} from "./acp.js";
+import {
+  takeAcceptedDelegateYieldReceipt,
+  type AcceptedDelegateYieldReceipt
+} from "../delegationToolService.js";
 import { conversationContextPromptPrefix, listResolvedConversationContextPayloads } from "./conversationContext.js";
 import type { CliRunArgs } from "./runtimeShared.js";
 import { appendMessage, updateMessage } from "./conversations.js";
 import { serializeStreamItemsForPersist } from "./messagePayloadSanitize.js";
 import { safeSendToWebContents } from "./ipcSend.js";
+
+export { isYieldDelegateToolCall };
+
+export type AcceptedDelegateYield =
+  | Pick<AcceptedDelegateYieldReceipt, "requestedIds" | "response">
+  | {
+      requestedIds?: readonly string[];
+      response?: Record<string, unknown> & {
+        ok?: boolean;
+        status?: string;
+        request_ids?: readonly string[];
+        instruction?: string;
+      };
+    };
 
 export interface DelegateRunResult {
   summary: string;
@@ -48,30 +71,61 @@ function isGenericToolName(name: unknown): boolean {
   );
 }
 
-/** Recognize `yield_to_delegates` across ACP adapter naming conventions. */
-export function isYieldDelegateToolCall(call: Record<string, unknown>): boolean {
-  const input = call.input as { server?: unknown; tool?: unknown } | undefined;
-  if (
-    typeof input?.server === "string" &&
-    input.server.trim().toLowerCase().replace(/-+/g, "_") === "freebuddy_delegate" &&
-    typeof input?.tool === "string" &&
-    input.tool.trim().toLowerCase() === "yield_to_delegates"
-  ) {
-    return true;
+function resolveMatchedYieldCallId(
+  latest: Map<unknown, Record<string, unknown>>,
+  acceptedYield: AcceptedDelegateYield
+): unknown {
+  const expectedRequestedIds = acceptedYield.requestedIds?.length
+    ? extractYieldRequestIds({ request_ids: acceptedYield.requestedIds })
+    : undefined;
+  const expectedResponseIds = acceptedYield.response?.request_ids?.length
+    ? extractYieldRequestIds({ request_ids: acceptedYield.response.request_ids })
+    : undefined;
+  const hasExpectedIds = Boolean(expectedRequestedIds || expectedResponseIds);
+  const matchesExpectedIds = (callIds: string[] | undefined): boolean =>
+    Boolean(
+      callIds &&
+        ((expectedRequestedIds && sameYieldRequestIdSet(callIds, expectedRequestedIds)) ||
+          (expectedResponseIds && sameYieldRequestIdSet(callIds, expectedResponseIds)))
+    );
+
+  const calls = [...latest.values()];
+  const alreadySatisfied = calls.some(
+    (call) =>
+      call.status === "completed" &&
+      call.isError !== true &&
+      isYieldDelegateToolCall(call) &&
+      (!hasExpectedIds || matchesExpectedIds(extractYieldRequestIds(call.input)))
+  );
+  if (alreadySatisfied) return undefined;
+
+  const pendingYields = calls.filter(
+    (call) =>
+      (call.status === "pending" || call.status === "running") &&
+      isYieldDelegateToolCall(call)
+  );
+  if (hasExpectedIds) {
+    const exactMatches = pendingYields.filter((call) =>
+      matchesExpectedIds(extractYieldRequestIds(call.input))
+    );
+    if (exactMatches.length > 0) return exactMatches.at(-1)!.id;
+    if (
+      pendingYields.length === 1 &&
+      extractYieldRequestIds(pendingYields[0]!.input) === undefined
+    ) {
+      return pendingYields[0]!.id;
+    }
+    return undefined;
   }
-  if (typeof call.tool !== "string") return false;
-  const raw = call.tool.trim().toLowerCase();
-  if (raw === "yield to accepted delegates") return true;
-  const normalized = raw
-    .replace(/^tool\s*:\s*/i, "")
-    .replace(/[\s:/.-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .replace(/_+/g, "_");
-  return /^(?:(?:mcp_)?(?:freebuddy_)?(?:delegate_)?)?yield_to_delegates$/.test(normalized);
+  return pendingYields.length === 1 ? pendingYields[0]!.id : undefined;
 }
 
 /** Close abandoned calls in the persisted turn, without overriding real results. */
-export function finalizeDelegateToolCalls(items: unknown[], successful: boolean): unknown[] {
+export function finalizeDelegateToolCalls(
+  items: unknown[],
+  successful: boolean,
+  acceptedYield?: AcceptedDelegateYield | null
+): unknown[] {
   const latest = new Map<unknown, Record<string, unknown>>();
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
@@ -91,13 +145,30 @@ export function finalizeDelegateToolCalls(items: unknown[], successful: boolean)
     }
     latest.set(call.id, merged);
   }
+  const matchedYieldId =
+    successful && acceptedYield ? resolveMatchedYieldCallId(latest, acceptedYield) : undefined;
   const updates: unknown[] = [];
   for (const call of latest.values()) {
     if (call.status !== "pending" && call.status !== "running") continue;
-    const isYield = isYieldDelegateToolCall(call);
-    // Yield intentionally cancels the ACP prompt after acceptance. Other
+    const isAcceptedYield = matchedYieldId !== undefined && call.id === matchedYieldId;
+    if (isAcceptedYield) {
+      const hasOutput =
+        (typeof call.output === "string" && call.output.trim().length > 0) ||
+        (Array.isArray(call.toolOutputs) && call.toolOutputs.length > 0);
+      const receiptText =
+        !hasOutput && acceptedYield?.response
+          ? JSON.stringify(acceptedYield.response, null, 2)
+          : undefined;
+      updates.push({
+        ...call,
+        status: "completed",
+        ...(receiptText ? { output: receiptText } : {})
+      });
+      continue;
+    }
+    // Only the single server-accepted yield call completes on park; other
     // abandoned calls have no successful result and must not be marked passed.
-    updates.push({ ...call, status: successful && isYield ? "completed" : "failed" });
+    updates.push({ ...call, status: "failed" });
   }
   return updates.length ? [...items, ...updates] : items;
 }
@@ -196,10 +267,13 @@ export function createDelegateAgentRunner(webContents: WebContents | undefined):
         clearTimeout(flushTimer);
         flushTimer = undefined;
       }
+      const acceptedYield = takeAcceptedDelegateYieldReceipt(args.sessionId);
       if (messageId) {
         updateMessage({
           id: messageId,
-          content: serializeStreamItemsForPersist(finalizeDelegateToolCalls(collected, !errored && exitCode === 0)),
+          content: serializeStreamItemsForPersist(
+            finalizeDelegateToolCalls(collected, !errored && exitCode === 0, acceptedYield)
+          ),
           status:
             errored || (!evidence.hasOutput && evidence.toolError)
               ? "failed"

@@ -49,10 +49,21 @@ test("ACP runtime still treats process close as a fallback finish signal", () =>
 
 test("validated delegation yield parks the ACP turn after sending its receipt", () => {
   const responseIndex = delegationToolServiceSource.indexOf("sendJson(res, 200, result)");
+  const recordIndex = delegationToolServiceSource.indexOf(
+    "recordAcceptedDelegateYieldReceipt(binding.taskSessionId, params, result)"
+  );
   const scheduleIndex = delegationToolServiceSource.indexOf(
     "setImmediate(() => notifyDelegateYieldRequested(binding))"
   );
-  assert.ok(responseIndex >= 0 && scheduleIndex > responseIndex);
+  const delegationRunnerSource = fs.readFileSync(
+    new URL("../electron/cli/delegationRunner.ts", import.meta.url),
+    "utf8"
+  );
+  assert.ok(responseIndex >= 0 && recordIndex > responseIndex && scheduleIndex > recordIndex);
+  assert.match(
+    delegationRunnerSource,
+    /takeAcceptedDelegateYieldReceipt\(args\.sessionId\)[\s\S]*?finalizeDelegateToolCalls\(collected,\s*!errored && exitCode === 0,\s*acceptedYield\)/
+  );
   assert.match(runtimeSource, /export function cliYield/);
   assert.match(delegationRuntimeSource, /onYieldRequested:[\s\S]*?cliYield\(binding\.taskSessionId\)/);
   assert.match(acpRuntimeSource, /yieldRequested = true;[\s\S]*?cancelRun\(\)/);

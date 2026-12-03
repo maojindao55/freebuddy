@@ -9,18 +9,72 @@ import { sendJson, readJsonBody } from "./httpUtils.js";
 import {
   dispatchDelegateAction,
   notifyDelegateYieldRequested,
-  type DelegateToolBinding
+  type DelegateToolBinding,
+  type DelegateToolResponse
 } from "./cli/delegationDispatch.js";
 import { runAsCaller } from "./cli/callerContext.js";
 import { getUserById } from "./cli/users.js";
 
 const DELEGATE_TOOL_PATH = "/freebuddy/delegate-tool";
 const MAX_REQUEST_BYTES = 64 * 1024;
+const MAX_ACCEPTED_YIELD_RECEIPTS = 256;
 
 type DelegateToolBindingRecord = DelegateToolBinding;
 
+export interface AcceptedDelegateYieldReceipt {
+  requestedIds: string[];
+  response: DelegateToolResponse;
+}
+
 const bindingsByToken = new Map<string, DelegateToolBindingRecord>();
 const tokensByTaskSession = new Map<string, string>();
+const acceptedYieldByTaskSession = new Map<string, AcceptedDelegateYieldReceipt>();
+
+function normalizeYieldIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [
+    ...new Set(
+      raw
+        .map((id) => (typeof id === "string" || typeof id === "number" ? String(id).trim() : ""))
+        .filter(Boolean)
+    )
+  ];
+}
+
+/** Record the first server-accepted yield receipt for a turn so finalization can match it. */
+export function recordAcceptedDelegateYieldReceipt(
+  taskSessionId: string,
+  params: Record<string, unknown>,
+  response: DelegateToolResponse
+): void {
+  if (!taskSessionId || acceptedYieldByTaskSession.has(taskSessionId)) return;
+  const fromParams = normalizeYieldIds(params.request_ids);
+  const requestedIds =
+    fromParams.length > 0 ? fromParams : normalizeYieldIds(response.request_ids);
+  while (acceptedYieldByTaskSession.size >= MAX_ACCEPTED_YIELD_RECEIPTS) {
+    const oldestKey = acceptedYieldByTaskSession.keys().next().value;
+    if (oldestKey === undefined) break;
+    acceptedYieldByTaskSession.delete(oldestKey);
+  }
+  acceptedYieldByTaskSession.set(taskSessionId, { requestedIds, response });
+}
+
+/** Read the server-accepted yield receipt for an active turn without consuming it. */
+export function getAcceptedDelegateYieldReceipt(
+  taskSessionId: string
+): AcceptedDelegateYieldReceipt | undefined {
+  return taskSessionId ? acceptedYieldByTaskSession.get(taskSessionId) : undefined;
+}
+
+/** Consume the server-accepted yield receipt once the turn's runner finishes. */
+export function takeAcceptedDelegateYieldReceipt(
+  taskSessionId: string
+): AcceptedDelegateYieldReceipt | undefined {
+  if (!taskSessionId) return undefined;
+  const receipt = acceptedYieldByTaskSession.get(taskSessionId);
+  if (receipt) acceptedYieldByTaskSession.delete(taskSessionId);
+  return receipt;
+}
 
 function createCapabilityToken(): string {
   return randomBytes(32).toString("base64url");
@@ -41,6 +95,7 @@ export async function registerDelegateToolSession(input: {
   webContents: WebContents | undefined;
 }): Promise<AcpStdioMcpServer> {
   unregisterDelegateToolSession(input.taskSessionId);
+  acceptedYieldByTaskSession.delete(input.taskSessionId);
   const port = await waitForActiveBridgePort();
   const token = createCapabilityToken();
   const binding: DelegateToolBindingRecord = {
@@ -130,6 +185,7 @@ export async function handleDelegateToolHttpRequest(
       : await dispatchDelegateAction(binding, action, params);
     sendJson(res, 200, result);
     if (action === "yield_to_delegates" && result.ok && result.status === "running") {
+      recordAcceptedDelegateYieldReceipt(binding.taskSessionId, params, result);
       // Let the MCP response leave the socket before cancelling the ACP prompt;
       // otherwise the model may retry because it never observed acceptance.
       setImmediate(() => notifyDelegateYieldRequested(binding));

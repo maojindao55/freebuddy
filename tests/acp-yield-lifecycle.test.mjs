@@ -291,6 +291,27 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions,
               rawInput: { request_ids: ["req-1"] }
             });
             setImmediate(() => running.get("test-turn")?.yield());
+          } else if (mode === "yield-late-completed") {
+            notify({
+              sessionUpdate: "tool_call",
+              toolCallId: "yield-rejected",
+              title: "mcp_freebuddy_delegate_yield_to_delegates",
+              status: "in_progress",
+              rawInput: { request_ids: ["req-old"] }
+            });
+            notify({
+              sessionUpdate: "tool_call",
+              toolCallId: "yield-1",
+              title: "mcp_freebuddy_delegate_yield_to_delegates",
+              status: "pending",
+              rawInput: { request_ids: ["req-1"] }
+            });
+            notify({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "yield-1",
+              status: "in_progress"
+            });
+            setImmediate(() => running.get("test-turn")?.yield());
           }
           else if (mode.startsWith("yield")) running.get("test-turn").yield();
           else if (mode === "cancel" || mode === "stdin-cancel-error") running.get("test-turn").cancel();
@@ -364,6 +385,44 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions,
             });
             child.stderr.write("cancelled by client\n");
             close();
+          } else if (mode === "yield-late-completed") {
+            const acceptedPayload = JSON.stringify(
+              scenarioOptions?.acceptedYield?.response ?? {
+                ok: true,
+                status: "running",
+                request_ids: ["req-1"]
+              },
+              null,
+              2
+            );
+            notify({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "yield-rejected",
+              status: "completed",
+              rawOutput: JSON.stringify([{ type: "text", text: JSON.stringify({ ok: true }) }])
+            });
+            notify({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "yield-1",
+              status: "completed",
+              content: [{ type: "text", text: JSON.stringify({ ok: false, error: "already settled" }) }],
+              rawOutput: JSON.stringify([{ type: "text", text: JSON.stringify({ ok: false, error: "already settled" }) }])
+            });
+            notify({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "yield-1",
+              status: "completed",
+              content: [{ type: "text", text: acceptedPayload }],
+              rawOutput: JSON.stringify([{ type: "text", text: acceptedPayload }])
+            });
+            notify({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "yield-1",
+              status: "failed",
+              rawOutput: "Cancelled"
+            });
+            child.stderr.write("cancelled\n");
+            close();
           } else if (["yield-close", "cancel", "pi-cancel", "pi-cancel-thinking", "pi-yield"].includes(mode)) close();
           // yield-silent deliberately never replies or exits until killed.
         } else if (msg.method === "session/list") {
@@ -411,6 +470,7 @@ async function runScenario(t, mode, adapter = "codex-acp", warm, captureOptions,
     persistFileEditItems: (_sessionId, items) => items,
     createAcpTerminalManager: options => { terminalOptions = options; return { dispose: noop }; },
     logMain: () => ({ info: (...args) => traces.push(args), warn: (...args) => traces.push(args), error: (...args) => traces.push(args) }),
+    getAcceptedDelegateYieldReceipt: () => scenarioOptions?.acceptedYield,
     selectAcpSessionStartMode: acp.selectAcpSessionStartMode,
     mergeCliByokModelOption: (_agentId, _adapter, options) => options,
     hasCliByokModels: () => false,
@@ -604,7 +664,23 @@ for (const mode of ["yield-close", "yield-silent"]) {
 for (const captureOptions of [undefined, {}]) {
   test(`delegation yield drops post-yield cancel tool failures and stderr (${captureOptions ? "with fileCapture" : "without fileCapture"})`, async t => {
     const { finalizeDelegateToolCalls } = await import("../dist-electron/cli/delegationRunner.js");
-    const result = await runScenario(t, "yield-cancel-tool-fail", "claude-agent-acp", undefined, captureOptions);
+    const acceptedYield = {
+      requestedIds: ["req-1"],
+      response: {
+        ok: true,
+        status: "running",
+        request_ids: ["req-1"],
+        instruction: "Delegation wait accepted."
+      }
+    };
+    const result = await runScenario(
+      t,
+      "yield-cancel-tool-fail",
+      "claude-agent-acp",
+      undefined,
+      captureOptions,
+      { acceptedYield }
+    );
     assert.equal(result.events.find(e => e.type === "done")?.exitCode, 0);
     assert.equal(result.events.some(e => e.type === "error"), false);
     assert.equal(result.events.some(e => e.type === "stderr"), false);
@@ -614,11 +690,54 @@ for (const captureOptions of [undefined, {}]) {
     assert.equal(yieldItems.length, 1);
     assert.equal(yieldItems[0].status, "running");
     assert.equal(yieldItems[0].isError, undefined);
-    const finalized = finalizeDelegateToolCalls(streamedItems, true);
+    const finalized = finalizeDelegateToolCalls(streamedItems, true, acceptedYield);
     assert.equal(finalized.at(-1).status, "completed");
     assert.equal(finalized.at(-1).tool, "mcp__freebuddy-delegate__yield_to_delegates");
+    const receipt = JSON.parse(finalized.at(-1).output);
+    assert.equal(receipt.ok, true);
+    assert.deepEqual(receipt.request_ids, ["req-1"]);
   });
 }
+
+test("delegation yield preserves matching late completed receipt while dropping mismatched and cancel frames", async t => {
+  const { finalizeDelegateToolCalls } = await import("../dist-electron/cli/delegationRunner.js");
+  const acceptedYield = {
+    requestedIds: ["req-1"],
+    response: {
+      ok: true,
+      status: "running",
+      request_ids: ["req-1"],
+      instruction: "Delegation wait accepted."
+    }
+  };
+  const result = await runScenario(
+    t,
+    "yield-late-completed",
+    "pi-acp",
+    undefined,
+    {},
+    { acceptedYield }
+  );
+  assert.equal(result.events.find(e => e.type === "done")?.exitCode, 0);
+  assert.equal(result.events.some(e => e.type === "error"), false);
+  assert.equal(result.events.some(e => e.type === "stderr"), false);
+  assert.equal(result.metricSnapshots.at(-1).status, "yielded");
+  const streamedItems = result.events.flatMap(e => e.type === "items" ? e.items : []);
+  const yield1Items = streamedItems.filter(item => item.kind === "tool-call" && item.id === "yield-1");
+  const rejectedItems = streamedItems.filter(item => item.kind === "tool-call" && item.id === "yield-rejected");
+  assert.equal(yield1Items.some(item => item.status === "failed" || item.isError === true), false);
+  const completedItem = yield1Items.find(item => item.status === "completed");
+  assert.ok(completedItem);
+  const parsedOutput = JSON.parse(JSON.parse(completedItem.output)[0].text);
+  assert.equal(parsedOutput.ok, true);
+  assert.deepEqual(parsedOutput.request_ids, ["req-1"]);
+  assert.equal(rejectedItems.some(item => item.status === "completed"), false);
+
+  const finalized = finalizeDelegateToolCalls(streamedItems, true, acceptedYield);
+  assert.equal(finalized.length, streamedItems.length + 1);
+  assert.equal(finalized.at(-1).id, "yield-rejected");
+  assert.equal(finalized.at(-1).status, "failed");
+});
 
 
 test("ACP metrics exclude initialization and resumed replay, measure before UI delivery, and retain turn usage", async t => {

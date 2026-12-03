@@ -241,7 +241,9 @@ describe("reconnect", () => {
   test("attempts back off with jitter behind a single timer", () => {
     const h = harness();
     goOnline(h);
-    h.hub.last().fireClose(1006, "gone");
+    const closedTask = h.hub.last();
+    closedTask.fireClose(1006, "gone");
+    assert.equal(closedTask.closedCode, 1006, "a native close event must not call close again");
 
     const first = h.socket.getSnapshot();
     assert.equal(first.status, "backoff");

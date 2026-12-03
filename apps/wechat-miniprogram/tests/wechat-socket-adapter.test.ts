@@ -104,17 +104,23 @@ describe("wechat socket adapter", () => {
     );
   });
 
-  test("translates close code and reason into wx object form", () => {
+  test("translates close options and handles a delayed failure for a missing task", () => {
     const raw = createStrictRawTask();
     const adapted = adaptWechatSocketTask(raw.task);
+    const errors: SocketErrorEvent[] = [];
+    adapted.onError((event) => errors.push(event));
 
-    adapted.close(1000, "client_close");
+    adapted.close(1000, "signed_out");
     adapted.close();
 
-    assert.deepEqual(raw.closes, [
-      { code: 1000, reason: "client_close" },
+    assert.deepEqual(raw.closes.map(({ code, reason }) => ({ code, reason })), [
+      { code: 1000, reason: "signed_out" },
       { code: 1000, reason: "client_close" }
     ]);
+    const fail = raw.closes[0].fail;
+    assert.ok(fail);
+    fail({ errMsg: "closeSocket:fail wcwss taskID not exist" });
+    assert.deepEqual(errors, []);
   });
 
   test("an asynchronous send failure surfaces through onError, without the frame", () => {
@@ -183,6 +189,8 @@ describe("wechat socket adapter", () => {
 
     assert.equal(raw.sends.length, 1);
     assert.equal(raw.sends[0].data, "frame-1");
-    assert.deepEqual(raw.closes, [{ code: 1000, reason: "client_close" }]);
+    assert.equal(raw.closes.length, 1);
+    assert.equal(raw.closes[0].code, 1000);
+    assert.equal(raw.closes[0].reason, "client_close");
   });
 });

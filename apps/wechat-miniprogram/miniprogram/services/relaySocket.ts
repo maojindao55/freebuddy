@@ -512,6 +512,7 @@ export function createRelaySocket(options: RelaySocketOptions): RelaySocket {
       if (myGeneration !== generation) {
         return;
       }
+      socket = null;
       handleTransportClosed(`连接已关闭 (${event.code})`);
     });
     task.onError((event) => {

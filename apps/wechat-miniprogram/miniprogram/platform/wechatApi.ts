@@ -338,7 +338,13 @@ export function adaptWechatSocketTask(task: WechatSocketTask): SocketTaskLike {
 
     close(code, reason) {
       try {
-        task.close({ code: code ?? 1000, reason: reason ?? "client_close" });
+        task.close({
+          code: code ?? 1000,
+          reason: reason ?? "client_close",
+          fail: () => {
+            // The transport has already detached this task.
+          }
+        });
       } catch {
         // Mirror the previous contract: a socket that refuses to close must not take down the caller.
       }

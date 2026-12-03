@@ -231,7 +231,9 @@ test("spawn failure broadcasts terminal events and metrics to the owning WebUI b
   assert.equal(getSessionOwner(args.sessionId), null);
 });
 
-test("spawn error task write failure keeps the shared conversation claim until SQLite recovery", async (t) => {
+test("spawn error task write failure keeps the shared conversation claim until SQLite recovery", {
+  skip: process.versions.electron ? false : "requires the Electron SQLite binding"
+}, async (t) => {
   const database = new Database(":memory:");
   migrate(database);
   setDbForTest(database);

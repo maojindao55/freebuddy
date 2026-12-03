@@ -18,7 +18,10 @@ async function loadConversationUtils() {
       module: ts.ModuleKind.ES2022,
       target: ts.ScriptTarget.ES2022
     }
-  }).outputText;
+  }).outputText.replaceAll(
+    '"../../electron/shared/conversationTitle"',
+    JSON.stringify(import.meta.resolve("../dist-electron/shared/conversationTitle.js"))
+  );
   const temporaryDirectory = fs.mkdtempSync(
     path.join(testDirectory, ".conversation-utils-")
   );

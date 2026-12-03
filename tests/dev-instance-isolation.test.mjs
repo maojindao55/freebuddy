@@ -22,9 +22,11 @@ test("main.ts and App.tsx show dev badge and isolate userData in dev mode", () =
 
 test("explicit read-only remote development uses only the fixed isolated userData path", () => {
   const main = read("../electron/main.ts");
+  const startupConfig = read("../electron/remote/localDevelopment.ts");
   const launcher = read("../scripts/dev-readonly-remote-electron.mjs");
 
-  assert.match(main, /!app\.isPackaged\s*&&\s*process\.env\.FB_REMOTE_READONLY_DEV\s*===\s*"1"/);
+  assert.match(main, /!app\.isPackaged\s*&&\s*remoteDevelopmentStartupConfiguration\.readOnlyRequested/);
+  assert.match(startupConfig, /readOnlyRequested\s*=\s*environment\.FB_REMOTE_READONLY_DEV\s*===\s*"1"/);
   assert.match(main, /fs\.realpathSync\(path\.resolve\(process\.cwd\(\)\)\)/);
   assert.match(main, /fs\.existsSync\(path\.join\(repositoryRoot, "package\.json"\)\)/);
   assert.match(main, /path\.resolve\(repositoryRoot, "\.local", "readonly-remote-desktop-user-data"\)/);

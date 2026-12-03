@@ -24,12 +24,13 @@ var (
 // WSConn encapsulates a WebSocket connection with isolated reader/writer loops,
 // bounded send queues, and graceful/backpressure closure semantics.
 type WSConn struct {
-	id            string
-	role          string
-	hostID        string
-	adminID       string
-	tokenFamilyID string
-	remoteAddr    string
+	accountSubject string
+	id             string
+	role           string
+	hostID         string
+	adminID        string
+	tokenFamilyID  string
+	remoteAddr     string
 
 	ws            *websocket.Conn
 	sendQueue     chan []byte
@@ -211,6 +212,12 @@ func (c *WSConn) AdminID() string {
 func (c *WSConn) SetAdminID(adminID string) {
 	c.adminID = adminID
 }
+
+// SetAccountSubject sets the authenticated account before the connection is registered.
+// For hosts it is the owner of the authenticated binding.
+func (c *WSConn) SetAccountSubject(subject string) { c.accountSubject = subject }
+
+func (c *WSConn) AccountSubject() string { return c.accountSubject }
 
 // TokenFamilyID returns the admin session token family ID if authenticated as admin.
 func (c *WSConn) TokenFamilyID() string {

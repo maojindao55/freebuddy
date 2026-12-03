@@ -44,6 +44,7 @@ type Pairing struct {
 // Private keys are NEVER stored on the relay. Only public keys.
 type Host struct {
 	ID           string
+	OwnerSubject string
 	KeyID        string
 	PublicKey    string
 	DisplayName  string
@@ -53,15 +54,23 @@ type Host struct {
 	BindingEpoch int64
 }
 
+type OwnedHost struct {
+	ID          string
+	DisplayName string
+}
+
 // PairingStore defines the persistence interface for pairings and hosts.
 type PairingStore interface {
 	CreatePairing(ctx context.Context, p *Pairing) error
 	GetPairing(ctx context.Context, id string) (*Pairing, error)
 	ClaimPairing(ctx context.Context, pairingID string, secretHash string, now time.Time) (*Host, error)
+	ClaimPairingForOwner(ctx context.Context, pairingID, secretHash, ownerSubject string, now time.Time) (*Host, error)
 	CancelPairing(ctx context.Context, pairingID, hostID, secretHash string, now time.Time) error
 	RevokeHost(ctx context.Context, hostID string, now time.Time) error
+	RevokeHostForOwner(ctx context.Context, hostID, ownerSubject string, now time.Time) error
 	GetHost(ctx context.Context, id string) (*Host, error)
 	IsHostActive(ctx context.Context, hostID string) (bool, error)
+	ListOwnedHosts(ctx context.Context, ownerSubject string) ([]OwnedHost, error)
 }
 
 // SQLitePairingStore implements PairingStore backed by SQLite.
@@ -174,6 +183,10 @@ func (s *SQLitePairingStore) GetPairing(ctx context.Context, id string) (*Pairin
 // It verifies existence, non-expiration, single-use, secret hash correctness,
 // host collision, marks the pairing claimed, and inserts/activates the host.
 func (s *SQLitePairingStore) ClaimPairing(ctx context.Context, pairingID string, secretHash string, now time.Time) (*Host, error) {
+	return s.ClaimPairingForOwner(ctx, pairingID, secretHash, "", now)
+}
+
+func (s *SQLitePairingStore) ClaimPairingForOwner(ctx context.Context, pairingID, secretHash, ownerSubject string, now time.Time) (*Host, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
@@ -254,8 +267,8 @@ func (s *SQLitePairingStore) ClaimPairing(ctx context.Context, pairingID string,
 
 	// 6. Insert or activate host, advancing binding_epoch on every claim so
 	// re-binds of the same hostId (even with the same key) are distinguishable.
-	hostQuery := `INSERT INTO hosts (id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at, binding_epoch)
-	              VALUES (?, ?, ?, ?, ?, NULL, NULL, 1)
+	hostQuery := `INSERT INTO hosts (id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at, binding_epoch, owner_subject)
+	              VALUES (?, ?, ?, ?, ?, NULL, NULL, 1, ?)
 	              ON CONFLICT(id) DO UPDATE SET
 	                key_id = excluded.key_id,
 	                public_key = excluded.public_key,
@@ -263,8 +276,9 @@ func (s *SQLitePairingStore) ClaimPairing(ctx context.Context, pairingID string,
 	                paired_at = excluded.paired_at,
 	                last_seen_at = NULL,
 	                revoked_at = NULL,
+	                owner_subject = excluded.owner_subject,
 	                binding_epoch = hosts.binding_epoch + 1`
-	if _, err := tx.ExecContext(ctx, hostQuery, p.HostID, p.KeyID, p.PublicKey, p.DisplayName, nowStr); err != nil {
+	if _, err := tx.ExecContext(ctx, hostQuery, p.HostID, p.KeyID, p.PublicKey, p.DisplayName, nowStr, ownerSubject); err != nil {
 		return nil, fmt.Errorf("failed to insert or update host: %w", err)
 	}
 
@@ -282,6 +296,7 @@ func (s *SQLitePairingStore) ClaimPairing(ctx context.Context, pairingID string,
 
 	return &Host{
 		ID:           p.HostID,
+		OwnerSubject: ownerSubject,
 		KeyID:        p.KeyID,
 		PublicKey:    p.PublicKey,
 		DisplayName:  p.DisplayName,
@@ -350,6 +365,10 @@ func (s *SQLitePairingStore) CancelPairing(ctx context.Context, pairingID, hostI
 // revocations of an already-revoked host are idempotent and do not cancel new
 // pairings created after revocation.
 func (s *SQLitePairingStore) RevokeHost(ctx context.Context, hostID string, now time.Time) error {
+	return s.RevokeHostForOwner(ctx, hostID, "", now)
+}
+
+func (s *SQLitePairingStore) RevokeHostForOwner(ctx context.Context, hostID, ownerSubject string, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin revocation: %w", err)
@@ -357,12 +376,16 @@ func (s *SQLitePairingStore) RevokeHost(ctx context.Context, hostID string, now 
 	defer tx.Rollback()
 
 	var revokedNullStr sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT revoked_at FROM hosts WHERE id = ?`, hostID).Scan(&revokedNullStr)
+	var storedOwner string
+	err = tx.QueryRowContext(ctx, `SELECT revoked_at, owner_subject FROM hosts WHERE id = ?`, hostID).Scan(&revokedNullStr, &storedOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrHostNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("failed to query host for revocation: %w", err)
+	}
+	if ownerSubject != "" && ownerSubject != storedOwner {
+		return ErrHostNotFound
 	}
 
 	if revokedNullStr.Valid {
@@ -411,7 +434,7 @@ func (s *SQLitePairingStore) RevokeHost(ctx context.Context, hostID string, now 
 
 // GetHost retrieves a host record by ID.
 func (s *SQLitePairingStore) GetHost(ctx context.Context, id string) (*Host, error) {
-	query := `SELECT id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at, binding_epoch
+	query := `SELECT id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at, binding_epoch, owner_subject
 	          FROM hosts WHERE id = ?`
 	row := s.db.QueryRowContext(ctx, query, id)
 
@@ -422,7 +445,7 @@ func (s *SQLitePairingStore) GetHost(ctx context.Context, id string) (*Host, err
 		revokedNullStr  sql.NullString
 	)
 
-	if err := row.Scan(&h.ID, &h.KeyID, &h.PublicKey, &h.DisplayName, &pairedAtStr, &lastSeenNullStr, &revokedNullStr, &h.BindingEpoch); err != nil {
+	if err := row.Scan(&h.ID, &h.KeyID, &h.PublicKey, &h.DisplayName, &pairedAtStr, &lastSeenNullStr, &revokedNullStr, &h.BindingEpoch, &h.OwnerSubject); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrHostNotFound
 		}
@@ -455,6 +478,28 @@ func (s *SQLitePairingStore) GetHost(ctx context.Context, id string) (*Host, err
 	}
 
 	return &h, nil
+}
+
+func (s *SQLitePairingStore) AdoptLegacyHosts(ctx context.Context, ownerSubject string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE hosts SET owner_subject = ? WHERE owner_subject = ''`, ownerSubject)
+	return err
+}
+
+func (s *SQLitePairingStore) ListOwnedHosts(ctx context.Context, ownerSubject string) ([]OwnedHost, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, display_name FROM hosts WHERE owner_subject = ? AND revoked_at IS NULL ORDER BY paired_at DESC, id`, ownerSubject)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	hosts := make([]OwnedHost, 0)
+	for rows.Next() {
+		var host OwnedHost
+		if err := rows.Scan(&host.ID, &host.DisplayName); err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, rows.Err()
 }
 
 // IsHostActive checks whether a host exists and is not revoked.

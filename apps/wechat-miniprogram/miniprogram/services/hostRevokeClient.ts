@@ -1,11 +1,9 @@
 /**
- * Companion HTTP client for the administrator's emergency host revocation.
+ * Companion HTTP client for removing a bound computer.
  *
  *   POST /v1/hosts/revoke   admin access token + { hostId } -> { hostId, revoked: true }
  *
- * This is the one narrow write the mini program performs in the read-only stage (W4): it unlinks
- * the currently selected host from the unique administrator. It is not a general host API and the
- * client deliberately cannot express anything else.
+ * Revocation unlinks the target host from the account that owns it.
  *
  * Deliberate properties:
  *
@@ -44,7 +42,7 @@ export type HostRevokeFailureKind =
   | "unauthorized"
   /** No such bound host (404); it is already gone. */
   | "not_found"
-  /** The WeChat account is not the unique administrator. Terminal. */
+  /** The current account is forbidden from revoking this host. */
   | "non_admin"
   /** No credential was available locally, so nothing was sent. */
   | "missing_credential"
@@ -86,14 +84,14 @@ export interface HostRevokeClientOptions {
 }
 
 const FAILURE_MESSAGES: Readonly<Record<HostRevokeFailureKind, string>> = {
-  unauthorized: "登录状态已失效（401），请重新登录后再撤销主机。",
-  not_found: "该主机不存在或已解除绑定（404），无需再次撤销。",
-  non_admin: "当前微信账号不是唯一管理员，无法撤销主机。",
-  missing_credential: "请先完成微信管理员登录，再撤销主机。",
-  invalid_request: "主机标识无效，未发送撤销请求。",
+  unauthorized: "登录状态已失效（401），请重新登录后再删除电脑。",
+  not_found: "这台电脑不存在或已解除绑定（404），请刷新电脑列表。",
+  non_admin: "当前微信账号无权删除这台电脑。",
+  missing_credential: "请先使用微信登录，再删除电脑。",
+  invalid_request: "电脑标识无效，请刷新列表后重试。",
   unsupported_version: "客户端协议版本不受支持，请升级小程序。",
-  network: "网络不可用，未能撤销主机；绑定仍然有效，可稍后重试。",
-  invalid_response: "Relay 响应不符合协议 v1，已拒绝撤销结果。",
+  network: "网络异常，暂时无法确认删除结果。请检查网络后重试。",
+  invalid_response: "服务响应异常，暂时无法确认删除结果。请刷新列表后重试。",
   rate_limited: "请求过于频繁，请稍后再试。",
   server_error: "Relay 暂时不可用，请稍后重试。"
 };

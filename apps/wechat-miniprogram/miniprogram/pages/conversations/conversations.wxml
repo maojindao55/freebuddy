@@ -1,28 +1,50 @@
 <template name="conversationRow">
   <view
-    class="row row--tap"
-    hover-class="row--hover"
+    class="conv-row"
+    hover-class="conv-row--hover"
     data-id="{{item.id}}"
     bindtap="onOpenConversation"
   >
-    <view class="dot {{item.hasPendingDecision ? 'dot--warn' : item.isRunning ? 'dot--ok' : 'dot--neutral'}}" />
-    <view class="row-main">
-      <view class="conv-top">
-        <view class="row-title conv-top__title">{{item.title}}</view>
-        <text class="conv-time mono">{{item.updatedAt}}</text>
+    <view class="conv-row__main">
+      <view class="conv-row__line">
+        <view class="conv-row__title-group">
+          <image
+            wx:if="{{item.agent.iconSrc}}"
+            class="conv-row__avatar"
+            src="{{item.agent.iconSrc}}"
+            mode="aspectFit"
+            webp="{{true}}"
+            data-key="{{item.agent.iconKey}}"
+            binderror="onAgentAvatarError"
+          />
+          <image
+            wx:else
+            class="conv-row__avatar conv-row__avatar--fallback"
+            src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+            mode="aspectFit"
+          />
+          <text class="conv-row__title {{item.isRunning || item.hasPendingDecision || item.isUnread ? 'conv-row__title--active' : ''}} {{item.archived ? 'conv-row__title--archived' : ''}}">{{item.title}}</text>
+        </view>
+        <view class="conv-row__right">
+          <view
+            wx:if="{{item.hasPendingDecision || item.isRunning || item.isUnread}}"
+            class="dot conv-row__dot {{item.hasPendingDecision ? 'dot--warn' : item.isRunning ? 'dot--ok dot--pulse' : item.unreadKind === 'failure' ? 'dot--error' : 'dot--unread'}}"
+          />
+          <text class="conv-row__time">{{item.updatedAt}}</text>
+          <view class="icon-chevron icon-chevron--right conv-row__arrow" />
+        </view>
       </view>
-      <view class="conv-meta" wx:if="{{item.hasBadges}}">
+      <view class="conv-row__badges" wx:if="{{item.hasBadges}}">
         <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
         <view class="badge badge--ok conv-badge" wx:if="{{item.isRunning}}">运行中</view>
         <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
       </view>
     </view>
-    <text class="chevron">›</text>
   </view>
 </template>
 
 <view class="theme-root theme--{{theme}}">
-<view class="page">
+<view class="page page--tab conv-page">
   <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
     <view class="banner-dot" />
     <view class="banner-body">
@@ -36,10 +58,21 @@
     >重连</button>
   </view>
 
-  <view class="list-meta">
-    <text class="section-title">{{totalProjectCount ? '项目 · ' + totalProjectCount : (items.length ? items.length + ' 个会话' : '会话列表')}}</text>
-    <button wx:if="{{canOpenCreate}}" class="btn btn--primary btn--sm" bindtap="onOpenCreate">新建会话</button>
-    <text wx:elif="{{!createForm && !createPending && !createUnknown}}" class="muted">下拉刷新</text>
+  <view class="conv-toolbar">
+    <view class="conv-toolbar__context" wx:if="{{hostName}}" hover-class="row--hover" bindtap="onOpenHome">
+      <view class="dot {{hostOnline ? 'dot--ok' : 'dot--neutral'}}" />
+      <text class="conv-toolbar__host">{{hostName}}</text>
+      <text class="conv-toolbar__sep">·</text>
+      <text class="conv-toolbar__summary">{{totalProjectCount ? totalProjectCount + ' 个项目' : (items.length ? items.length + ' 条会话' : '会话列表')}}</text>
+    </view>
+    <view class="conv-toolbar__context" wx:else>
+      <text class="conv-toolbar__summary">{{totalProjectCount ? totalProjectCount + ' 个项目' : (items.length ? items.length + ' 条会话' : '会话列表')}}</text>
+    </view>
+    <button wx:if="{{canOpenCreate}}" class="btn btn--primary btn--sm conv-new-btn" bindtap="onOpenCreate">
+      <view class="icon-plus icon-plus--sm" />
+      <text>新建</text>
+    </button>
+    <text wx:elif="{{!createForm && !createPending && !createUnknown}}" class="conv-toolbar__hint">下拉刷新</text>
   </view>
 
   <view class="card create-card" wx:if="{{createForm || createPending || createUnknown || createError}}">
@@ -68,7 +101,7 @@
         >
           <view class="create-select {{createForm.projectIndex < 0 ? 'create-select--placeholder' : ''}} {{!createForm.projects.items.length ? 'create-select--disabled' : ''}}">
             <text class="create-select__text">{{createForm.projectIndex >= 0 ? createForm.projects.items[createForm.projectIndex].name : '选择项目'}}</text>
-            <text class="create-select__arrow">›</text>
+            <view class="icon-chevron icon-chevron--down create-select__chevron" />
           </view>
         </picker>
         <text class="muted" wx:if="{{createForm.projects.loading}}">正在加载项目…</text>
@@ -90,7 +123,7 @@
         >
           <view class="create-select {{createForm.agentIndex < 0 ? 'create-select--placeholder' : ''}} {{!createForm.agents.items.length ? 'create-select--disabled' : ''}}">
             <text class="create-select__text">{{createForm.agentIndex >= 0 ? createForm.agents.items[createForm.agentIndex].name : '选择 Agent'}}</text>
-            <text class="create-select__arrow">›</text>
+            <view class="icon-chevron icon-chevron--down create-select__chevron" />
           </view>
         </picker>
         <text class="muted" wx:if="{{createForm.agents.loading}}">正在加载 Agent…</text>
@@ -141,20 +174,24 @@
 
   <block wx:if="{{visibleProjectGroups.length}}">
     <view
-      class="card project-card"
+      class="project-group {{group.expanded ? 'project-group--expanded' : ''}} {{!group.expanded && group.hasPendingDecision ? 'project-group--warn' : (!group.expanded && group.hasRunning) ? 'project-group--active' : ''}}"
       wx:for="{{visibleProjectGroups}}"
       wx:for-item="group"
       wx:key="projectId"
     >
       <view class="project-head">
         <view
-          class="project-head__toggle"
+          class="project-head__main"
           hover-class="row--hover"
           data-project-id="{{group.projectId}}"
           bindtap="onToggleProject"
         >
-          <text class="project-head__caret {{group.expanded ? 'project-head__caret--open' : ''}}">▸</text>
-          <view class="project-head__name">{{group.name}}</view>
+          <image
+            class="project-folder-icon"
+            mode="aspectFit"
+            src="/assets/icons/folder{{group.expanded ? '-open' : ''}}-{{group.hasPendingDecision ? 'warn' : group.hasRunning ? 'active' : 'default'}}-{{theme}}.png"
+          />
+          <text class="project-head__name">{{group.name}}</text>
           <view
             class="badge badge--warn conv-badge"
             wx:if="{{!group.expanded && group.hasPendingDecision}}"
@@ -163,26 +200,27 @@
             class="badge badge--ok conv-badge"
             wx:elif="{{!group.expanded && group.hasRunning}}"
           >运行中</view>
-          <text class="project-head__count mono">{{group.totalCount}}</text>
+          <text class="project-head__count">{{group.totalCount}}</text>
+          <view class="icon-chevron project-head__chevron {{group.expanded ? 'project-head__chevron--open' : ''}}" />
         </view>
         <view
           class="project-head__add"
-          hover-class="row--hover"
+          hover-class="project-head__add--active"
           wx:if="{{canOpenCreate}}"
           data-project-id="{{group.projectId}}"
           catchtap="onOpenCreateInProject"
         >
-          <text>+</text>
+          <view class="icon-plus" />
         </view>
       </view>
 
-      <view class="project-body" wx:if="{{group.expanded}}">
-        <view class="row-list" wx:if="{{group.visibleItems.length}}">
+      <view class="project-sheet" wx:if="{{group.expanded}}">
+        <view class="conv-list" wx:if="{{group.visibleItems.length}}">
           <template
             is="conversationRow"
             wx:for="{{group.visibleItems}}"
             wx:key="id"
-            data="{{item}}"
+            data="{{item, theme}}"
           />
         </view>
         <view class="project-empty" wx:else>
@@ -190,22 +228,24 @@
         </view>
 
         <view
-          class="project-more"
+          class="sheet-more"
           hover-class="row--hover"
           wx:if="{{group.hiddenCount > 0}}"
           data-project-id="{{group.projectId}}"
           bindtap="onShowAllInProject"
         >
           <text>展开其余 {{group.hiddenCount}} 条会话</text>
+          <view class="icon-chevron icon-chevron--down sheet-more__chevron" />
         </view>
         <view
-          class="project-more"
+          class="sheet-more"
           hover-class="row--hover"
           wx:elif="{{group.canLoadMore || group.loadingMore}}"
           data-project-id="{{group.projectId}}"
           bindtap="onLoadMoreInProject"
         >
-          <text>{{group.loadingMore ? '正在加载该项目会话…' : '加载该项目更多会话'}}</text>
+          <text>{{group.loadingMore ? '正在加载更多会话…' : '加载更多会话'}}</text>
+          <view wx:if="{{!group.loadingMore}}" class="icon-chevron icon-chevron--down sheet-more__chevron" />
         </view>
       </view>
     </view>
@@ -218,20 +258,21 @@
   </block>
 
   <block wx:if="{{visibleRecentItems.length}}">
-    <view class="list-subhead" wx:if="{{visibleProjectGroups.length}}">
-      <text class="section-title">其他会话 · {{recentItems.length}}</text>
+    <view class="group-label list-subhead" wx:if="{{visibleProjectGroups.length}}">
+      <text>其他会话</text>
+      <text class="mono">{{recentItems.length}}</text>
     </view>
-    <view class="card conv-card">
-      <view class="row-list">
+    <view class="project-sheet recent-sheet">
+      <view class="conv-list">
         <template
           is="conversationRow"
           wx:for="{{visibleRecentItems}}"
           wx:key="id"
-          data="{{item}}"
+          data="{{item, theme}}"
         />
       </view>
       <view
-        class="project-more"
+        class="sheet-more"
         hover-class="row--hover"
         wx:if="{{hiddenRecentCount > 0 || (showAllRecent && recentItems.length > 8)}}"
         bindtap="onToggleShowAllRecent"

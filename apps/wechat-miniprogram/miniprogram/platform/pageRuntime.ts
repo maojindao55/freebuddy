@@ -31,6 +31,8 @@ export interface PageRuntime {
   navigateTo(url: string): void;
   navigateBack(delta?: number): void;
   reLaunch(url: string): void;
+  switchTab(url: string): void;
+  setTabBarBadge?(index: number, count: number): void;
   scrollToBottom?(): void;
   showToast(options: ToastOptions): void;
   showConfirm(options: ConfirmOptions): Promise<boolean>;
@@ -43,6 +45,30 @@ export interface WxPageLike {
   navigateTo(option: { url: string; fail?: (error: { errMsg: string }) => void }): void;
   navigateBack(option?: { delta?: number }): void;
   reLaunch(option: { url: string }): void;
+  switchTab(option: { url: string; fail?: (error: { errMsg: string }) => void }): void;
+  setTabBarStyle?(option: {
+    color?: string;
+    selectedColor?: string;
+    backgroundColor?: string;
+    borderStyle?: "black" | "white";
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  setTabBarItem?(option: {
+    index: number;
+    text?: string;
+    iconPath?: string;
+    selectedIconPath?: string;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  setTabBarBadge?(option: {
+    index: number;
+    text: string;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  removeTabBarBadge?(option: {
+    index: number;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
   pageScrollTo?(option: { scrollTop: number; duration?: number; fail?: (error: { errMsg: string }) => void }): void;
   showToast(option: { title: string; icon?: string; duration?: number }): void;
   showModal(option: {
@@ -99,6 +125,29 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
       host.reLaunch({ url });
     },
 
+    switchTab(url) {
+      host.switchTab({ url, fail: () => undefined });
+    },
+
+    setTabBarBadge(index, count) {
+      try {
+        if (count > 0) {
+          host.setTabBarBadge?.({
+            index,
+            text: count > 99 ? "99+" : String(count),
+            fail: () => undefined
+          });
+        } else {
+          host.removeTabBarBadge?.({
+            index,
+            fail: () => undefined
+          });
+        }
+      } catch {
+        // Best-effort native tab bar badge update.
+      }
+    },
+
     scrollToBottom() {
       host.pageScrollTo?.({
         scrollTop: 999999,
@@ -125,11 +174,12 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
           }
         };
         try {
+          // WeChat rejects explicitly undefined values for optional button labels.
           host.showModal({
             title: options.title,
             content: options.content,
-            confirmText: options.confirmText,
-            cancelText: options.cancelText,
+            ...(options.confirmText === undefined ? {} : { confirmText: options.confirmText }),
+            ...(options.cancelText === undefined ? {} : { cancelText: options.cancelText }),
             success: (result) => settle(result.confirm === true),
             // A modal that cannot be shown must not approve a destructive action.
             fail: () => settle(false)
@@ -174,6 +224,30 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
       } catch {
         // Best-effort native background text style update.
       }
+      try {
+        host.setTabBarStyle?.({
+          color: dark ? "#8b95a7" : "#64748b",
+          selectedColor: dark ? "#34d399" : "#059669",
+          backgroundColor: dark ? "#0f141f" : "#ffffff",
+          borderStyle: dark ? "white" : "black",
+          fail: () => undefined
+        });
+      } catch {
+        // Best-effort native tab bar chrome update.
+      }
+      const suffix = dark ? "dark" : "light";
+      (["overview", "conversations", "settings"] as const).forEach((name, index) => {
+        try {
+          host.setTabBarItem?.({
+            index,
+            iconPath: `assets/tabbar/${name}-${suffix}.png`,
+            selectedIconPath: `assets/tabbar/${name}-active-${suffix}.png`,
+            fail: () => undefined
+          });
+        } catch {
+          // Best-effort native tab bar icon update.
+        }
+      });
     }
   };
 }

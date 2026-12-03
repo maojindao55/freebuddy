@@ -159,7 +159,6 @@ describe("home view", () => {
     // The emergency revoke action belongs to the WeChat administrator only.
     assert.equal(view.selectedHostId, "host-1");
     assert.equal(view.canRevokeHost, false);
-    assert.match(view.revokeHint, /重新扫码配对/);
   });
 
   test("without a snapshot the home view says so instead of inventing a host", () => {
@@ -208,6 +207,66 @@ describe("home view", () => {
     assert.equal(none.canRevokeHost, false);
     assert.equal(none.canOpenPairing, false);
   });
+
+  test("activeRuns on home resolve conversation title, project name, time and agent avatar consistently with conversation list", () => {
+    const host = createHostStore();
+    const payload = pickSnapshotPayload(
+      snapshotPayload("host-1", 5, {
+        projects: [{ projectId: "proj-1", name: "FreeBuddy", updatedAt: ISOTIME }],
+        agents: [{ agentId: "cli-codex-acp", name: "Codex", available: true }],
+        activeRuns: [
+          {
+            runId: "run-99",
+            conversationId: "conv-42",
+            agentId: "cli-codex-acp",
+            status: "running",
+            startedAt: "2026-09-14T10:00:00.000Z"
+          }
+        ],
+        pendingDecisions: [
+          {
+            decisionId: "dec-1",
+            kind: "permission",
+            runId: "run-99",
+            conversationId: "conv-42",
+            summary: "允许写入文件？"
+          }
+        ]
+      })
+    );
+    assert.ok(payload !== null);
+    host.replaceFromSnapshot(payload, 1_000);
+
+    const conversations = createConversationStore();
+    conversations.replaceFromSnapshot([
+      conversationSummary({
+        conversationId: "conv-42",
+        projectId: "proj-1",
+        title: "优化底导和会话列表 UI",
+        updatedAt: "2026-09-14T10:05:00.000Z"
+      }) as unknown as ConversationSummary
+    ]);
+
+    const view = buildHomeView({
+      connection: connectionState("online"),
+      host: host.getState(),
+      conversations: conversations.getState(),
+      nowMs: Date.parse("2026-09-14T12:00:00.000Z"),
+      environmentName: "prod",
+      credentialSource: "wechat_code",
+      selectedHostId: "host-1"
+    });
+
+    assert.equal(view.activeRuns.length, 1);
+    const runRow = view.activeRuns[0];
+    assert.equal(runRow.title, "优化底导和会话列表 UI");
+    assert.equal(runRow.projectName, "FreeBuddy");
+    assert.equal(runRow.hasPendingDecision, true);
+    assert.equal(runRow.isRunning, true);
+    assert.equal(runRow.agent.iconSrc, "/assets/agents/openai.png");
+    assert.ok(runRow.updatedAt.length > 0);
+    assert.match(view.pendingDecisions[0].subtitle, /优化底导和会话列表 UI/);
+  });
 });
 
 describe("conversation list view", () => {
@@ -232,7 +291,48 @@ describe("conversation list view", () => {
     assert.equal(view.items[0].id, "c1");
     assert.equal(view.items[0].archived, true);
     assert.match(view.items[0].subtitle, /c1/);
+    assert.equal(view.items[0].agent.iconSrc, "");
     assert.equal(view.empty, false);
+  });
+
+  test("rows resolve agent icons from conversationAgents, fall back to run/host agents, and clear failed icons", () => {
+    const state = listState(
+      [
+        conversationSummary({ conversationId: "c-direct", title: "Direct icon" }),
+        conversationSummary({ conversationId: "c-remote", title: "LobeHub icon" }),
+        conversationSummary({ conversationId: "c-inferred", title: "Inferred from run" })
+      ],
+      {
+        conversationAgents: {
+          "c-direct": { agentId: "cli-claude-agent-acp", name: "ClaudeCode", iconKey: "claude" },
+          "c-remote": { name: "Custom", iconKey: "lobehub-custom" }
+        }
+      }
+    );
+    const runs = createRunStore();
+    runs.onRunStarted({
+      runId: "r1",
+      conversationId: "c-inferred",
+      agentId: "cli-codex-acp"
+    });
+    const view = buildConversationListView(
+      state,
+      connectionState("online"),
+      runs.getState(),
+      {
+        agents: [{ agentId: "cli-codex-acp", name: "Codex", available: true }]
+      }
+    );
+    const byId = Object.fromEntries(view.items.map((row) => [row.id, row.agent]));
+    assert.equal(byId["c-direct"].iconSrc, "/assets/agents/claude.png");
+    assert.match(byId["c-remote"].iconSrc, /lobehub-custom\.webp$/);
+    assert.equal(byId["c-inferred"].iconSrc, "/assets/agents/openai.png");
+
+    const degraded = buildConversationListView(state, connectionState("online"), undefined, {
+      failedAgentIcons: new Set(["lobehub-custom"])
+    });
+    const degradedRemote = degraded.items.find((row) => row.id === "c-remote");
+    assert.equal(degradedRemote?.agent.iconSrc, "");
   });
 
   test("an empty list is explained differently when the host is unreachable", () => {
@@ -522,6 +622,7 @@ describe("routes", () => {
     assert.equal(ROUTES.pairing, "/pages/pairing/pairing");
     assert.equal(ROUTES.home, "/pages/home/home");
     assert.equal(ROUTES.conversations, "/pages/conversations/conversations");
+    assert.equal(ROUTES.settings, "/pages/settings/settings");
     assert.equal(ROUTES.chat, "/pages/chat/chat");
   });
 

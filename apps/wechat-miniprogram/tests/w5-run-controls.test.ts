@@ -1036,16 +1036,42 @@ describe("W5 home page controls", () => {
   }
 
   test("renders activeRuns from snapshot and navigates only for reported conversations", async () => {
-    const { runtime, controller, last } = await homeFixture();
+    const { h, runtime, controller, last } = await homeFixture();
     const view = last();
     assert.equal(view.activeRuns.length, 1);
     assert.equal(view.activeRuns[0]?.conversationId, CONVERSATION);
+    assert.equal(view.activeRuns[0]?.title, "Alpha");
+    assert.equal(view.activeRuns[0]?.hasPendingDecision, true);
+
+    h.event("conversation.updated", conversationSummary({
+      conversationId: CONVERSATION,
+      title: "Alpha Renamed",
+      updatedAt: "2026-09-14T11:00:00.000Z"
+    }));
+    assert.equal(last().activeRuns[0]?.title, "Alpha Renamed");
 
     controller.openRunConversation("conv-forged");
     assert.equal(runtime.navigations.length, 0);
 
     controller.openRunConversation(CONVERSATION);
     assert.deepEqual(runtime.navigations, [`/pages/chat/chat?conversationId=${CONVERSATION}`]);
+
+    // When the run finishes while on Home, it transitions from activeRuns into unreadConversations until opened.
+    h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });
+    assert.equal(last().activeRuns.length, 0);
+    assert.equal(last().unreadConversations.length, 1);
+    assert.equal(last().unreadConversations[0]?.conversationId, CONVERSATION);
+    assert.equal(last().unreadConversations[0]?.title, "Alpha Renamed");
+    assert.equal(last().unreadConversations[0]?.unreadKind, "success");
+    assert.equal(last().unreadConversations[0]?.unreadLabel, "已完成");
+    assert.equal(last().isIdleReady, false);
+
+    controller.openUnreadConversation("conv-forged");
+    assert.equal(runtime.navigations.length, 1);
+
+    controller.openUnreadConversation(CONVERSATION);
+    assert.equal(runtime.navigations.length, 2);
+    assert.equal(last().unreadConversations.length, 0);
   });
 
   test("renders pendingDecisions, enforces double-tap/gate/forged checks, and clears row on ACK", async () => {

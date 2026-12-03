@@ -7,8 +7,9 @@ import { listProjects, projectKeyFromCwd, type Project } from "../cli/projects.j
 import { listTasks, readTaskLog } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
-import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary } from "@freebuddy/protocol/remote";
+import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary } from "@freebuddy/protocol/remote";
 import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresentation.js";
+import { getMainWindowPresence } from "../uiPresence.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
 
 const PAGE_MAX = 100;
@@ -254,6 +255,63 @@ export class SnapshotService {
     const projected = listConversations({ limit: projectId ? 1000 : PAGE_MAX })
       .map(c => projectRemoteConversation(c, folderMap));
     return projectId ? projected.filter(c => c.projectId === projectId) : projected;
+  }
+  conversationPage(projectId?: string, cursor?: string, limit?: number): RemoteMethodResultMap["conversation.list"] {
+    const folderMap = buildFolderToProjectIdMap(listProjects());
+    const matching = listConversations({ limit: projectId ? 1000 : PAGE_MAX })
+      .map(raw => ({ raw, summary: projectRemoteConversation(raw, folderMap) }))
+      .filter(entry => !projectId || entry.summary.projectId === projectId);
+    const { items: pagedEntries, nextCursor } = this.paged(matching, cursor, limit);
+    const icons = new Map(listOverrides().map(override => [override.id, override.icon]));
+    const members = listCliMembers();
+    const conversationAgents = Object.fromEntries(
+      pagedEntries
+        .filter(entry => ID.test(entry.summary.conversationId))
+        .map(({ raw, summary }) => {
+          const member = (raw.agentId ? members.find(candidate => candidate.id === raw.agentId) : undefined) ??
+            (raw.agentName ? members.find(candidate => candidate.name === raw.agentName) : undefined);
+          return [
+            summary.conversationId,
+            projectAgentPresentation({
+              agentId: raw.agentId ?? member?.id,
+              agentName: raw.agentName ?? member?.name,
+              adapter: raw.adapter ?? member?.cli.adapter
+            }, icons)
+          ];
+        })
+    );
+    const presence = getMainWindowPresence();
+    const rawUnread = new Map<string, ConversationUnreadInfo>();
+    if (presence) {
+      for (const item of presence.completedUnreadTasks) {
+        const parsedMs = Date.parse(item.completedAt);
+        if (Number.isFinite(parsedMs)) {
+          rawUnread.set(item.id, { kind: item.result, at: new Date(parsedMs).toISOString() });
+        }
+      }
+      if (presence.unreadConversations) {
+        for (const [convId, info] of Object.entries(presence.unreadConversations)) {
+          const parsedMs = Date.parse(info.at);
+          rawUnread.set(convId, {
+            kind: info.kind,
+            at: Number.isFinite(parsedMs) ? new Date(parsedMs).toISOString() : new Date(this.now()).toISOString()
+          });
+        }
+      }
+    }
+    const unreadConversations = Object.fromEntries(
+      pagedEntries.flatMap(({ summary }) => {
+        if (!ID.test(summary.conversationId)) return [];
+        const info = rawUnread.get(summary.conversationId);
+        return info ? [[summary.conversationId, info] as const] : [];
+      })
+    );
+    return {
+      items: pagedEntries.map(entry => entry.summary),
+      nextCursor,
+      conversationAgents,
+      ...(presence ? { unreadConversations } : {})
+    };
   }
   conversation(id: string) {
     const c = getConversation(id);

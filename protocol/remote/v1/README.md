@@ -76,7 +76,7 @@ The remote terminal milestone has been canceled. The `terminal.*` methods and ev
 
 Read methods may omit `idempotencyKey`. Write methods must send `idempotencyKey` and `expiresAt`. Clients must not mint a new idempotency key merely because the transport dropped.
 
-`message.list` responses may include `conversationAgent` and `messageAgents` for display. `messageAgents` is keyed by assistant message ID from the page and preserves the historical author when the conversation changes agents. An `iconKey` names an icon from the local client catalog or LobeHub. Older clients ignore these fields and Relay forwards the RPC result without interpreting its contents.
+`conversation.list` responses may include `conversationAgents` and `unreadConversations` (both keyed by `conversationId` from the page) and `message.list` responses may include `conversationAgent` and `messageAgents` for display. `messageAgents` is keyed by assistant message ID from the page and preserves the historical author when the conversation changes agents. An `iconKey` names an icon from the local client catalog or LobeHub. Older clients ignore these fields and Relay forwards the RPC result without interpreting its contents.
 
 `conversation.models` returns the current model and available choices for the host owner's conversation. `conversation.setModel` accepts a choice ID from that list and saves it for the next turn. The host checks current availability and rejects changes during active runs.
 

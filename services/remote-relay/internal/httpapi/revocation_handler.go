@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -115,22 +114,8 @@ func hostRevokeHandler(
 			writeStructuredError(w, 500, protocol.ErrCodeInternalError, "host store unavailable", true)
 			return
 		}
-		header := r.Header.Get("Authorization")
-		if !strings.HasPrefix(header, "Bearer ") {
-			writeStructuredError(w, 401, protocol.ErrCodeUnauthorized, "missing authorization", false)
-			return
-		}
-		token := strings.TrimPrefix(header, "Bearer ")
-		if protocol.ValidateOpaqueToken(token) != nil {
-			writeStructuredError(w, 401, protocol.ErrCodeUnauthorized, "invalid authorization", false)
-			return
-		}
-		authenticated := auth.IsDevAdminToken(cfg, token)
-		if !authenticated {
-			sess, err := auth.LookupActiveProductionSession(r.Context(), sessionStore, cfg, token)
-			authenticated = err == nil && sess != nil
-		}
-		if !authenticated {
+		session := hostAdminSession(r, sessionStore, cfg)
+		if session == nil {
 			writeStructuredError(w, 401, protocol.ErrCodeUnauthorized, "unauthorized", false)
 			return
 		}
@@ -155,7 +140,18 @@ func hostRevokeHandler(
 		if reg != nil {
 			unlockHost = reg.LockHostLifecycle(req.HostID)
 		}
-		if err := pairingStore.RevokeHost(r.Context(), req.HostID, time.Now().UTC()); err != nil {
+		host, err := pairingStore.GetHost(r.Context(), req.HostID)
+		if err == nil && !auth.CanAccessHost(cfg, session.AdminSubject, host.OwnerSubject) {
+			err = store.ErrHostNotFound
+		}
+		if err == nil {
+			if host.OwnerSubject == "" || session.AdminSubject == auth.DevAdminSubject {
+				err = pairingStore.RevokeHost(r.Context(), req.HostID, time.Now().UTC())
+			} else {
+				err = pairingStore.RevokeHostForOwner(r.Context(), req.HostID, session.AdminSubject, time.Now().UTC())
+			}
+		}
+		if err != nil {
 			if unlockHost != nil {
 				unlockHost()
 			}
@@ -193,7 +189,7 @@ func hostRevokeHandler(
 		if unlockHost != nil {
 			unlockHost()
 		}
-		auditLogger.Log(audit.Event{ActorType: audit.ActorTypeAdmin, ActorID: "admin_primary", Action: "host_revoke", TargetType: "host", TargetID: req.HostID, Outcome: "ok"})
+		auditLogger.Log(audit.Event{ActorType: audit.ActorTypeAdmin, ActorID: session.ID, Action: "host_revoke", TargetType: "host", TargetID: req.HostID, Outcome: "ok"})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(protocol.HostRevokeResponse{HostID: req.HostID, Revoked: true})
 	}

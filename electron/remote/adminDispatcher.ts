@@ -68,8 +68,8 @@ export class AdminDispatcher {
       case "conversation.list": {
         const projectId = params.projectId as string | undefined;
         if (projectId && !this.snapshots.project(projectId)) throw new NotFound();
-        return this.snapshots.paged(
-          this.snapshots.conversations(projectId),
+        return this.snapshots.conversationPage(
+          projectId,
           params.cursor as string | undefined,
           params.limit as number | undefined
         );

@@ -1,0 +1,154 @@
+<view class="theme-root theme--{{theme}}">
+<view class="page page--tab settings-page">
+  <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{banner.label}}</view>
+      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
+    </view>
+    <button
+      class="btn btn--secondary btn--sm"
+      wx:if="{{banner.canReconnect}}"
+      bindtap="onReconnect"
+    >重连</button>
+  </view>
+
+  <view class="group-label">
+    <view class="settings-computer-label">
+      <text>我的电脑</text>
+      <text class="mono" wx:if="{{computerCount > 0}}">{{computerCount}}</text>
+    </view>
+    <text class="settings-computer-hint" wx:if="{{computerCount > 0 || canRevokeHost}}">长按电脑可删除</text>
+  </view>
+
+  <view class="card card--list">
+    <view class="row-list settings-rows" wx:if="{{computers.length}}">
+      <view
+        class="row settings-row {{item.hostId === selectedHostId ? '' : 'row--tap'}}"
+        hover-class="{{item.hostId === selectedHostId ? '' : 'row--hover'}}"
+        wx:for="{{computers}}"
+        wx:key="hostId"
+        data-id="{{item.hostId}}"
+        bindtap="onSelectComputer"
+        bindlongpress="onComputerLongPress"
+      >
+        <view class="dot {{item.online ? 'dot--ok' : 'dot--neutral'}}" />
+        <view class="row-main">
+          <view class="row-title">{{item.displayName}}</view>
+          <view class="row-subtitle" wx:if="{{item.hostId === selectedHostId && hasHost}}">当前使用 · {{hostSubtitle}}</view>
+          <view class="row-subtitle" wx:else>{{item.hostId === selectedHostId ? '当前使用 · ' : ''}}{{item.online ? '在线' : '离线'}}</view>
+        </view>
+        <view class="badge badge--ok" wx:if="{{item.hostId === selectedHostId}}">当前</view>
+        <text class="settings-action-hint" wx:else>切换</text>
+      </view>
+    </view>
+
+    <view class="row-list settings-rows" wx:else>
+      <view
+        class="row settings-row"
+        wx:if="{{selectedHostId || hasHost}}"
+        data-id="{{canRevokeHost ? selectedHostId : ''}}"
+        bindlongpress="onComputerLongPress"
+      >
+        <view class="dot dot--{{hostTone}}" />
+        <view class="row-main">
+          <view class="row-title">{{currentComputerName || hostTitle}}</view>
+          <view class="row-subtitle">{{hostSubtitle}}</view>
+        </view>
+        <view class="badge badge--{{hostTone}}" wx:if="{{hasHost}}">{{hostTone === 'ok' ? '在线' : '离线'}}</view>
+        <button
+          class="btn btn--secondary btn--sm"
+          wx:elif="{{selectedHostId}}"
+          bindtap="onReconnect"
+        >重连</button>
+      </view>
+      <view class="row settings-row" wx:else>
+        <view class="row-main">
+          <view class="row-title">暂无电脑</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="settings-callout-wrap" wx:if="{{hostStatusError}}">
+      <view class="callout callout--error">
+        <text>主机状态读取失败：{{hostStatusError}}</text>
+      </view>
+    </view>
+
+    <view class="settings-callout-wrap" wx:if="{{revokeNotice || revokeError}}">
+      <view class="callout {{revokeError ? 'callout--error' : 'callout--ok'}}">
+        <text>{{revokeError || revokeNotice}}</text>
+      </view>
+    </view>
+
+    <view
+      class="card-footer-action"
+      hover-class="row--hover"
+      wx:if="{{canOpenPairing}}"
+      bindtap="onOpenPairing"
+    >
+      <text class="card-footer-action__text">+ 连接新电脑</text>
+    </view>
+  </view>
+
+  <view class="group-label">
+    <text>外观与显示</text>
+  </view>
+
+  <view class="card theme-card">
+    <text class="settings-item-label">外观主题</text>
+    <view class="theme-switch">
+      <view
+        class="theme-switch__btn {{themePreference === 'system' ? 'theme-switch__btn--active' : ''}}"
+        hover-class="row--hover"
+        data-mode="system"
+        bindtap="onSelectTheme"
+      ><text>自动</text></view>
+      <view
+        class="theme-switch__btn {{themePreference === 'light' ? 'theme-switch__btn--active' : ''}}"
+        hover-class="row--hover"
+        data-mode="light"
+        bindtap="onSelectTheme"
+      ><text>浅色</text></view>
+      <view
+        class="theme-switch__btn {{themePreference === 'dark' ? 'theme-switch__btn--active' : ''}}"
+        hover-class="row--hover"
+        data-mode="dark"
+        bindtap="onSelectTheme"
+      ><text>深色</text></view>
+    </view>
+  </view>
+
+  <view class="group-label">
+    <text>账号与连接</text>
+  </view>
+
+  <view class="card card--list">
+    <view class="settings-account-summary">
+      <view class="row-main">
+        <text class="settings-account-caption">登录状态</text>
+        <view class="settings-account-identity">
+          <view class="dot dot--{{identityTone}}" />
+          <text class="row-title">{{identityLabel}}</text>
+        </view>
+      </view>
+      <text class="badge badge--neutral" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
+    </view>
+
+    <button class="btn settings-account-action" hover-class="row--hover" bindtap="onOpenLogin">
+      <view class="row-main">
+        <view class="row-title">连接设置</view>
+        <view class="row-subtitle">前往登录与电脑连接页面</view>
+      </view>
+      <text class="chevron">›</text>
+    </button>
+
+    <button
+      class="btn settings-account-action settings-account-action--logout"
+      wx:if="{{canOpenPairing || isDevConnection || selectedHostId}}"
+      hover-class="row--hover"
+      bindtap="onLogout"
+    >{{isDevConnection ? '断开开发连接' : canOpenPairing ? '退出登录' : '清除本机连接'}}</button>
+  </view>
+</view>
+</view>

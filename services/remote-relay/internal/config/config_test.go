@@ -643,3 +643,48 @@ func TestLoadFromEnv_Heartbeat(t *testing.T) {
 		t.Errorf("expected HeartbeatTimeout 5s, got %v", cfg.HeartbeatTimeout)
 	}
 }
+
+func TestValidate_WeChatPublicSignIn(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.DevAuthMode = false
+	cfg.WeChatAppID = "wx123456"
+	cfg.WeChatAppSecret = "secret1234567890"
+	cfg.TokenHashPepper = "super-secret-pepper-with-sufficient-entropy-12345"
+	cfg.WeChatPublicSignIn = true
+	// Valid in prod without ADMIN_OPENID.
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected valid prod config with WECHAT_PUBLIC_SIGNIN=true and no ADMIN_OPENID, got: %v", err)
+	}
+
+	// Fails when DEV_AUTH_MODE=true.
+	devCfg := DefaultConfig()
+	devCfg.DevAuthMode = true
+	devCfg.WeChatPublicSignIn = true
+	devCfg.DevAuthAdminToken = "dev-admin-token-with-sufficient-entropy-32"
+	devCfg.DevAuthHostToken = "dev-host-token-with-sufficient-entropy-32"
+	err := devCfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "WECHAT_PUBLIC_SIGNIN requires DEV_AUTH_MODE=false") {
+		t.Fatalf("expected WECHAT_PUBLIC_SIGNIN error in dev mode, got: %v", err)
+	}
+}
+
+func TestLoadFromEnv_WeChatPublicSignIn(t *testing.T) {
+	t.Setenv("DEV_AUTH_MODE", "false")
+	t.Setenv("WECHAT_APP_ID", "wx123456")
+	t.Setenv("WECHAT_APP_SECRET", "secret1234567890")
+	t.Setenv("TOKEN_HASH_PEPPER", "super-secret-pepper-with-sufficient-entropy-12345")
+	t.Setenv("WECHAT_PUBLIC_SIGNIN", "true")
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("unexpected error loading env with WECHAT_PUBLIC_SIGNIN=true: %v", err)
+	}
+	if !cfg.WeChatPublicSignIn {
+		t.Fatalf("expected WeChatPublicSignIn=true")
+	}
+
+	t.Setenv("WECHAT_PUBLIC_SIGNIN", "notabool")
+	if _, err := LoadFromEnv(); err == nil || !strings.Contains(err.Error(), "WECHAT_PUBLIC_SIGNIN") {
+		t.Fatalf("expected invalid WECHAT_PUBLIC_SIGNIN error, got: %v", err)
+	}
+}

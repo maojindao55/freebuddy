@@ -137,6 +137,23 @@ test("uiPresence stores valid snapshots and rejects malformed ones", async () =>
   assert.equal(mod.getMainWindowPresence(), null);
   assert.equal(mod.setMainWindowPresence(valid), true);
   assert.deepEqual(mod.getMainWindowPresence(), valid);
+  const withUnread = {
+    ...valid,
+    unreadConversations: {
+      c2: { kind: "message", at: "2026-08-07T00:01:00.000Z" },
+      c3: { kind: "success", at: "2026-08-07T00:02:00.000Z" }
+    }
+  };
+  assert.equal(mod.setMainWindowPresence(withUnread), true);
+  assert.deepEqual(mod.getMainWindowPresence(), withUnread);
+  assert.equal(
+    mod.setMainWindowPresence({
+      ...valid,
+      unreadConversations: { c2: { kind: "bogus", at: "2026-08-07T00:01:00.000Z" } }
+    }),
+    false
+  );
+  assert.equal(mod.setMainWindowPresence(valid), true);
   assert.equal(mod.setMainWindowPresence({ workspaceView: "nope" }), false);
   assert.deepEqual(mod.getMainWindowPresence(), valid);
   mod.clearMainWindowPresence();

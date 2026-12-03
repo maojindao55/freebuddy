@@ -424,3 +424,115 @@ func TestAuthService_RefreshTokenWithLifecycle_OutcomesAndStoreErrorIsolation(t 
 		t.Fatalf("store error must not fire lifecycle hooks: rotatedID=%q replayFamily=%q replayIDs=%v", rotatedID, replayFamily, replayIDs)
 	}
 }
+
+func TestAuthService_WeChatPublicSignIn_MultiUserAndAdminPreservation(t *testing.T) {
+	configuredAdminOpenID := "admin_legacy_openid"
+	userAOpenID := "public_user_a_openid"
+	userBOpenID := "public_user_b_openid"
+
+	codeToOpenID := map[string]string{
+		"code_admin": configuredAdminOpenID,
+		"code_a":     userAOpenID,
+		"code_b":     userBOpenID,
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		jsCode := r.URL.Query().Get("js_code")
+		openID := codeToOpenID[jsCode]
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"openid":      openID,
+			"session_key": "discard_key",
+			"errcode":     0,
+		})
+	})
+
+	baseSvc, sStore, ts := setupTestAuthService(t, configuredAdminOpenID, handler)
+	publicCfg := baseSvc.cfg
+	publicCfg.WeChatPublicSignIn = true
+	publicSvc := NewService(publicCfg, sStore, NewWeChatClient(WeChatClientConfig{
+		BaseURL:    ts.URL,
+		AppID:      publicCfg.WeChatAppID,
+		AppSecret:  publicCfg.WeChatAppSecret,
+		HTTPClient: ts.Client(),
+	}), nil, nil)
+
+	ctx := context.Background()
+	pepper := publicCfg.EffectivePepper()
+
+	respAdmin, err := publicSvc.AuthenticateWeChat(ctx, &protocol.WeChatAuthRequest{Code: "code_admin", ClientVersion: "1.0.0"}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("configured admin auth failed: %v", err)
+	}
+	respA, err := publicSvc.AuthenticateWeChat(ctx, &protocol.WeChatAuthRequest{Code: "code_a", ClientVersion: "1.0.0"}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("user A auth failed: %v", err)
+	}
+	respB, err := publicSvc.AuthenticateWeChat(ctx, &protocol.WeChatAuthRequest{Code: "code_b", ClientVersion: "1.0.0"}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("user B auth failed: %v", err)
+	}
+
+	sessAdmin, err := LookupActiveProductionSession(ctx, sStore, publicCfg, respAdmin.AccessToken)
+	if err != nil {
+		t.Fatalf("admin lookup failed: %v", err)
+	}
+	sessA, err := LookupActiveProductionSession(ctx, sStore, publicCfg, respA.AccessToken)
+	if err != nil {
+		t.Fatalf("user A lookup failed: %v", err)
+	}
+	sessB, err := LookupActiveProductionSession(ctx, sStore, publicCfg, respB.AccessToken)
+	if err != nil {
+		t.Fatalf("user B lookup failed: %v", err)
+	}
+
+	// Configured admin retains exact unprefixed subject for seamless continuity.
+	expectedAdminSubject := ComputeAdminSubject(publicCfg.WeChatAppID, configuredAdminOpenID)
+	if sessAdmin.AdminSubject != expectedAdminSubject {
+		t.Fatalf("expected configured admin subject %q, got %q", expectedAdminSubject, sessAdmin.AdminSubject)
+	}
+	if sessA.AdminSubject == "" || sessB.AdminSubject == "" || sessA.AdminSubject == sessB.AdminSubject || sessA.AdminSubject == sessAdmin.AdminSubject {
+		t.Fatalf("expected distinct non-empty subjects, got admin=%q a=%q b=%q", sessAdmin.AdminSubject, sessA.AdminSubject, sessB.AdminSubject)
+	}
+
+	// Refresh preserves each user's distinct subject.
+	refA, err := publicSvc.RefreshToken(ctx, &protocol.RefreshRequest{RefreshToken: respA.RefreshToken}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("user A refresh failed: %v", err)
+	}
+	refASess, err := sStore.GetActiveSessionByTokenHash(ctx, HashToken(refA.AccessToken, pepper))
+	if err != nil || refASess.AdminSubject != sessA.AdminSubject {
+		t.Fatalf("user A refresh did not preserve subject: got %+v err=%v", refASess, err)
+	}
+	// User B remains unaffected and refreshes independently.
+	refB, err := publicSvc.RefreshToken(ctx, &protocol.RefreshRequest{RefreshToken: respB.RefreshToken}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("user B refresh failed: %v", err)
+	}
+	refBSess, err := sStore.GetActiveSessionByTokenHash(ctx, HashToken(refB.AccessToken, pepper))
+	if err != nil || refBSess.AdminSubject != sessB.AdminSubject {
+		t.Fatalf("user B refresh did not preserve subject: got %+v err=%v", refBSess, err)
+	}
+
+	// Switching WECHAT_PUBLIC_SIGNIN back to false rejects public subjects while keeping configured admin valid.
+	if _, err := LookupActiveProductionSession(ctx, sStore, baseSvc.cfg, refA.AccessToken); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected public user A rejected when WECHAT_PUBLIC_SIGNIN=false, got %v", err)
+	}
+	if _, err := baseSvc.RefreshToken(ctx, &protocol.RefreshRequest{RefreshToken: refA.RefreshToken}, "127.0.0.1"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected public user A refresh rejected when WECHAT_PUBLIC_SIGNIN=false, got %v", err)
+	}
+	if _, err := LookupActiveProductionSession(ctx, sStore, baseSvc.cfg, respAdmin.AccessToken); err != nil {
+		t.Fatalf("expected configured admin still accepted when WECHAT_PUBLIC_SIGNIN=false, got %v", err)
+	}
+
+	// Logout user A does not revoke user B.
+	if _, err := publicSvc.Logout(ctx, refA.AccessToken, "127.0.0.1"); err != nil {
+		t.Fatalf("user A logout failed: %v", err)
+	}
+	if _, err := LookupActiveProductionSession(ctx, sStore, publicCfg, refA.AccessToken); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("expected user A revoked after logout, got %v", err)
+	}
+	if _, err := LookupActiveProductionSession(ctx, sStore, publicCfg, refB.AccessToken); err != nil {
+		t.Fatalf("expected user B active after user A logout, got %v", err)
+	}
+}

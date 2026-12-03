@@ -13,6 +13,7 @@ import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
 import { createProject, listProjects } from "../../dist-electron/cli/projects.js";
 import { upsertOverride } from "../../dist-electron/cli/store.js";
 import { createUser } from "../../dist-electron/cli/users.js";
+import { clearMainWindowPresence, setMainWindowPresence } from "../../dist-electron/uiPresence.js";
 import { broadcastEvent } from "../../dist-electron/eventBus.js";
 
 const commonSchema = JSON.parse(readFileSync(path.join(process.cwd(), "protocol/remote/v1/common.schema.json"), "utf8"));
@@ -22,6 +23,7 @@ const validateMessageSummary = validator.compile({ $ref: `${commonSchema.$id}#/$
 const conversationSchema = JSON.parse(readFileSync(path.join(process.cwd(), "protocol/remote/v1/methods/conversation.schema.json"), "utf8"));
 validator.addSchema(conversationSchema);
 const validateMessagePage = validator.compile({ $ref: `${conversationSchema.$id}#/$defs/message.list.result` });
+const validateConversationPage = validator.compile({ $ref: `${conversationSchema.$id}#/$defs/conversation.list.result` });
 
 const hostId = "host_projection";
 const status = () => ({
@@ -298,6 +300,21 @@ test("SnapshotService resolves cwd-matched projectId, respects projectDetached, 
       updateStmt.run(new Date(baseMs + i * 1000).toISOString(), id);
     }
 
+    setMainWindowPresence({
+      workspaceView: "chat",
+      settingsOpen: false,
+      settingsTab: null,
+      activeConversation: null,
+      streaming: false,
+      runningTasks: [],
+      completedUnreadTasks: [],
+      unreadConversations: {
+        conv_cwd_fallback: { kind: "success", at: "2026-09-02T10:05:00.000Z" },
+        conv_detached: { kind: "message", at: "2026-09-02T09:05:00.000Z" }
+      },
+      unreadCount: 2,
+      updatedAt: "2026-09-02T10:05:00.000Z"
+    });
     const snapshots = new SnapshotService(status, () => 0);
     assert.equal(snapshots.conversation("conv_cwd_fallback")?.projectId, projectA.id);
     assert.equal(snapshots.conversation("conv_detached")?.projectId, undefined);
@@ -318,10 +335,19 @@ test("SnapshotService resolves cwd-matched projectId, respects projectDetached, 
     assert.equal(response?.type, "rpc.response");
     assert.equal(response?.payload.ok, true);
     if (response?.payload.ok) {
+      assert.equal(validateConversationPage(response.payload.result), true, JSON.stringify(validateConversationPage.errors));
       const ids = response.payload.result.items.map(item => item.conversationId);
       assert.deepEqual(ids, ["conv_cwd_fallback", "conv_old_a"]);
+      assert.deepEqual(response.payload.result.conversationAgents, {
+        conv_cwd_fallback: { agentId: "agent_projection", name: "Agent", iconKey: "openai" },
+        conv_old_a: { agentId: "agent_projection", name: "Agent", iconKey: "openai" }
+      });
+      assert.deepEqual(response.payload.result.unreadConversations, {
+        conv_cwd_fallback: { kind: "success", at: "2026-09-02T10:05:00.000Z" }
+      });
     }
   } finally {
+    clearMainWindowPresence();
     database.close();
     setDbForTest(null);
   }

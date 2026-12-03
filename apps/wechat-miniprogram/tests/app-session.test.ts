@@ -21,6 +21,7 @@ import {
 } from "../miniprogram/platform/wechatApi";
 import { resetWechatApi, setWechatApi } from "../miniprogram/platform/wechatApiProvider";
 import { createAppSession, getAppSession, resetAppSession } from "../miniprogram/services/appSession";
+import { ROUTES } from "../miniprogram/services/pageViews";
 import { AUTH_SESSION_STORAGE_KEY, type AuthSessionRecord } from "../miniprogram/services/tokenStore";
 import { adminAuthOkFrame, createManualScheduler, createSocketHub, sentFrames } from "./helpers/fakeTransport";
 import { AUTH_PATHS, authResponse, createFakeAuthApi, tokenPair } from "./helpers/fakeAuthApi";
@@ -372,6 +373,14 @@ describe("wechat credential wiring", () => {
       scheduler: createManualScheduler()
     });
 
+    sharedApi.route(`${first.environment.httpBaseUrl}/v1/pairings/preview`, {
+      statusCode: 200,
+      data: {
+        hostId: "host-wechat-1",
+        displayName: "Fixture Mac",
+        expiresAt: "2026-12-03T15:00:00.000Z"
+      }
+    });
     sharedApi.route(`${first.environment.httpBaseUrl}/v1/pairings/claim`, {
       statusCode: 200,
       data: { hostId: "host-wechat-1", displayName: "Fixture Mac" }
@@ -391,7 +400,7 @@ describe("wechat credential wiring", () => {
 
     assert.equal(pairing.getState().stage, "claimed");
     assert.equal(sharedApi.storage.get(HOST_TARGET_STORAGE_KEY), "host-wechat-1");
-    assert.deepEqual(runtime.relaunches, []);
+    assert.deepEqual(runtime.relaunches, [ROUTES.home]);
     pairing.dispose();
     first.dispose();
 

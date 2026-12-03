@@ -47,7 +47,13 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	var pairingStore store.PairingStore
 	if db != nil && db.DB != nil {
 		sessionStore = store.NewSessionStore(db.DB)
-		pairingStore = store.NewPairingStore(db.DB)
+		hostStore := store.NewPairingStore(db.DB)
+		if subject := auth.ComputeAdminSubject(cfg.WeChatAppID, cfg.AdminOpenID); subject != "" {
+			if err := hostStore.AdoptLegacyHosts(context.Background(), subject); err != nil {
+				logger.Error("legacy computer ownership migration failed", slog.String("error", err.Error()))
+			}
+		}
+		pairingStore = hostStore
 	}
 	rtr.SetHostStore(pairingStore)
 	authService := auth.NewService(cfg, sessionStore, nil, logger, auditLogger)
@@ -66,7 +72,9 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	// Register Pairing endpoints (protocol/remote/v1/http.schema.json)
 	mux.HandleFunc("/v1/pairings/start", PairingStartHandler(pairingStore, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/pairings/claim", PairingClaimHandlerWithRegistry(pairingStore, sessionStore, reg, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/pairings/preview", PairingPreviewHandler(pairingStore, sessionStore, cfg))
 	mux.HandleFunc("/v1/pairings/cancel", PairingCancelHandler(pairingStore, logger, auditLogger))
+	mux.HandleFunc("/v1/hosts", ListHostsHandler(pairingStore, sessionStore, reg, cfg))
 	mux.HandleFunc("/v1/hosts/revoke", HostRevokeHandler(pairingStore, sessionStore, reg, rtr, cfg, auditLogger))
 
 	// Register WebSocket endpoints

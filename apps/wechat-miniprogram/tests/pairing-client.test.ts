@@ -15,7 +15,8 @@ import { describe, test } from "node:test";
 
 import { resolveEnvironment, type ResolvedEnvironment } from "../miniprogram/config/runtimeConfig";
 import type { RequestOptions, RequestResult } from "../miniprogram/platform/wechatApi";
-import { createPairingClient } from "../miniprogram/services/pairingClient";
+import { createPairingClient, listWeChatComputers } from "../miniprogram/services/pairingClient";
+import type { AuthSession } from "../miniprogram/services/authSession";
 
 const SECRET = "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE";
 const PAIRING_ID = "pair_fixture_001";
@@ -181,5 +182,134 @@ describe("pairing client endpoint", () => {
         }),
       /prod pairing base URL must use https/
     );
+  });
+});
+
+describe("pairing preview and owned hosts list", () => {
+  test("preview posts pairingId + secret to /v1/pairings/preview and validates response", async () => {
+    const { calls, client } = fixture({
+      response: () =>
+        Promise.resolve({
+          statusCode: 200,
+          data: {
+            hostId: "host_preview_001",
+            displayName: "Fixture Mac",
+            expiresAt: "2026-12-03T15:00:00.000Z"
+          }
+        })
+    });
+
+    const ok = await client.preview(TOKEN, PAIRING_ID, SECRET);
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.equal(ok.value.hostId, "host_preview_001");
+      assert.equal(ok.value.displayName, "Fixture Mac");
+    }
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.url, "http://127.0.0.1:8080/v1/pairings/preview");
+    assert.equal(calls[0].options.method, "POST");
+    assert.equal(calls[0].options.header?.Authorization, `Bearer ${TOKEN}`);
+    assert.deepEqual(calls[0].options.data, { pairingId: PAIRING_ID, secret: SECRET });
+
+    const invalidLocal = await client.preview(TOKEN, PAIRING_ID, "short");
+    assert.equal(invalidLocal.ok, false);
+    assert.equal(invalidLocal.ok === false && invalidLocal.failure.kind, "invalid_request");
+    assert.equal(calls.length, 1);
+
+    const badResp = fixture({
+      response: () => Promise.resolve({ statusCode: 200, data: { hostId: "bad id", displayName: "Mac" } })
+    });
+    const invalidOutcome = await badResp.client.preview(TOKEN, PAIRING_ID, SECRET);
+    assert.equal(invalidOutcome.ok, false);
+    assert.equal(invalidOutcome.ok === false && invalidOutcome.failure.kind, "invalid_response");
+  });
+
+  test("list fetches GET /v1/hosts and validates OwnedHostsResponse", async () => {
+    const { calls, client } = fixture({
+      response: () =>
+        Promise.resolve({
+          statusCode: 200,
+          data: {
+            hosts: [
+              { hostId: "host_1", displayName: "Work Mac", online: true },
+              { hostId: "host_2", displayName: "Home PC", online: false }
+            ]
+          }
+        })
+    });
+
+    const outcome = await client.list(TOKEN);
+    assert.equal(outcome.ok, true);
+    if (outcome.ok) {
+      assert.equal(outcome.value.hosts.length, 2);
+      assert.equal(outcome.value.hosts[0].online, true);
+    }
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.url, "http://127.0.0.1:8080/v1/hosts");
+    assert.equal(calls[0].options.method, "GET");
+    assert.equal(calls[0].options.header?.Authorization, `Bearer ${TOKEN}`);
+    assert.equal("data" in calls[0].options, false);
+
+    const malformed = fixture({
+      response: () => Promise.resolve({ statusCode: 200, data: { hosts: [{ hostId: "host_1" }] } })
+    });
+    const bad = await malformed.client.list(TOKEN);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.ok === false && bad.failure.kind, "invalid_response");
+  });
+
+  test("listWeChatComputers refreshes expiring tokens, retries once on 401, and refuses non-wechat mode", async () => {
+    let mode: "none" | "dev" | "wechat" = "dev";
+    let token: string | null = "stale-token-01234567890123456789012345";
+    let needsRefresh = true;
+    let refreshCount = 0;
+    let rejectCount = 0;
+
+    const { calls, client } = fixture({
+      response: (req) => {
+        if (req.header?.Authorization === "Bearer stale-token-01234567890123456789012345" ||
+            req.header?.Authorization === "Bearer expired-token-012345678901234567890123") {
+          return Promise.resolve({ statusCode: 401, data: errorBody("unauthorized") });
+        }
+        return Promise.resolve({
+          statusCode: 200,
+          data: { hosts: [{ hostId: "host_owned_1", displayName: "My Mac", online: true }] }
+        });
+      }
+    });
+
+    const auth = {
+      getState: () => ({ mode }),
+      needsRefresh: () => needsRefresh,
+      refreshNow: async () => {
+        refreshCount += 1;
+        needsRefresh = false;
+        token = "expired-token-012345678901234567890123";
+        return true;
+      },
+      getAccessToken: () => token,
+      handleAuthRejected: async () => {
+        rejectCount += 1;
+        token = "fresh-token-01234567890123456789012345";
+        return true;
+      }
+    } as unknown as AuthSession;
+
+    // Non-wechat mode fails closed without requests.
+    const devResult = await listWeChatComputers(auth, client);
+    assert.equal(devResult.ok, false);
+    assert.equal(devResult.ok === false && devResult.failure.kind, "missing_credential");
+    assert.equal(calls.length, 0);
+
+    // WeChat mode refreshes before request, then retries once on 401.
+    mode = "wechat";
+    const okResult = await listWeChatComputers(auth, client);
+    assert.equal(refreshCount, 1);
+    assert.equal(rejectCount, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(okResult.ok, true);
+    if (okResult.ok) {
+      assert.equal(okResult.value.hosts[0].hostId, "host_owned_1");
+    }
   });
 });

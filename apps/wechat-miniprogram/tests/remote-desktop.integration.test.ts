@@ -702,7 +702,7 @@ describe("three-end acceptance: mini program against a real Relay and a real des
         assert.match(homeData.credentialNotice, /DEV/);
 
         home.openConversations();
-        assert.deepEqual(runtime.navigations, [ROUTES.conversations]);
+        assert.deepEqual(runtime.tabSwitches, [ROUTES.conversations]);
 
         /* -------- conversations: real rows, paged by the real dispatcher ---------- */
         const conversationPages: ConversationsPageData[] = [];

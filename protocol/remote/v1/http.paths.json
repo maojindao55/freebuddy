@@ -39,10 +39,23 @@
     },
     {
       "method": "POST",
+      "path": "/v1/pairings/preview",
+      "auth": "adminBearer",
+      "request": "PairingClaimRequest",
+      "response": "PairingPreviewResponse"
+    },
+    {
+      "method": "POST",
       "path": "/v1/pairings/cancel",
       "auth": "hostPairingProof",
       "request": "PairingCancelRequest",
       "response": "PairingCancelResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/hosts",
+      "auth": "adminBearer",
+      "response": "OwnedHostsResponse"
     },
     {
       "method": "POST",

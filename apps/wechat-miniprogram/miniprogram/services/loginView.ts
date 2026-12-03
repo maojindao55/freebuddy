@@ -27,10 +27,10 @@ export interface WeChatLoginView {
   readonly canRefresh: boolean;
 }
 
-export const WECHAT_LOGIN_TITLE = "FreeBuddy 远程管理";
+export const WECHAT_LOGIN_TITLE = "连接我的电脑";
 
 const DEFAULT_SIGNED_OUT_MESSAGE =
-  "使用微信登录唯一管理员账号：登录码只发送到本环境配置的 Relay，客户端不保存微信密钥，也不上报微信身份。";
+  "用手机继续电脑上的 FreeBuddy 会话。";
 
 const DEV_MODE_MESSAGE =
   "当前使用本地 DEV 直连凭证（不是微信登录）。微信登录成功后会取代该凭证。";
@@ -66,7 +66,7 @@ export function describeWeChatLogin(state: AuthState): WeChatLoginView {
     case "rejected":
       return {
         ...base,
-        message: state.lastError.length > 0 ? state.lastError : "该微信账号不是唯一管理员，已拒绝进入。",
+        message: "当前微信账号无法登录，请确认账号后重试。",
         actionLabel: "换账号重试",
         actionEnabled: true,
         tone: "error"
@@ -101,7 +101,7 @@ export function describeWeChatLogin(state: AuthState): WeChatLoginView {
           }
         : {
             ...base,
-            message: "已通过微信登录为唯一管理员。",
+            message: "微信已登录。",
             actionLabel: "已登录",
             actionEnabled: false,
             tone: "ok"

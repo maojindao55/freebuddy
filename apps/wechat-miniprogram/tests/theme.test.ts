@@ -219,16 +219,21 @@ describe("theme store and page binding", () => {
     const navCalls: Array<{ frontColor: string; backgroundColor: string }> = [];
     const bgCalls: Array<{ backgroundColor?: string }> = [];
     const textCalls: Array<{ textStyle: "dark" | "light" }> = [];
+    const tabStyleCalls: Array<{ backgroundColor?: string; selectedColor?: string }> = [];
+    const tabItemCalls: Array<{ index: number; iconPath?: string; selectedIconPath?: string }> = [];
     const runtime = createWechatPageRuntime({
       navigateTo: () => undefined,
       navigateBack: () => undefined,
       reLaunch: () => undefined,
+      switchTab: () => undefined,
       showToast: () => undefined,
       showModal: () => undefined,
       stopPullDownRefresh: () => undefined,
       setNavigationBarColor: (option) => navCalls.push(option),
       setBackgroundColor: (option) => bgCalls.push(option),
-      setBackgroundTextStyle: (option) => textCalls.push(option)
+      setBackgroundTextStyle: (option) => textCalls.push(option),
+      setTabBarStyle: (option) => tabStyleCalls.push(option),
+      setTabBarItem: (option) => tabItemCalls.push(option)
     });
     runtime.applyThemeChrome?.("light");
     runtime.applyThemeChrome?.("dark");
@@ -245,6 +250,11 @@ describe("theme store and page binding", () => {
       textCalls.map((entry) => entry.textStyle),
       ["dark", "light"]
     );
+    assert.equal(tabStyleCalls[0].backgroundColor, "#ffffff");
+    assert.equal(tabStyleCalls[1].backgroundColor, "#0f141f");
+    assert.equal(tabItemCalls.length, 6);
+    assert.equal(tabItemCalls[0].iconPath, "assets/tabbar/overview-light.png");
+    assert.equal(tabItemCalls[5].selectedIconPath, "assets/tabbar/settings-active-dark.png");
   });
 
   test("app.json enables darkmode and theme.json defines every referenced token", () => {
@@ -253,6 +263,18 @@ describe("theme store and page binding", () => {
       darkmode?: boolean;
       themeLocation?: string;
       window: Record<string, string>;
+      tabBar?: {
+        color?: string;
+        selectedColor?: string;
+        backgroundColor?: string;
+        borderStyle?: string;
+        list: Array<{
+          pagePath: string;
+          text: string;
+          iconPath?: string;
+          selectedIconPath?: string;
+        }>;
+      };
     };
     assert.equal(appJson.darkmode, true);
     assert.equal(appJson.themeLocation, "theme.json");
@@ -263,11 +285,30 @@ describe("theme store and page binding", () => {
       light: Record<string, string>;
       dark: Record<string, string>;
     };
-    for (const value of Object.values(appJson.window)) {
+    const tokens: string[] = [...Object.values(appJson.window)];
+    if (appJson.tabBar) {
+      for (const value of [
+        appJson.tabBar.color,
+        appJson.tabBar.selectedColor,
+        appJson.tabBar.backgroundColor,
+        appJson.tabBar.borderStyle
+      ]) {
+        if (typeof value === "string") tokens.push(value);
+      }
+      for (const item of appJson.tabBar.list) {
+        if (item.iconPath) tokens.push(item.iconPath);
+        if (item.selectedIconPath) tokens.push(item.selectedIconPath);
+      }
+    }
+    for (const value of tokens) {
       if (!value.startsWith("@")) continue;
       const token = value.slice(1);
       assert.equal(typeof themeJson.light[token], "string", `light.${token} 必须定义`);
       assert.equal(typeof themeJson.dark[token], "string", `dark.${token} 必须定义`);
+      if (token.endsWith("Icon")) {
+        assert.equal(existsSync(join(mpRoot, themeJson.light[token])), true, `缺少图标 ${themeJson.light[token]}`);
+        assert.equal(existsSync(join(mpRoot, themeJson.dark[token])), true, `缺少图标 ${themeJson.dark[token]}`);
+      }
     }
   });
 });

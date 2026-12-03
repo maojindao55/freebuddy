@@ -67,23 +67,44 @@ func ComputeAdminSubject(appID, adminOpenID string) string {
 // IsDevAdminToken reports whether DEV_AUTH_MODE is explicitly enabled and token
 // matches the configured non-empty DevAuthAdminToken in constant time.
 func IsDevAdminToken(cfg config.Config, token string) bool {
-	if !cfg.DevAuthMode || cfg.DevAuthAdminToken == "" || token == "" {
+	if cfg.WeChatPublicSignIn || !cfg.DevAuthMode || cfg.DevAuthAdminToken == "" || token == "" {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(token), []byte(cfg.DevAuthAdminToken)) == 1
 }
 
+// CanAccessHost matches the authenticated account to a binding. Older bindings
+// without an account can only be reached on the existing single-admin Relay.
+func CanAccessHost(cfg config.Config, subject, owner string) bool {
+	if owner == "" {
+		return !cfg.WeChatPublicSignIn
+	}
+	return subject == owner || (!cfg.WeChatPublicSignIn && cfg.DevAuthMode && subject == DevAdminSubject)
+}
+
+const DevAdminSubject = "dev_admin_session"
+
 // SessionMatchesCurrentAdmin reports whether sess is non-nil and bound to the
 // current non-empty production admin subject derived from cfg.
 func SessionMatchesCurrentAdmin(cfg config.Config, sess *store.AdminSession) bool {
-	if sess == nil {
-		return false
-	}
+	return sess != nil && validAdminSubject(cfg, sess.AdminSubject)
+}
+
+func publicSubjectPrefix(cfg config.Config) string {
+	return "wechat:" + ComputeAdminSubject(cfg.WeChatAppID, "public-signin") + ":"
+}
+
+func validAdminSubject(cfg config.Config, subject string) bool {
 	expected := ComputeAdminSubject(cfg.WeChatAppID, cfg.AdminOpenID)
-	if expected == "" || sess.AdminSubject == "" {
+	if expected != "" && subtle.ConstantTimeCompare([]byte(subject), []byte(expected)) == 1 {
+		return true
+	}
+	if !cfg.WeChatPublicSignIn || strings.TrimSpace(cfg.WeChatAppID) == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(sess.AdminSubject), []byte(expected)) == 1
+	digest, ok := strings.CutPrefix(subject, publicSubjectPrefix(cfg))
+	_, err := hex.DecodeString(digest)
+	return ok && len(digest) == sha256.Size*2 && err == nil
 }
 
 // LookupActiveProductionSessionByHash resolves an active production admin session by
@@ -91,9 +112,6 @@ func SessionMatchesCurrentAdmin(cfg config.Config, sess *store.AdminSession) boo
 // configured admin subject.
 func LookupActiveProductionSessionByHash(ctx context.Context, sessionStore store.SessionStore, cfg config.Config, tokenHash string) (*store.AdminSession, error) {
 	if sessionStore == nil || tokenHash == "" {
-		return nil, ErrUnauthorized
-	}
-	if ComputeAdminSubject(cfg.WeChatAppID, cfg.AdminOpenID) == "" {
 		return nil, ErrUnauthorized
 	}
 	sess, err := sessionStore.GetActiveSessionByTokenHash(ctx, tokenHash)

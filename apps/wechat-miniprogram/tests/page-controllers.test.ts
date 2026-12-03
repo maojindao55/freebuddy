@@ -19,10 +19,14 @@ import { createDevConnectController } from "../miniprogram/services/devConnect";
 import { createWechatAuthTokenStore } from "../miniprogram/services/tokenStore";
 import { ROUTES, chatRoute } from "../miniprogram/services/pageViews";
 import { SECRET_MASK } from "../miniprogram/utils/view";
-import { createLoginController, type LoginPageData } from "../miniprogram/pages/index/controller";
+import type { OwnedHostsResponse } from "../miniprogram/protocol/index";
+import type { PairingOutcome } from "../miniprogram/services/pairingClient";
+import { createLoginController, type LoginControllerOptions, type LoginPageData } from "../miniprogram/pages/index/controller";
 import { createHomeController, type HomePageData } from "../miniprogram/pages/home/controller";
+import { createSettingsController, type SettingsPageData } from "../miniprogram/pages/settings/controller";
 import {
   createConversationsController,
+  type ConversationsControllerOptions,
   type ConversationsPageData
 } from "../miniprogram/pages/conversations/controller";
 import { createChatController, type ChatPageData } from "../miniprogram/pages/chat/controller";
@@ -88,7 +92,11 @@ function devFor(
   });
 }
 
-function loginFixture(envVersion: MiniProgramEnvVersion = "develop", envName: EnvironmentName = "local") {
+function loginFixture(
+  envVersion: MiniProgramEnvVersion = "develop",
+  envName: EnvironmentName = "local",
+  extraOptions: Partial<LoginControllerOptions> = {}
+) {
   // Production wiring: one shared DEV credential, and the connection consuming the auth session's
   // credential (so a WeChat login really does reach the socket).
   const devSession = createOperatorTokenSession();
@@ -114,7 +122,8 @@ function loginFixture(envVersion: MiniProgramEnvVersion = "develop", envName: En
     runtime,
     environmentName: envName,
     devDesktopVisible: envVersion === "develop",
-    setData: (data) => renders.all.push(data)
+    setData: (data) => renders.all.push(data),
+    ...extraOptions
   });
   return { h, dev, auth, authApi, runtime, controller, renders };
 }
@@ -169,7 +178,7 @@ describe("connect page controller", () => {
     await settle();
 
     assert.equal(renders.last().wechatTone, "error");
-    assert.match(renders.last().message, /管理员/);
+    assert.match(renders.last().message, /无法登录/);
     assert.equal(renders.last().hasCredential, false);
     assert.equal(h.hub.tasks.length, 0, "非管理员不得建连");
     assert.ok(runtime.toasts.some((toast) => /管理员/.test(toast)));
@@ -306,15 +315,15 @@ describe("connect page controller", () => {
     assert.equal(renders.last().banner.status, "connecting");
   });
 
-  test("entering the console navigates to the fixed home route", () => {
+  test("entering the console switches to the fixed home tab", () => {
     const { controller, runtime } = loginFixture();
     controller.start();
     controller.openHome();
     controller.openHome();
 
-    assert.deepEqual(runtime.navigations, [ROUTES.home, ROUTES.home]);
+    assert.deepEqual(runtime.tabSwitches, [ROUTES.home, ROUTES.home]);
     // The route is a constant: operator input cannot redirect it elsewhere.
-    assert.ok(!runtime.navigations.some((url) => /\/\/|http|ws:/.test(url)));
+    assert.ok(!runtime.tabSwitches.some((url) => /\/\/|http|ws:/.test(url)));
   });
 
   test("sign-out confirms first and only then clears the credential", async () => {
@@ -351,10 +360,117 @@ describe("connect page controller", () => {
 
     assert.equal(renders.count(), before, "卸载后不得再写页面");
   });
+
+  test("listComputers auto-opens pairing when signed-in user has zero computers", async () => {
+    const { controller, renders, runtime, h, authApi } = loginFixture("release", "prod", {
+      listComputers: async (): Promise<PairingOutcome<OwnedHostsResponse>> => ({ ok: true, value: { hosts: [] } })
+    });
+    controller.start();
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("zero", 600, 3_600) });
+    controller.wechatLogin();
+    await settle();
+
+    assert.deepEqual(runtime.navigations, [ROUTES.pairing]);
+    assert.deepEqual(runtime.relaunches, []);
+    assert.equal(h.hub.tasks.length, 0);
+    assert.deepEqual(renders.last().computers, []);
+
+    // Returning to connect page does not auto-open pairing a second time.
+    controller.stop();
+    controller.start();
+    await settle();
+    assert.deepEqual(runtime.navigations, [ROUTES.pairing]);
+  });
+
+  test("listComputers auto-selects single computer and relaunches home", async () => {
+    const { controller, runtime, h, authApi } = loginFixture("release", "prod", {
+      listComputers: async (): Promise<PairingOutcome<OwnedHostsResponse>> => ({
+        ok: true,
+        value: { hosts: [{ hostId: "host_single", displayName: "Single Mac", online: true }] }
+      })
+    });
+    controller.start();
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("one", 600, 3_600) });
+    controller.wechatLogin();
+    await settle();
+
+    assert.equal(h.connection.getHostId(), "host_single");
+    assert.equal(h.hub.tasks.length, 1);
+    assert.deepEqual(runtime.relaunches, [ROUTES.home]);
+  });
+
+  test("listComputers handles 2+ computers, remembered host, error retry, and autoConnect=false", async () => {
+    let listOutcome: PairingOutcome<OwnedHostsResponse> = {
+      ok: false,
+      failure: { kind: "network", code: null, message: "offline", retryable: true, statusCode: null }
+    };
+    const manual = loginFixture("release", "prod", {
+      autoConnect: false,
+      listComputers: async () => listOutcome
+    });
+    manual.authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("multi", 600, 3_600) });
+    await manual.auth.loginWithWeChat();
+
+    // Error state on initial start can be retried with findComputers().
+    manual.controller.start();
+    await settle();
+    assert.ok(manual.renders.last().computersError.length > 0);
+
+    // 2+ computers with autoConnect=false renders list without bouncing.
+    listOutcome = {
+      ok: true,
+      value: {
+        hosts: [
+          { hostId: "host_a", displayName: "Alpha Mac", online: true },
+          { hostId: "host_b", displayName: "Beta Mac", online: false }
+        ]
+      }
+    };
+    manual.h.connection.setHostId("host_b");
+    manual.controller.findComputers();
+    await settle();
+    assert.equal(manual.renders.last().computersError, "");
+    assert.equal(manual.renders.last().computers.length, 2);
+    assert.deepEqual(manual.runtime.relaunches, []);
+    assert.deepEqual(manual.runtime.navigations, []);
+
+    // Explicit sign-out clears cached computers and error state.
+    manual.runtime.confirmResult = true;
+    manual.controller.signOut();
+    await settle();
+    assert.deepEqual(manual.renders.last().computers, []);
+    assert.equal(manual.renders.last().computersError, "");
+
+    // With autoConnect=true and 2+ computers: no remembered host renders picker; remembered host auto-enters home.
+    const picker = loginFixture("release", "prod", {
+      listComputers: async () => listOutcome
+    });
+    picker.authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("picker", 600, 3_600) });
+    await picker.auth.loginWithWeChat();
+    picker.h.connection.setHostId("host_removed");
+    picker.controller.start();
+    await settle();
+    assert.equal(picker.renders.last().computers.length, 2);
+    assert.equal(picker.h.connection.getHostId(), null);
+    assert.deepEqual(picker.runtime.relaunches, []);
+
+    // Remembered host in list auto-selects and enters home.
+    picker.h.connection.setHostId("host_b");
+    picker.controller.findComputers();
+    await settle();
+    assert.equal(picker.h.connection.getHostId(), "host_b");
+    assert.deepEqual(picker.runtime.relaunches, [ROUTES.home]);
+  });
 });
 
 describe("home page controller", () => {
-  function homeControllerFor(h: PageHarness) {
+  function homeControllerFor(
+    h: PageHarness,
+    extra: {
+      readonly listComputers?: () => Promise<PairingOutcome<OwnedHostsResponse>>;
+      readonly withWechatAuth?: boolean;
+    } = {}
+  ) {
     const dev = devFor(h);
     const authApi = createFakeAuthApi();
     const auth: AuthSession = createAuthSession({
@@ -375,9 +491,10 @@ describe("home page controller", () => {
       environmentName: "local",
       api: authApi,
       environment,
+      listComputers: extra.listComputers,
       setData: (data) => renders.all.push(data)
     });
-    return { h, dev, auth, runtime, controller, renders };
+    return { h, dev, auth, authApi, runtime, controller, renders };
   }
 
   async function homeFixture() {
@@ -611,11 +728,50 @@ describe("home page controller", () => {
     assert.equal(renders.last().hostStatusError, null, "the previous host's verdict must not be shown");
   });
 
-  test("openConversations navigates to the fixed conversations route", async () => {
+  test("openConversations switches to the fixed conversations tab", async () => {
     const { controller, runtime } = await homeFixture();
     controller.start();
     controller.openConversations();
-    assert.deepEqual(runtime.navigations, [ROUTES.conversations]);
+    assert.deepEqual(runtime.tabSwitches, [ROUTES.conversations]);
+  });
+
+  test("openSettings switches to settings tab and pending decisions update tabBar badge", async () => {
+    const { h, controller, runtime, renders } = await homeFixture();
+    controller.start();
+    await h.pump();
+
+    assert.equal(renders.last().isIdleReady, true);
+    assert.equal(runtime.tabBadges.at(-1)?.index, 0);
+    assert.equal(runtime.tabBadges.at(-1)?.count, 0);
+
+    controller.openSettings();
+    assert.equal(runtime.tabSwitches.includes(ROUTES.settings), true);
+
+    h.hub.deliver(
+      eventFrame(PAGE_HOST, "permission.requested", 8, {
+        decisionId: "d-badge-1",
+        kind: "permission",
+        runId: "r1",
+        conversationId: "c1",
+        summary: "Allow edit"
+      })
+    );
+    await settle();
+    assert.equal(renders.last().pendingDecisionCount, 1);
+    assert.equal(renders.last().hasPendingDecisions, true);
+    assert.equal(renders.last().isIdleReady, false);
+    assert.equal(runtime.tabBadges.at(-1)?.count, 1);
+
+    h.hub.deliver(
+      eventFrame(PAGE_HOST, "permission.resolved", 9, {
+        decisionId: "d-badge-1",
+        allow: true
+      })
+    );
+    await settle();
+    assert.equal(renders.last().hasPendingDecisions, false);
+    assert.equal(renders.last().isIdleReady, true);
+    assert.equal(runtime.tabBadges.at(-1)?.count, 0);
   });
 
   test("openPairing navigates to pairing and openLogin relaunches connect", async () => {
@@ -678,15 +834,90 @@ describe("home page controller", () => {
 
     assert.equal(renders.count(), before);
   });
+
+  test("listComputers populates owned hosts in WeChat mode, hides them in DEV mode, and switches target", async () => {
+    const h = createPageHarness();
+    const devSession = createOperatorTokenSession();
+    const authApi = createFakeAuthApi();
+    const auth = createAuthSession({
+      api: authApi,
+      environment: resolveEnvironment({ envVersion: "develop", override: "local" }),
+      clientVersion: "0.0.0",
+      tokenStore: createWechatAuthTokenStore(authApi),
+      devSession
+    });
+    const wechatH = createPageHarness({ credential: auth.credential, devSession });
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("home-list", 600, 3_600) });
+    await auth.loginWithWeChat();
+    wechatH.connection.setHostId("host_1");
+
+    const renders = recorder<HomePageData>();
+    const runtime = createRecordingPageRuntime();
+    const env = resolveEnvironment({ envVersion: "develop", override: "local" });
+    let listCalls = 0;
+    const controller = createHomeController({
+      connection: wechatH.connection,
+      dev: devFor(wechatH),
+      auth,
+      runtime,
+      environmentName: "local",
+      api: authApi,
+      environment: env,
+      listComputers: async () => {
+        listCalls += 1;
+        return {
+          ok: true,
+          value: {
+            hosts: [
+              { hostId: "host_1", displayName: "Primary Mac", online: true },
+              { hostId: "host_2", displayName: "Studio Mac", online: false }
+            ]
+          }
+        };
+      },
+      setData: (data) => renders.all.push(data)
+    });
+
+    controller.start();
+    await settle();
+    assert.equal(listCalls, 1);
+    assert.equal(renders.last().computers.length, 2);
+    assert.equal(renders.last().currentComputerName, "Primary Mac");
+
+    // Switching to another owned computer updates connection target and reconnects.
+    assert.equal(controller.selectComputer("unknown_host"), false);
+    assert.equal(controller.selectComputer("host_2"), true);
+    await settle();
+    assert.equal(wechatH.connection.getHostId(), "host_2");
+    assert.equal(renders.last().currentComputerName, "Studio Mac");
+    assert.ok(wechatH.hub.tasks.length >= 1);
+    controller.stop();
+
+    // DEV connection never exposes WeChat computers list.
+    const devHome = homeControllerFor(h, {
+      listComputers: async () => ({
+        ok: true,
+        value: { hosts: [{ hostId: "host_1", displayName: "Should Hide", online: true }] }
+      })
+    });
+    devHome.h.connection.setToken(PAGE_TOKEN);
+    devHome.h.connection.setHostId(PAGE_HOST);
+    devHome.controller.start();
+    await settle();
+    assert.deepEqual(devHome.renders.last().computers, []);
+    assert.equal(devHome.renders.last().currentComputerName, "");
+    assert.equal(devHome.controller.selectComputer("host_1"), false);
+  });
 });
 
 describe("conversations page controller", () => {
-  function conversationsFixture(h: PageHarness) {
+  function conversationsFixture(h: PageHarness, listComputers?: ConversationsControllerOptions["listComputers"]) {
     const runtime = createRecordingPageRuntime();
     const renders = recorder<ConversationsPageData>();
     const controller = createConversationsController({
       connection: h.connection,
       runtime,
+      listComputers,
       setData: (data) => renders.all.push(data)
     });
     return { runtime, controller, renders };
@@ -779,6 +1010,24 @@ describe("conversations page controller", () => {
 
     controller.openConversation("");
     assert.equal(runtime.navigations.length, 1, "空 id 不得导航");
+  });
+
+  test("onAgentAvatarError hides a broken remote avatar and falls back cleanly", async () => {
+    const h = await connectedConversations();
+    h.responders["conversation.list"] = () => ({
+      items: [conversationSummary({ conversationId: "c1", title: "Remote avatar" })],
+      nextCursor: null,
+      conversationAgents: {
+        c1: { name: "Custom Agent", iconKey: "custom-remote-icon" }
+      }
+    });
+    const { controller, renders } = conversationsFixture(h);
+    controller.start();
+    await h.pump();
+
+    assert.match(renders.last().items[0].agent.iconSrc, /custom-remote-icon\.webp$/);
+    controller.onAgentAvatarError("custom-remote-icon");
+    assert.equal(renders.last().items[0].agent.iconSrc, "");
   });
 
   test("a page that resolves after unmount never writes to the dead page", async () => {
@@ -1000,6 +1249,152 @@ describe("conversations page controller", () => {
     assert.equal(renders.last().createError, null);
     controller.closeCreate();
     assert.equal(renders.last().createForm, null);
+  });
+
+  test("uses the selected computer's name with a snapshot fallback and opens the home tab", async () => {
+    const h = await connectedConversations();
+    const { controller, runtime, renders } = conversationsFixture(h, async () => ({
+      ok: true,
+      value: {
+        hosts: [
+          { hostId: PAGE_HOST_2, displayName: "Home Mini", online: false },
+          { hostId: PAGE_HOST, displayName: "Office Mac", online: true }
+        ]
+      }
+    }));
+    controller.start();
+    assert.equal(renders.last().hostName, "当前电脑");
+    const host = h.stores.host.getState().host;
+    assert.ok(host);
+    h.stores.host.setHostStatus({
+      ...host,
+      displayName: "Office MacBook",
+      serverTime: "2026-09-14T10:00:05.000Z"
+    }, Date.now());
+    assert.equal(renders.last().hostName, "Office MacBook");
+    await h.pump();
+
+    assert.equal(renders.last().hostName, "Office Mac");
+    assert.equal(renders.last().hostOnline, true);
+    h.connection.setHostId(PAGE_HOST_2);
+    assert.equal(renders.last().hostName, "Home Mini");
+
+    controller.openHome();
+    assert.deepEqual(runtime.tabSwitches, [ROUTES.home]);
+  });
+});
+
+describe("settings page controller", () => {
+  test("switches computers, removes the confirmed target, and preserves pairing and logout", async () => {
+    const authApi = createFakeAuthApi();
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("settings", 600, 3_600) });
+    const devSession = createOperatorTokenSession();
+    const env = resolveEnvironment({ envVersion: "develop", override: "local" });
+    const auth = createAuthSession({
+      api: authApi,
+      environment: env,
+      clientVersion: "0.0.0",
+      tokenStore: createWechatAuthTokenStore(authApi),
+      devSession
+    });
+    await auth.loginWithWeChat();
+
+    const h = createPageHarness({ credential: auth.credential, devSession });
+    h.connection.setHostId(PAGE_HOST_2);
+    const dev = createDevConnectController({
+      target: h.connection,
+      envName: "local",
+      envVersion: "develop",
+      httpBaseUrl: env.httpBaseUrl,
+      wsBaseUrl: env.wsBaseUrl
+    });
+    const runtime = createRecordingPageRuntime();
+    const renders = recorder<SettingsPageData>();
+    const listedComputers: PairingOutcome<OwnedHostsResponse> = {
+      ok: true,
+      value: {
+        hosts: [
+          { hostId: PAGE_HOST, displayName: "Office Mac", online: true },
+          { hostId: PAGE_HOST_2, displayName: "Home Mini", online: false }
+        ]
+      }
+    };
+    let computerList = Promise.resolve<PairingOutcome<OwnedHostsResponse>>(listedComputers);
+    const revokeUrl = `${env.httpBaseUrl}/v1/hosts/revoke`;
+    const revokeRequests = () => authApi.requests.filter((request) => request.url === revokeUrl);
+
+    const controller = createSettingsController({
+      connection: h.connection,
+      dev,
+      auth,
+      runtime,
+      environmentName: "local",
+      api: authApi,
+      environment: env,
+      listComputers: () => computerList,
+      setData: (data) => renders.all.push(data)
+    });
+
+    controller.start();
+    await settle();
+
+    const first = renders.last();
+    assert.equal(first.identityLabel, "微信已登录");
+    assert.equal(first.identityTone, "ok");
+    assert.equal(first.environmentLabel, "本机环境");
+    assert.equal(first.computerCount, 2);
+    assert.equal(first.canRevokeHost, true);
+
+    assert.equal(controller.selectComputer(PAGE_HOST), true);
+    h.open();
+    await h.pump();
+    assert.equal(h.connection.getHostId(), PAGE_HOST);
+
+    controller.openPairing();
+    assert.deepEqual(runtime.navigations, [ROUTES.pairing]);
+
+    await controller.deleteComputer(undefined);
+    await controller.deleteComputer("unknown-host");
+    assert.equal(runtime.confirms.length, 0);
+
+    runtime.confirmResult = false;
+    await controller.deleteComputer(PAGE_HOST_2);
+    assert.match(runtime.confirms[0].content, /Home Mini/);
+    assert.equal(revokeRequests().length, 0);
+    assert.equal(renders.last().computerCount, 2);
+
+    runtime.confirmResult = true;
+    authApi.route(revokeUrl, { networkError: "timeout" });
+    await controller.deleteComputer(PAGE_HOST_2);
+    assert.ok(renders.last().revokeError);
+    assert.equal(renders.last().computerCount, 2);
+
+    let resolveStaleList!: (result: PairingOutcome<OwnedHostsResponse>) => void;
+    computerList = new Promise((resolve) => { resolveStaleList = resolve; });
+    controller.refresh();
+    authApi.route(revokeUrl, { statusCode: 200, data: { hostId: PAGE_HOST_2, revoked: true } });
+    await controller.deleteComputer(PAGE_HOST_2);
+    resolveStaleList(listedComputers);
+    await settle();
+    assert.deepEqual(revokeRequests().at(-1)?.data, { hostId: PAGE_HOST_2 });
+    assert.deepEqual(renders.last().computers.map((computer) => computer.hostId), [PAGE_HOST]);
+    assert.equal(renders.last().computerCount, 1);
+    assert.match(renders.last().revokeNotice, /已删除「Home Mini」/);
+    assert.equal(h.connection.getHostId(), PAGE_HOST);
+    assert.equal(h.connection.getSnapshot().status, "online");
+
+    authApi.route(revokeUrl, { statusCode: 200, data: { hostId: PAGE_HOST, revoked: true } });
+    await controller.deleteComputer(PAGE_HOST);
+    assert.deepEqual(revokeRequests().at(-1)?.data, { hostId: PAGE_HOST });
+    assert.equal(h.connection.getHostId(), null);
+    assert.equal(h.connection.getSnapshot().status, "signedOut");
+    assert.equal(renders.last().computerCount, 0);
+    assert.equal(renders.last().canOpenPairing, true);
+    assert.equal(auth.getState().mode, "wechat");
+
+    controller.logout();
+    await settle();
+    assert.equal(runtime.relaunches.includes(ROUTES.login), true);
   });
 });
 

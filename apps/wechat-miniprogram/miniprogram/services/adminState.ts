@@ -25,14 +25,23 @@
  */
 
 import { describeErrorCode } from "../stores/connectionStore";
-import { pickAgentPresentation, pickConversation, pickHostStatus, pickMessage, pickProject } from "../stores/entityFields";
+import {
+  pickAgentPresentation,
+  pickConversation,
+  pickConversationUnreadInfo,
+  pickHostStatus,
+  pickMessage,
+  pickProject
+} from "../stores/entityFields";
 import { createRemoteStateApplier } from "../stores/remoteStateApplier";
 import type { AdminStores } from "../stores/adminStores";
 import type { ReadRpcApi } from "./readRpc";
 import type { ResumeManager } from "./resumeManager";
 import type { RpcResult } from "./rpcClient";
 import type {
+  AgentPresentation,
   ConversationSummary,
+  ConversationUnreadInfo,
   EventFrame,
   HostStatus,
   MessageSummary,
@@ -373,6 +382,44 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     return { ok: true };
   }
 
+  function pickPageConversationAgents(
+    items: readonly ConversationSummary[],
+    rawAgents: unknown
+  ): Record<RemoteId, AgentPresentation> {
+    if (!rawAgents || typeof rawAgents !== "object" || Array.isArray(rawAgents)) {
+      return {};
+    }
+    const record = rawAgents as Record<string, unknown>;
+    return Object.fromEntries(
+      items.flatMap((item) => {
+        if (!Object.prototype.hasOwnProperty.call(record, item.conversationId)) {
+          return [];
+        }
+        const agent = pickAgentPresentation(record[item.conversationId]);
+        return agent ? [[item.conversationId, agent] as const] : [];
+      })
+    );
+  }
+
+  function pickPageUnreadConversations(
+    items: readonly ConversationSummary[],
+    rawUnread: unknown
+  ): Record<RemoteId, ConversationUnreadInfo> | undefined {
+    if (!rawUnread || typeof rawUnread !== "object" || Array.isArray(rawUnread)) {
+      return undefined;
+    }
+    const record = rawUnread as Record<string, unknown>;
+    return Object.fromEntries(
+      items.flatMap((item) => {
+        if (!Object.prototype.hasOwnProperty.call(record, item.conversationId)) {
+          return [];
+        }
+        const info = pickConversationUnreadInfo(record[item.conversationId]);
+        return info ? [[item.conversationId, info] as const] : [];
+      })
+    );
+  }
+
   async function loadProjectConversations(
     projectId: RemoteId,
     cursor: string | null = null
@@ -401,7 +448,9 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     const cleanItems = (Array.isArray(result.value?.items) ? result.value.items : [])
       .map(pickConversation)
       .filter((item): item is ConversationSummary => item !== null);
-    stores.conversations.mergeItems(cleanItems);
+    const conversationAgents = pickPageConversationAgents(cleanItems, result.value?.conversationAgents);
+    const unreadConversations = pickPageUnreadConversations(cleanItems, result.value?.unreadConversations);
+    stores.conversations.mergeItems(cleanItems, conversationAgents, unreadConversations);
     const nextCursor =
       typeof result.value?.nextCursor === "string" && result.value.nextCursor.length > 0
         ? result.value.nextCursor
@@ -441,13 +490,20 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     const cleanItems = (Array.isArray(result.value.items) ? result.value.items : [])
       .map(pickConversation)
       .filter((item): item is ConversationSummary => item !== null);
+    const conversationAgents = pickPageConversationAgents(cleanItems, result.value.conversationAgents);
+    const unreadConversations = pickPageUnreadConversations(cleanItems, result.value.unreadConversations);
     // `applyPage` drops the page itself when a newer fetch superseded this one, and merges by
     // `updatedAt`, so a slow page cannot overwrite an event that arrived while it was in flight.
     // A refresh that raced with live events merges instead of replacing for the same reason: the
     // page was read before the event, and a replace would silently lose it.
     store.applyPage(
       fetchSeq,
-      { items: cleanItems, nextCursor: result.value.nextCursor },
+      {
+        items: cleanItems,
+        nextCursor: result.value.nextCursor,
+        conversationAgents,
+        ...(unreadConversations !== undefined ? { unreadConversations } : {})
+      },
       refresh && appliedConversationEvents === eventsAtStart
     );
     return { ok: true };

@@ -1,6 +1,6 @@
 <view class="theme-root theme--{{theme}}">
-<view class="page">
-  <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok' || !hasHost}}">
+<view class="page page--tab home-page">
+  <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
     <view class="banner-dot" />
     <view class="banner-body">
       <view class="banner-title">{{banner.label}}</view>
@@ -13,27 +13,59 @@
     >重连</button>
   </view>
 
-  <view class="card {{hasHost ? 'card--accent' : ''}}">
-    <view class="card-head">
+  <view class="card hero-card {{hasHost ? 'card--accent' : ''}}">
+    <view class="hero-top">
       <view class="host-head">
-        <view class="title">{{hostTitle}}</view>
+        <view class="title">{{currentComputerName || hostTitle}}</view>
         <view class="subtitle">{{hostSubtitle}}</view>
       </view>
-      <view class="badge badge--{{hostTone}}" wx:if="{{hasHost}}">
-        <view class="dot dot--{{hostTone}}" />
-        <text>{{hostTone === 'ok' ? '在线' : '离线'}}</text>
+      <view class="hero-badges">
+        <view class="switch-pill" wx:if="{{computers.length > 1}}" hover-class="row--hover" bindtap="onToggleComputers">
+          <text>切换 ({{computers.length}}) {{showComputers ? '▴' : '▾'}}</text>
+        </view>
+        <view class="badge badge--{{hostTone}}" wx:if="{{hasHost}}">
+          <view class="dot dot--{{hostTone}}" />
+          <text>{{hostTone === 'ok' ? '在线' : '离线'}}</text>
+        </view>
       </view>
     </view>
 
-    <view class="metrics-strip" wx:if="{{hasHost}}">
+    <view class="computer-picker" wx:if="{{computers.length > 1 && showComputers}}">
       <view
-        class="metric-col {{item.active ? 'metric-col--active' : ''}}"
-        wx:for="{{metrics}}"
-        wx:key="label"
+        class="row row--tap computer-picker__row"
+        hover-class="row--hover"
+        wx:for="{{computers}}"
+        wx:key="hostId"
+        data-id="{{item.hostId}}"
+        bindtap="onSelectComputer"
       >
-        <text class="metric-col__value mono">{{item.value}}</text>
-        <text class="metric-col__label">{{item.label}}</text>
+        <view class="dot {{item.online ? 'dot--ok' : 'dot--neutral'}}" />
+        <view class="row-main">
+          <view class="row-title">{{item.displayName}}</view>
+        </view>
+        <view class="badge badge--ok" wx:if="{{item.hostId === selectedHostId}}">当前</view>
+        <text class="muted" wx:else>{{item.online ? '在线' : '离线'}}</text>
       </view>
+    </view>
+
+    <view class="kpi-strip" wx:if="{{hasHost}}">
+      <view class="kpi-col {{activeRunCount > 0 ? 'kpi-col--ok' : ''}}">
+        <text class="kpi-col__value mono">{{activeRunCount}}</text>
+        <text class="kpi-col__label">运行中</text>
+      </view>
+      <view class="kpi-col {{pendingDecisionCount > 0 ? 'kpi-col--warn' : ''}}">
+        <text class="kpi-col__value mono">{{pendingDecisionCount}}</text>
+        <text class="kpi-col__label">待审批</text>
+      </view>
+      <view class="kpi-col kpi-col--tap" hover-class="row--hover" bindtap="onOpenConversations">
+        <text class="kpi-col__value mono">{{projectCount}}</text>
+        <text class="kpi-col__label">项目 ›</text>
+      </view>
+    </view>
+
+    <view class="hero-footer" wx:if="{{hasHost}}">
+      <text class="hero-footer__meta mono">{{agentCount}} 个 Agent · {{terminalCount}} 个终端</text>
+      <text class="hero-footer__link" hover-class="row--hover" bindtap="onOpenSettings">管理电脑 ›</text>
     </view>
 
     <view class="callout callout--warn home-callout" wx:if="{{hasHost && !remoteEnabled}}">
@@ -44,42 +76,32 @@
       <text>主机状态读取失败：{{hostStatusError}}</text>
     </view>
 
-    <view class="empty-box home-empty" wx:if="{{!hasHost}}">
-      <view class="empty-title">尚未收到主机快照</view>
-      <view class="empty-desc">
-        {{canOpenPairing ? "请先扫码配对一台桌面主机，或等待已选主机的快照同步完成。" : "连接成功后会自动获取主机快照；若长时间为空，请检查连接与主机 ID。"}}
+    <block wx:if="{{!hasHost}}">
+      <view class="empty-box home-empty" wx:if="{{selectedHostId}}">
+        <view class="empty-title">正在等待电脑连接</view>
+        <view class="empty-desc">确认电脑已开机，且 FreeBuddy 正在运行。</view>
       </view>
-    </view>
 
-    <view class="action-stack">
-      <button
-        class="btn btn--primary"
-        wx:if="{{hasHost}}"
-        bindtap="onOpenConversations"
-      >浏览会话</button>
-      <button
-        class="btn btn--primary"
-        wx:elif="{{canOpenPairing}}"
-        bindtap="onOpenPairing"
-      >扫码配对主机</button>
+      <view class="empty-box home-empty" wx:else>
+        <view class="empty-title">尚未绑定电脑</view>
+        <view class="empty-desc">
+          {{canOpenPairing ? "扫码连接你的电脑，即可在手机上继续会话与处理审批。" : "连接成功后会自动同步主机快照。"}}
+        </view>
+      </view>
 
-      <view class="btn-row">
+      <view class="action-stack" wx:if="{{selectedHostId || canOpenPairing}}">
         <button
-          class="btn btn--secondary"
-          wx:if="{{hasHost && canOpenPairing}}"
+          class="btn btn--primary"
+          wx:if="{{selectedHostId}}"
+          bindtap="onReconnect"
+        >重连电脑</button>
+        <button
+          class="btn btn--primary"
+          wx:elif="{{canOpenPairing}}"
           bindtap="onOpenPairing"
-        >配对新主机</button>
-        <button
-          class="btn btn--secondary"
-          wx:elif="{{!hasHost}}"
-          bindtap="onOpenConversations"
-        >浏览会话</button>
-        <button
-          class="btn btn--secondary"
-          bindtap="onOpenLogin"
-        >连接与账号</button>
+        >扫码连接电脑</button>
       </view>
-    </view>
+    </block>
   </view>
 
   <view class="card card--warn" wx:if="{{hasPendingDecisions}}">
@@ -120,29 +142,117 @@
     </view>
   </view>
 
-  <view class="card" wx:if="{{activeRuns.length}}">
-    <view class="card-head">
-      <text class="section-title">运行中</text>
+  <block wx:if="{{activeRuns.length}}">
+    <view class="group-label home-section-label">
+      <text>运行中的会话</text>
       <view class="badge badge--ok">{{activeRuns.length}}</view>
     </view>
-    <view class="row-list">
-      <view
-        class="row row--tap"
-        hover-class="row--hover"
-        wx:for="{{activeRuns}}"
-        wx:key="id"
-        data-conversation-id="{{item.conversationId}}"
-        bindtap="onOpenRun"
-      >
-        <view class="dot dot--ok" />
-        <view class="row-main">
-          <view class="row-title">{{item.title}}</view>
-          <view class="row-subtitle mono">{{item.subtitle}}</view>
+    <view class="project-sheet home-conv-sheet">
+      <view class="conv-list">
+        <view
+          class="conv-row"
+          hover-class="conv-row--hover"
+          wx:for="{{activeRuns}}"
+          wx:key="id"
+          data-conversation-id="{{item.conversationId}}"
+          bindtap="onOpenRun"
+        >
+          <view class="conv-row__main">
+            <view class="conv-row__line">
+              <view class="conv-row__title-group">
+                <image
+                  wx:if="{{item.agent.iconSrc}}"
+                  class="conv-row__avatar"
+                  src="{{item.agent.iconSrc}}"
+                  mode="aspectFit"
+                  webp="{{true}}"
+                  data-key="{{item.agent.iconKey}}"
+                  binderror="onAgentAvatarError"
+                />
+                <image
+                  wx:else
+                  class="conv-row__avatar conv-row__avatar--fallback"
+                  src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+                  mode="aspectFit"
+                />
+                <text class="conv-row__title conv-row__title--active {{item.archived ? 'conv-row__title--archived' : ''}}">{{item.title}}</text>
+              </view>
+              <view class="conv-row__right">
+                <view
+                  class="dot conv-row__dot {{item.hasPendingDecision ? 'dot--warn' : 'dot--ok dot--pulse'}}"
+                />
+                <text class="conv-row__time" wx:if="{{item.updatedAt}}">{{item.updatedAt}}</text>
+                <view class="icon-chevron icon-chevron--right conv-row__arrow" />
+              </view>
+            </view>
+            <view class="conv-row__badges">
+              <view class="badge badge--muted conv-badge" wx:if="{{item.projectName}}">{{item.projectName}}</view>
+              <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
+              <view class="badge badge--ok conv-badge">运行中</view>
+              <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
+            </view>
+          </view>
         </view>
-        <text class="chevron">›</text>
       </view>
     </view>
-  </view>
+  </block>
+
+  <block wx:if="{{unreadConversations.length}}">
+    <view class="group-label home-section-label">
+      <text>未读会话</text>
+      <view class="badge badge--unread">{{unreadConversations.length}}</view>
+    </view>
+    <view class="project-sheet home-conv-sheet">
+      <view class="conv-list">
+        <view
+          class="conv-row"
+          hover-class="conv-row--hover"
+          wx:for="{{unreadConversations}}"
+          wx:key="conversationId"
+          data-conversation-id="{{item.conversationId}}"
+          bindtap="onOpenUnread"
+        >
+          <view class="conv-row__main">
+            <view class="conv-row__line">
+              <view class="conv-row__title-group">
+                <image
+                  wx:if="{{item.agent.iconSrc}}"
+                  class="conv-row__avatar"
+                  src="{{item.agent.iconSrc}}"
+                  mode="aspectFit"
+                  webp="{{true}}"
+                  data-key="{{item.agent.iconKey}}"
+                  binderror="onAgentAvatarError"
+                />
+                <image
+                  wx:else
+                  class="conv-row__avatar conv-row__avatar--fallback"
+                  src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+                  mode="aspectFit"
+                />
+                <text class="conv-row__title conv-row__title--active {{item.archived ? 'conv-row__title--archived' : ''}}">{{item.title}}</text>
+              </view>
+              <view class="conv-row__right">
+                <view
+                  class="dot conv-row__dot {{item.unreadKind === 'failure' ? 'dot--error' : item.hasPendingDecision ? 'dot--warn' : 'dot--unread'}}"
+                />
+                <text class="conv-row__time" wx:if="{{item.updatedAt}}">{{item.updatedAt}}</text>
+                <view class="icon-chevron icon-chevron--right conv-row__arrow" />
+              </view>
+            </view>
+            <view class="conv-row__badges">
+              <view class="badge badge--muted conv-badge" wx:if="{{item.projectName}}">{{item.projectName}}</view>
+              <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
+              <view
+                class="badge {{item.unreadKind === 'failure' ? 'badge--error' : item.unreadKind === 'success' ? 'badge--ok' : 'badge--unread'}} conv-badge"
+              >{{item.unreadLabel}}</view>
+              <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
 
   <view class="card" wx:if="{{activeTasks.length}}">
     <view class="card-head">
@@ -159,88 +269,14 @@
     </view>
   </view>
 
-  <view class="card" wx:if="{{projects.length}}">
-    <view class="card-head">
-      <text class="section-title">项目</text>
-      <view class="badge badge--neutral">{{projects.length}}</view>
+  <view class="card card--subtle idle-card" wx:if="{{isIdleReady}}">
+    <view class="idle-card__badge">
+      <view class="dot dot--ok" />
+      <text>空闲待命</text>
     </view>
-    <view class="row-list">
-      <view class="row" wx:for="{{projects}}" wx:key="id">
-        <view class="row-main">
-          <view class="row-title">{{item.title}}</view>
-          <view class="row-subtitle mono">{{item.subtitle}}</view>
-        </view>
-      </view>
-    </view>
-  </view>
-
-  <view class="card card--subtle theme-card">
-    <text class="section-title">外观主题</text>
-    <view class="theme-switch">
-      <view
-        class="theme-switch__btn {{themePreference === 'system' ? 'theme-switch__btn--active' : ''}}"
-        hover-class="row--hover"
-        data-mode="system"
-        bindtap="onSelectTheme"
-      ><text>自动</text></view>
-      <view
-        class="theme-switch__btn {{themePreference === 'light' ? 'theme-switch__btn--active' : ''}}"
-        hover-class="row--hover"
-        data-mode="light"
-        bindtap="onSelectTheme"
-      ><text>浅色</text></view>
-      <view
-        class="theme-switch__btn {{themePreference === 'dark' ? 'theme-switch__btn--active' : ''}}"
-        hover-class="row--hover"
-        data-mode="dark"
-        bindtap="onSelectTheme"
-      ><text>深色</text></view>
-    </view>
-  </view>
-
-  <view class="card card--subtle">
-    <view class="section-toggle" bindtap="onToggleMoreDetails">
-      <view class="details-head">
-        <text class="section-title">主机与安全</text>
-        <view class="badge {{isDevConnection ? 'badge--warn' : 'badge--neutral'}}">环境 {{environment}}</view>
-      </view>
-      <text class="section-toggle__meta">{{showMoreDetails || revokeNotice || revokeError ? '收起' : '展开'}}</text>
-    </view>
-
-    <view class="details-body" wx:if="{{showMoreDetails || revokeNotice || revokeError}}">
-      <view class="callout {{isDevConnection ? 'callout--warn' : 'callout--neutral'}}">
-        <text>{{credentialNotice}}</text>
-      </view>
-
-      <view class="revoke-panel" wx:if="{{canRevokeHost || revokeNotice || revokeError}}">
-        <view class="revoke-panel__head">
-          <text class="section-title">紧急撤销主机</text>
-          <view class="badge badge--error">高风险</view>
-        </view>
-        <text class="muted" wx:if="{{canRevokeHost}}">{{revokeHint}}</text>
-        <view class="revoke-target" wx:if="{{canRevokeHost}}">
-          <text class="muted">目标主机</text>
-          <text class="mono-tag">{{selectedHostId}}</text>
-        </view>
-        <button
-          class="btn btn--danger revoke-btn"
-          wx:if="{{canRevokeHost}}"
-          disabled="{{revokeInFlight}}"
-          bindtap="onRevokeHost"
-        >{{revokeInFlight ? '正在撤销…' : '紧急撤销该主机'}}</button>
-        <view class="callout callout--ok details-callout" wx:if="{{revokeNotice}}">
-          <text>{{revokeNotice}}</text>
-        </view>
-        <view class="callout callout--error details-callout" wx:if="{{revokeError}}">
-          <text>{{revokeError}}</text>
-        </view>
-      </view>
-
-      <button
-        class="btn btn--ghost logout-btn"
-        bindtap="onLogout"
-      >断开并清除凭证</button>
-    </view>
+    <view class="idle-card__title">一切就绪</view>
+    <view class="idle-card__desc">当前没有运行中的 Agent 或待处理审批</view>
+    <button class="btn btn--primary btn--sm idle-card__cta" bindtap="onOpenConversations">前往会话</button>
   </view>
 </view>
 </view>

@@ -1,109 +1,42 @@
 <view class="theme-root theme--{{theme}}">
-<view class="page">
-  <view class="banner banner--{{banner.tone}}" wx:if="{{banner.status !== 'signedOut' && banner.tone !== 'ok'}}">
-    <view class="banner-dot" />
-    <view class="banner-body">
-      <view class="banner-title">{{banner.label}}</view>
-      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
-    </view>
-  </view>
-
-  <view class="card">
+<view class="page onboarding-page">
+  <view class="card onboarding-card">
     <view class="brand-head">
-      <view class="brand-mark">
-        <text class="brand-mark__text">FB</text>
-      </view>
-      <view class="brand-head__copy">
-        <view class="title">{{title}}</view>
-        <view class="subtitle">桌面 Agent 远程控制台</view>
-      </view>
-      <view class="theme-pill" hover-class="row--hover" bindtap="onCycleTheme">
-        <text>{{themePreference === 'system' ? '自动' : themePreference === 'light' ? '浅色' : '深色'}}</text>
-      </view>
+      <view class="brand-mark"><text class="brand-mark__text">FB</text></view>
+      <view class="brand-head__copy"><view class="title">{{title}}</view></view>
     </view>
 
-    <view class="badges-row">
-      <view class="badge badge--ok">{{environmentLabel || environment}}</view>
-      <view class="badge {{credentialMode === 'wechat' ? 'badge--ok' : credentialMode === 'dev' ? 'badge--warn' : 'badge--neutral'}}">
-        {{credentialModeLabel}}
-      </view>
-    </view>
-
-    <view class="callout callout--{{wechatTone === 'ok' ? 'ok' : wechatTone === 'error' ? 'error' : wechatTone === 'warn' ? 'warn' : 'neutral'}}">
-      <text class="message-text">{{message}}</text>
-    </view>
-
-    <view class="action-stack">
-      <button
-        class="btn {{wechatActionEnabled ? 'btn--primary' : 'btn--secondary'}}"
-        disabled="{{!wechatActionEnabled}}"
-        bindtap="onWechatLogin"
-      >{{wechatActionLabel}}</button>
-
-      <button
-        class="btn btn--secondary"
-        wx:if="{{canRefreshSession}}"
-        bindtap="onRefreshSession"
-      >刷新登录状态</button>
-    </view>
+    <text class="muted onboarding-copy" wx:if="{{findingComputers}}" aria-live="polite">正在找已连接的电脑…</text>
+    <block wx:elif="{{credentialMode === 'wechat' && hasCredential}}">
+      <block wx:if="{{computersError}}">
+        <text class="muted onboarding-copy" aria-live="polite">{{computersError}}</text>
+        <button class="btn btn--primary" bindtap="onFindComputers">重试</button>
+      </block>
+      <block wx:elif="{{computers.length}}">
+        <text class="muted onboarding-copy">选择要使用的电脑。</text>
+        <button class="btn btn--secondary computer-row" wx:for="{{computers}}" wx:key="hostId"
+          data-id="{{item.hostId}}" bindtap="onSelectComputer">{{item.displayName}} · {{item.online ? '在线' : '离线'}}</button>
+        <button class="btn btn--ghost" bindtap="onOpenPairing">连接新电脑</button>
+      </block>
+      <block wx:else>
+        <text class="muted onboarding-copy">扫码连接电脑，随时继续你的会话。</text>
+        <button class="btn btn--primary" bindtap="onOpenPairing">连接电脑</button>
+      </block>
+    </block>
+    <block wx:else>
+      <text class="muted onboarding-copy" aria-live="polite">{{message}}</text>
+      <button class="btn btn--primary" disabled="{{!wechatActionEnabled}}"
+        bindtap="onWechatLogin">{{wechatActionLabel}}</button>
+      <button class="btn btn--secondary" wx:if="{{credentialMode === 'dev' && canEnterConsole}}"
+        bindtap="onEnterConsole">进入开发控制台</button>
+    </block>
   </view>
 
-  <view class="card {{hasHostId ? 'card--accent' : ''}}" wx:if="{{hasCredential}}">
-    <view class="card-head">
-      <text class="section-title">目标主机</text>
-      <view class="badge {{hasHostId ? 'badge--ok' : 'badge--warn'}}">
-        {{hasHostId ? "已选择" : "待配对"}}
-      </view>
-    </view>
+  <button class="btn btn--ghost" wx:if="{{canSignOut && !findingComputers}}" bindtap="onSignOut">退出登录</button>
+  <button class="btn btn--ghost" wx:if="{{devDesktopVisible || devVisible}}"
+    bindtap="onToggleDeveloperTools">{{showDeveloperTools ? '收起开发工具' : '开发工具'}}</button>
 
-    <view class="host-selected" wx:if="{{hasHostId}}">
-      <text class="muted">当前主机标识</text>
-      <text class="mono-tag host-selected__id">{{selectedHostId}}</text>
-    </view>
-    <text class="muted" wx:else>尚未选择目标主机。请通过微信扫码配对桌面端，或展开下方手动填写主机 ID。</text>
-
-    <view class="action-stack">
-      <button
-        class="btn {{canEnterConsole ? 'btn--primary' : 'btn--secondary'}}"
-        disabled="{{!canEnterConsole}}"
-        bindtap="onEnterConsole"
-      >进入控制台</button>
-
-      <button
-        class="btn {{!hasHostId ? 'btn--primary' : 'btn--secondary'}}"
-        wx:if="{{canPair}}"
-        bindtap="onOpenPairing"
-      >{{hasHostId ? "扫码配对或切换主机" : "扫码配对主机"}}</button>
-    </view>
-
-    <view class="manual-host" wx:if="{{!devVisible}}">
-      <view class="section-toggle" bindtap="onToggleManualHostId">
-        <text class="muted">高级：手动填写主机 ID</text>
-        <text class="section-toggle__meta">{{showManualHostId ? "收起" : "展开"}}</text>
-      </view>
-      <view class="manual-host__body" wx:if="{{showManualHostId}}">
-        <text class="muted">需显式填写主机 ID（标识，非密钥）。</text>
-        <input
-          class="input mono"
-          placeholder-class="input-placeholder"
-          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
-          value="{{hostIdInput}}"
-          placeholder="例如 host-1"
-          bindinput="onHostIdInput"
-        />
-      </view>
-    </view>
-
-    <view class="action-stack">
-      <button
-        class="btn btn--danger"
-        disabled="{{!canSignOut}}"
-        bindtap="onSignOut"
-      >退出并清除凭证</button>
-    </view>
-  </view>
-
-  <view class="card card--warn" wx:if="{{devDesktopVisible}}">
+  <view class="card card--warn" wx:if="{{showDeveloperTools && devDesktopVisible}}">
     <view class="card-head">
       <text class="section-title">连接本机开发版</text>
       <text class="section-toggle__meta" bindtap="onToggleDevDesktopHint">{{showDevDesktopHint ? "收起说明" : "说明"}}</text>
@@ -171,7 +104,7 @@
     >{{devDesktopConnecting ? "正在连接…" : "连接本机开发版"}}</button>
   </view>
 
-  <view class="card card--warn" wx:if="{{devVisible}}">
+  <view class="card card--warn" wx:if="{{showDeveloperTools && devVisible}}">
     <view class="card-head">
       <view class="dev-title">
         <text class="section-title">本地 DEV 直连</text>

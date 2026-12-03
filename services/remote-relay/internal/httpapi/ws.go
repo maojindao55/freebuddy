@@ -137,16 +137,19 @@ func adminWSHandler(
 		authenticated := false
 		isDevSession := false
 		adminSessionID := "admin_primary"
+		adminSubject := ""
 		adminTokenFamilyID := ""
 		adminTokenHash := ""
 		adminExpiresAt := time.Time{}
 		if auth.IsDevAdminToken(cfg, accessToken) {
 			authenticated = true
 			isDevSession = true
-			adminSessionID = "dev_admin_session"
+			adminSessionID = auth.DevAdminSubject
+			adminSubject = auth.DevAdminSubject
 		} else if sess, err := auth.LookupActiveProductionSession(authCtx, sessionStore, cfg, accessToken); err == nil {
 			authenticated = true
 			adminSessionID = sess.ID
+			adminSubject = sess.AdminSubject
 			adminTokenFamilyID = sess.TokenFamilyID
 			adminTokenHash = sess.TokenHash
 			adminExpiresAt = sess.ExpiresAt
@@ -176,6 +179,7 @@ func adminWSHandler(
 		// Authentication successful
 		conn.SetRole(protocol.RoleAdmin)
 		conn.SetAdminID(adminSessionID)
+		conn.SetAccountSubject(adminSubject)
 		conn.SetTokenFamilyID(adminTokenFamilyID)
 
 		limits := protocol.NewConnectionLimits(cfg.HeartbeatInterval, cfg.ChallengeTTL, cfg.RPCTimeout)
@@ -426,7 +430,7 @@ func hostWSHandler(
 		var verifiedKeyID string
 		var verifiedPublicKey string
 		revokedHost := false
-		if tokenProvided != "" && cfg.DevAuthMode && tokenProvided == cfg.DevAuthHostToken {
+		if tokenProvided != "" && cfg.DevAuthMode && !cfg.WeChatPublicSignIn && tokenProvided == cfg.DevAuthHostToken {
 			hostID = cfg.DevAuthHostID
 		} else if tokenProvided == "" && pairingStore != nil {
 			var challengeBytes [32]byte
@@ -543,7 +547,7 @@ func hostWSHandler(
 				_ = conn.SendEnvelopeSync(authCtx, protocol.NewErrorEnvelope(protocol.GenerateMessageID(), hostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
 				return
 			}
-			if currentHost.RevokedAt != nil ||
+			if currentHost.RevokedAt != nil || (cfg.WeChatPublicSignIn && currentHost.OwnerSubject == "") ||
 				currentHost.BindingEpoch != verifiedBindingEpoch ||
 				currentHost.KeyID != verifiedKeyID ||
 				currentHost.PublicKey != verifiedPublicKey {
@@ -552,6 +556,7 @@ func hostWSHandler(
 				return
 			}
 			conn.SetBindingEpoch(verifiedBindingEpoch)
+			conn.SetAccountSubject(currentHost.OwnerSubject)
 		}
 		// Register as pending/evictable inside the lifecycle lock and deterministically
 		// close any replaced connection, while keeping the new connection invisible

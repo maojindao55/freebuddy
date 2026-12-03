@@ -30,6 +30,7 @@ import {
   parsePairingClaimRequest,
   parsePairingQrPayload,
   type PairingClaimResponse,
+  type PairingPreviewResponse,
   type RemoteId
 } from "../../protocol/index";
 import {
@@ -54,6 +55,8 @@ export interface PairingPageData {
   /** The pairing identifier (non-secret). Never the secret. */
   readonly pairingId: string;
   readonly hasCandidate: boolean;
+  readonly checkingComputer: boolean;
+  readonly computerName: string;
   readonly hostId: string;
   readonly hostDisplayName: string;
   readonly hasClaimedHost: boolean;
@@ -80,6 +83,7 @@ export interface PairingAuthSource {
   getState?(): { readonly mode: string; readonly refreshExpired?: boolean };
   needsRefresh?(): boolean;
   refreshNow?(): Promise<boolean>;
+  handleAuthRejected?(code: "unauthorized" | "forbidden"): Promise<boolean>;
 }
 
 /** The minimum host-selection surface. `AdminConnection` satisfies it. */
@@ -111,6 +115,7 @@ export interface PairingController {
   /** Manual path: pairing id + high-entropy secret. */
   submitManual(pairingId: string, secret: string): boolean;
   claim(): Promise<void>;
+  retry(): Promise<void>;
   enterHost(): void;
   reset(): boolean;
   /** Clears every in-memory pairing value and unsubscribes. */
@@ -132,9 +137,8 @@ const TERMINAL_FAILURES: ReadonlySet<PairingFailureKind> = new Set<PairingFailur
   "unsupported_version"
 ]);
 
-const QR_INVALID_MESSAGE =
-  "二维码不是有效的 FreeBuddy 配对码：scheme、版本或长度校验未通过，请重新扫码。";
-const MANUAL_INVALID_MESSAGE = "配对 ID 或 secret 格式无效，请核对后重试；短码不能代替高熵 secret。";
+const QR_INVALID_MESSAGE = "请扫描 FreeBuddy 电脑上显示的二维码。";
+const MANUAL_INVALID_MESSAGE = "连接编号或连接密钥无效，请核对电脑上显示的信息。";
 const QR_TOO_LONG_MESSAGE = "扫码内容过长，不是有效的配对二维码。";
 const SCAN_FAILED_MESSAGE = "无法完成扫码，请改用下方手动输入。";
 
@@ -150,6 +154,9 @@ export function createPairingController(options: PairingControllerOptions): Pair
   let disposed = false;
   let scanning = false;
   let claimInFlight = false;
+  let previewRequest: Promise<void> | null = null;
+  let preview: PairingPreviewResponse | null = null;
+  let enteredHost = false;
   let stage: PairingStage = "idle";
   let candidate: Candidate | null = null;
   let claimedHost: PairingClaimResponse | null = null;
@@ -173,27 +180,27 @@ export function createPairingController(options: PairingControllerOptions): Pair
   function messageFor(): { readonly title: string; readonly message: string; readonly tone: Tone } {
     if (stage === "claimed" && claimedHost !== null) {
       return {
-        title: "配对成功",
-        message: `已配对主机「${claimedHost.displayName}」。现在可以进入只读主控台。`,
+        title: "电脑已连接",
+        message: `已绑定「${claimedHost.displayName}」。`,
         tone: "ok"
       };
     }
     if (stage === "claiming") {
-      return { title: "提交配对", message: "正在向已配置 Relay 提交配对信息…", tone: "neutral" };
+      return { title: "正在连接电脑", message: "", tone: "neutral" };
     }
     if (stage === "error") {
-      return { title: "配对失败", message: transientMessage, tone: transientTone };
+      return { title: "暂时无法连接", message: transientMessage, tone: transientTone };
     }
     if (stage === "ready") {
       return {
-        title: "确认配对",
-        message: "确认后将领取该主机的一次性配对；配对只能领取一次，过期需在桌面端重新生成。",
+        title: "连接这台电脑？",
+        message: "连接后，你可以在手机上查看会话、发消息和停止 Agent。",
         tone: "neutral"
       };
     }
     return {
-      title: "配对 FreeBuddy 主机",
-      message: "扫描桌面端二维码，或输入配对 ID 与高熵 secret。",
+      title: "连接电脑",
+      message: "在电脑上打开 FreeBuddy，进入设置里的「连接手机」，点击「显示二维码」。",
       tone: "neutral"
     };
   }
@@ -207,13 +214,15 @@ export function createPairingController(options: PairingControllerOptions): Pair
       message: headline.message,
       tone: headline.tone,
       pairingId: candidate?.pairingId ?? "",
-      hasCandidate: candidate !== null,
+      hasCandidate: preview !== null && candidate !== null,
+      checkingComputer: previewRequest !== null,
+      computerName: preview?.displayName ?? "",
       hostId: claimedHost?.hostId ?? "",
       hostDisplayName: claimedHost?.displayName ?? "",
       hasClaimedHost: claimedHost !== null,
-      canScan: !disposed && !scanning && !claimInFlight,
-      canSubmit: !disposed && !claimInFlight,
-      canClaim: !disposed && !claimInFlight && candidate !== null && credential,
+      canScan: !disposed && credential && !scanning && !claimInFlight,
+      canSubmit: !disposed && credential && !claimInFlight,
+      canClaim: !disposed && !claimInFlight && candidate !== null && preview !== null && credential,
       canRetry:
         !disposed &&
         !claimInFlight &&
@@ -224,14 +233,12 @@ export function createPairingController(options: PairingControllerOptions): Pair
       canEnterHost:
         !disposed && credential && stage === "claimed" && claimedHost !== null && connection.getHostId() === claimedHost.hostId,
       hasCredential: credential,
-      credentialMessage: credential
-        ? "已通过微信管理员登录，配对 claim 将使用该 access token。"
-        : "尚未登录微信管理员：配对 claim 需要管理员 access token，请先返回连接页登录。",
+      credentialMessage: credential ? "" : "微信登录后，就能连接你的电脑。",
       relayBaseUrl: client.httpBaseUrl,
       expiryHint:
         "配对默认 5 分钟内有效。客户端无法从扫码载荷读取确切到期时间；过期后请让桌面端重新生成二维码。",
       secretHint: "secret 只用于本次 claim，不写入页面数据、存储或日志，提交后立即从内存清除。",
-      claimLabel: claimInFlight ? "正在提交…" : "领取配对",
+      claimLabel: claimInFlight ? "正在连接…" : "连接这台电脑",
       showReset: stage !== "idle"
     };
   }
@@ -252,6 +259,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
       // A terminal answer makes the one-time secret worthless; drop it rather than leave a stale
       // credential-like value in memory.
       candidate = null;
+      preview = null;
     }
   }
 
@@ -261,20 +269,63 @@ export function createPairingController(options: PairingControllerOptions): Pair
     transientTone = tone;
     stage = "error";
     candidate = null;
+    preview = null;
+  }
+
+  async function accessToken(): Promise<string | null> {
+    if (!isWechatMode()) return null;
+    if (auth.needsRefresh?.()) await auth.refreshNow?.();
+    return isWechatMode() ? auth.getAccessToken() : null;
+  }
+
+  function checkComputer(): Promise<void> {
+    const pending = candidate;
+    if (!pending) return Promise.resolve();
+    const request = (async () => {
+      const token = await accessToken();
+      if (disposed || pending !== candidate) return;
+      let outcome = await client.preview(token, pending.pairingId, pending.secret);
+      if (disposed || pending !== candidate) return;
+      if (!outcome.ok && outcome.failure.statusCode === 401 && await auth.handleAuthRejected?.("unauthorized")) {
+        if (disposed || pending !== candidate) return;
+        outcome = await client.preview(auth.getAccessToken(), pending.pairingId, pending.secret);
+        if (disposed || pending !== candidate) return;
+      }
+      if (!outcome.ok) {
+        setFailure(outcome.failure);
+        return;
+      }
+      if (!hasCredential()) return;
+      preview = outcome.value;
+      failure = null;
+      stage = "ready";
+    })().finally(() => {
+      if (previewRequest === request) previewRequest = null;
+      render();
+    });
+    previewRequest = request;
+    render();
+    return request;
   }
 
   function acceptCandidate(pairingId: string, secret: string): void {
     candidate = { pairingId, secret };
+    preview = null;
     claimedHost = null;
+    enteredHost = false;
     failure = null;
     transientMessage = "";
     transientTone = "neutral";
     stage = "ready";
+    if (hasCredential()) void checkComputer();
   }
 
   function clearAll(): void {
     candidate = null;
+    preview = null;
+    previewRequest = null;
     claimedHost = null;
+    enteredHost = false;
     failure = null;
     transientMessage = "";
     transientTone = "neutral";
@@ -304,7 +355,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     render,
 
     async scan() {
-      if (disposed || scanning || claimInFlight) {
+      if (disposed || !hasCredential() || scanning || claimInFlight) {
         return;
       }
       scanning = true;
@@ -314,7 +365,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
         if (disposed) {
           return;
         }
-        this.submitPayload(result.result);
+        if (this.submitPayload(result.result)) await previewRequest;
       } catch {
         if (!disposed && !claimInFlight) {
           setTransientFailure(SCAN_FAILED_MESSAGE, "warn");
@@ -369,6 +420,14 @@ export function createPairingController(options: PairingControllerOptions): Pair
       return true;
     },
 
+    async retry() {
+      if (preview === null) {
+        if (!previewRequest && !claimInFlight) await checkComputer();
+      } else {
+        await this.claim();
+      }
+    },
+
     async claim() {
       if (disposed || claimInFlight || candidate === null) {
         return;
@@ -377,7 +436,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
         setFailure({
           kind: "missing_credential",
           code: null,
-          message: "请先完成微信管理员登录，再提交配对。",
+          message: "请先微信登录。",
           retryable: false,
           statusCode: null
         });
@@ -389,7 +448,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
         setFailure({
           kind: "missing_credential",
           code: null,
-          message: "请先完成微信管理员登录，再提交配对。",
+          message: "请先微信登录。",
           retryable: false,
           statusCode: null
         });
@@ -397,40 +456,59 @@ export function createPairingController(options: PairingControllerOptions): Pair
         return;
       }
 
+      const pending = candidate;
+      await previewRequest;
+      const confirmedComputer = preview;
+      if (disposed || claimInFlight || pending !== candidate || confirmedComputer === null) return;
+
       claimInFlight = true;
       stage = "claiming";
       render();
-      const pending = candidate;
       try {
-        if ((auth.needsRefresh?.() === true || auth.getAccessToken() === null) && auth.refreshNow) {
-          await auth.refreshNow();
-          if (disposed) {
-            return;
-          }
-        }
-        const token = auth.getAccessToken();
+        let token = await accessToken();
+        if (disposed) return;
         if (!isWechatMode() || typeof token !== "string" || token.length === 0) {
           setFailure({
             kind: "missing_credential",
             code: null,
-            message: "登录状态已失效，请重新登录后再配对。",
+            message: "登录状态已失效，请重新登录。",
             retryable: false,
             statusCode: null
           });
           return;
         }
-        const outcome = await client.claim(token, pending.pairingId, pending.secret);
+        let outcome = await client.claim(token, pending.pairingId, pending.secret);
         if (disposed) {
           return;
+        }
+        if (!outcome.ok && outcome.failure.statusCode === 401 && await auth.handleAuthRejected?.("unauthorized")) {
+          if (disposed) return;
+          const refreshed = auth.getAccessToken();
+          if (typeof refreshed === "string" && refreshed.length > 0) {
+            token = refreshed;
+            outcome = await client.claim(token, pending.pairingId, pending.secret);
+            if (disposed) return;
+          }
+        }
+        const currentToken = auth.getAccessToken();
+        if (currentToken && (!outcome.ok && (outcome.failure.kind === "network" || outcome.failure.kind === "already_claimed") || currentToken !== token)) {
+          const computers = await client.list(currentToken);
+          if (disposed || auth.getAccessToken() !== currentToken) return;
+          const computer = computers.ok && computers.value.hosts.find((item) => item.hostId === confirmedComputer.hostId);
+          if (computer) outcome = { ok: true, value: { hostId: computer.hostId, displayName: computer.displayName } };
+          else if (currentToken !== token) {
+            setTransientFailure("登录状态已变化，请重新扫码。", "warn");
+            return;
+          }
         }
         if (outcome.ok) {
           // Success is the first moment the secret stops being needed.
           candidate = null;
-          if (!hasCredential()) {
+          if (!hasCredential() || outcome.value.hostId !== confirmedComputer.hostId) {
             setFailure({
               kind: "missing_credential",
               code: null,
-              message: "登录状态已失效，请重新登录后通过主机 ID 选择已配对的电脑。",
+              message: "无法确认连接结果，请返回后重试。",
               retryable: false,
               statusCode: null
             });
@@ -443,6 +521,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
           transientMessage = "";
           transientTone = "neutral";
           stage = "claimed";
+          this.enterHost();
         } else {
           setFailure(outcome.failure);
         }
@@ -453,10 +532,11 @@ export function createPairingController(options: PairingControllerOptions): Pair
     },
 
     enterHost() {
-      if (disposed || !hasCredential() || stage !== "claimed" || claimedHost === null || connection.getHostId() !== claimedHost.hostId) {
+      if (enteredHost || disposed || !hasCredential() || stage !== "claimed" || claimedHost === null || connection.getHostId() !== claimedHost.hostId) {
         return;
       }
-      connection.connect("配对后进入只读主控台");
+      enteredHost = true;
+      connection.connect("连接已绑定的电脑");
       runtime.reLaunch(ROUTES.home);
     },
 

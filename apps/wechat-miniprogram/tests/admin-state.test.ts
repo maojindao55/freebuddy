@@ -771,6 +771,45 @@ describe("cached entity whitelist", () => {
       false
     );
 
+    const agentListPending = h.connection.state.loadConversations(true);
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, h.lastRequest("conversation.list").id as string, {
+        items: [conversationSummary({ conversationId: "c1" })],
+        nextCursor: null,
+        conversationAgents: {
+          c1: { agentId: "cli-codex-acp", name: "Codex", iconKey: "openai", secret: "leaked-agent-secret" },
+          unrelated: { name: "Ignored", iconKey: "claude" }
+        },
+        unreadConversations: {
+          c1: { kind: "success", at: "2026-09-14T10:02:00.000Z", token: "leaked-unread-token" },
+          unrelated: { kind: "message", at: "2026-09-14T10:02:00.000Z" }
+        }
+      })
+    );
+    assert.equal((await agentListPending).ok, true);
+    assert.deepEqual(h.stores.conversations.getState().conversationAgents, {
+      c1: { agentId: "cli-codex-acp", name: "Codex", iconKey: "openai" }
+    });
+    assert.deepEqual(h.stores.conversations.getState().unreadConversations, {
+      c1: { kind: "success", at: "2026-09-14T10:02:00.000Z" }
+    });
+
+    // Reading c1 on the phone records a watermark so an older/equal desktop unread entry does not resurrect it.
+    h.stores.conversations.markRead("c1", "2026-09-14T10:03:00.000Z");
+    assert.deepEqual(h.stores.conversations.getState().unreadConversations, {});
+    const staleUnreadPending = h.connection.state.loadConversations(true);
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, h.lastRequest("conversation.list").id as string, {
+        items: [conversationSummary({ conversationId: "c1" })],
+        nextCursor: null,
+        unreadConversations: {
+          c1: { kind: "success", at: "2026-09-14T10:02:00.000Z" }
+        }
+      })
+    );
+    assert.equal((await staleUnreadPending).ok, true);
+    assert.deepEqual(h.stores.conversations.getState().unreadConversations, {});
+
     const msgPending = h.connection.state.loadMessages("c1", true);
     h.hub.deliver(
       rpcResponseFrame(HOST_ID, h.lastRequest("message.list").id as string, {

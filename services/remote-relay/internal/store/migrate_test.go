@@ -60,8 +60,8 @@ func TestRunMigrations_Idempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get applied migrations: %v", err)
 	}
-	if len(records) != 5 {
-		t.Fatalf("expected exactly 5 migration records, got %d", len(records))
+	if len(records) != 6 {
+		t.Fatalf("expected exactly 6 migration records, got %d", len(records))
 	}
 }
 
@@ -133,8 +133,8 @@ func TestRunMigrations_003To004_PreservesActiveAndRevokedHostsWithEpoch1(t *test
 	if err != nil {
 		t.Fatalf("GetAppliedMigrations failed: %v", err)
 	}
-	if len(records) != 5 || records[3].Version != 4 || records[4].Version != 5 {
-		t.Fatalf("expected migrations 1..5 applied, got %+v", records)
+	if len(records) != 6 || records[3].Version != 4 || records[4].Version != 5 || records[5].Version != 6 {
+		t.Fatalf("expected migrations 1..6 applied, got %+v", records)
 	}
 
 	pStore := NewPairingStore(db.DB)
@@ -270,8 +270,8 @@ func TestRunMigrations_004To005_PreservesLegacyEmptyAdminSubjectWithoutBackfill(
 	if err != nil {
 		t.Fatalf("GetAppliedMigrations failed: %v", err)
 	}
-	if len(records) != 5 || records[4].Version != 5 {
-		t.Fatalf("expected migrations 1..5 applied, got %+v", records)
+	if len(records) != 6 || records[4].Version != 5 || records[5].Version != 6 {
+		t.Fatalf("expected migrations 1..6 applied, got %+v", records)
 	}
 
 	sStore := NewSessionStore(db.DB)
@@ -281,6 +281,133 @@ func TestRunMigrations_004To005_PreservesLegacyEmptyAdminSubjectWithoutBackfill(
 	}
 	if legacySess.AdminSubject != "" {
 		t.Fatalf("expected legacy admin_subject to remain empty (no backfill), got %q", legacySess.AdminSubject)
+	}
+}
+
+func TestRunMigrations_005To006_PreservesLegacyHostsWithEmptyOwner(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("failed to open in-memory db: %v", err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	initTableSQL := `
+	CREATE TABLE IF NOT EXISTS schema_migrations (
+		version INTEGER PRIMARY KEY,
+		name TEXT NOT NULL,
+		applied_at TEXT NOT NULL
+	);`
+	if _, err := db.ExecContext(ctx, initTableSQL); err != nil {
+		t.Fatalf("failed to create schema_migrations: %v", err)
+	}
+
+	files, err := loadMigrationFiles()
+	if err != nil {
+		t.Fatalf("failed to load migration files: %v", err)
+	}
+	for _, m := range files {
+		if m.version <= 5 {
+			if err := applyMigration(ctx, db.DB, m); err != nil {
+				t.Fatalf("failed to apply migration %d: %v", m.version, err)
+			}
+		}
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO hosts (id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at, binding_epoch)
+		 VALUES (?, ?, ?, ?, ?, NULL, NULL, 1)`,
+		"host_legacy_005",
+		"key_legacy_005",
+		"pub_legacy_005",
+		"Legacy Mac",
+		now.Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("failed to insert legacy host at 005: %v", err)
+	}
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO hosts (id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at, binding_epoch)
+		 VALUES (?, ?, ?, ?, ?, NULL, ?, 1)`,
+		"host_legacy_revoked_005",
+		"key_legacy_revoked_005",
+		"pub_legacy_revoked_005",
+		"Legacy Revoked",
+		now.Format(time.RFC3339Nano),
+		now.Add(time.Minute).Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("failed to insert legacy revoked host at 005: %v", err)
+	}
+
+	if err := RunMigrations(ctx, db.DB); err != nil {
+		t.Fatalf("RunMigrations 005->006 failed: %v", err)
+	}
+
+	records, err := GetAppliedMigrations(ctx, db.DB)
+	if err != nil {
+		t.Fatalf("GetAppliedMigrations failed: %v", err)
+	}
+	if len(records) != 6 || records[5].Version != 6 {
+		t.Fatalf("expected migrations 1..6 applied, got %+v", records)
+	}
+
+	pStore := NewPairingStore(db.DB)
+	legacyHost, err := pStore.GetHost(ctx, "host_legacy_005")
+	if err != nil {
+		t.Fatalf("GetHost failed: %v", err)
+	}
+	if legacyHost.OwnerSubject != "" {
+		t.Fatalf("expected empty owner_subject after migration, got %q", legacyHost.OwnerSubject)
+	}
+
+	ownedBefore, err := pStore.ListOwnedHosts(ctx, "owner_admin")
+	if err != nil {
+		t.Fatalf("ListOwnedHosts before adopt failed: %v", err)
+	}
+	if len(ownedBefore) != 0 {
+		t.Fatalf("expected 0 owned hosts before adopt, got %+v", ownedBefore)
+	}
+
+	if err := pStore.AdoptLegacyHosts(ctx, "owner_admin"); err != nil {
+		t.Fatalf("AdoptLegacyHosts failed: %v", err)
+	}
+	legacyHost, err = pStore.GetHost(ctx, "host_legacy_005")
+	if err != nil || legacyHost.OwnerSubject != "owner_admin" {
+		t.Fatalf("expected adopted owner_admin, got %+v err=%v", legacyHost, err)
+	}
+
+	// Non-empty owner is preserved by subsequent AdoptLegacyHosts calls.
+	if _, err := db.ExecContext(ctx,
+		`INSERT INTO hosts (id, key_id, public_key, display_name, paired_at, last_seen_at, revoked_at, binding_epoch, owner_subject)
+		 VALUES (?, ?, ?, ?, ?, NULL, NULL, 1, ?)`,
+		"host_user_b",
+		"key_user_b",
+		"pub_user_b",
+		"User B Mac",
+		now.Add(2*time.Minute).Format(time.RFC3339Nano),
+		"owner_user_b",
+	); err != nil {
+		t.Fatalf("failed to insert owner_user_b host: %v", err)
+	}
+	if err := pStore.AdoptLegacyHosts(ctx, "owner_other"); err != nil {
+		t.Fatalf("second AdoptLegacyHosts failed: %v", err)
+	}
+
+	ownedAdmin, err := pStore.ListOwnedHosts(ctx, "owner_admin")
+	if err != nil {
+		t.Fatalf("ListOwnedHosts owner_admin failed: %v", err)
+	}
+	if len(ownedAdmin) != 1 || ownedAdmin[0].ID != "host_legacy_005" {
+		t.Fatalf("expected only active host_legacy_005 for owner_admin, got %+v", ownedAdmin)
+	}
+	ownedUserB, err := pStore.ListOwnedHosts(ctx, "owner_user_b")
+	if err != nil {
+		t.Fatalf("ListOwnedHosts owner_user_b failed: %v", err)
+	}
+	if len(ownedUserB) != 1 || ownedUserB[0].ID != "host_user_b" {
+		t.Fatalf("expected only host_user_b for owner_user_b, got %+v", ownedUserB)
 	}
 }
 
@@ -307,7 +434,7 @@ func TestSchema_TablesAndColumns_StrictDataBoundary(t *testing.T) {
 		},
 		"hosts": {
 			"id", "public_key", "display_name", "paired_at",
-			"last_seen_at", "revoked_at", "key_id", "binding_epoch",
+			"last_seen_at", "revoked_at", "key_id", "binding_epoch", "owner_subject",
 		},
 		"pairings": {
 			"id", "secret_hash", "public_key", "display_name",

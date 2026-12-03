@@ -42,6 +42,7 @@ type AdminSession struct {
 // so callers can acquire per-session lifecycle locks before committing rotation or replay revocation.
 type RefreshTarget struct {
 	SessionID              string
+	AdminSubject           string
 	TokenFamilyID          string
 	Revoked                bool
 	ActiveFamilySessionIDs []string
@@ -178,10 +179,10 @@ func (s *SQLiteSessionStore) GetRefreshTargetByHash(ctx context.Context, refresh
 		revokedAtStr sql.NullString
 	)
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, token_family_id, revoked_at FROM admin_sessions WHERE refresh_hash = ?`,
+		`SELECT id, admin_subject, token_family_id, revoked_at FROM admin_sessions WHERE refresh_hash = ?`,
 		refreshHash,
 	)
-	if err := row.Scan(&target.SessionID, &target.TokenFamilyID, &revokedAtStr); err != nil {
+	if err := row.Scan(&target.SessionID, &target.AdminSubject, &target.TokenFamilyID, &revokedAtStr); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrSessionNotFound
 		}

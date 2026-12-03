@@ -1,17 +1,18 @@
 /**
- * Home page (route `pages/home/home`).
+ * Home page (tab `pages/home/home`).
  *
- * Single-host overview. Subscribes on `onShow`, unsubscribes on `onHide`/`onUnload`; the App
- * session keeps the socket and the cursors alive across that.
+ * Focused host cockpit: online health, primary counters, pending approvals, active runs/tasks.
+ * Host switching, theme & security live on `pages/settings/settings`.
  */
 
 import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
-import { attachPageTheme, getThemeStore, normalizeThemePreference, type ThemePageData } from "../../services/theme";
+import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createHomeController, type HomeController, type HomePageData } from "./controller";
+import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 
 type PageData = HomePageData & ThemePageData & {
-  readonly showMoreDetails: boolean;
+  readonly showComputers: boolean;
 };
 
 Page({
@@ -19,7 +20,15 @@ Page({
     theme: "light",
     themePreference: "system",
     themeLabel: "跟随系统",
-    showMoreDetails: false,
+    showComputers: false,
+    computers: [],
+    currentComputerName: "",
+    activeRunCount: 0,
+    pendingDecisionCount: 0,
+    projectCount: 0,
+    agentCount: 0,
+    terminalCount: 0,
+    isIdleReady: false,
     banner: {
       status: "signedOut",
       tone: "neutral",
@@ -40,6 +49,7 @@ Page({
     pendingDecisions: [],
     activeTasks: [],
     activeRuns: [],
+    unreadConversations: [],
     hasPendingDecisions: false,
     canWrite: false,
     credentialNotice: "",
@@ -47,7 +57,6 @@ Page({
     selectedHostId: "",
     canOpenPairing: false,
     canRevokeHost: false,
-    revokeHint: "",
     hostStatusError: null,
     revokeInFlight: false,
     revokeNotice: "",
@@ -59,6 +68,7 @@ Page({
 
   onLoad() {
     const session = getAppSession();
+    const pairingClient = createPairingClient({ api: session.api, environment: session.environment });
     this.controller = createHomeController({
       connection: session.connection,
       dev: session.dev,
@@ -67,6 +77,8 @@ Page({
       environmentName: session.environment.name,
       api: session.api,
       environment: session.environment,
+      listComputers: () => listWeChatComputers(session.auth, pairingClient),
+      preloadConversations: true,
       setData: (data) => this.setData(data)
     });
   },
@@ -89,11 +101,6 @@ Page({
     this.controller?.stop();
   },
 
-  onSelectTheme(event: DatasetEventLike) {
-    const mode = event?.currentTarget?.dataset?.mode;
-    getThemeStore().setPreference(normalizeThemePreference(mode));
-  },
-
   onPullDownRefresh() {
     this.controller?.refresh();
   },
@@ -106,28 +113,30 @@ Page({
     this.controller?.openConversations();
   },
 
+  onOpenSettings(_event: DatasetEventLike) {
+    this.controller?.openSettings();
+  },
+
   onOpenPairing(_event: DatasetEventLike) {
     this.controller?.openPairing();
   },
 
-  onOpenLogin(_event: DatasetEventLike) {
-    this.controller?.openLogin();
+  onToggleComputers() {
+    this.setData({ showComputers: !this.data.showComputers });
   },
 
-  onLogout(_event: DatasetEventLike) {
-    this.controller?.logout();
-  },
-
-  onToggleMoreDetails(_event: DatasetEventLike) {
-    this.setData({ showMoreDetails: !this.data.showMoreDetails });
-  },
-
-  onRevokeHost(_event: DatasetEventLike) {
-    void this.controller?.revokeHost();
+  onSelectComputer(event: DatasetEventLike) {
+    if (this.controller?.selectComputer(event.currentTarget?.dataset?.id)) {
+      this.setData({ showComputers: false });
+    }
   },
 
   onOpenRun(event: DatasetEventLike) {
     this.controller?.openRunConversation(event?.currentTarget?.dataset?.conversationId);
+  },
+
+  onOpenUnread(event: DatasetEventLike) {
+    this.controller?.openUnreadConversation(event?.currentTarget?.dataset?.conversationId);
   },
 
   onApproveDecision(event: DatasetEventLike) {
@@ -142,5 +151,9 @@ Page({
 
   onConfirmDecision(event: DatasetEventLike) {
     this.controller?.confirmDecision(event?.currentTarget?.dataset?.id);
+  },
+
+  onAgentAvatarError(event: DatasetEventLike) {
+    this.controller?.onAgentAvatarError(event?.currentTarget?.dataset?.key);
   }
 });

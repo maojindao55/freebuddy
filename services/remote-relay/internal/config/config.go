@@ -27,11 +27,12 @@ type Config struct {
 	SQLitePath string
 
 	// Authentication (Production)
-	WeChatAPIBaseURL string
-	WeChatAppID      string
-	WeChatAppSecret  string
-	AdminOpenID      string
-	TokenHashPepper  string
+	WeChatAPIBaseURL   string
+	WeChatAppID        string
+	WeChatAppSecret    string
+	AdminOpenID        string
+	WeChatPublicSignIn bool
+	TokenHashPepper    string
 
 	// Development / POC Mode
 	DevAuthMode       bool
@@ -124,6 +125,13 @@ func LoadFromEnv() (Config, error) {
 	}
 	if v := os.Getenv("ADMIN_OPENID"); v != "" {
 		cfg.AdminOpenID = v
+	}
+	if v := os.Getenv("WECHAT_PUBLIC_SIGNIN"); v != "" {
+		var err error
+		cfg.WeChatPublicSignIn, err = strconv.ParseBool(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid WECHAT_PUBLIC_SIGNIN: expected a boolean")
+		}
 	}
 	if v := os.Getenv("TOKEN_HASH_PEPPER"); v != "" {
 		cfg.TokenHashPepper = v
@@ -314,7 +322,7 @@ func (c *Config) Validate() error {
 		if strings.TrimSpace(c.WeChatAppSecret) == "" {
 			errs = append(errs, "WECHAT_APP_SECRET is required in production mode (DEV_AUTH_MODE=false)")
 		}
-		if strings.TrimSpace(c.AdminOpenID) == "" {
+		if !c.WeChatPublicSignIn && strings.TrimSpace(c.AdminOpenID) == "" {
 			errs = append(errs, "ADMIN_OPENID is required in production mode (DEV_AUTH_MODE=false)")
 		}
 		if strings.TrimSpace(c.TokenHashPepper) == "" {
@@ -328,6 +336,9 @@ func (c *Config) Validate() error {
 			errs = append(errs, "arbitrary WECHAT_API_BASE_URL override is prohibited in production mode; must use official HTTPS (https://api.weixin.qq.com)")
 		}
 	} else {
+		if c.WeChatPublicSignIn {
+			errs = append(errs, "WECHAT_PUBLIC_SIGNIN requires DEV_AUTH_MODE=false")
+		}
 		// In dev auth mode, dev tokens must be provided and have high entropy (>= 32 characters, OpaqueToken character set, non-weak)
 		errs = append(errs, validateDevToken("DEV_AUTH_ADMIN_TOKEN (or DEV_ADMIN_TOKEN)", c.DevAuthAdminToken)...)
 		errs = append(errs, validateDevToken("DEV_AUTH_HOST_TOKEN (or DEV_HOST_TOKEN)", c.DevAuthHostToken)...)

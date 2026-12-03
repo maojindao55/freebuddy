@@ -329,6 +329,63 @@ func TestPairingStartResponse_Validation(t *testing.T) {
 	}
 }
 
+func TestPairingPreviewResponse_Validation(t *testing.T) {
+	valid := PairingPreviewResponse{
+		HostID:      "host_fixture_001",
+		DisplayName: "Fixture Mac",
+		ExpiresAt:   "2026-12-03T15:00:00.000Z",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid preview response, got %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		mod  func(*PairingPreviewResponse)
+	}{
+		{"invalid hostId", func(r *PairingPreviewResponse) { r.HostID = "bad id" }},
+		{"empty displayName", func(r *PairingPreviewResponse) { r.DisplayName = "" }},
+		{"oversized displayName", func(r *PairingPreviewResponse) { r.DisplayName = strings.Repeat("x", 121) }},
+		{"invalid expiresAt", func(r *PairingPreviewResponse) { r.ExpiresAt = "not-a-timestamp" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := valid
+			tc.mod(&r)
+			if err := r.Validate(); err == nil {
+				t.Errorf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestOwnedHostsResponse_Validation(t *testing.T) {
+	valid := OwnedHostsResponse{
+		Hosts: []OwnedHost{
+			{HostID: "host_fixture_001", DisplayName: "Fixture Mac", Online: true},
+		},
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid owned hosts response, got %v", err)
+	}
+	if err := (&OwnedHostsResponse{Hosts: []OwnedHost{}}).Validate(); err != nil {
+		t.Fatalf("expected empty slice valid, got %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		resp OwnedHostsResponse
+	}{
+		{"nil hosts", OwnedHostsResponse{}},
+		{"invalid hostId", OwnedHostsResponse{Hosts: []OwnedHost{{HostID: "bad id", DisplayName: "Mac", Online: false}}}},
+		{"empty displayName", OwnedHostsResponse{Hosts: []OwnedHost{{HostID: "host_1", DisplayName: "", Online: true}}}},
+		{"oversized displayName", OwnedHostsResponse{Hosts: []OwnedHost{{HostID: "host_1", DisplayName: strings.Repeat("x", 121), Online: true}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.resp.Validate(); err == nil {
+				t.Errorf("expected error for %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestPairingClaimRequest_Validation(t *testing.T) {
 	validReq := PairingClaimRequest{
 		PairingID: "pair_fixture_001",

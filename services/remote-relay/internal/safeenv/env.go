@@ -45,6 +45,7 @@ var (
 		"WECHAT_APP_ID":            true,
 		"WECHAT_APP_SECRET":        true,
 		"ADMIN_OPENID":             true,
+		"WECHAT_PUBLIC_SIGNIN":     true,
 		"TOKEN_HASH_PEPPER":        true,
 		"RPC_TIMEOUT":              true,
 		"PAIRING_TTL":              true,

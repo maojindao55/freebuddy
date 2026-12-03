@@ -8,6 +8,7 @@
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import {
   createConversationsController,
@@ -31,6 +32,8 @@ Page({
       needsCredential: true,
       terminal: true
     },
+    hostName: "",
+    hostOnline: false,
     items: [],
     projectGroups: [],
     visibleProjectGroups: [],
@@ -65,9 +68,12 @@ Page({
   unsubscribeTheme: null as (() => void) | null,
 
   onLoad() {
+    const session = getAppSession();
+    const pairingClient = createPairingClient({ api: session.api, environment: session.environment });
     this.controller = createConversationsController({
-      connection: getAppSession().connection,
+      connection: session.connection,
       runtime: getPageRuntime(),
+      listComputers: () => listWeChatComputers(session.auth, pairingClient),
       setData: (data) => this.setData(data)
     });
   },
@@ -103,6 +109,10 @@ Page({
     if (typeof id === "string") {
       this.controller?.openConversation(id);
     }
+  },
+
+  onOpenHome() {
+    this.controller?.openHome();
   },
 
   onLoadMore(_event: DatasetEventLike) {
@@ -159,6 +169,10 @@ Page({
 
   onToggleShowAllRecent() {
     this.controller?.toggleShowAllRecent();
+  },
+
+  onAgentAvatarError(event: DatasetEventLike) {
+    this.controller?.onAgentAvatarError(event.currentTarget.dataset.key);
   },
 
   onLoadProjects() {

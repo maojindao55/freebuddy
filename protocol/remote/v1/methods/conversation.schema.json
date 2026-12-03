@@ -26,7 +26,28 @@
           "type": ["string", "null"],
           "minLength": 1,
           "maxLength": 256
+        },
+        "conversationAgents": {
+          "type": "object",
+          "maxProperties": 100,
+          "propertyNames": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+          "additionalProperties": { "$ref": "#/$defs/AgentPresentation" }
+        },
+        "unreadConversations": {
+          "type": "object",
+          "maxProperties": 100,
+          "propertyNames": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+          "additionalProperties": { "$ref": "#/$defs/ConversationUnreadInfo" }
         }
+      }
+    },
+    "ConversationUnreadInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "at"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["message", "success", "failure"] },
+        "at": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
       }
     },
     "conversation.get.params": {

@@ -533,6 +533,13 @@ declare global {
         result: "success" | "failure";
         completedAt: string;
       }>;
+      unreadConversations?: Record<
+        string,
+        {
+          kind: "message" | "success" | "failure";
+          at: string;
+        }
+      >;
       unreadCount: number;
       updatedAt: string;
     }): void;

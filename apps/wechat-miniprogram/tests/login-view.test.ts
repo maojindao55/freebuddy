@@ -32,8 +32,9 @@ describe("login view", () => {
     const view = describeWeChatLogin(state());
     assert.equal(view.title, WECHAT_LOGIN_TITLE);
     assert.equal(view.actionEnabled, true);
+    assert.equal(view.actionLabel, "微信登录");
     assert.equal(view.tone, "neutral");
-    assert.match(view.message, /微信登录/);
+    assert.ok(view.message.length > 0);
     assert.equal(view.canRefresh, false);
   });
 
@@ -42,7 +43,7 @@ describe("login view", () => {
     assert.equal(view.tone, "error");
     assert.equal(view.actionEnabled, true);
     assert.equal(view.actionLabel, "换账号重试");
-    assert.match(view.message, /不是唯一管理员/);
+    assert.match(view.message, /无法登录/);
   });
 
   test("a network failure is presented as retryable, not as a rejected identity", () => {

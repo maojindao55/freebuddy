@@ -284,6 +284,19 @@ let normalSession: AppSession | null = null;
 let devDesktopSession: AppSession | null = null;
 let sessionEpoch = 0;
 let desktopActivation = 0;
+let manualLoginReturn = false;
+
+/** Remembers that the user deliberately returned to the connect/account page from home. */
+export function markManualLoginReturn(): void {
+  manualLoginReturn = true;
+}
+
+/** Consumes the manual-return flag once when the connect page mounts. */
+export function consumeManualLoginReturn(): boolean {
+  const value = manualLoginReturn;
+  manualLoginReturn = false;
+  return value;
+}
 
 /** Changes whenever the active App session is swapped; pages use it to rebind on `onShow`. */
 export function getSessionEpoch(): number {
@@ -406,6 +419,7 @@ export function deactivateDevDesktop(): void {
 /** Test/teardown hook. Production never calls it: a session lasts the whole launch. */
 export function resetAppSession(): void {
   desktopActivation += 1;
+  manualLoginReturn = false;
   if (devDesktopSession) {
     devDesktopSession.dispose();
     devDesktopSession = null;

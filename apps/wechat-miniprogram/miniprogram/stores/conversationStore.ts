@@ -10,7 +10,15 @@
  *   `conversation.updated` event that arrived while the request was in flight.
  */
 
-import type { ConversationSummary, RemoteId, RemotePageResult } from "../protocol/remote.generated";
+import type {
+  AgentPresentation,
+  ConversationPageResult,
+  ConversationSummary,
+  ConversationUnreadInfo,
+  ConversationUnreadKind,
+  RemoteId,
+  RemoteTimestamp
+} from "../protocol/remote.generated";
 import { capTail, createStore, type Store } from "./createStore";
 import { compareConversationsByActivity, isNewerTimestamp } from "../utils/order";
 
@@ -18,6 +26,8 @@ export const MAX_CONVERSATION_ITEMS = 200;
 
 export interface ConversationListState {
   readonly items: readonly ConversationSummary[];
+  readonly conversationAgents?: Readonly<Record<RemoteId, AgentPresentation>>;
+  readonly unreadConversations?: Readonly<Record<RemoteId, ConversationUnreadInfo>>;
   readonly cursor: string | null;
   readonly hasMore: boolean;
   readonly fetchSeq: number;
@@ -31,19 +41,83 @@ export interface ConversationListState {
 
 export interface ConversationStore extends Store<ConversationListState> {
   beginFetch(refresh: boolean): number;
-  applyPage(fetchSeq: number, page: RemotePageResult<ConversationSummary>, refresh: boolean): void;
+  applyPage(fetchSeq: number, page: ConversationPageResult, refresh: boolean): void;
   fail(fetchSeq: number, message: string): void;
   cancelFetch(fetchSeq: number): void;
   upsert(summary: ConversationSummary): void;
-  mergeItems(items: readonly ConversationSummary[]): void;
+  mergeItems(
+    items: readonly ConversationSummary[],
+    conversationAgents?: Readonly<Record<RemoteId, AgentPresentation>>,
+    unreadConversations?: Readonly<Record<RemoteId, ConversationUnreadInfo>>
+  ): void;
+  markUnread(conversationId: RemoteId, kind: ConversationUnreadKind, at: RemoteTimestamp): void;
+  markRead(conversationId: RemoteId, readAt?: RemoteTimestamp): void;
+  setViewingConversation(conversationId: RemoteId, viewing: boolean): void;
   remove(conversationId: RemoteId): void;
   replaceFromSnapshot(items: readonly ConversationSummary[]): void;
   reset(): void;
 }
 
+function retainConversationAgents(
+  items: readonly ConversationSummary[],
+  existing?: Readonly<Record<RemoteId, AgentPresentation>>,
+  incoming?: Readonly<Record<RemoteId, AgentPresentation>>
+): Readonly<Record<RemoteId, AgentPresentation>> {
+  const merged = { ...(existing ?? {}), ...(incoming ?? {}) };
+  const result: Record<RemoteId, AgentPresentation> = {};
+  for (const item of items) {
+    if (Object.prototype.hasOwnProperty.call(merged, item.conversationId)) {
+      result[item.conversationId] = merged[item.conversationId];
+    }
+  }
+  return result;
+}
+
+function parseTimestampMs(value?: string): number {
+  if (typeof value !== "string" || value.length === 0) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function retainUnreadConversations(
+  items: readonly ConversationSummary[],
+  existing: Readonly<Record<RemoteId, ConversationUnreadInfo>> | undefined,
+  incoming: Readonly<Record<RemoteId, ConversationUnreadInfo>> | undefined,
+  viewingConversationId: RemoteId | null,
+  readUpToMsById: ReadonlyMap<RemoteId, number>
+): Readonly<Record<RemoteId, ConversationUnreadInfo>> {
+  const merged: Record<RemoteId, ConversationUnreadInfo> = { ...(existing ?? {}) };
+  if (incoming !== undefined) {
+    for (const [conversationId, info] of Object.entries(incoming)) {
+      if (conversationId === viewingConversationId) {
+        continue;
+      }
+      const incomingMs = parseTimestampMs(info.at);
+      const readWatermark = readUpToMsById.get(conversationId);
+      if (readWatermark !== undefined && incomingMs > 0 && incomingMs <= readWatermark) {
+        continue;
+      }
+      const prev = merged[conversationId];
+      if (!prev || parseTimestampMs(info.at) >= parseTimestampMs(prev.at) || info.kind !== "message") {
+        merged[conversationId] = info;
+      }
+    }
+  }
+  const result: Record<RemoteId, ConversationUnreadInfo> = {};
+  for (const item of items) {
+    if (item.conversationId === viewingConversationId) continue;
+    if (Object.prototype.hasOwnProperty.call(merged, item.conversationId)) {
+      result[item.conversationId] = merged[item.conversationId];
+    }
+  }
+  return result;
+}
+
 function initialState(): ConversationListState {
   return {
     items: [],
+    conversationAgents: {},
+    unreadConversations: {},
     cursor: null,
     hasMore: false,
     fetchSeq: 0,
@@ -57,6 +131,23 @@ function initialState(): ConversationListState {
 
 export function createConversationStore(): ConversationStore {
   const store = createStore<ConversationListState>(initialState());
+  let viewingConversationId: RemoteId | null = null;
+  const readUpToMsById = new Map<RemoteId, number>();
+
+  function recordReadWatermark(conversationId: RemoteId, readAt?: RemoteTimestamp): void {
+    const state = store.getState();
+    const conv = state.items.find((item) => item.conversationId === conversationId);
+    const currentUnread = state.unreadConversations?.[conversationId];
+    const watermark = Math.max(
+      Date.now(),
+      readUpToMsById.get(conversationId) ?? 0,
+      parseTimestampMs(readAt),
+      parseTimestampMs(currentUnread?.at),
+      parseTimestampMs(conv?.lastMessageAt),
+      parseTimestampMs(conv?.updatedAt)
+    );
+    readUpToMsById.set(conversationId, watermark);
+  }
 
   return {
     getState: store.getState,
@@ -103,6 +194,18 @@ export function createConversationStore(): ConversationStore {
       store.setState((previous) => ({
         ...previous,
         items: capped,
+        conversationAgents: retainConversationAgents(
+          capped,
+          previous.conversationAgents,
+          page.conversationAgents
+        ),
+        unreadConversations: retainUnreadConversations(
+          capped,
+          previous.unreadConversations,
+          page.unreadConversations,
+          viewingConversationId,
+          readUpToMsById
+        ),
         cursor: nextCursor,
         hasMore: nextCursor !== null,
         loading: false,
@@ -155,48 +258,148 @@ export function createConversationStore(): ConversationStore {
         return {
           ...previous,
           items: capped,
+          conversationAgents: retainConversationAgents(capped, previous.conversationAgents),
+          unreadConversations: retainUnreadConversations(
+            capped,
+            previous.unreadConversations,
+            undefined,
+            viewingConversationId,
+            readUpToMsById
+          ),
           truncated: previous.truncated || capped.length < merged.length
         };
       });
     },
 
-    mergeItems(incoming) {
-      if (!Array.isArray(incoming) || incoming.length === 0) {
+    mergeItems(incoming, incomingAgents, incomingUnread) {
+      const hasItems = Array.isArray(incoming) && incoming.length > 0;
+      const hasAgents = incomingAgents !== undefined && Object.keys(incomingAgents).length > 0;
+      const hasUnread = incomingUnread !== undefined && Object.keys(incomingUnread).length > 0;
+      if (!hasItems && !hasAgents && !hasUnread) {
         return;
       }
       store.setState((previous) => {
         const merged = [...previous.items];
-        let changed = false;
-        for (const candidate of incoming) {
-          const index = merged.findIndex((item) => item.conversationId === candidate.conversationId);
-          if (index === -1) {
-            merged.push(candidate);
-            changed = true;
-            continue;
-          }
-          if (isNewerTimestamp(candidate.updatedAt, merged[index].updatedAt)) {
-            merged[index] = candidate;
-            changed = true;
+        let itemsChanged = false;
+        if (hasItems) {
+          for (const candidate of incoming) {
+            const index = merged.findIndex((item) => item.conversationId === candidate.conversationId);
+            if (index === -1) {
+              merged.push(candidate);
+              itemsChanged = true;
+              continue;
+            }
+            if (isNewerTimestamp(candidate.updatedAt, merged[index].updatedAt)) {
+              merged[index] = candidate;
+              itemsChanged = true;
+            }
           }
         }
-        if (!changed) {
+        if (!itemsChanged && !hasAgents && !hasUnread) {
           return previous;
         }
-        merged.sort(compareConversationsByActivity);
+        if (itemsChanged) {
+          merged.sort(compareConversationsByActivity);
+        }
         const capped = capTail(merged, MAX_CONVERSATION_ITEMS);
         return {
           ...previous,
           items: capped,
+          conversationAgents: retainConversationAgents(
+            capped,
+            previous.conversationAgents,
+            incomingAgents
+          ),
+          unreadConversations: retainUnreadConversations(
+            capped,
+            previous.unreadConversations,
+            incomingUnread,
+            viewingConversationId,
+            readUpToMsById
+          ),
           truncated: previous.truncated || capped.length < merged.length
         };
       });
     },
 
+    markUnread(conversationId, kind, at) {
+      if (viewingConversationId === conversationId) {
+        recordReadWatermark(conversationId, at);
+        return;
+      }
+      store.setState((previous) => {
+        const existing = previous.unreadConversations?.[conversationId];
+        if (
+          existing !== undefined &&
+          kind === "message" &&
+          (existing.kind === "success" || existing.kind === "failure") &&
+          parseTimestampMs(at) <= parseTimestampMs(existing.at)
+        ) {
+          return previous;
+        }
+        return {
+          ...previous,
+          unreadConversations: {
+            ...(previous.unreadConversations ?? {}),
+            [conversationId]: { kind, at }
+          }
+        };
+      });
+    },
+
+    markRead(conversationId, readAt) {
+      recordReadWatermark(conversationId, readAt);
+      store.setState((previous) => {
+        if (!previous.unreadConversations || !Object.prototype.hasOwnProperty.call(previous.unreadConversations, conversationId)) {
+          return previous;
+        }
+        const nextUnread = { ...previous.unreadConversations };
+        delete nextUnread[conversationId];
+        return {
+          ...previous,
+          unreadConversations: nextUnread
+        };
+      });
+    },
+
+    setViewingConversation(conversationId, viewing) {
+      if (viewing) {
+        viewingConversationId = conversationId;
+        recordReadWatermark(conversationId);
+        store.setState((previous) => {
+          if (!previous.unreadConversations || !Object.prototype.hasOwnProperty.call(previous.unreadConversations, conversationId)) {
+            return previous;
+          }
+          const nextUnread = { ...previous.unreadConversations };
+          delete nextUnread[conversationId];
+          return {
+            ...previous,
+            unreadConversations: nextUnread
+          };
+        });
+      } else if (viewingConversationId === conversationId) {
+        recordReadWatermark(conversationId);
+        viewingConversationId = null;
+      }
+    },
+
     remove(conversationId) {
-      store.setState((previous) => ({
-        ...previous,
-        items: previous.items.filter((item) => item.conversationId !== conversationId)
-      }));
+      readUpToMsById.delete(conversationId);
+      store.setState((previous) => {
+        const items = previous.items.filter((item) => item.conversationId !== conversationId);
+        return {
+          ...previous,
+          items,
+          conversationAgents: retainConversationAgents(items, previous.conversationAgents),
+          unreadConversations: retainUnreadConversations(
+            items,
+            previous.unreadConversations,
+            undefined,
+            viewingConversationId,
+            readUpToMsById
+          )
+        };
+      });
     },
 
     replaceFromSnapshot(items) {
@@ -205,6 +408,14 @@ export function createConversationStore(): ConversationStore {
       store.setState((previous) => ({
         ...previous,
         items: capped,
+        conversationAgents: retainConversationAgents(capped, previous.conversationAgents),
+        unreadConversations: retainUnreadConversations(
+          capped,
+          previous.unreadConversations,
+          undefined,
+          viewingConversationId,
+          readUpToMsById
+        ),
         cursor: null,
         hasMore: false,
         loading: false,
@@ -216,6 +427,8 @@ export function createConversationStore(): ConversationStore {
     },
 
     reset() {
+      viewingConversationId = null;
+      readUpToMsById.clear();
       store.setState(() => initialState());
     }
   };

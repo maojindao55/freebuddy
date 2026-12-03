@@ -195,6 +195,18 @@ export interface AgentPresentation {
   iconKey?: string;
 }
 
+export type ConversationUnreadKind = "message" | "success" | "failure";
+
+export interface ConversationUnreadInfo {
+  kind: ConversationUnreadKind;
+  at: RemoteTimestamp;
+}
+
+export interface ConversationPageResult extends RemotePageResult<ConversationSummary> {
+  conversationAgents?: Record<RemoteId, AgentPresentation>;
+  unreadConversations?: Record<RemoteId, ConversationUnreadInfo>;
+}
+
 export interface MessagePageResult extends RemotePageResult<MessageSummary> {
   conversationAgent?: AgentPresentation;
   messageAgents?: Record<RemoteId, AgentPresentation>;
@@ -389,7 +401,7 @@ export interface RemoteMethodResultMap {
   "sync.snapshot": SnapshotPayload;
   "project.list": RemotePageResult<ProjectSummary>;
   "agent.list": RemotePageResult<AgentSummary>;
-  "conversation.list": RemotePageResult<ConversationSummary>;
+  "conversation.list": ConversationPageResult;
   "conversation.get": ConversationSummary;
   "conversation.models": { models: ConversationModel[]; current?: ConversationModel };
   "message.list": MessagePageResult;
@@ -932,6 +944,8 @@ export const HTTP_BODY_KINDS = [
   "PairingStartResponse",
   "PairingClaimRequest",
   "PairingClaimResponse",
+  "PairingPreviewResponse",
+  "OwnedHostsResponse",
   "PairingCancelRequest",
   "PairingCancelResponse",
   "HostRevokeRequest",
@@ -985,10 +999,23 @@ export const REMOTE_HTTP_ENDPOINTS = [
   },
   {
     method: "POST",
+    path: "/v1/pairings/preview",
+    auth: "adminBearer",
+    request: "PairingClaimRequest",
+    response: "PairingPreviewResponse"
+  },
+  {
+    method: "POST",
     path: "/v1/pairings/cancel",
     auth: "hostPairingProof",
     request: "PairingCancelRequest",
     response: "PairingCancelResponse"
+  },
+  {
+    method: "GET",
+    path: "/v1/hosts",
+    auth: "adminBearer",
+    response: "OwnedHostsResponse"
   },
   {
     method: "POST",
@@ -1068,6 +1095,22 @@ export interface HostRevokeResponse {
   revoked: true;
 }
 
+export interface PairingPreviewResponse {
+  hostId: RemoteId;
+  displayName: string;
+  expiresAt: string;
+}
+
+export interface OwnedHost {
+  hostId: RemoteId;
+  displayName: string;
+  online: boolean;
+}
+
+export interface OwnedHostsResponse {
+  hosts: OwnedHost[];
+}
+
 export interface HttpBodyMap {
   WeChatAuthRequest: WeChatAuthRequest;
   WeChatAuthResponse: WeChatAuthResponse;
@@ -1078,6 +1121,8 @@ export interface HttpBodyMap {
   PairingStartResponse: PairingStartResponse;
   PairingClaimRequest: PairingClaimRequest;
   PairingClaimResponse: PairingClaimResponse;
+  PairingPreviewResponse: PairingPreviewResponse;
+  OwnedHostsResponse: OwnedHostsResponse;
   PairingCancelRequest: PairingCancelRequest;
   PairingCancelResponse: PairingCancelResponse;
   HostRevokeRequest: HostRevokeRequest;
@@ -1118,6 +1163,8 @@ const HTTP_ALLOWED_KEYS: { [K in HttpBodyKind]: ReadonlySet<string> } = {
   PairingStartResponse: new Set(["pairingId", "displayCode", "expiresAt"]),
   PairingClaimRequest: new Set(["pairingId", "secret"]),
   PairingClaimResponse: new Set(["hostId", "keyId", "displayName"]),
+  PairingPreviewResponse: new Set(["hostId", "displayName", "expiresAt"]),
+  OwnedHostsResponse: new Set(["hosts"]),
   PairingCancelRequest: new Set(["hostId", "pairingId", "secretHash", "proof"]),
   PairingCancelResponse: new Set(["pairingId", "cancelled"]),
   HostRevokeRequest: new Set(["hostId"]),
@@ -1282,6 +1329,23 @@ export function parseHttpBody<K extends HttpBodyKind>(
       !PAIRING_SECRET_RE.test(value.secret)
     ) {
       return fail("invalid_request", "PairingClaimRequest is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "PairingPreviewResponse") {
+    if (!isRemoteId(value.hostId) || typeof value.displayName !== "string" || !DISPLAY_NAME_RE.test(value.displayName) || !isTimestamp(value.expiresAt)) {
+      return fail("invalid_request", "PairingPreviewResponse is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "OwnedHostsResponse") {
+    if (!Array.isArray(value.hosts) || !value.hosts.every(host =>
+      isRecord(host) && Object.keys(host).length === 3 && isRemoteId(host.hostId) &&
+      typeof host.displayName === "string" && DISPLAY_NAME_RE.test(host.displayName) && typeof host.online === "boolean"
+    )) {
+      return fail("invalid_request", "OwnedHostsResponse is invalid");
     }
     return { ok: true, value: value as HttpBodyMap[K] };
   }

@@ -108,6 +108,9 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
             return false;
           }
           stores.messages.upsert(message);
+          if (name === "message.created" && message.role === "assistant") {
+            stores.conversations.markUnread(message.conversationId, "message", message.createdAt);
+          }
           return true;
         }
         case "run.started": {
@@ -140,6 +143,7 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
           }
           stores.runs.onRunFinished(finished);
           stores.host.removeActiveRun(finished.runId);
+          stores.conversations.markUnread(finished.conversationId, "success", frame.sentAt);
           return true;
         }
         case "run.failed": {
@@ -149,6 +153,7 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
           }
           stores.runs.onRunFailed(failed);
           stores.host.removeActiveRun(failed.runId);
+          stores.conversations.markUnread(failed.conversationId, "failure", frame.sentAt);
           return true;
         }
         case "run.stopped": {

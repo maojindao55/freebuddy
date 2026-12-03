@@ -457,20 +457,73 @@ test("HTTP companion paths match the frozen catalog and are not a generic API", 
   const paths = new Set(REMOTE_HTTP_ENDPOINTS.map((entry) => `${entry.method} ${entry.path}`));
   assert.equal(paths.size, REMOTE_HTTP_ENDPOINTS.length);
   for (const entry of REMOTE_HTTP_ENDPOINTS) {
-    assert.equal(entry.method, "POST");
-    assert.match(entry.path, /^\/v1\/(auth|sessions|pairings|hosts)\//);
-    assert.ok(HTTP_BODY_KINDS.includes(entry.request), entry.request);
-    if ("response" in entry && entry.response !== undefined) {
+    assert.ok(entry.method === "POST" || entry.method === "GET", entry.method);
+    if (entry.method === "GET") {
+      assert.equal(entry.path, "/v1/hosts");
+      assert.equal("request" in entry, false);
       assert.ok(HTTP_BODY_KINDS.includes(entry.response), String(entry.response));
+    } else {
+      assert.match(entry.path, /^\/v1\/(auth|sessions|pairings|hosts)\//);
+      assert.ok(HTTP_BODY_KINDS.includes(entry.request), entry.request);
+      if ("response" in entry && entry.response !== undefined) {
+        assert.ok(HTTP_BODY_KINDS.includes(entry.response), String(entry.response));
+      }
     }
   }
+  assert.equal(paths.has("POST /v1/pairings/preview"), true);
   assert.equal(paths.has("POST /v1/pairings/cancel"), true);
+  assert.equal(paths.has("GET /v1/hosts"), true);
   assert.equal(paths.has("POST /v1/hosts/revoke"), true);
   assert.equal(paths.has("POST /v1/hosts"), false);
   assert.equal(
     REMOTE_HTTP_ENDPOINTS.some((entry) => /ipc|shell|cwd|env|exec/i.test(entry.path)),
     false
   );
+});
+
+test("PairingPreviewResponse and OwnedHostsResponse validate against schema and parser", () => {
+  const validPreview = {
+    hostId: "host_fixture_001",
+    displayName: "Fixture Mac",
+    expiresAt: "2026-12-03T15:00:00.000Z"
+  };
+  assert.equal(validateHttpDef("PairingPreviewResponse", validPreview), true);
+  assert.equal(parseHttpBody("PairingPreviewResponse", validPreview).ok, true);
+
+  for (const badPreview of [
+    { hostId: "bad id", displayName: "Fixture Mac", expiresAt: "2026-12-03T15:00:00.000Z" },
+    { hostId: "host_fixture_001", displayName: "", expiresAt: "2026-12-03T15:00:00.000Z" },
+    { hostId: "host_fixture_001", displayName: "Fixture Mac", expiresAt: "not-a-timestamp" },
+    { hostId: "host_fixture_001", displayName: "Fixture Mac" },
+    { ...validPreview, extra: true }
+  ]) {
+    assert.equal(validateHttpDef("PairingPreviewResponse", badPreview), false);
+    assert.equal(parseHttpBody("PairingPreviewResponse", badPreview).ok, false);
+  }
+
+  const validHosts = {
+    hosts: [
+      { hostId: "host_fixture_001", displayName: "Fixture Mac", online: true },
+      { hostId: "host_fixture_002", displayName: "Office PC", online: false }
+    ]
+  };
+  assert.equal(validateHttpDef("OwnedHostsResponse", validHosts), true);
+  assert.equal(parseHttpBody("OwnedHostsResponse", validHosts).ok, true);
+  assert.equal(validateHttpDef("OwnedHostsResponse", { hosts: [] }), true);
+  assert.equal(parseHttpBody("OwnedHostsResponse", { hosts: [] }).ok, true);
+
+  for (const badHosts of [
+    {},
+    { hosts: "not-an-array" },
+    { hosts: [{ hostId: "bad id", displayName: "Fixture Mac", online: true }] },
+    { hosts: [{ hostId: "host_fixture_001", displayName: "Fixture Mac", online: "yes" }] },
+    { hosts: [{ hostId: "host_fixture_001", displayName: "Fixture Mac", online: true, extra: 1 }] },
+    { hosts: [{ hostId: "host_fixture_001", displayName: "Fixture Mac" }] },
+    { hosts: [], extra: true }
+  ]) {
+    assert.equal(validateHttpDef("OwnedHostsResponse", badHosts), false);
+    assert.equal(parseHttpBody("OwnedHostsResponse", badHosts).ok, false);
+  }
 });
 
 test("HTTP valid pairing fixtures schema-validate and parse", () => {

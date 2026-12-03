@@ -8,6 +8,7 @@
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { ROUTES } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createPairingController, type PairingController, type PairingPageData } from "./controller";
 
@@ -28,6 +29,8 @@ Page({
     tone: "neutral",
     pairingId: "",
     hasCandidate: false,
+    checkingComputer: false,
+    computerName: "",
     hostId: "",
     hostDisplayName: "",
     hasClaimedHost: false,
@@ -117,6 +120,14 @@ Page({
 
   onClaim(_event: DatasetEventLike) {
     void this.controller?.claim();
+  },
+
+  onRetry() {
+    void this.controller?.retry();
+  },
+
+  onLogin() {
+    getPageRuntime().reLaunch(ROUTES.login);
   },
 
   onEnterHost(_event: DatasetEventLike) {

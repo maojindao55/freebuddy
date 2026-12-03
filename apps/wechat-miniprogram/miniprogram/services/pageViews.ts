@@ -13,11 +13,12 @@
 import type { ConversationListState } from "../stores/conversationStore";
 import type { ConnectionState } from "../stores/connectionStore";
 import type { HostState } from "../stores/hostStore";
-import type { MessageThreadState } from "../stores/messageStore";
+import type { MessageStoreState, MessageThreadState } from "../stores/messageStore";
 import type { RunStoreState, TrackedDecision, TrackedRun } from "../stores/runStore";
 import type {
   AgentPresentation,
   AgentSummary,
+  ConversationUnreadKind,
   MessageSummary,
   ProjectSummary,
   RemoteId
@@ -28,7 +29,7 @@ import type { DecisionActionState, StopActionState } from "../services/actionFlo
 import { compareConversationsByActivity, conversationActivityTimestamp } from "../utils/order";
 import { formatClock, formatConversationClock, previewText, shortId, type Tone } from "../utils/view";
 import { parseMarkdown, type MarkdownBlock } from "../utils/markdown";
-import { agentAvatarSrc } from "../utils/agentAvatar";
+import { agentAvatarSrc, inferAgentIconKey } from "../utils/agentAvatar";
 
 /** Routes are constants so a page cannot navigate to an arbitrary path. */
 export const ROUTES = {
@@ -36,6 +37,7 @@ export const ROUTES = {
   pairing: "/pages/pairing/pairing",
   home: "/pages/home/home",
   conversations: "/pages/conversations/conversations",
+  settings: "/pages/settings/settings",
   chat: "/pages/chat/chat"
 } as const;
 
@@ -160,9 +162,33 @@ export interface HomeDecisionRowView extends HomeRowView {
   readonly actionHint: string;
 }
 
+export interface ConversationAgentView {
+  readonly name: string;
+  readonly iconKey?: string;
+  readonly iconSrc: string;
+}
+
 export interface HomeRunRowView extends HomeRowView {
   readonly conversationId: string;
   readonly route: string;
+  readonly projectName: string;
+  readonly updatedAt: string;
+  readonly archived: boolean;
+  readonly isRunning: boolean;
+  readonly hasPendingDecision: boolean;
+  readonly agent: ConversationAgentView;
+}
+
+export interface HomeUnreadRowView extends HomeRowView {
+  readonly conversationId: string;
+  readonly route: string;
+  readonly projectName: string;
+  readonly updatedAt: string;
+  readonly archived: boolean;
+  readonly unreadKind: ConversationUnreadKind;
+  readonly unreadLabel: string;
+  readonly hasPendingDecision: boolean;
+  readonly agent: ConversationAgentView;
 }
 
 export interface HomeView {
@@ -178,6 +204,7 @@ export interface HomeView {
   readonly pendingDecisions: readonly HomeDecisionRowView[];
   readonly activeTasks: readonly HomeRowView[];
   readonly activeRuns: readonly HomeRunRowView[];
+  readonly unreadConversations: readonly HomeUnreadRowView[];
   readonly hasPendingDecisions: boolean;
   /** True only when the App write gate is open (signed-in WeChat admin or local-send DEV). */
   readonly canWrite: boolean;
@@ -187,17 +214,18 @@ export interface HomeView {
   readonly selectedHostId: string;
   /** WeChat administrators can always jump to pairing when unlinked or switching hosts. */
   readonly canOpenPairing: boolean;
-  /**
-   * The narrow emergency revoke action is offered only to the WeChat-authenticated unique
-   * administrator for a selected host. DEV operation tokens are not administrator identities.
-   */
+  /** Whether the selected host can be removed using the WeChat session. */
   readonly canRevokeHost: boolean;
-  readonly revokeHint: string;
 }
 
 export interface HomeViewInput {
   readonly connection: ConnectionState;
   readonly host: HostState;
+  readonly conversations?: ConversationListState;
+  readonly runs?: RunStoreState;
+  readonly messages?: MessageStoreState;
+  readonly failedAgentIcons?: ReadonlySet<string>;
+  readonly nowMs?: number;
   readonly environmentName: string;
   /** Where the current credential came from; DEV is never presented as a WeChat login. */
   readonly credentialSource: "wechat_code" | "dev_operator_token" | "none";
@@ -231,13 +259,85 @@ export function decisionHintOf(state: DecisionActionState | null): string {
   }
 }
 
-export const REVOKE_HOST_HINT =
-  "紧急撤销会解除该主机与当前微信管理员的绑定并立即断开连接；必须重新扫码配对才能恢复。";
+function unreadKindLabel(kind: ConversationUnreadKind): string {
+  switch (kind) {
+    case "failure":
+      return "运行失败";
+    case "success":
+      return "已完成";
+    case "message":
+    default:
+      return "有新回复";
+  }
+}
+
+function resolveConversationAgentView(
+  conversationId: string,
+  runAgentId: string | undefined,
+  conversations: ConversationListState | undefined,
+  messages: MessageStoreState | undefined,
+  hostAgentsById: ReadonlyMap<string, AgentSummary>,
+  failedAgentIcons: ReadonlySet<string> | undefined
+): ConversationAgentView {
+  const directAgent =
+    conversations?.conversationAgents?.[conversationId] ??
+    messages?.threads[conversationId]?.conversationAgent;
+  const fallbackAgentId = directAgent?.agentId ?? runAgentId;
+  const fallbackHostAgent = fallbackAgentId ? hostAgentsById.get(fallbackAgentId) : undefined;
+  const resolvedAgentName =
+    previewText(directAgent?.name ?? fallbackHostAgent?.name ?? "", 80) || "助手";
+  const resolvedIconKey =
+    directAgent?.iconKey ??
+    inferAgentIconKey(fallbackAgentId, directAgent?.name ?? fallbackHostAgent?.name);
+  return {
+    name: resolvedAgentName,
+    ...(resolvedIconKey ? { iconKey: resolvedIconKey } : {}),
+    iconSrc:
+      resolvedIconKey && !failedAgentIcons?.has(resolvedIconKey)
+        ? agentAvatarSrc(resolvedIconKey)
+        : ""
+  };
+}
 
 export function buildHomeView(input: HomeViewInput): HomeView {
   const { connection, host } = input;
   const status = host.host;
   const hasHost = status !== null;
+  const nowMs = input.nowMs ?? Date.now();
+
+  const conversationsById = new Map<string, ConversationListState["items"][number]>();
+  for (const conversation of input.conversations?.items ?? []) {
+    if (!conversationsById.has(conversation.conversationId)) {
+      conversationsById.set(conversation.conversationId, conversation);
+    }
+  }
+
+  const projectsById = new Map<string, string>();
+  for (const project of host.projects) {
+    if (!projectsById.has(project.projectId)) {
+      projectsById.set(project.projectId, previewText(project.name, 60) || shortId(project.projectId));
+    }
+  }
+
+  const hostAgentsById = new Map<string, AgentSummary>();
+  for (const agent of host.agents) {
+    if (!hostAgentsById.has(agent.agentId)) {
+      hostAgentsById.set(agent.agentId, agent);
+    }
+  }
+
+  const pendingDecisionConversationIds = new Set<string>();
+  for (const decision of host.pendingDecisions) {
+    pendingDecisionConversationIds.add(decision.conversationId);
+  }
+  if (input.runs !== undefined) {
+    for (const decisionId of input.runs.decisionOrder) {
+      const decision = input.runs.decisionsById[decisionId];
+      if (decision !== undefined && decision.status !== "resolved") {
+        pendingDecisionConversationIds.add(decision.conversationId);
+      }
+    }
+  }
 
   const metrics: HomeMetricView[] = hasHost
     ? [
@@ -260,10 +360,14 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   const pendingDecisions: HomeDecisionRowView[] = host.pendingDecisions.map((decision) => {
     const action = input.decisionState?.(decision.decisionId) ?? null;
     const locked = action?.phase === "submitting" || action?.phase === "unknown";
+    const conv = conversationsById.get(decision.conversationId);
+    const convLabel = conv
+      ? previewText(conv.title, 60) || "新会话"
+      : shortId(decision.conversationId);
     return {
       id: decision.decisionId,
       title: previewText(decision.summary, 120),
-      subtitle: `${decision.kind === "permission" ? "权限" : "认证"} · ${shortId(decision.runId)}`,
+      subtitle: `${decision.kind === "permission" ? "权限" : "认证"} · ${convLabel}`,
       kind: decision.kind,
       conversationId: decision.conversationId,
       canRespond: canWrite && readable && !locked,
@@ -274,13 +378,108 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     };
   });
 
-  const activeRuns: HomeRunRowView[] = host.activeRuns.map((run) => ({
-    id: run.runId,
-    conversationId: run.conversationId,
-    title: `运行 ${shortId(run.runId)}`,
-    subtitle: `会话 ${shortId(run.conversationId)}${run.startedAt ? ` · ${formatClock(run.startedAt)}` : ""}`,
-    route: chatRoute(run.conversationId)
-  }));
+  const activeRuns: HomeRunRowView[] = host.activeRuns.map((run) => {
+    const conv = conversationsById.get(run.conversationId);
+    const title = conv
+      ? previewText(conv.title, 80) || "新会话"
+      : shortId(run.conversationId);
+    const rawProjectId =
+      typeof conv?.projectId === "string" && conv.projectId.trim().length > 0
+        ? conv.projectId.trim()
+        : null;
+    const projectName = rawProjectId ? (projectsById.get(rawProjectId) ?? "") : "";
+    const updatedAt = conv
+      ? formatConversationClock(conversationActivityTimestamp(conv), nowMs)
+      : run.startedAt
+        ? formatConversationClock(run.startedAt, nowMs)
+        : "";
+    const hasPendingDecision = pendingDecisionConversationIds.has(run.conversationId);
+    const trackedAgentId =
+      run.agentId ?? input.runs?.runsById[run.runId]?.agentId;
+    const agent = resolveConversationAgentView(
+      run.conversationId,
+      trackedAgentId,
+      input.conversations,
+      input.messages,
+      hostAgentsById,
+      input.failedAgentIcons
+    );
+    const subtitleParts = [projectName, agent.name, updatedAt].filter((part) => part.length > 0);
+    return {
+      id: run.runId,
+      conversationId: run.conversationId,
+      title,
+      subtitle: subtitleParts.join(" · "),
+      route: chatRoute(run.conversationId),
+      projectName,
+      updatedAt,
+      archived: conv?.archived === true,
+      isRunning: true,
+      hasPendingDecision,
+      agent
+    };
+  });
+
+  const activeRunConversationIds = new Set(activeRuns.map((run) => run.conversationId));
+  const latestRunAgentByConversation = new Map<string, string>();
+  if (input.runs !== undefined) {
+    for (const runId of input.runs.runOrder) {
+      const tracked = input.runs.runsById[runId];
+      if (tracked?.agentId && !latestRunAgentByConversation.has(tracked.conversationId)) {
+        latestRunAgentByConversation.set(tracked.conversationId, tracked.agentId);
+      }
+    }
+  }
+
+  const unreadEntries = Object.entries(input.conversations?.unreadConversations ?? {})
+    .filter(([conversationId]) => !activeRunConversationIds.has(conversationId))
+    .map(([conversationId, info]) => {
+      const conv = conversationsById.get(conversationId);
+      const activityIso = conv ? conversationActivityTimestamp(conv) : info.at;
+      const activityMs = Math.max(
+        Number.isFinite(Date.parse(activityIso)) ? Date.parse(activityIso) : 0,
+        Number.isFinite(Date.parse(info.at)) ? Date.parse(info.at) : 0
+      );
+      return { conversationId, info, conv, activityIso, activityMs };
+    })
+    .sort((a, b) => b.activityMs - a.activityMs);
+
+  const unreadConversations: HomeUnreadRowView[] = unreadEntries.map(({ conversationId, info, conv, activityIso }) => {
+    const title = conv
+      ? previewText(conv.title, 80) || "新会话"
+      : shortId(conversationId);
+    const rawProjectId =
+      typeof conv?.projectId === "string" && conv.projectId.trim().length > 0
+        ? conv.projectId.trim()
+        : null;
+    const projectName = rawProjectId ? (projectsById.get(rawProjectId) ?? "") : "";
+    const updatedAt = formatConversationClock(activityIso, nowMs);
+    const hasPendingDecision = pendingDecisionConversationIds.has(conversationId);
+    const agent = resolveConversationAgentView(
+      conversationId,
+      latestRunAgentByConversation.get(conversationId),
+      input.conversations,
+      input.messages,
+      hostAgentsById,
+      input.failedAgentIcons
+    );
+    const unreadLabel = unreadKindLabel(info.kind);
+    const subtitleParts = [projectName, unreadLabel, updatedAt].filter((part) => part.length > 0);
+    return {
+      id: conversationId,
+      conversationId,
+      title,
+      subtitle: subtitleParts.join(" · "),
+      route: chatRoute(conversationId),
+      projectName,
+      updatedAt,
+      archived: conv?.archived === true,
+      unreadKind: info.kind,
+      unreadLabel,
+      hasPendingDecision,
+      agent
+    };
+  });
 
   const activeTasks: HomeRowView[] = host.activeTasks.map((task) => ({
     id: task.taskId,
@@ -306,6 +505,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     pendingDecisions,
     activeTasks,
     activeRuns,
+    unreadConversations,
     hasPendingDecisions: pendingDecisions.length > 0,
     canWrite,
     credentialNotice: isDevConnection
@@ -316,9 +516,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     isDevConnection,
     selectedHostId: selectedHostId ?? "",
     canOpenPairing: input.credentialSource === "wechat_code",
-    // Only a WeChat-authenticated administrator may revoke, and only for a selected host.
-    canRevokeHost: input.credentialSource === "wechat_code" && selectedHostId !== null,
-    revokeHint: REVOKE_HOST_HINT
+    canRevokeHost: input.credentialSource === "wechat_code" && selectedHostId !== null
   };
 }
 
@@ -334,8 +532,11 @@ export interface ConversationRowView {
   readonly updatedAt: string;
   readonly archived: boolean;
   readonly isRunning: boolean;
+  readonly isUnread: boolean;
+  readonly unreadKind?: ConversationUnreadKind;
   readonly hasPendingDecision: boolean;
   readonly hasBadges: boolean;
+  readonly agent: ConversationAgentView;
 }
 
 export interface ConversationProjectGroupView {
@@ -346,6 +547,7 @@ export interface ConversationProjectGroupView {
   readonly hiddenCount: number;
   readonly expanded: boolean;
   readonly hasRunning: boolean;
+  readonly hasUnread: boolean;
   readonly hasPendingDecision: boolean;
   readonly latestAt: string;
   readonly canLoadMore: boolean;
@@ -354,6 +556,9 @@ export interface ConversationProjectGroupView {
 
 export interface ConversationListViewOptions {
   readonly projects?: readonly ProjectSummary[];
+  readonly agents?: readonly AgentSummary[];
+  readonly messages?: MessageStoreState;
+  readonly failedAgentIcons?: ReadonlySet<string>;
   readonly expandedProjectIds?: ReadonlySet<string>;
   readonly collapsedProjectIds?: ReadonlySet<string>;
   readonly expandedFullProjectIds?: ReadonlySet<string>;
@@ -400,7 +605,9 @@ function sliceWithUrgent(
   if (showAll || rows.length <= limit) {
     return { visible: rows, hiddenCount: 0 };
   }
-  const visible = rows.filter((row, index) => index < limit || row.hasPendingDecision || row.isRunning);
+  const visible = rows.filter(
+    (row, index) => index < limit || row.hasPendingDecision || row.isRunning || row.isUnread
+  );
   return { visible, hiddenCount: rows.length - visible.length };
 }
 
@@ -416,11 +623,16 @@ export function buildConversationListView(
 
   const runningConversationIds = new Set<string>();
   const pendingDecisionConversationIds = new Set<string>();
+  const latestRunAgentByConversation = new Map<string, string>();
   if (runs !== undefined) {
     for (const runId of runs.runOrder) {
       const run = runs.runsById[runId];
-      if (run?.status === "running") {
+      if (!run) continue;
+      if (run.status === "running") {
         runningConversationIds.add(run.conversationId);
+      }
+      if (typeof run.agentId === "string" && run.agentId.length > 0 && !latestRunAgentByConversation.has(run.conversationId)) {
+        latestRunAgentByConversation.set(run.conversationId, run.agentId);
       }
     }
     for (const decisionId of runs.decisionOrder) {
@@ -428,6 +640,13 @@ export function buildConversationListView(
       if (decision !== undefined && decision.status !== "resolved") {
         pendingDecisionConversationIds.add(decision.conversationId);
       }
+    }
+  }
+
+  const hostAgentsById = new Map<string, AgentSummary>();
+  for (const agent of options?.agents ?? []) {
+    if (!hostAgentsById.has(agent.agentId)) {
+      hostAgentsById.set(agent.agentId, agent);
     }
   }
 
@@ -455,6 +674,18 @@ export function buildConversationListView(
     const updatedAt = formatConversationClock(activityTimestamp, nowMs);
     const isRunning = runningConversationIds.has(conversation.conversationId);
     const hasPendingDecision = pendingDecisionConversationIds.has(conversation.conversationId);
+    const unreadInfo = !isRunning
+      ? list.unreadConversations?.[conversation.conversationId]
+      : undefined;
+    const isUnread = unreadInfo !== undefined;
+    const agent = resolveConversationAgentView(
+      conversation.conversationId,
+      latestRunAgentByConversation.get(conversation.conversationId),
+      list,
+      options?.messages,
+      hostAgentsById,
+      options?.failedAgentIcons
+    );
     const row: ConversationRowView = {
       id: conversation.conversationId,
       projectId: rawProjectId,
@@ -463,8 +694,11 @@ export function buildConversationListView(
       updatedAt,
       archived: conversation.archived,
       isRunning,
+      isUnread,
+      ...(unreadInfo ? { unreadKind: unreadInfo.kind } : {}),
       hasPendingDecision,
-      hasBadges: hasPendingDecision || isRunning || conversation.archived
+      hasBadges: hasPendingDecision || isRunning || conversation.archived,
+      agent
     };
     items.push(row);
 
@@ -495,6 +729,7 @@ export function buildConversationListView(
         name: previewText(project.name, 80) || shortId(project.projectId),
         items: groupItems,
         hasRunning: groupItems.some((item) => item.isRunning),
+        hasUnread: groupItems.some((item) => item.isUnread),
         hasPendingDecision: groupItems.some((item) => item.hasPendingDecision),
         latestActivityMs: projectLatestMs.get(project.projectId) ?? 0,
         latestAt: projectLatestAt.get(project.projectId) ?? ""
@@ -541,6 +776,7 @@ export function buildConversationListView(
       hiddenCount: sliced.hiddenCount,
       expanded,
       hasRunning: group.hasRunning,
+      hasUnread: group.hasUnread,
       hasPendingDecision: group.hasPendingDecision,
       latestAt: group.latestAt,
       canLoadMore,

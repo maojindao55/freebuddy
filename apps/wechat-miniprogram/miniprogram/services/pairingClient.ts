@@ -24,15 +24,17 @@ import { parseEndpoint, type ResolvedEnvironment } from "../config/runtimeConfig
 import {
   parseHttpBody,
   parsePairingClaimRequest,
+  type HttpBodyMap,
   type HttpError,
+  type OwnedHostsResponse,
   type PairingClaimResponse,
+  type PairingPreviewResponse,
   type RemoteErrorCode
 } from "../protocol/index";
 import type { WechatApi } from "../platform/wechatApi";
+import type { AuthSession } from "./authSession";
 
 /** Path fixed by the companion HTTP contract; never assembled from caller input. */
-const PAIRING_CLAIM_PATH = "/v1/pairings/claim";
-
 export const PAIRING_REQUEST_TIMEOUT_MS = 10_000;
 
 export type PairingFailureKind =
@@ -67,9 +69,10 @@ export interface PairingFailure {
   readonly statusCode: number | null;
 }
 
-export type PairingClaimOutcome =
-  | { readonly ok: true; readonly value: PairingClaimResponse }
+export type PairingOutcome<T = PairingClaimResponse> =
+  | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly failure: PairingFailure };
+export type PairingClaimOutcome = PairingOutcome;
 
 export interface PairingClient {
   /** Derived from the environment table; exposed for diagnostics, never settable. */
@@ -80,6 +83,8 @@ export interface PairingClient {
     pairingId: string,
     secret: string
   ): Promise<PairingClaimOutcome>;
+  preview(accessToken: string | null, pairingId: string, secret: string): Promise<PairingOutcome<PairingPreviewResponse>>;
+  list(accessToken: string | null): Promise<PairingOutcome<OwnedHostsResponse>>;
 }
 
 export interface PairingClientOptions {
@@ -92,15 +97,15 @@ const FAILURE_MESSAGES: Readonly<Record<PairingFailureKind, string>> = {
   expired: "配对已过期，请在桌面端重新生成二维码后重试。",
   already_claimed: "该配对已被领取，请重新生成二维码。",
   not_found: "配对不存在或已失效，请重新生成二维码。",
-  non_admin: "当前微信账号不是唯一管理员，无法配对。",
-  unauthorized: "鉴权未通过（登录状态已失效或配对 secret 不正确），请核对后重试或重新登录。",
+  non_admin: "当前账号无法使用远程连接。",
+  unauthorized: "连接未获授权，请重新登录或扫描电脑上的新二维码。",
   unsupported_version: "客户端协议版本不受支持，请升级小程序。",
-  invalid_request: "配对信息格式无效，请重新扫码或核对配对 ID 与 secret。",
-  missing_credential: "请先完成微信管理员登录，再提交配对。",
-  network: "网络不可用，未能提交配对；可稍后重试。",
-  invalid_response: "Relay 响应不符合协议 v1，已拒绝。",
+  invalid_request: "连接信息无效，请重新扫描电脑上的二维码。",
+  missing_credential: "请先微信登录。",
+  network: "网络不可用，未能连接服务，请稍后重试。",
+  invalid_response: "暂时无法读取电脑信息，请稍后重试。",
   rate_limited: "请求过于频繁，请稍后再试。",
-  server_error: "Relay 暂时不可用，请稍后重试。"
+  server_error: "暂时无法连接服务，请稍后重试。"
 };
 
 /** Maps a `StructuredError` code to the operator-facing reaction. */
@@ -185,22 +190,23 @@ export function createPairingClient(options: PairingClientOptions): PairingClien
   }
   const httpBaseUrl = environment.httpBaseUrl;
 
-  async function post(
+  async function request(
     accessToken: string,
-    body: unknown
+    path: "/v1/pairings/claim" | "/v1/pairings/preview" | "/v1/hosts",
+    body?: unknown
   ): Promise<
     | { readonly kind: "response"; readonly statusCode: number; readonly data: unknown }
     | { readonly kind: "transport_failure"; readonly failure: PairingFailure }
   > {
     try {
       const result = await api.request<unknown>({
-        url: `${httpBaseUrl}${PAIRING_CLAIM_PATH}`,
-        method: "POST",
+        url: `${httpBaseUrl}${path}`,
+        method: body === undefined ? "GET" : "POST",
         header: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${accessToken}`
         },
-        data: body,
+        ...(body === undefined ? {} : { data: body }),
         timeout: timeoutMs
       });
       return { kind: "response", statusCode: result.statusCode, data: result.data };
@@ -210,22 +216,17 @@ export function createPairingClient(options: PairingClientOptions): PairingClien
     }
   }
 
-  return {
-    httpBaseUrl,
-
-    async claim(accessToken, pairingId, secret) {
+  async function fetchBody<K extends "PairingClaimResponse" | "PairingPreviewResponse" | "OwnedHostsResponse">(
+    kind: K,
+    accessToken: string | null,
+    path: Parameters<typeof request>[1],
+    body?: unknown
+  ): Promise<PairingOutcome<HttpBodyMap[K]>> {
       if (typeof accessToken !== "string" || accessToken.length === 0) {
         return { ok: false, failure: failure("missing_credential") };
       }
 
-      // Validate the exact wire body before it can be sent. `parsePairingClaimRequest` rejects a
-      // short/absent secret, a missing pairing id, a display code and any unknown field.
-      const body = parsePairingClaimRequest({ pairingId, secret });
-      if (!body.ok) {
-        return { ok: false, failure: failure("invalid_request") };
-      }
-
-      const outcome = await post(accessToken, body.value);
+      const outcome = await request(accessToken, path, body);
       if (outcome.kind === "transport_failure") {
         return { ok: false, failure: outcome.failure };
       }
@@ -247,7 +248,7 @@ export function createPairingClient(options: PairingClientOptions): PairingClien
         };
       }
 
-      const parsedBody = parseHttpBody("PairingClaimResponse", outcome.data);
+      const parsedBody = parseHttpBody(kind, outcome.data);
       if (!parsedBody.ok) {
         return {
           ok: false,
@@ -255,6 +256,32 @@ export function createPairingClient(options: PairingClientOptions): PairingClien
         };
       }
       return { ok: true, value: parsedBody.value };
-    }
+  }
+
+  return {
+    httpBaseUrl,
+    async claim(accessToken, pairingId, secret) {
+      const body = parsePairingClaimRequest({ pairingId, secret });
+      return body.ok ? fetchBody("PairingClaimResponse", accessToken, "/v1/pairings/claim", body.value)
+        : { ok: false, failure: failure("invalid_request") };
+    },
+    async preview(accessToken, pairingId, secret) {
+      const body = parsePairingClaimRequest({ pairingId, secret });
+      return body.ok ? fetchBody("PairingPreviewResponse", accessToken, "/v1/pairings/preview", body.value)
+        : { ok: false, failure: failure("invalid_request") };
+    },
+    list: (accessToken) => fetchBody("OwnedHostsResponse", accessToken, "/v1/hosts")
   };
+}
+
+export async function listWeChatComputers(auth: AuthSession, client: PairingClient): Promise<PairingOutcome<OwnedHostsResponse>> {
+  if (auth.getState().mode !== "wechat") {
+    return { ok: false, failure: failure("missing_credential") };
+  }
+  if (auth.needsRefresh()) await auth.refreshNow();
+  const result = await client.list(auth.getAccessToken());
+  if (!result.ok && result.failure.statusCode === 401 && await auth.handleAuthRejected("unauthorized")) {
+    return client.list(auth.getAccessToken());
+  }
+  return result;
 }

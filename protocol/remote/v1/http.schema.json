@@ -82,6 +82,36 @@
         "secret": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/PairingSecret" }
       }
     },
+    "PairingPreviewResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hostId", "displayName", "expiresAt"],
+      "properties": {
+        "hostId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "displayName": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+        "expiresAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "OwnedHostsResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hosts"],
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["hostId", "displayName", "online"],
+            "properties": {
+              "hostId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+              "displayName": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+              "online": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
     "PairingClaimResponse": {
       "type": "object",
       "additionalProperties": false,

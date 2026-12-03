@@ -1,142 +1,71 @@
 <view class="theme-root theme--{{theme}}">
-<view class="page">
-  <view class="stepper">
-    <view class="step {{stage === 'idle' || stage === 'error' ? 'step--active' : 'step--done'}}">
-      <text class="step__num">1</text>
-      <text class="step__label">扫码 / 录入</text>
-    </view>
-    <view class="step__line" />
-    <view class="step {{stage === 'ready' || stage === 'claiming' ? 'step--active' : stage === 'claimed' ? 'step--done' : ''}}">
-      <text class="step__num">2</text>
-      <text class="step__label">领取配对</text>
-    </view>
-    <view class="step__line" />
-    <view class="step {{stage === 'claimed' ? 'step--active' : ''}}">
-      <text class="step__num">3</text>
-      <text class="step__label">进入主机</text>
-    </view>
+<view class="page onboarding-page">
+  <view class="card onboarding-card">
+    <block wx:if="{{!hasCredential}}">
+      <text class="title">连接电脑</text>
+      <text class="muted onboarding-copy">{{credentialMessage}}</text>
+      <button class="btn btn--primary" bindtap="onLogin">微信登录</button>
+    </block>
+    <block wx:elif="{{hasClaimedHost}}">
+      <text class="title">{{title}}</text>
+      <text class="muted onboarding-copy">{{message}}</text>
+      <button class="btn btn--primary" bindtap="onEnterHost">进入控制台</button>
+    </block>
+    <block wx:elif="{{checkingComputer}}">
+      <text class="title">核对电脑</text>
+      <text class="muted onboarding-copy" aria-live="polite">正在读取电脑信息…</text>
+    </block>
+    <block wx:elif="{{stage === 'claiming'}}">
+      <text class="title" aria-live="polite">{{title}}…</text>
+    </block>
+    <block wx:elif="{{stage === 'error'}}">
+      <text class="title">{{title}}</text>
+      <text class="muted onboarding-copy" aria-live="polite">{{message}}</text>
+      <button class="btn btn--primary" wx:if="{{canRetry}}" bindtap="onRetry">重试</button>
+      <button class="btn {{canRetry ? 'btn--ghost' : 'btn--primary'}}" bindtap="onScan">重新扫码</button>
+    </block>
+    <block wx:elif="{{hasCandidate}}">
+      <text class="title">{{title}}</text>
+      <text class="pairing-computer">{{computerName}}</text>
+      <text class="muted onboarding-copy">{{message}}</text>
+      <button class="btn btn--primary" disabled="{{!canClaim}}" bindtap="onClaim">{{claimLabel}}</button>
+      <button class="btn btn--ghost" bindtap="onReset">取消</button>
+    </block>
+    <block wx:else>
+      <text class="title">{{title}}</text>
+      <text class="muted onboarding-copy">{{message}}</text>
+      <button class="btn btn--primary" disabled="{{!canScan}}" bindtap="onScan">扫描电脑二维码</button>
+    </block>
   </view>
 
-  <view class="banner banner--{{tone}}">
-    <view class="banner-dot" />
-    <view class="banner-body">
-      <view class="banner-title">{{title}}</view>
-      <view class="banner-detail" wx:if="{{message}}">{{message}}</view>
-    </view>
-  </view>
-
-  <view class="card card--accent" wx:if="{{hasClaimedHost}}">
-    <view class="card-head">
-      <text class="section-title">已配对主机</text>
-      <view class="badge badge--ok">已完成</view>
-    </view>
-    <text class="claimed-name">{{hostDisplayName}}</text>
-    <text class="mono-tag claimed-id">主机 ID：{{hostId}}</text>
-    <view class="action-stack">
-      <button
-        class="btn btn--primary"
-        disabled="{{!canEnterHost}}"
-        bindtap="onEnterHost"
-      >进入控制台</button>
-    </view>
-    <text class="muted pairing-note">进入后会连接主机并同步最新快照。</text>
-  </view>
-
-  <view class="card card--accent" wx:if="{{hasCandidate}}">
-    <view class="card-head">
-      <text class="section-title">待领取的配对</text>
-      <view class="badge badge--ok">一次性</view>
-    </view>
-    <view class="candidate-id">
-      <text class="muted">配对 ID</text>
-      <text class="mono-tag">{{pairingId}}</text>
-    </view>
-    <text class="muted pairing-note">{{expiryHint}}</text>
-    <view class="action-stack">
-      <button
-        class="btn btn--primary"
-        disabled="{{!canClaim}}"
-        bindtap="onClaim"
-      >{{claimLabel}}</button>
-      <button
-        class="btn btn--secondary"
-        wx:if="{{canRetry}}"
-        disabled="{{!canRetry}}"
-        bindtap="onClaim"
-      >重试提交</button>
-    </view>
-  </view>
-
-  <view class="card">
-    <view class="card-head">
-      <text class="section-title">扫描桌面二维码</text>
-      <view class="badge badge--ok">推荐</view>
-    </view>
-    <text class="muted">二维码只提供 pairingId 与 secret，不会修改以下已配置 Relay 地址：</text>
-    <text class="mono-tag relay-url">{{relayBaseUrl}}</text>
-
-    <view class="action-stack">
-      <button
-        class="btn btn--primary"
-        disabled="{{!canScan}}"
-        bindtap="onScan"
-      >扫描配对二维码</button>
-    </view>
-
-    <view class="callout callout--error pairing-callout" wx:if="{{!hasCredential}}">
-      <text>{{credentialMessage}}</text>
-    </view>
-  </view>
-
-  <view class="card">
-    <view class="section-toggle" bindtap="onToggleManual">
-      <text class="section-title">手动输入配对信息</text>
-      <text class="section-toggle__meta">{{manualExpanded ? "收起" : "展开"}}</text>
-    </view>
-    <text class="muted pairing-note" wx:if="{{!manualExpanded}}">无法扫码时，可展开填写桌面端显示的配对 ID 与高熵 secret。</text>
-
-    <view class="manual-body" wx:if="{{manualExpanded}}">
-      <text class="muted">配对 ID 是桌面端显示的标识，不是凭证；claim 必须同时提交高熵 secret。</text>
+  <view wx:if="{{hasCredential && !hasClaimedHost && !hasCandidate && !checkingComputer && stage !== 'claiming'}}">
+    <button class="btn btn--ghost" bindtap="onToggleManual">{{manualExpanded ? '收起手动连接' : '无法扫码？手动连接'}}</button>
+    <view wx:if="{{manualExpanded}}" class="card onboarding-card">
       <view class="field">
-        <text class="field-label">配对 ID</text>
+        <text class="field-label">连接编号</text>
         <input
           class="input mono"
           placeholder-class="input-placeholder"
           placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+          placeholder="输入电脑显示的连接编号"
           value="{{pairingIdField}}"
-          placeholder="例如 pair_…"
           bindinput="onPairingIdInput"
         />
       </view>
       <view class="field">
-        <text class="field-label">高熵 secret（不回显）</text>
+        <text class="field-label">连接密钥</text>
         <input
           class="input mono"
           placeholder-class="input-placeholder"
           placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
           password="{{true}}"
+          placeholder="输入电脑显示的连接密钥"
           value="{{secretField}}"
-          placeholder="输入高熵 secret"
           bindinput="onSecretInput"
         />
       </view>
-      <text class="muted">{{secretHint}}</text>
-      <text class="muted">短码/显示码只用于人工核对，协议不允许把它当作 claim 凭证。</text>
-      <view class="action-stack">
-        <button
-          class="btn btn--secondary"
-          disabled="{{!canSubmit}}"
-          bindtap="onSubmitManual"
-        >校验配对信息</button>
-      </view>
+      <button class="btn btn--secondary" disabled="{{!canSubmit}}" bindtap="onSubmitManual">核对电脑</button>
     </view>
   </view>
-
-  <button
-    class="btn btn--ghost"
-    wx:if="{{showReset}}"
-    disabled="{{!canSubmit}}"
-    bindtap="onReset"
-  >清除本次配对信息</button>
 </view>
 </view>

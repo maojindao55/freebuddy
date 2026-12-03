@@ -45,7 +45,10 @@ function read(path: string): string {
   return readFileSync(path, "utf8");
 }
 
-const APP_JSON = JSON.parse(read(join(MP_ROOT, "app.json"))) as { pages: string[] };
+const APP_JSON = JSON.parse(read(join(MP_ROOT, "app.json"))) as {
+  pages: string[];
+  tabBar?: { list: Array<{ pagePath: string }> };
+};
 const PAGES = APP_JSON.pages;
 
 /** Files that make up the page runtime surface: templates, page adapters and page-facing services. */
@@ -73,9 +76,13 @@ describe("declared pages are complete", () => {
       "pages/home/home",
       "pages/pairing/pairing",
       "pages/conversations/conversations",
+      "pages/settings/settings",
       "pages/chat/chat"
     ]) {
       assert.ok(PAGES.includes(expected), `app.json 未声明 ${expected}`);
+    }
+    for (const tab of APP_JSON.tabBar?.list ?? []) {
+      assert.ok(PAGES.includes(tab.pagePath), `tabBar 页面 ${tab.pagePath} 未在 pages 中声明`);
     }
   });
 
@@ -84,6 +91,37 @@ describe("declared pages are complete", () => {
       const source = read(join(MP_ROOT, `${page}.ts`));
       assert.ok(source.includes("Page("), `${page}.ts 未注册 Page`);
     }
+  });
+
+  test("conversations template uses open/closed folder and agent fallback PNG assets and places no arrow after project + action", () => {
+    for (const prefix of ["folder", "folder-open"]) {
+      for (const variant of ["default", "active", "warn"]) {
+        for (const theme of ["light", "dark"]) {
+          const icon = join(MP_ROOT, "assets", "icons", `${prefix}-${variant}-${theme}.png`);
+          assert.ok(existsSync(icon), `缺少项目图标 ${icon}`);
+        }
+      }
+    }
+    for (const theme of ["light", "dark"]) {
+      const fallback = join(MP_ROOT, "assets", "icons", `agent-fallback-${theme}.png`);
+      assert.ok(existsSync(fallback), `缺少会话默认兜底图标 ${fallback}`);
+    }
+    const wxml = read(join(MP_ROOT, "pages", "conversations", "conversations.wxml"));
+    assert.ok(!wxml.includes("▸") && !wxml.includes("›"), "会话页不得使用粗糙文本箭头字符");
+    assert.ok(wxml.includes("group.expanded ? '-open' : ''"), "项目文件夹应具备开合状态切换");
+    assert.ok(wxml.includes("conv-row__avatar"), "会话行应展示 Agent 头像");
+    const projectHead = wxml.match(/<view class="project-head">([\s\S]*?)<\/view>\s*<view class="project-sheet"/)?.[1] ?? "";
+    assert.ok(projectHead.includes("project-head__add"), "项目头部应包含新建入口");
+    const afterAdd = projectHead.slice(projectHead.indexOf("project-head__add"));
+    assert.ok(!afterAdd.includes("chevron"), "项目 + 按钮右侧不得再放折叠箭头");
+
+    const homeWxml = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    const activeRunsBlock = homeWxml.match(/wx:if="\{\{activeRuns\.length\}\}">([\s\S]*?)<\/block>/)?.[1] ?? "";
+    assert.ok(activeRunsBlock.includes("conv-row__avatar"), "概览页运行中的会话应与会话列表一致展示 Agent 头像");
+    assert.ok(!activeRunsBlock.includes("›"), "概览页运行中的会话行不得使用粗糙文本箭头字符");
+    const unreadBlock = homeWxml.match(/wx:if="\{\{unreadConversations\.length\}\}">([\s\S]*?)<\/block>/)?.[1] ?? "";
+    assert.ok(unreadBlock.includes("conv-row__avatar"), "概览页未读会话应与会话列表一致展示 Agent 头像");
+    assert.ok(!unreadBlock.includes("›"), "概览页未读会话行不得使用粗糙文本箭头字符");
   });
 });
 

@@ -99,7 +99,8 @@ func (s *Service) AuthenticateWeChat(ctx context.Context, req *protocol.WeChatAu
 
 	// 2. Strict constant-time comparison with ADMIN_OPENID
 	// Invariant: Do NOT log the caller's openid or the configured ADMIN_OPENID.
-	if strings.TrimSpace(s.cfg.AdminOpenID) == "" || subtle.ConstantTimeCompare([]byte(result.OpenID), []byte(s.cfg.AdminOpenID)) != 1 {
+	isConfiguredAdmin := strings.TrimSpace(s.cfg.AdminOpenID) != "" && subtle.ConstantTimeCompare([]byte(result.OpenID), []byte(s.cfg.AdminOpenID)) == 1
+	if !s.cfg.WeChatPublicSignIn && !isConfiguredAdmin {
 		s.logger.Warn("wechat authentication forbidden: openid does not match admin",
 			slog.String("remote_addr", remoteAddr),
 		)
@@ -115,9 +116,12 @@ func (s *Service) AuthenticateWeChat(ctx context.Context, req *protocol.WeChatAu
 		return nil, ErrForbidden
 	}
 
-	adminSubject := ComputeAdminSubject(s.cfg.WeChatAppID, s.cfg.AdminOpenID)
+	adminSubject := ComputeAdminSubject(s.cfg.WeChatAppID, result.OpenID)
 	if adminSubject == "" {
 		return nil, fmt.Errorf("%w: admin subject unavailable", ErrInternal)
+	}
+	if s.cfg.WeChatPublicSignIn && !isConfiguredAdmin {
+		adminSubject = publicSubjectPrefix(s.cfg) + adminSubject
 	}
 
 	// 3. Generate high-entropy opaque tokens
@@ -313,7 +317,19 @@ func (s *Service) RefreshTokenWithLifecycle(ctx context.Context, req *protocol.R
 		return nil, ErrUnauthorized
 	}
 
+	pepper := s.cfg.EffectivePepper()
+	oldRefreshHash := HashToken(req.RefreshToken, pepper)
 	expectedSubject := ComputeAdminSubject(s.cfg.WeChatAppID, s.cfg.AdminOpenID)
+	if s.cfg.WeChatPublicSignIn {
+		if s.sessionStore == nil {
+			return nil, ErrUnauthorized
+		}
+		target, err := s.sessionStore.GetRefreshTargetByHash(ctx, oldRefreshHash)
+		if err != nil || target == nil || !validAdminSubject(s.cfg, target.AdminSubject) {
+			return nil, ErrUnauthorized
+		}
+		expectedSubject = target.AdminSubject
+	}
 	if expectedSubject == "" {
 		s.logger.Warn("token refresh rejected: admin subject unconfigured",
 			slog.String("remote_addr", remoteAddr),
@@ -329,9 +345,6 @@ func (s *Service) RefreshTokenWithLifecycle(ctx context.Context, req *protocol.R
 		})
 		return nil, ErrUnauthorized
 	}
-
-	pepper := s.cfg.EffectivePepper()
-	oldRefreshHash := HashToken(req.RefreshToken, pepper)
 
 	newAccessToken, err := GenerateOpaqueToken()
 	if err != nil {

@@ -10,14 +10,15 @@
  */
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
-import { getAppSession, getSessionEpoch } from "../../services/appSession";
-import { attachPageTheme, getThemeStore, type ThemePageData } from "../../services/theme";
+import { consumeManualLoginReturn, getAppSession, getSessionEpoch } from "../../services/appSession";
+import { attachPageTheme, type ThemePageData } from "../../services/theme";
+import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 import { createLoginController, type LoginController, type LoginPageData } from "./controller";
 
 type PageData = LoginPageData & ThemePageData & {
   readonly tokenField: string;
   readonly hostIdInput: string;
-  readonly showManualHostId: boolean;
+  readonly showDeveloperTools: boolean;
   /** Non-secret flag only: the token itself never enters Page.data / the view layer. */
   readonly devDesktopHasToken: boolean;
   readonly devDesktopInputVisible: boolean;
@@ -33,7 +34,7 @@ Page({
     themeLabel: "跟随系统",
     tokenField: "",
     hostIdInput: "",
-    showManualHostId: false,
+    showDeveloperTools: false,
     devDesktopHasToken: false,
     devDesktopInputVisible: true,
     showDevDesktopHint: false,
@@ -63,9 +64,11 @@ Page({
     },
     bannerDetail: "",
     devVisible: false,
+    devDesktopVisible: false,
     devDesktopConnecting: false,
     devDesktopScanning: false,
     devDesktopError: "",
+    devDesktopNotice: "",
     devAvailable: false,
     devArmed: false,
     devBlockMessage: "",
@@ -80,6 +83,9 @@ Page({
     canSignOut: false,
     canEnterConsole: false,
     canPair: false,
+    findingComputers: false,
+    computersError: "",
+    computers: [],
     tokenFieldHint: ""
   } as PageData,
 
@@ -90,6 +96,7 @@ Page({
 
   onLoad() {
     const session = getAppSession();
+    const pairingClient = createPairingClient({ api: session.api, environment: session.environment });
     let hadCredential = false;
     this.controller = createLoginController({
       connection: session.connection,
@@ -100,10 +107,12 @@ Page({
       devDesktopVisible: session.api.getEnvVersion() === "develop",
       getEpoch: getSessionEpoch,
       scanCode: () => session.api.scanCode(),
+      listComputers: () => listWeChatComputers(session.auth, pairingClient),
+      autoConnect: !consumeManualLoginReturn(),
       setData: (data) => {
         if (hadCredential && !data.hasCredential) {
           hadCredential = false;
-          this.setData({ ...data, hostIdInput: "", tokenField: "", showManualHostId: false });
+          this.setData({ ...data, hostIdInput: "", tokenField: "" });
           return;
         }
         hadCredential = data.hasCredential;
@@ -140,16 +149,20 @@ Page({
     this.setData({ tokenField: "", devDesktopHasToken: false, devDesktopInputVisible: false });
   },
 
-  onCycleTheme(_event: DatasetEventLike) {
-    getThemeStore().cyclePreference();
+  onFindComputers() {
+    this.controller?.findComputers();
+  },
+
+  onSelectComputer(event: DatasetEventLike) {
+    this.controller?.selectComputer(event.currentTarget?.dataset?.id);
   },
 
   onToggleArm(_event: DatasetEventLike) {
     this.controller?.toggleArm();
   },
 
-  onToggleManualHostId(_event: DatasetEventLike) {
-    this.setData({ showManualHostId: !this.data.showManualHostId });
+  onToggleDeveloperTools() {
+    this.setData({ showDeveloperTools: !this.data.showDeveloperTools });
   },
 
   onHostIdInput(event: InputEventLike) {

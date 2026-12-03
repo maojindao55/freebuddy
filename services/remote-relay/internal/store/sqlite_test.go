@@ -166,8 +166,8 @@ func TestStore_PersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAppliedMigrations after restart failed: %v", err)
 	}
-	if len(migrations) != 5 || migrations[0].Version != 1 || migrations[1].Version != 2 || migrations[2].Version != 3 || migrations[3].Version != 4 || migrations[4].Version != 5 {
-		t.Fatalf("expected 5 migrations with versions 1..5, got %+v", migrations)
+	if len(migrations) != 6 || migrations[0].Version != 1 || migrations[1].Version != 2 || migrations[2].Version != 3 || migrations[3].Version != 4 || migrations[4].Version != 5 || migrations[5].Version != 6 {
+		t.Fatalf("expected 6 migrations with versions 1..6, got %+v", migrations)
 	}
 
 	// 4. Verify identity session metadata persisted across restart

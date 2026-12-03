@@ -297,6 +297,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       lastStatus = connection.stores.connection.getState().status;
       lastRunStatus = connection.stores.runs.latestRunForConversation(conversationId)?.status ?? null;
       pendingRefresh = false;
+      connection.stores.conversations.setViewingConversation(conversationId, true);
       unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
       // The conversation title lives in another store and can be renamed on the host.
@@ -312,6 +313,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
 
     stop() {
       started = false;
+      connection.stores.conversations.setViewingConversation(conversationId, false);
       lastRunStatus = null;
       wasLoaded = false;
       lastMessageCount = 0;

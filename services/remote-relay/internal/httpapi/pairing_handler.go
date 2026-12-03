@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/audit"
@@ -144,24 +143,8 @@ func PairingClaimHandlerWithRegistry(pairingStore store.PairingStore, sessionSto
 			return
 		}
 
-		// Authenticate Admin access token
-		authHeader := r.Header.Get("Authorization")
-		if !strings.HasPrefix(authHeader, "Bearer ") {
-			writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "missing or invalid authorization header", false)
-			return
-		}
-		token := strings.TrimPrefix(authHeader, "Bearer ")
-		if err := protocol.ValidateOpaqueToken(token); err != nil {
-			writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "invalid access token", false)
-			return
-		}
-
-		var adminSessionID string
-		if auth.IsDevAdminToken(cfg, token) {
-			adminSessionID = "dev_admin_session"
-		} else if sess, err := auth.LookupActiveProductionSession(r.Context(), sessionStore, cfg, token); err == nil {
-			adminSessionID = sess.ID
-		} else {
+		session := hostAdminSession(r, sessionStore, cfg)
+		if session == nil {
 			writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "invalid or expired access token", false)
 			return
 		}
@@ -213,7 +196,12 @@ func PairingClaimHandlerWithRegistry(pairingStore store.PairingStore, sessionSto
 		}
 
 		now := time.Now().UTC()
-		host, err := pairingStore.ClaimPairing(r.Context(), req.PairingID, secretHash, now)
+		var host *store.Host
+		if session.AdminSubject == auth.DevAdminSubject {
+			host, err = pairingStore.ClaimPairing(r.Context(), req.PairingID, secretHash, now)
+		} else {
+			host, err = pairingStore.ClaimPairingForOwner(r.Context(), req.PairingID, secretHash, session.AdminSubject, now)
+		}
 		if err != nil {
 			if errors.Is(err, store.ErrPairingNotFound) {
 				writeStructuredError(w, http.StatusNotFound, protocol.ErrCodeNotFound, "pairing not found or expired", false)
@@ -241,7 +229,7 @@ func PairingClaimHandlerWithRegistry(pairingStore store.PairingStore, sessionSto
 
 		auditLogger.Log(audit.Event{
 			ActorType:  audit.ActorTypeAdmin,
-			ActorID:    adminSessionID,
+			ActorID:    session.ID,
 			Action:     "pairing_claim",
 			TargetType: "host",
 			TargetID:   host.ID,

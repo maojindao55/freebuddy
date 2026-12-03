@@ -3,12 +3,32 @@
     "navBgColor": "#f8fafc",
     "navTxtStyle": "black",
     "bgColor": "#f8fafc",
-    "bgTxtStyle": "dark"
+    "bgTxtStyle": "dark",
+    "tabColor": "#64748b",
+    "tabSelectedColor": "#059669",
+    "tabBgColor": "#ffffff",
+    "tabBorderStyle": "black",
+    "tabOverviewIcon": "assets/tabbar/overview-light.png",
+    "tabOverviewSelectedIcon": "assets/tabbar/overview-active-light.png",
+    "tabConversationsIcon": "assets/tabbar/conversations-light.png",
+    "tabConversationsSelectedIcon": "assets/tabbar/conversations-active-light.png",
+    "tabSettingsIcon": "assets/tabbar/settings-light.png",
+    "tabSettingsSelectedIcon": "assets/tabbar/settings-active-light.png"
   },
   "dark": {
     "navBgColor": "#0a0d14",
     "navTxtStyle": "white",
     "bgColor": "#0a0d14",
-    "bgTxtStyle": "light"
+    "bgTxtStyle": "light",
+    "tabColor": "#8b95a7",
+    "tabSelectedColor": "#34d399",
+    "tabBgColor": "#0f141f",
+    "tabBorderStyle": "white",
+    "tabOverviewIcon": "assets/tabbar/overview-dark.png",
+    "tabOverviewSelectedIcon": "assets/tabbar/overview-active-dark.png",
+    "tabConversationsIcon": "assets/tabbar/conversations-dark.png",
+    "tabConversationsSelectedIcon": "assets/tabbar/conversations-active-dark.png",
+    "tabSettingsIcon": "assets/tabbar/settings-dark.png",
+    "tabSettingsSelectedIcon": "assets/tabbar/settings-active-dark.png"
   }
 }

@@ -12,15 +12,19 @@
  */
 
 import type { AdminConnection } from "../../services/adminConnection";
+import type { PairingOutcome } from "../../services/pairingClient";
 import {
+  ROUTES,
   buildConversationListView,
   chatRoute,
   type ConversationListView
 } from "../../services/pageViews";
 import { pickAgent, pickProject } from "../../stores/entityFields";
 import type { PageRuntime } from "../../platform/pageRuntime";
+import type { OwnedHost, OwnedHostsResponse } from "../../protocol/index";
 import type { RemoteId } from "../../protocol/remote.generated";
 import { previewText } from "../../utils/view";
+import { isAgentIconKey } from "../../utils/agentAvatar";
 
 type Choice = { id: RemoteId; name: string };
 type ChoiceList = { items: Choice[]; cursor: string | null; loading: boolean; error: boolean };
@@ -37,6 +41,8 @@ interface CreateForm {
 }
 
 export interface ConversationsPageData extends ConversationListView {
+  readonly hostName: string;
+  readonly hostOnline: boolean;
   readonly canOpenCreate: boolean;
   readonly createForm: (Omit<CreateForm, "hostId" | "presetProjectId"> & { projectNames: string[]; agentNames: string[] }) | null;
   readonly canSubmitCreate: boolean;
@@ -49,6 +55,7 @@ export interface ConversationsPageData extends ConversationListView {
 export interface ConversationsControllerOptions {
   readonly connection: AdminConnection;
   readonly runtime: PageRuntime;
+  readonly listComputers?: () => Promise<PairingOutcome<OwnedHostsResponse>>;
   readonly setData: (data: ConversationsPageData) => void;
 }
 
@@ -73,6 +80,7 @@ export interface ConversationsController {
   loadMoreInProject(projectId: RemoteId): void;
   toggleShowAllProjects(): void;
   toggleShowAllRecent(): void;
+  onAgentAvatarError(iconKey: unknown): void;
   reconnect(): void;
 }
 
@@ -85,11 +93,14 @@ export function createConversationsController(
   let started = false;
   let lastStatus: string | null = null;
   let lastHostId: string | null = connection.getHostId();
+  let computers: readonly OwnedHost[] = [];
+  let computerListEpoch = 0;
   let loadInFlight = false;
   let projectsLoadInFlight = false;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeList: (() => void) | null = null;
   let unsubscribeRuns: (() => void) | null = null;
+  let unsubscribeMessages: (() => void) | null = null;
   let unsubscribeHost: (() => void) | null = null;
   let unsubscribeCreate: (() => void) | null = null;
   let form: CreateForm | null = null;
@@ -101,6 +112,7 @@ export function createConversationsController(
   let showAllRecent = false;
   let projectCursors: Record<string, string | null> = {};
   const loadingProjectIds = new Set<string>();
+  const failedAgentIcons = new Set<string>();
 
   function syncHostScope(): void {
     const currentHostId = connection.getHostId();
@@ -116,16 +128,21 @@ export function createConversationsController(
     showAllRecent = false;
     projectCursors = {};
     loadingProjectIds.clear();
+    failedAgentIcons.clear();
   }
 
   function build(): ConversationsPageData {
     syncHostScope();
+    const hostState = connection.stores.host.getState();
     const view = buildConversationListView(
       connection.stores.conversations.getState(),
       connection.stores.connection.getState(),
       connection.stores.runs.getState(),
       {
-        projects: connection.stores.host.getState().projects,
+        projects: hostState.projects,
+        agents: hostState.agents,
+        messages: connection.stores.messages.getState(),
+        failedAgentIcons,
         expandedProjectIds,
         collapsedProjectIds,
         expandedFullProjectIds,
@@ -136,8 +153,14 @@ export function createConversationsController(
       }
     );
     const creation = connection.creations.getState();
+    const hostId = connection.getHostId();
+    const host = hostState.host?.hostId === hostId ? hostState.host : null;
+    const computer = computers.find((item) => item.hostId === hostId);
+    const hostName = [computer?.displayName, host?.displayName]
+      .map((name) => previewText(name ?? ""))
+      .find((name) => name !== "" && name !== hostId);
     const editable = connection.canWrite() && creation.phase === "idle";
-    const createForm = form && form.hostId === connection.getHostId() ? {
+    const createForm = form && form.hostId === hostId ? {
       projects: form.projects,
       agents: form.agents,
       projectNames: ["选择项目", ...form.projects.items.map(item => item.name)],
@@ -148,6 +171,8 @@ export function createConversationsController(
     } : null;
     return {
       ...view,
+      hostName: hostName ?? (hostId === null ? "" : "当前电脑"),
+      hostOnline: host?.online === true,
       canOpenCreate: editable && createForm === null,
       createForm,
       canSubmitCreate: editable && !!createForm && createForm.projectIndex >= 0 && createForm.agentIndex >= 0,
@@ -163,6 +188,16 @@ export function createConversationsController(
       return;
     }
     options.setData(build());
+    runtime.setTabBarBadge?.(0, connection.stores.host.getState().pendingDecisions.length);
+  }
+
+  async function loadComputers(): Promise<void> {
+    if (!options.listComputers) return;
+    const epoch = ++computerListEpoch;
+    const result = await options.listComputers();
+    if (!started || epoch !== computerListEpoch || !result.ok) return;
+    computers = result.value.hosts;
+    render();
   }
 
   async function load(refresh: boolean): Promise<void> {
@@ -333,21 +368,26 @@ export function createConversationsController(
       unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
       unsubscribeList = connection.stores.conversations.subscribe(render);
       unsubscribeRuns = connection.stores.runs.subscribe(render);
+      unsubscribeMessages = connection.stores.messages.subscribe(render);
       unsubscribeHost = connection.stores.host.subscribe(render);
       unsubscribeCreate = connection.creations.subscribe(handleCreationChange);
       handleCreationChange();
       void load(true);
       void loadProjects();
+      void loadComputers();
     },
 
     stop() {
       started = false;
+      computerListEpoch += 1;
       unsubscribeConnection?.();
       unsubscribeConnection = null;
       unsubscribeList?.();
       unsubscribeList = null;
       unsubscribeRuns?.();
       unsubscribeRuns = null;
+      unsubscribeMessages?.();
+      unsubscribeMessages = null;
       unsubscribeHost?.();
       unsubscribeHost = null;
       unsubscribeCreate?.();
@@ -358,6 +398,7 @@ export function createConversationsController(
 
     refresh() {
       projectCursors = {};
+      void loadComputers();
       void Promise.all([load(true), loadProjects()]).then(() => runtime.stopPullDownRefresh());
     },
 
@@ -377,7 +418,7 @@ export function createConversationsController(
     },
 
     openHome() {
-      runtime.navigateBack(1);
+      runtime.switchTab(ROUTES.home);
     },
 
     openCreate(presetProjectId) {
@@ -498,6 +539,13 @@ export function createConversationsController(
     toggleShowAllRecent() {
       showAllRecent = !showAllRecent;
       render();
+    },
+
+    onAgentAvatarError(iconKey) {
+      if (isAgentIconKey(iconKey) && !failedAgentIcons.has(iconKey)) {
+        failedAgentIcons.add(iconKey);
+        render();
+      }
     },
 
     reconnect() {

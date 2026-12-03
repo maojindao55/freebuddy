@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"time"
 )
 
 var (
@@ -155,6 +156,57 @@ func (r *PairingClaimRequest) Validate() error {
 	}
 	if !pairingSecretRegex.MatchString(r.Secret) {
 		return fmt.Errorf("invalid secret: must be 43-86 base64url characters")
+	}
+	return nil
+}
+
+// PairingPreviewResponse represents the companion HTTP response body for POST /v1/pairings/preview.
+// Corresponds to #/$defs/PairingPreviewResponse in protocol/remote/v1/http.schema.json.
+type PairingPreviewResponse struct {
+	HostID      string `json:"hostId"`
+	DisplayName string `json:"displayName"`
+	ExpiresAt   string `json:"expiresAt"`
+}
+
+// Validate validates PairingPreviewResponse against http.schema.json constraints.
+func (r *PairingPreviewResponse) Validate() error {
+	if !remoteIDRegex.MatchString(r.HostID) {
+		return fmt.Errorf("invalid hostId %q: must match RemoteId pattern", r.HostID)
+	}
+	if len(r.DisplayName) < 1 || len(r.DisplayName) > 120 {
+		return fmt.Errorf("displayName length %d out of bounds [1, 120]", len(r.DisplayName))
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.ExpiresAt); err != nil {
+		return fmt.Errorf("invalid expiresAt %q: must be RFC3339 timestamp", r.ExpiresAt)
+	}
+	return nil
+}
+
+// OwnedHost represents a paired computer owned by the authenticated user.
+type OwnedHost struct {
+	HostID      string `json:"hostId"`
+	DisplayName string `json:"displayName"`
+	Online      bool   `json:"online"`
+}
+
+// OwnedHostsResponse represents the companion HTTP response body for GET /v1/hosts.
+// Corresponds to #/$defs/OwnedHostsResponse in protocol/remote/v1/http.schema.json.
+type OwnedHostsResponse struct {
+	Hosts []OwnedHost `json:"hosts"`
+}
+
+// Validate validates OwnedHostsResponse against http.schema.json constraints.
+func (r *OwnedHostsResponse) Validate() error {
+	if r.Hosts == nil {
+		return fmt.Errorf("hosts must not be nil")
+	}
+	for i, h := range r.Hosts {
+		if !remoteIDRegex.MatchString(h.HostID) {
+			return fmt.Errorf("hosts[%d]: invalid hostId %q: must match RemoteId pattern", i, h.HostID)
+		}
+		if len(h.DisplayName) < 1 || len(h.DisplayName) > 120 {
+			return fmt.Errorf("hosts[%d]: displayName length %d out of bounds [1, 120]", i, len(h.DisplayName))
+		}
 	}
 	return nil
 }

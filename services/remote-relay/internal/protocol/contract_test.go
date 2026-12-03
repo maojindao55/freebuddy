@@ -1226,6 +1226,18 @@ func decodeAndValidateHTTPBody(def string, bodyJSON []byte) error {
 			return err
 		}
 		return resp.Validate()
+	case "PairingPreviewResponse":
+		var resp PairingPreviewResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
+	case "OwnedHostsResponse":
+		var resp OwnedHostsResponse
+		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &resp); err != nil {
+			return err
+		}
+		return resp.Validate()
 	case "PairingCancelRequest":
 		var req PairingCancelRequest
 		if err := DecodeHTTPJSONBody(bytes.NewReader(bodyJSON), &req); err != nil {

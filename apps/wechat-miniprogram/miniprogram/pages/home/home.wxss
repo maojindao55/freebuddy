@@ -1,50 +1,123 @@
+.home-page {
+  padding-top: 16rpx;
+}
+
+.hero-card {
+  padding: 28rpx;
+}
+
+.hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
 .host-head {
   flex: 1;
   min-width: 0;
 }
 
-.metrics-strip {
+.hero-badges {
   display: flex;
-  align-items: stretch;
+  align-items: center;
+  gap: 10rpx;
+  flex-shrink: 0;
+}
+
+.switch-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border);
+}
+
+.computer-picker {
   margin-top: 18rpx;
-  padding: 14rpx 6rpx;
+  padding: 6rpx 18rpx;
   border-radius: 16rpx;
   background: var(--bg-surface);
   border: 1rpx solid var(--border);
 }
 
-.metric-col {
+.computer-picker__row {
+  padding: 16rpx 0;
+}
+
+.kpi-strip {
+  display: flex;
+  align-items: stretch;
+  margin-top: 22rpx;
+  padding: 18rpx 8rpx;
+  border-radius: 18rpx;
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border);
+}
+
+.kpi-col {
   flex: 1;
   min-width: 0;
   text-align: center;
-  padding: 4rpx 6rpx;
+  padding: 4rpx 8rpx;
   border-right: 1rpx solid var(--border-subtle);
 }
 
-.metric-col:last-child {
+.kpi-col:last-child {
   border-right: none;
 }
 
-.metric-col__value {
+.kpi-col__value {
   display: block;
-  font-size: 32rpx;
+  font-size: 40rpx;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.15;
   color: var(--text-primary);
 }
 
-.metric-col--active .metric-col__value {
+.kpi-col--ok .kpi-col__value {
   color: var(--brand-text);
 }
 
-.metric-col__label {
+.kpi-col--warn .kpi-col__value {
+  color: var(--warn-text);
+}
+
+.kpi-col__label {
   display: block;
-  margin-top: 6rpx;
-  font-size: 20rpx;
+  margin-top: 8rpx;
+  font-size: 22rpx;
   color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.kpi-col--tap .kpi-col__label {
+  color: var(--brand-text);
+  font-weight: 500;
+}
+
+.hero-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  margin-top: 18rpx;
+  padding-top: 16rpx;
+  border-top: 1rpx solid var(--border-subtle);
+}
+
+.hero-footer__meta {
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.hero-footer__link {
+  font-size: 23rpx;
+  font-weight: 600;
+  color: var(--brand-text);
 }
 
 .home-callout,
@@ -75,52 +148,52 @@
   line-height: 1.5;
 }
 
-.details-head {
+.home-section-label {
+  margin-top: 4rpx;
+}
+
+.home-conv-sheet {
+  margin-bottom: 22rpx;
+  border-color: var(--border);
+  box-shadow: var(--card-shadow);
+}
+
+.idle-card {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 12rpx;
+  text-align: center;
+  padding: 44rpx 28rpx;
 }
 
-.details-body {
-  display: flex;
-  flex-direction: column;
-  gap: 18rpx;
-  margin-top: 18rpx;
-  padding-top: 18rpx;
-  border-top: 1rpx solid var(--border-subtle);
-}
-
-.revoke-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 12rpx;
-  padding: 20rpx;
-  border-radius: 16rpx;
-  background: var(--danger-bg-subtle);
-  border: 1rpx solid var(--danger-border);
-}
-
-.revoke-panel__head {
-  display: flex;
+.idle-card__badge {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12rpx;
-}
-
-.revoke-target {
-  display: flex;
-  flex-direction: column;
   gap: 8rpx;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 21rpx;
+  font-weight: 500;
+  color: var(--brand-text);
+  background: var(--brand-bg);
 }
 
-.revoke-btn {
-  margin-top: 4rpx;
+.idle-card__title {
+  margin-top: 16rpx;
+  font-size: 32rpx;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
-.details-callout {
-  margin-top: 4rpx;
+.idle-card__desc {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: var(--text-muted);
 }
 
-.logout-btn {
-  margin-top: 4rpx;
+.idle-card__cta {
+  margin-top: 24rpx !important;
+  padding: 0 36rpx !important;
+  min-height: 68rpx !important;
+  font-size: 25rpx !important;
 }

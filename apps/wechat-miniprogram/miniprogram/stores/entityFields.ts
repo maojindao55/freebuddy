@@ -21,6 +21,7 @@ import {
   type AgentSummary,
   type ConversationModel,
   type ConversationSummary,
+  type ConversationUnreadInfo,
   type DecisionSummary,
   type HostStatus,
   type MessageSummary,
@@ -144,6 +145,14 @@ export function pickAgentPresentation(value: unknown): AgentPresentation | undef
     ...(agentId === undefined ? {} : { agentId }),
     ...(isAgentIconKey(value.iconKey) ? { iconKey: value.iconKey } : {})
   };
+}
+
+export function pickConversationUnreadInfo(value: unknown): ConversationUnreadInfo | undefined {
+  if (!isRecord(value)) return undefined;
+  const kind = oneOf(value.kind, ["message", "success", "failure"] as const);
+  const at = timestamp(value.at);
+  if (kind === null || at === null) return undefined;
+  return { kind, at };
 }
 
 export function pickHostStatus(value: unknown): HostStatus | null {

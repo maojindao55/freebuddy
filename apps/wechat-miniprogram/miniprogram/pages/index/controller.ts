@@ -24,6 +24,8 @@ import type { PageRuntime } from "../../platform/pageRuntime";
 import type { ScanCodeResult } from "../../platform/wechatApi";
 import { describeWeChatLogin, type LoginTone } from "../../services/loginView";
 import { maskSecret } from "../../utils/view";
+import type { OwnedHost, OwnedHostsResponse } from "../../protocol/index";
+import type { PairingOutcome } from "../../services/pairingClient";
 
 export interface LoginPageData {
   readonly title: string;
@@ -61,6 +63,9 @@ export interface LoginPageData {
   readonly canEnterConsole: boolean;
   /** Pairing needs the WeChat-issued administrator credential; a DEV token cannot claim. */
   readonly canPair: boolean;
+  readonly findingComputers: boolean;
+  readonly computersError: string;
+  readonly computers: readonly OwnedHost[];
   /** Reminds the operator to clear the token field after typing. */
   readonly tokenFieldHint: string;
   /** Develop-only shortcut to the fixed local `npm run dev` desktop. Never true in trial/release. */
@@ -86,6 +91,9 @@ export interface LoginControllerOptions {
   readonly getEpoch?: () => number;
   /** Opens WeChat QR scanner for develop-only LAN shortcut. */
   readonly scanCode?: () => Promise<ScanCodeResult>;
+  readonly listComputers?: () => Promise<PairingOutcome<OwnedHostsResponse>>;
+  /** When false, start() lists computers without auto-entering home or auto-opening pairing. */
+  readonly autoConnect?: boolean;
   readonly setData: (data: LoginPageData) => void;
 }
 
@@ -102,6 +110,8 @@ export interface LoginController {
   openHome(): void;
   /** Opens the W4 pairing flow. Only meaningful with a WeChat administrator credential. */
   openPairing(): void;
+  findComputers(): void;
+  selectComputer(hostId: unknown): void;
   /** Starts a WeChat administrator login. Single-flight inside the auth session. */
   wechatLogin(): void;
   /** Rotates the stored session in place; only offered when a stored pair exists. */
@@ -148,6 +158,11 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
   let devDesktopConnecting = false;
   let devDesktopScanning = false;
   let devDesktopError = "";
+  let findingComputers = false;
+  let computersError = "";
+  let computers: readonly OwnedHost[] = [];
+  let openedPairing = false;
+  let autoConnect = options.autoConnect !== false;
   let unsubscribeDev: (() => void) | null = null;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeAuth: (() => void) | null = null;
@@ -191,6 +206,9 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       canSignOut: hasCredential,
       canEnterConsole: hasCredential && hasHostId,
       canPair: authState.mode === "wechat" && authState.hasCredential,
+      findingComputers,
+      computersError,
+      computers,
       tokenFieldHint: TOKEN_FIELD_HINT,
       devDesktopVisible: options.devDesktopVisible,
       devDesktopConnecting,
@@ -206,6 +224,52 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       return;
     }
     options.setData(build());
+  }
+
+  function selectComputer(hostId: unknown): void {
+    const computer = computers.find((item) => item.hostId === hostId);
+    if (!computer || auth.getState().mode !== "wechat" || !auth.hasCredential()) return;
+    connection.setHostId(computer.hostId);
+    connection.connect("打开已连接的电脑");
+    runtime.reLaunch(ROUTES.home);
+  }
+
+  function findComputers(): void {
+    if (!started || disposed || findingComputers || auth.getState().mode !== "wechat" || !options.listComputers) return;
+    findingComputers = true;
+    computersError = "";
+    computers = [];
+    render();
+    const epoch = viewEpoch;
+    const sessionEpoch = options.getEpoch?.();
+    void options.listComputers().then((result) => {
+      if (!started || disposed || epoch !== viewEpoch || sessionEpoch !== options.getEpoch?.()) return;
+      findingComputers = false;
+      if (auth.getState().mode !== "wechat") {
+        render();
+        return;
+      }
+      if (!result.ok) {
+        computersError = "无法读取已连接的电脑，请重试。";
+        render();
+        return;
+      }
+      computers = result.value.hosts;
+      if (autoConnect) {
+        const previous = computers.find((item) => item.hostId === connection.getHostId());
+        const target = previous ?? (computers.length === 1 ? computers[0] : null);
+        if (target) {
+          selectComputer(target.hostId);
+          return;
+        }
+        connection.setHostId(null);
+        if (computers.length === 0 && !openedPairing) {
+          openedPairing = true;
+          runtime.navigateTo(ROUTES.pairing);
+        }
+      }
+      render();
+    });
   }
 
   function runDevDesktopConnect(
@@ -248,11 +312,13 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       unsubscribeConnection = connection.stores.connection.subscribe(render);
       unsubscribeAuth = auth.subscribe(render);
       render();
+      if (!openedPairing && (auth.hasCredential() || auth.needsRefresh())) findComputers();
     },
 
     stop() {
       started = false;
       viewEpoch += 1;
+      findingComputers = false;
       if (!devDesktopScanning) {
         devDesktopConnecting = false;
         devDesktopError = "";
@@ -340,6 +406,10 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
           // (WeChat session included), the host target, the caches and the persisted cursors, so
           // the two paths cannot disagree about what survived.
           void auth.logout().then(() => {
+            computers = [];
+            computersError = "";
+            openedPairing = false;
+            autoConnect = true;
             dev.signOut();
             render();
           });
@@ -347,7 +417,7 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
     },
 
     openHome() {
-      runtime.navigateTo("/pages/home/home");
+      runtime.switchTab(ROUTES.home);
     },
 
     openPairing() {
@@ -355,6 +425,9 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
       // page whose controller keeps it out of page data.
       runtime.navigateTo(ROUTES.pairing);
     },
+
+    findComputers,
+    selectComputer,
 
     wechatLogin() {
       // Single-flight inside the auth session, so a double tap cannot spend two login codes.
@@ -365,6 +438,13 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
           return;
         }
         if (outcome.ok) {
+          if (options.listComputers) {
+            autoConnect = true;
+            openedPairing = false;
+            if (connection.getSnapshot().status !== "signedOut") connection.close("已获取新微信凭证");
+            findComputers();
+            return;
+          }
           runtime.showToast({ title: "微信登录成功", icon: "success" });
           // Clear any sticky `forbidden` or prior DEV socket so the fresh WeChat credential dials cleanly.
           if (connection.getSnapshot().status !== "signedOut") {

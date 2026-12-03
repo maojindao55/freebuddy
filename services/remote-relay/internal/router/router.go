@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/audit"
+	"github.com/freebuddy/freebuddy/services/remote-relay/internal/auth"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/config"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/protocol"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/registry"
@@ -124,6 +125,20 @@ func (r *Router) HandleAdminFrame(conn *wsconn.WSConn, env *protocol.Envelope) e
 	}
 }
 
+func (r *Router) adminHostState(conn *wsconn.WSConn, hostID string) (allowed, revoked bool, err error) {
+	if r.hostStore == nil {
+		return !r.cfg.WeChatPublicSignIn, false, nil
+	}
+	host, err := r.hostStore.GetHost(conn.Context(), hostID)
+	if errors.Is(err, store.ErrHostNotFound) {
+		return !r.cfg.WeChatPublicSignIn, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return auth.CanAccessHost(r.cfg, conn.AccountSubject(), host.OwnerSubject), host.RevokedAt != nil, nil
+}
+
 func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelope) error {
 	// 1. Validate target host ID
 	if env.HostID == "" {
@@ -147,9 +162,11 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 	}
 
 	// Revocation is authoritative in SQLite, including after a Relay restart.
-	if revoked, err := r.isHostRevoked(conn.Context(), env.HostID); err != nil {
+	if allowed, revoked, err := r.adminHostState(conn, env.HostID); err != nil {
 		_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
 		return nil
+	} else if !allowed {
+		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "host not found", false, nil))
 	} else if revoked {
 		_ = conn.SendEnvelope(newHostRevokedRpcResponse(env.ID, env.HostID))
 		return nil
@@ -181,6 +198,9 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 		errEnv := protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeHostOffline, "target host is offline", true, nil)
 		_ = conn.SendEnvelope(errEnv)
 		return nil
+	}
+	if !auth.CanAccessHost(r.cfg, conn.AccountSubject(), hostConn.AccountSubject()) {
+		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "host not found", false, nil))
 	}
 
 	// 4. Calculate RPC deadline
@@ -299,16 +319,10 @@ func (r *Router) handleAdminResume(conn *wsconn.WSConn, env *protocol.Envelope) 
 		return nil
 	}
 
-	if r.hostStore != nil {
-		host, err := r.hostStore.GetHost(conn.Context(), env.HostID)
-		if err == nil && host.RevokedAt != nil {
-			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "Host is revoked", false, nil))
-			return nil
-		}
-		if err != nil && !errors.Is(err, store.ErrHostNotFound) {
-			_ = conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
-			return nil
-		}
+	if allowed, revoked, err := r.adminHostState(conn, env.HostID); err != nil {
+		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+	} else if !allowed || revoked {
+		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "host not found", false, nil))
 	}
 
 	hostConn, online := r.registry.GetHost(env.HostID)
@@ -323,6 +337,9 @@ func (r *Router) handleAdminResume(conn *wsconn.WSConn, env *protocol.Envelope) 
 		errEnv := protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeHostOffline, "target host is offline", true, nil)
 		_ = conn.SendEnvelope(errEnv)
 		return nil
+	}
+	if !auth.CanAccessHost(r.cfg, conn.AccountSubject(), hostConn.AccountSubject()) {
+		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "host not found", false, nil))
 	}
 
 	bindingEpoch := hostConn.BindingEpoch()
@@ -534,14 +551,7 @@ func (r *Router) handleHostEvent(conn *wsconn.WSConn, env *protocol.Envelope) er
 		return nil
 	}
 
-	admins := r.registry.GetAdmins()
-	if len(admins) == 0 {
-		return nil
-	}
-
-	for _, admin := range admins {
-		_ = admin.SendEnvelope(env)
-	}
+	r.sendToHostAccount(conn, env)
 	return nil
 }
 
@@ -555,11 +565,16 @@ func (r *Router) handleHostSnapshot(conn *wsconn.WSConn, env *protocol.Envelope)
 		return nil
 	}
 
-	admins := r.registry.GetAdmins()
-	for _, admin := range admins {
-		_ = admin.SendEnvelope(env)
-	}
+	r.sendToHostAccount(conn, env)
 	return nil
+}
+
+func (r *Router) sendToHostAccount(host *wsconn.WSConn, env *protocol.Envelope) {
+	for _, admin := range r.registry.GetAdmins() {
+		if auth.CanAccessHost(r.cfg, admin.AccountSubject(), host.AccountSubject()) {
+			_ = admin.SendEnvelope(env)
+		}
+	}
 }
 
 func (r *Router) handleHostError(conn *wsconn.WSConn, env *protocol.Envelope) error {

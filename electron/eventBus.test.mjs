@@ -61,14 +61,3 @@ test("event bus isolates failures and defines mutation during broadcasts", () =>
   assert.deepEqual(received, ["first", "healthy", "first", "healthy", "late"]);
   assert.equal(getEventBroadcasterCount(), 0);
 });
-
-test("WebUI owns a disposable event bus subscription", () => {
-  const source = fs.readFileSync(
-    new URL("./webUIServer.ts", import.meta.url),
-    "utf8"
-  );
-
-  assert.match(source, /subscribeEventBroadcaster/);
-  assert.match(source, /unsubscribeWebUIEventBus\?\.\(\)/);
-  assert.doesNotMatch(source, /setEventBroadcaster/);
-});

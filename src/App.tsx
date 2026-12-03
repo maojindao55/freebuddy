@@ -1328,7 +1328,6 @@ function App() {
             <div className="sidebar-footer">
               <SidebarUserMenu
                 onOpenSettings={() => openSettings("cli")}
-                showLogout={platform === "web"}
               />
               {appVersion && (
                 <span className="footer-version-wrap">

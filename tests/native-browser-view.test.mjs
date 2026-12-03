@@ -52,9 +52,8 @@ test("agent tools operate on the native browser contents instead of the renderer
   assert.match(toolService, /if \(enriched\.screenshot\) return enriched/);
 });
 
-test("native browser IPC stays desktop-only", () => {
+test("native browser IPC channels are registered", () => {
   const ipc = read("electron/cli/ipc.ts");
-  const policy = read("electron/shared/remoteChannelPolicy.ts");
   for (const channel of [
     "cli:showNativeBrowser",
     "cli:setNativeBrowserBounds",
@@ -62,8 +61,7 @@ test("native browser IPC stays desktop-only", () => {
     "cli:navigateNativeBrowser",
     "cli:runNativeBrowserTool"
   ]) {
-    assert.ok(ipc.includes(`registerHandler(\"${channel}\"`) || ipc.includes(`\"${channel}\"`));
-    assert.ok(policy.includes(`\"${channel}\"`));
+    assert.ok(ipc.includes(`registerHandler("${channel}"`) || ipc.includes(`"${channel}"`));
   }
 });
 

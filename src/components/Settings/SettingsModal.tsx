@@ -228,9 +228,7 @@ function SettingsContent({
 
   const hiddenTabs = useMemo<SettingsTab[]>(() => {
     const hidden: SettingsTab[] = [];
-    const remoteWeb =
-      typeof window !== "undefined" && window.freebuddy?.platform === "web";
-    if (remoteWeb || (currentUser && !currentUser.isOwner)) {
+    if (currentUser && !currentUser.isOwner) {
       hidden.push("mcp");
     }
     return hidden;

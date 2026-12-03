@@ -103,10 +103,6 @@ test("all attachment whitelists and the web picker accept Office extensions", ()
     chatAttachments: fs.readFileSync(
       new URL("../src/utils/chatAttachments.ts", import.meta.url),
       "utf8"
-    ),
-    webPreload: fs.readFileSync(
-      new URL("../public/web-preload.js", import.meta.url),
-      "utf8"
     )
   };
 
@@ -131,19 +127,5 @@ test("all attachment whitelists and the web picker accept Office extensions", ()
       new RegExp(`\\b${ext}:\\s*"`),
       `chatAttachments DOCUMENT_MIME must map .${ext}`
     );
-    assert.match(
-      sources.webPreload,
-      new RegExp(`\\.${ext}`),
-      `web-preload accept attribute must include .${ext}`
-    );
   }
-
-  const picker = sources.webPreload.slice(
-    sources.webPreload.indexOf("function pickAttachmentFiles")
-  );
-  assert.match(
-    picker,
-    /input\.accept\s*=/,
-    "web file picker must set an accept attribute"
-  );
 });

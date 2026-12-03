@@ -23,17 +23,13 @@ import { getWindowFullscreenState, setWindowFullscreen } from "./shared/windowFu
 import { handleFreebuddyFileRequest, resolveAttachmentFilePath } from "./freebuddyFileProtocol.js";
 import { handleBrowserRequest, parseBrowserUrl } from "./browserProtocol.js";
 import { startPreviewServer } from "./previewServer.js";
-import { startWebUIServer } from "./webUIServer.js";
-import { setLocalInvokeWindowGetter, registerHandler } from "./invokeRegistry.js";
+import { registerHandler } from "./invokeRegistry.js";
 import { setButlerAppWindowGetter } from "./butlerToolService.js";
 import { ensureOwnerUser, getOwnerUser } from "./cli/users.js";
 import {
   bindConversationDeletedNotifier,
   bindConversationNotifier,
-  bindConversationTurnFinishedNotifier,
-  getConversation,
-  requireOwnedConversation,
-  updateConversationMetadata
+  bindConversationTurnFinishedNotifier
 } from "./cli/conversations.js";
 import {
   bindConversationDigestNotifier,
@@ -59,20 +55,6 @@ import {
 import { getDb, getDataDir } from "./cli/db.js";
 import { getSetting, setSetting } from "./cli/settings.js";
 import { migrateLegacyDocStudioConversations } from "./officeEngineToolService.js";
-import {
-  handleGetGameState,
-  handlePlayerMove,
-  handlePlayerResign,
-  handleAgentMove,
-  handleSendChat,
-  handleResetGame,
-  initGamePersistence
-} from "./gameToolService.js";
-import {
-  initRemoteControl,
-  getConfiguredBindMode,
-  getConfiguredPort
-} from "./cli/remoteControl.js";
 import { cleanupOrphanManagedAttachments, prepareAttachmentFiles } from "./cli/attachments.js";
 import { seedBuiltinWorkflowTeams } from "./cli/workflowTeams.js";
 import { seedBuiltinDelegationTeams } from "./cli/delegationTeams.js";
@@ -1724,77 +1706,6 @@ function registerButlerBuddyWindowIpc() {
     if (!isButlerBuddyTaskResultSender(event.sender)) return;
     butlerBuddyStateCoordinator.reportTaskResult(result);
   });
-  registerHandler("game:getState", (_event, conversationId: string) => {
-    if (!requireOwnedConversation(conversationId)) return undefined;
-    return handleGetGameState(conversationId, _event.sender);
-  });
-  registerHandler(
-    "game:playerMove",
-    (event, payload: { conversationId: string; actionId: string }) => {
-      if (!requireOwnedConversation(payload.conversationId)) {
-        return { ok: false, error: "conversation_not_found" };
-      }
-      return handlePlayerMove(payload.conversationId, payload.actionId, event.sender);
-    }
-  );
-  registerHandler(
-    "game:agentMove",
-    (
-      event,
-      payload: {
-        conversationId: string;
-        actionId: string;
-        reason?: string;
-        speech?: string;
-        mood?: "confident" | "mocking" | "nervous" | "calm" | "admiring";
-      }
-    ) => {
-      if (!requireOwnedConversation(payload.conversationId)) {
-        return { ok: false, error: "conversation_not_found" };
-      }
-      return handleAgentMove(
-        payload.conversationId,
-        payload.actionId,
-        payload.reason,
-        payload.speech,
-        payload.mood,
-        event.sender
-      );
-    }
-  );
-  registerHandler(
-    "game:sendChat",
-    (
-      event,
-      payload: {
-        conversationId: string;
-        message: string;
-        mood?: "confident" | "mocking" | "nervous" | "calm" | "admiring";
-      }
-    ) => {
-      if (!requireOwnedConversation(payload.conversationId)) {
-        return { ok: false, error: "conversation_not_found" };
-      }
-      return handleSendChat(
-        payload.conversationId,
-        payload.message,
-        payload.mood,
-        event.sender
-      );
-    }
-  );
-  registerHandler("game:resetGame", (event, conversationId: string) => {
-    if (!requireOwnedConversation(conversationId)) {
-      return { ok: false, error: "conversation_not_found" };
-    }
-    return handleResetGame(conversationId, event.sender);
-  });
-  registerHandler("game:playerResign", (event, conversationId: string) => {
-    if (!requireOwnedConversation(conversationId)) {
-      return { ok: false, error: "conversation_not_found" };
-    }
-    return handlePlayerResign(conversationId, event.sender);
-  });
   ipcMain.handle(
     "butlerBuddy:updatePreferences",
     (
@@ -2408,47 +2319,16 @@ async function bootstrap(): Promise<void> {
       applyOwnerBackfill(existingOwner.id);
     }
   }
-  setLocalInvokeWindowGetter(() =>
-    mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
-  );
   setButlerAppWindowGetter(() =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
   );
-  const remoteEnabled = !devDesktopRemoteEnabled && (
-    getSetting("remote.enabled") === "1" || process.env.FB_REMOTE === "1"
-  );
-  if (remoteEnabled) {
-    const customPw = process.env.FB_REMOTE_PASSWORD;
-    const { user, password } = ensureOwnerUser({
-      password: customPw && customPw.length >= 8 ? customPw : undefined
-    });
-    applyOwnerBackfill(user.id);
-    if (customPw && customPw.length >= 8) {
-      console.log("[FreeBuddy] Remote access password (FB_REMOTE_PASSWORD):", customPw);
-    } else if (password) {
-      console.log("[FreeBuddy] Remote owner initial password:", password);
-    } else {
-      console.log("[FreeBuddy] Remote access enabled (owner already configured).");
-    }
-  }
   devDesktopRemoteDevelopmentService = startDevDesktopRemoteDevelopment({
     configuration: devDesktopRemoteConfiguration,
     isShuttingDown: () => appShutdownStarted
   });
-  const distDir = path.join(__dirname, "..", "dist");
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  initRemoteControl({ distDir, devServerUrl }, { forceLocalOnly: devDesktopRemoteEnabled });
-  void startWebUIServer({
-    allowRemote: remoteEnabled,
-    bindMode: getConfiguredBindMode(),
-    port: getConfiguredPort(),
-    distDir,
-    devServerUrl
-  });
   initializeAgentUsageReconciler();
   initializeTelemetry();
   cleanupOrphanManagedAttachments();
-  initGamePersistence(getConversation, updateConversationMetadata);
   seedBuiltinSkills();
   seedBuiltinWorkflowTeams();
   seedBuiltinDelegationTeams();

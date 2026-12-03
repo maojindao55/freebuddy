@@ -19,7 +19,7 @@ function inspect(cwd: string, refreshKey: string) {
 export function useComposerGitInfo(cwd: string | undefined, refreshKey: string) {
   const [snapshot, setSnapshot] = useState<{ cwd: string; info: GitWorkspaceInfo }>();
   useEffect(() => {
-    if (!cwd || !cliClient.isAvailable() || window.freebuddy?.platform === "web") return;
+    if (!cwd || !cliClient.isAvailable()) return;
     let cancelled = false;
     let lastRefresh = 0;
     const refresh = () => {

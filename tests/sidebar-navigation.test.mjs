@@ -22,7 +22,6 @@ test("workspace shortcuts live in Settings by default and can be pinned to the s
   const settings = read("../src/components/Settings/SettingsModal.tsx");
   const general = read("../src/components/Settings/GeneralTab.tsx");
   const store = read("../src/store/settingsStore.ts");
-  const policy = read("../electron/shared/remoteChannelPolicy.ts");
 
   assert.match(app, /<SidebarNavigation/);
   assert.match(app, /workspaceView=\{workspaceView\}/);
@@ -70,7 +69,6 @@ test("workspace shortcuts live in Settings by default and can be pinned to the s
 
   assert.match(store, /SIDEBAR_PINNED_ITEMS_SETTING_KEY/);
   assert.match(store, /sidebarPinnedItems/);
-  assert.match(policy, /"ui\.sidebarPinnedItems"/);
 });
 
 test("sidebar navigation pinning helpers default unconfigured users to todos, teams, and freebie while preserving explicit empty configs", async () => {

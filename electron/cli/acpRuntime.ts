@@ -96,10 +96,6 @@ import {
   suspendBrowserToolSession
 } from "../browserToolService.js";
 import {
-  registerGameToolSession,
-  unregisterGameToolSession
-} from "../gameToolService.js";
-import {
   registerSkillToolSession,
   unregisterSkillToolSession
 } from "../skillToolService.js";
@@ -627,7 +623,6 @@ export async function runAcpAgent({
     running.delete(args.sessionId);
     if (keepWarm) suspendBrowserToolSession(args.sessionId);
     else unregisterBrowserToolSession(args.sessionId);
-    unregisterGameToolSession(args.sessionId);
     unregisterSkillToolSession(args.sessionId);
     unregisterButlerToolSession(args.sessionId);
     unregisterDelegateToolSession(args.sessionId);
@@ -1826,23 +1821,6 @@ export async function runAcpAgent({
         const browserServer = rebound ? warmConnection!.browserServer! : await registerBrowserToolSession(browserInput);
         if (warmConnection) warmConnection.browserServer = browserServer;
         mcpServers.push(browserServer);
-      }
-      if (args.conversationId) {
-        const conv = getConversation(args.conversationId);
-        const isGameSession =
-          conv?.kind === "game" ||
-          args.skills?.some((s) => s.id === "game-arena" || s.name === "game-arena");
-        if (isGameSession) {
-          const gameType = (conv?.metadata?.gameType as any) || "gomoku";
-          mcpServers.push(
-            await registerGameToolSession({
-              taskSessionId: args.sessionId,
-              conversationId: args.conversationId,
-              gameType,
-              webContents: webContents ?? undefined
-            })
-          );
-        }
       }
       if (args.skills?.length) {
         mcpServers.push(registerSkillToolSession(args.sessionId, args.skills));

@@ -84,7 +84,7 @@ export interface ChatAttachment {
 }
 
 export type ConversationTitleSource = "default" | "prompt" | "agent" | "user";
-export type ConversationKind = "default" | "game" | "workflow" | "scheduled" | string;
+export type ConversationKind = "default" | "workflow" | "scheduled" | string;
 
 export interface Conversation {
   id: string;

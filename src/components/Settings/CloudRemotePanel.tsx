@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { QRCode } from "antd";
 import { copyToClipboard } from "@/utils/clipboard";
 
-/** Cloud Relay settings are separate from the existing LAN WebUI controls. */
+/** Cloud Relay settings for pairing this desktop host with the WeChat Mini Program. */
 export function CloudRemotePanel() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<CloudRemoteStatus | null>(null);
@@ -37,7 +37,7 @@ export function CloudRemotePanel() {
   }, [pairing]);
 
   const api = window.freebuddy?.cloudRemote;
-  if (window.freebuddy?.platform === "web" || !api) return null;
+  if (!api) return null;
   const secret = pairing ? new URL(pairing.qrPayload).searchParams.get("secret") : null;
   const waitingForPairing = status?.state === "pairing" && !!status.pendingPairingId;
 

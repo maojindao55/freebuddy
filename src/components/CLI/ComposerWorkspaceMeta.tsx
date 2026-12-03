@@ -87,8 +87,7 @@ export function ComposerWorkspaceMeta({ conversation, project, gitInfo, running 
     const timer = window.setTimeout(() => setPull({ kind: "idle" }), 3000);
     return () => window.clearTimeout(timer);
   }, [pull]);
-  const canPull = Boolean(gitInfo?.currentBranch && conversation.cwd) &&
-    globalThis.window?.freebuddy?.platform !== "web";
+  const canPull = Boolean(gitInfo?.currentBranch && conversation.cwd);
   const pullLatest = useCallback(() => {
     const cwd = conversation.cwd;
     if (!cwd || running || pull.kind === "pulling") return;

@@ -132,7 +132,6 @@ import { McpServerPicker } from "./McpServerPicker";
 import { AgentPicker } from "./AgentPicker";
 import { NewTaskUnreadConversations } from "./NewTaskUnreadConversations";
 import { conversationVisibleTitle } from "./conversationTitle";
-import { HostDirectoryPicker } from "./HostDirectoryPicker";
 import { useSkillStore } from "@/store/skillStore";
 import { useConversationReferenceDrop } from "@/hooks/useConversationReferenceDrop";
 import { useAttachmentImport } from "@/hooks/useAttachmentImport";
@@ -1937,8 +1936,7 @@ export function ChatView({
     if (
       activeId ||
       !cwd ||
-      typeof window === "undefined" ||
-      window.freebuddy?.platform === "web"
+      typeof window === "undefined"
     ) {
       return () => {
         cancelled = true;
@@ -2361,10 +2359,7 @@ export function ChatView({
   > => {
     const cwd = newTaskCwd.trim();
     if (!cwd) return null;
-    if (
-      typeof window === "undefined" ||
-      window.freebuddy?.platform === "web"
-    ) {
+    if (typeof window === "undefined") {
       return { cwd, sourceCwd: cwd, mode: "local" };
     }
     return cliClient.prepareTaskWorkspace({
@@ -3708,7 +3703,7 @@ export function ChatView({
               }
               onSkillsChange={skillCommands.selectIds}
             />
-            {currentUser?.isOwner !== false && window.freebuddy?.platform !== "web" ? (
+            {currentUser?.isOwner !== false ? (
               <McpServerPicker
                 selectedIds={conversationMcpServerIds}
                 onSelectionChange={handleMcpServerIdsChange}
@@ -4006,14 +4001,7 @@ function NewTaskHome({
   });
   const workspaceParts = cwd.trim().split(/[\\/]/).filter(Boolean);
   const workspaceName = workspaceParts[workspaceParts.length - 1] || cwd.trim();
-  const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
-  const isWebPlatform =
-    typeof window !== "undefined" && window.freebuddy?.platform === "web";
   const selectWorkspace = async () => {
-    if (isWebPlatform) {
-      setWorkspacePickerOpen(true);
-      return;
-    }
     try {
       const path = await cliClient.selectDirectory(cwd || undefined);
       if (path) onCwd(path);
@@ -4051,7 +4039,7 @@ function NewTaskHome({
               {t("workflow.teamExecution")}
             </button>
           </div>
-          {!isWebPlatform && window.freebuddy?.docStudio?.openWindow && (
+          {window.freebuddy?.docStudio?.openWindow && (
             <button
               className="new-task-mode-tab"
               type="button"
@@ -4144,7 +4132,6 @@ function NewTaskHome({
             onSkillsChange={skillCommands.selectIds}
           />
           {currentUser?.isOwner !== false &&
-          window.freebuddy?.platform !== "web" &&
           !(teamMode && selectedTeam && isDelegationTeam(selectedTeam)) ? (
             <McpServerPicker
               selectedIds={mcpServerIds}
@@ -4360,16 +4347,6 @@ function NewTaskHome({
 
       <NewTaskUnreadConversations />
       </div>
-      {workspacePickerOpen && (
-        <HostDirectoryPicker
-          initialPath={cwd || null}
-          onSelect={(path) => {
-            onCwd(path);
-            setWorkspacePickerOpen(false);
-          }}
-          onClose={() => setWorkspacePickerOpen(false)}
-        />
-      )}
     </div>
   );
 }

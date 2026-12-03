@@ -89,10 +89,7 @@ export const cliClient = {
     return Boolean(window.freebuddy?.cli);
   },
   supportsNativeBrowser(): boolean {
-    return (
-      window.freebuddy?.platform !== "web" &&
-      typeof window.freebuddy?.cli?.showNativeBrowser === "function"
-    );
+    return typeof window.freebuddy?.cli?.showNativeBrowser === "function";
   },
 
   listAdapters(): Promise<CLIAdapterDefinition[]> {
@@ -128,10 +125,7 @@ export const cliClient = {
     return api().antigravityUsage();
   },
   supportsCliAccounts(): boolean {
-    return (
-      window.freebuddy?.platform !== "web" &&
-      typeof window.freebuddy?.cli?.getAccountsState === "function"
-    );
+    return typeof window.freebuddy?.cli?.getAccountsState === "function";
   },
   getAccountsState(adapter: string): Promise<CliAgentSystemAccountState> {
     const cli = window.freebuddy?.cli;
@@ -548,7 +542,7 @@ export const cliClient = {
   },
   isMessageQueueAvailable(): boolean {
     const host = window.freebuddy?.cli;
-    return window.freebuddy?.platform !== "web" && Boolean(host && Object.hasOwn(host, "listMessageQueues") && typeof host.listMessageQueues === "function");
+    return Boolean(host && Object.hasOwn(host, "listMessageQueues") && typeof host.listMessageQueues === "function");
   },
   listMessageQueues() { return api().listMessageQueues(); },
   getMessageQueue(id: string) { return api().getMessageQueue(id); },

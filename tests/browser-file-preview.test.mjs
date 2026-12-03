@@ -136,54 +136,10 @@ test("Browser preview converts absolute local image paths to freebuddy-file URLs
   }
 });
 
-test("Browser preview converts absolute local image paths to /api/attachment on web", async () => {
-  const { composeBrowserUrl } = await loadBrowserStoreModule();
-  const previous = globalThis.window;
-  globalThis.window = { freebuddy: { platform: "web" } };
-  try {
-    const filePath = path.normalize("/tmp/generated poster.png").replace(/\\/g, "/");
-    const url = composeBrowserUrl("/Users/me/workspace", filePath, 3);
-    const parsed = new URL(url, "http://local.invalid");
-
-    assert.equal(parsed.pathname, "/api/attachment");
-    assert.equal(decodeURIComponent(parsed.searchParams.get("path") ?? ""), filePath);
-  } finally {
-    globalThis.window = previous;
-  }
-});
-
-test("Browser preview converts workspace-relative HTML to /api/browser-render on web", async () => {
-  const { composeBrowserUrl } = await loadBrowserStoreModule();
-  const previous = globalThis.window;
-  globalThis.window = { freebuddy: { platform: "web" } };
-  try {
-    const url = composeBrowserUrl("/Users/me/workspace", "index.html", 4);
-    const parsed = new URL(url, "http://local.invalid");
-
-    assert.equal(parsed.pathname, "/api/browser-render/%2FUsers%2Fme%2Fworkspace/index.html");
-    assert.equal(parsed.searchParams.get("v"), "4");
-  } finally {
-    globalThis.window = previous;
-  }
-});
-
 test("Browser preview resolves workspace-relative images to absolute file preview URLs", async () => {
   const { composeBrowserUrl } = await loadBrowserStoreModule();
   const previous = globalThis.window;
   try {
-    globalThis.window = { freebuddy: { platform: "web" } };
-    const webUrl = composeBrowserUrl(
-      "/Users/me/workspace",
-      "generated-images/poster.png",
-      4
-    );
-    const webParsed = new URL(webUrl, "http://local.invalid");
-    assert.equal(webParsed.pathname, "/api/attachment");
-    assert.equal(
-      decodeURIComponent(webParsed.searchParams.get("path") ?? ""),
-      "/Users/me/workspace/generated-images/poster.png"
-    );
-
     globalThis.window = undefined;
     const desktopUrl = composeBrowserUrl(
       "/Users/me/workspace",
@@ -235,34 +191,6 @@ test("Browser preview converts Windows file:// HTML URLs without a workspace", a
     parsed.pathname,
     "/C%3A%2FUsers%2Fme%2FFreeBuddy%2Fdist%2Fgames%2Fgomoku/index.html"
   );
-});
-
-test("bundled game entry uses HTTP on web and an absolute path in packaged Electron", async () => {
-  const { bundledGameEntry } = await loadBrowserStoreModule();
-  const previous = globalThis.window;
-  try {
-    globalThis.window = {
-      freebuddy: { platform: "web" },
-      location: { origin: "http://127.0.0.1:9", href: "http://127.0.0.1:9/" }
-    };
-    assert.equal(
-      bundledGameEntry("xiangqi"),
-      "http://127.0.0.1:9/games/xiangqi/index.html"
-    );
-
-    globalThis.window = {
-      freebuddy: { platform: "darwin" },
-      location: {
-        href: "file:///Applications/FreeBuddy.app/Contents/Resources/app.asar/dist/index.html"
-      }
-    };
-    assert.equal(
-      bundledGameEntry("xiangqi"),
-      "/Applications/FreeBuddy.app/Contents/Resources/app.asar/dist/games/xiangqi/index.html"
-    );
-  } finally {
-    globalThis.window = previous;
-  }
 });
 
 test("Browser preview converts absolute HTML paths to render URLs without a workspace", async () => {

@@ -241,14 +241,3 @@ test("DEV desktop bootstrap does not replace a disabled owner or promote an exis
   assert.equal(users.listUsers().length, 1);
   assert.equal(users.getUserById(member.id)?.isOwner, false);
 });
-
-test("DEV desktop restriction clamps LAN launch options after settings changes", async t => {
-  const fixture = await makeCleanDatabase(t);
-  if (!fixture) return;
-  const remoteControl = await import("../../dist-electron/cli/remoteControl.js");
-  remoteControl.initRemoteControl({}, { forceLocalOnly: true });
-  assert.equal(remoteControl.isRemoteEnabledByConfig(), false);
-  assert.equal(remoteControl.shouldAcceptRemoteEnable(true), false);
-  assert.equal(remoteControl.shouldAcceptRemoteEnable(false), true);
-  assert.equal(remoteControl.resolveLaunchOptions(true).allowRemote, false);
-});

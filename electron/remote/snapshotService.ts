@@ -11,6 +11,7 @@ import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type
 import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresentation.js";
 import { getMainWindowPresence } from "../uiPresence.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
+import { truncateUtf8Bytes } from "./streamProjection.js";
 
 const PAGE_MAX = 100;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -32,7 +33,7 @@ function isAttachedToRelativeText(source: string, offset: number): boolean {
   return !!previous && /[\p{L}\p{N}_.-]/u.test(previous);
 }
 
-const safeText = (value: string, max = 8_192) => value
+const sanitizeText = (value: string) => value
   .replace(LOCAL_REFERENCE, (
     reference,
     webUrl: string | undefined,
@@ -43,8 +44,9 @@ const safeText = (value: string, max = 8_192) => value
     offset: number,
     source: string
   ) => webUrl || (unixPath && isAttachedToRelativeText(source, offset)) ? reference : "[local-path]")
-  .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=[redacted]")
-  .slice(0, max);
+  .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=[redacted]");
+
+const safeText = (value: string, maxBytes = 8_192) => truncateUtf8Bytes(sanitizeText(value), maxBytes);
 // Persisted assistant stream rows can legitimately reach MAX_IPC_MESSAGE_CONTENT_CHARS
 // (400k chars, up to ~1.6 MiB UTF-8) because they include thinking and tool I/O alongside
 // the final reply text. Keep a generous safety ceiling above that so real coding turns
@@ -82,11 +84,12 @@ export function projectRemoteConversation(
   conversation: Conversation,
   folderToProjectId?: ReadonlyMap<string, string>
 ): ConversationSummary {
-  const projectId = resolveEffectiveProjectId(conversation, folderToProjectId);
+  const rawProjectId = resolveEffectiveProjectId(conversation, folderToProjectId);
+  const projectId = rawProjectId && ID.test(rawProjectId) ? rawProjectId : undefined;
   return {
     conversationId: conversation.id,
     ...(projectId ? { projectId } : {}),
-    title: safeText(conversation.title, 200) || "新会话",
+    title: safeText(conversation.title, 200).trim() || "新会话",
     archived: conversation.archived,
     updatedAt: conversation.updatedAt,
     ...(conversation.lastMessageAt ? { lastMessageAt: conversation.lastMessageAt } : {})
@@ -120,7 +123,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * tool data that is not safe for the remote projection.
  */
 export function projectMessageContent(role: "user" | "assistant" | "system", storedContent: string): ProjectedMessageContent {
-  if (role !== "assistant") return limitChunkText(safeText(storedContent, MAX_CHUNK_BYTES));
+  if (role !== "assistant") return limitChunkText(sanitizeText(storedContent));
 
   if (storedContent.length > MAX_PERSISTED_STREAM_BYTES || Buffer.byteLength(storedContent) > MAX_PERSISTED_STREAM_BYTES) {
     return { content: "", truncated: true };
@@ -134,7 +137,7 @@ export function projectMessageContent(role: "user" | "assistant" | "system", sto
     // treated as an unsafe stream payload rather than reflected verbatim.
     return /^[\[{]/.test(storedContent.trim())
       ? { content: "", truncated: true }
-      : limitChunkText(safeText(storedContent, MAX_CHUNK_BYTES));
+      : limitChunkText(sanitizeText(storedContent));
   }
   if (!Array.isArray(parsed)) return { content: "", truncated: true };
 
@@ -142,7 +145,7 @@ export function projectMessageContent(role: "user" | "assistant" | "system", sto
   for (const item of parsed) {
     if (!isRecord(item)) continue;
     if (item.kind === "text" && item.role === "assistant" && typeof item.content === "string") {
-      const text = safeText(item.content, MAX_CHUNK_BYTES);
+      const text = sanitizeText(item.content);
       if (text.trim()) parts.push(text);
       continue;
     }
@@ -205,9 +208,13 @@ export class SnapshotService {
     private readonly runtimeState?: SnapshotRuntimeState
   ) {}
   snapshot(conversationLimit = 50): RemoteMethodResultMap["sync.snapshot"] {
-    const activeRuns = (this.runtimeState?.activeRuns?.() ?? []).slice(0, 50);
+    const activeRuns = (this.runtimeState?.activeRuns?.() ?? [])
+      .filter(run => ID.test(run.runId) && ID.test(run.conversationId))
+      .slice(0, 50);
     const activeRunIds = new Set(activeRuns.map(run => run.runId));
-    const pendingDecisions = (this.runtimeState?.pendingDecisions?.() ?? []).slice(0, 50);
+    const pendingDecisions = (this.runtimeState?.pendingDecisions?.() ?? [])
+      .filter(decision => ID.test(decision.decisionId) && ID.test(decision.runId) && ID.test(decision.conversationId))
+      .slice(0, 50);
     return {
       baseSeq: this.baseSeq(),
       host: this.currentHostStatus(activeRuns.length, pendingDecisions.length),
@@ -218,7 +225,7 @@ export class SnapshotService {
       pendingDecisions,
       activeWorkflows: [],
       activeDelegations: [],
-      activeTasks: this.tasks().filter(x => x.status === "running" && !activeRunIds.has(x.taskId)),
+      activeTasks: this.tasks().filter(x => x.status === "running" && !activeRunIds.has(x.taskId)).slice(0, 50),
       activeTerminals: []
     };
   }
@@ -252,18 +259,20 @@ export class SnapshotService {
       new Date(this.now()).toISOString()
     );
   }
-  projects() { return listProjects().map(p => ({ projectId: p.id, name: safeText(p.name, 120), updatedAt: p.updatedAt })); }
+  projects() { return listProjects().filter(p => ID.test(p.id)).map(p => ({ projectId: p.id, name: safeText(p.name, 120).trim() || "项目", updatedAt: p.updatedAt })); }
   project(id: string) { return this.projects().find(project => project.projectId === id); }
-  agents() { return listCliMembers().map(a => ({ agentId: a.id, name: safeText(a.name, 120), kind: "cli", available: a.enabled === true })); }
+  agents() { return listCliMembers().filter(a => ID.test(a.id)).map(a => ({ agentId: a.id, name: safeText(a.name, 120).trim() || "Agent", kind: "cli", available: a.enabled === true })); }
   conversations(projectId?: string) {
     const folderMap = buildFolderToProjectIdMap(listProjects());
     const projected = listConversations({ limit: projectId ? 1000 : PAGE_MAX })
+      .filter(c => ID.test(c.id))
       .map(c => projectRemoteConversation(c, folderMap));
     return projectId ? projected.filter(c => c.projectId === projectId) : projected;
   }
   conversationPage(projectId?: string, cursor?: string, limit?: number): RemoteMethodResultMap["conversation.list"] {
     const folderMap = buildFolderToProjectIdMap(listProjects());
     const matching = listConversations({ limit: projectId ? 1000 : PAGE_MAX })
+      .filter(raw => ID.test(raw.id))
       .map(raw => ({ raw, summary: projectRemoteConversation(raw, folderMap) }))
       .filter(entry => !projectId || entry.summary.projectId === projectId);
     const { items: pagedEntries, nextCursor } = this.paged(matching, cursor, limit);
@@ -319,8 +328,9 @@ export class SnapshotService {
     };
   }
   conversation(id: string) {
+    if (!ID.test(id)) return undefined;
     const c = getConversation(id);
-    if (!c) return undefined;
+    if (!c || !ID.test(c.id)) return undefined;
     const needsFolderLookup = !c.projectId?.trim() && !c.metadata?.projectDetached && Boolean(c.sourceCwd?.trim() || c.cwd?.trim());
     const folderMap = needsFolderLookup ? buildFolderToProjectIdMap(listProjects()) : undefined;
     return projectRemoteConversation(c, folderMap);
@@ -347,26 +357,27 @@ export class SnapshotService {
     return { items: items.map(projectRemoteMessage), nextCursor, conversationAgent, messageAgents };
   }
   tasks() {
-    const rows = listTasks({ limit: PAGE_MAX });
+    const rows = listTasks({ limit: PAGE_MAX }).filter(row => ID.test(row.id));
     const conversationIds = listTaskConversationIds(rows.map(row => row.id));
     return rows.map(row => projectTask(row, conversationIds.get(row.id)));
   }
   task(id: string) {
+    if (!ID.test(id)) return undefined;
     const t = getTask(id);
-    if (!t) return undefined;
+    if (!t || !ID.test(t.id)) return undefined;
     const conversationIds = listTaskConversationIds([t.id]);
     return projectTask(t, conversationIds.get(t.id));
   }
   async taskLog(taskId: string) { const log = await readTaskLog(taskId, { limit: PAGE_MAX, maxBytes: 32_768 }); return log.entries.map((entry, index) => ({ seq: index, text: safeText(entry.content, 4096), createdAt: entry.ts || new Date(0).toISOString() })); }
-  workflows() { return listActiveWorkflowRuns().map((w: any) => ({ workflowId: w.id, name: safeText(w.name || w.workflowId || w.id, 120), status: normalizeFlowStatus(w.status), updatedAt: w.updatedAt || w.startedAt || new Date(0).toISOString() })); }
-  delegations() { return listDelegationTeams().map(t => ({ delegationId: t.id, name: safeText(t.name, 120), status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() })); }
-  delegation(id: string) { const t = getDelegationTeam(id); return t ? { delegationId: t.id, name: safeText(t.name, 120), status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() } : undefined; }
+  workflows() { return listActiveWorkflowRuns().filter((w: any) => typeof w?.id === "string" && ID.test(w.id)).map((w: any) => ({ workflowId: w.id, name: safeText(w.name || w.workflowId || w.id, 120).trim() || "工作流", status: normalizeFlowStatus(w.status), updatedAt: w.updatedAt || w.startedAt || new Date(0).toISOString() })); }
+  delegations() { return listDelegationTeams().filter(t => ID.test(t.id)).map(t => ({ delegationId: t.id, name: safeText(t.name, 120).trim() || "团队", status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() })); }
+  delegation(id: string) { const t = getDelegationTeam(id); return t && ID.test(t.id) ? { delegationId: t.id, name: safeText(t.name, 120).trim() || "团队", status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() } : undefined; }
   paged<T>(items: T[], cursor?: string, limit?: number) { return page(items, cursor, limit); }
 }
 function projectTask(t: CliTaskRow, conversationId?: string) {
   return {
     taskId: t.id,
-    title: safeText(t.promptSummary || t.prompt, 240),
+    title: safeText(t.promptSummary || t.prompt, 200).trim() || "任务",
     status: normalizeTaskStatus(t.status),
     ...(conversationId && ID.test(conversationId) ? { conversationId } : {}),
     updatedAt: t.updatedAt

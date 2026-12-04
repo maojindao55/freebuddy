@@ -3,6 +3,7 @@ import test from "node:test";
 import Database from "better-sqlite3";
 
 import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
+import { projectRemoteStreamItems, sanitizeRemoteSummaryText } from "../../dist-electron/remote/streamProjection.js";
 import { createRemoteTurnCoordinator } from "../../dist-electron/remote/turnCoordinator.js";
 import { createTurnWriteDispatcher } from "../../dist-electron/remote/turnWriteDispatcher.js";
 import {
@@ -404,4 +405,37 @@ test("cli_tasks project conversationId when linked via conversation_messages and
       detach();
     }
   });
+});
+
+test("projectRemoteStreamItems and sanitizeRemoteSummaryText enforce UTF-8 byte limits on multibyte text", () => {
+  const longChineseTool = `git grep -n "主机离线" ${"中文工具名称".repeat(30)}`;
+  const longChineseInput = { query: "主机离线排查".repeat(1200) };
+  const longChineseCmd = `echo ${"长中文命令内容".repeat(900)}`;
+  const longChinesePath = `docs/${"中文目录/".repeat(200)}file.md`;
+  const longChineseError = "主机同步失败详情：".repeat(120);
+
+  const projected = projectRemoteStreamItems([
+    { kind: "tool-call", id: "call_utf8_1", tool: longChineseTool, status: "running", input: longChineseInput },
+    { kind: "tool-result", id: "call_utf8_1", tool: longChineseTool, content: "ok" },
+    { kind: "command", command: longChineseCmd },
+    { kind: "file-edit", path: longChinesePath, action: "update" },
+    { kind: "error", message: longChineseError, terminal: true }
+  ]);
+
+  assert.equal(projected.length, 5);
+  assert.equal(projected[0].kind, "tool-call");
+  assert.ok(Buffer.byteLength(projected[0].tool, "utf8") <= 128);
+  assert.ok(Buffer.byteLength(projected[0].inputPreview ?? "", "utf8") <= 4096);
+  assert.equal(projected[1].kind, "tool-result");
+  assert.ok(Buffer.byteLength(projected[1].tool, "utf8") <= 128);
+  assert.equal(projected[2].kind, "command");
+  assert.ok(Buffer.byteLength(projected[2].command, "utf8") <= 4096);
+  assert.equal(projected[3].kind, "file-edit");
+  assert.ok(Buffer.byteLength(projected[3].path, "utf8") <= 1024);
+  assert.equal(projected[4].kind, "error");
+  assert.ok(Buffer.byteLength(projected[4].message, "utf8") <= 512);
+
+  const summary = sanitizeRemoteSummaryText("需要审批执行包含中文的长摘要内容".repeat(60), 512);
+  assert.ok(summary.length > 0);
+  assert.ok(Buffer.byteLength(summary, "utf8") <= 512);
 });

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -1641,6 +1642,71 @@ func TestDecodeEnvelope_UnsupportedVersionClassification(t *testing.T) {
 			}
 			if errors.Is(err, ErrUnsupportedVersion) {
 				t.Fatalf("malformed frame %s must not classify as ErrUnsupportedVersion: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestRegression_MultibyteRuneLimits(t *testing.T) {
+	tool128Runes := strings.Repeat("中", 128)
+	tool129Runes := strings.Repeat("中", 129)
+	title200Runes := strings.Repeat("题", 200)
+	title201Runes := strings.Repeat("题", 201)
+	err512Runes := strings.Repeat("错", 512)
+	err513Runes := strings.Repeat("错", 513)
+
+	validCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "run.stream tool-call tool at 128 multibyte runes",
+			raw:  `{"v":1,"type":"event","id":"msg_mb_1","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"run.stream","data":{"runId":"r_1","conversationId":"c_1","index":0,"item":{"kind":"tool-call","tool":"` + tool128Runes + `"}}}}`,
+		},
+		{
+			name: "conversation.updated title at 200 multibyte runes",
+			raw:  `{"v":1,"type":"event","id":"msg_mb_2","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":2,"payload":{"name":"conversation.updated","data":{"conversationId":"c_1","title":"` + title200Runes + `","archived":false,"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		},
+		{
+			name: "task.updated title at 200 multibyte runes",
+			raw:  `{"v":1,"type":"event","id":"msg_mb_3","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":3,"payload":{"name":"task.updated","data":{"taskId":"t_1","title":"` + title200Runes + `","status":"running","updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		},
+		{
+			name: "run.stream error message at 512 multibyte runes",
+			raw:  `{"v":1,"type":"event","id":"msg_mb_4","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":4,"payload":{"name":"run.stream","data":{"runId":"r_1","conversationId":"c_1","index":1,"item":{"kind":"error","message":"` + err512Runes + `"}}}}`,
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := DecodeEnvelope([]byte(tc.raw)); err != nil {
+				t.Fatalf("expected valid multibyte frame for %s, got: %v", tc.name, err)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "run.stream tool-call tool exceeding 128 runes",
+			raw:  `{"v":1,"type":"event","id":"msg_mb_5","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":5,"payload":{"name":"run.stream","data":{"runId":"r_1","conversationId":"c_1","index":0,"item":{"kind":"tool-call","tool":"` + tool129Runes + `"}}}}`,
+		},
+		{
+			name: "conversation.updated title exceeding 200 runes",
+			raw:  `{"v":1,"type":"event","id":"msg_mb_6","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":6,"payload":{"name":"conversation.updated","data":{"conversationId":"c_1","title":"` + title201Runes + `","archived":false,"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		},
+		{
+			name: "run.stream error message exceeding 512 runes",
+			raw:  `{"v":1,"type":"event","id":"msg_mb_7","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":7,"payload":{"name":"run.stream","data":{"runId":"r_1","conversationId":"c_1","index":1,"item":{"kind":"error","message":"` + err513Runes + `"}}}}`,
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := DecodeEnvelope([]byte(tc.raw)); err == nil {
+				t.Fatalf("expected error for %s, but DecodeEnvelope succeeded", tc.name)
 			}
 		})
 	}

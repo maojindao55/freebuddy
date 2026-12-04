@@ -10,6 +10,7 @@ import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
 import { projectMessageContent, SnapshotService } from "../../dist-electron/remote/snapshotService.js";
 import { createTurnWriteDispatcher } from "../../dist-electron/remote/turnWriteDispatcher.js";
 import { appendMessage, bindConversationReadNotifier, createConversation } from "../../dist-electron/cli/conversations.js";
+import { insertTask } from "../../dist-electron/cli/runtimeShared.js";
 import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
 import { createProject, listProjects } from "../../dist-electron/cli/projects.js";
 import { upsertOverride } from "../../dist-electron/cli/store.js";
@@ -46,7 +47,7 @@ function withStore(run) {
     const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
     const project = createProject({ name: "Projection", folders: [process.cwd()], primaryPath: process.cwd() });
     createConversation({ id: "conv_projection", title: "Projection", agentId: "agent_projection", agentName: "Agent", adapter: "codex", projectId: project.id, ownerId: user.id });
-    return run();
+    return run({ owner: user });
   } finally {
     database.close();
     setDbForTest(null);
@@ -509,3 +510,94 @@ test("conversation.markRead clears desktop presence, notifies desktop listeners,
     setDbForTest(null);
   }
 });
+
+test("SnapshotService enforces UTF-8 byte limits and excludes legacy leading-underscore/dash IDs from snapshots and events", () => withStore(({ owner }) => {
+  const longProject = createProject({
+    name: "超长中文项目名称".repeat(30),
+    folders: [process.cwd()],
+    primaryPath: process.cwd()
+  });
+  const longConv = createConversation({
+    id: "conv_long_utf8_title",
+    title: "超长中文会话标题内容用于测试协议字节上限".repeat(20),
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    projectId: longProject.id,
+    ownerId: owner.id
+  });
+  createConversation({
+    id: "-legacy_dash_conv",
+    title: "Legacy dash conversation",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    projectId: longProject.id,
+    ownerId: owner.id
+  });
+  createConversation({
+    id: "_legacy_underscore_conv",
+    title: "Legacy underscore conversation",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    projectId: longProject.id,
+    ownerId: owner.id
+  });
+  insertTask({
+    sessionId: "task_long_utf8_title",
+    conversationId: longConv.id,
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    prompt: "超长中文任务标题测试内容".repeat(40)
+  }, "");
+  insertTask({
+    sessionId: "-legacy_dash_task",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    prompt: "Legacy dash task"
+  }, "");
+
+  const snapshots = new SnapshotService(status, () => 0);
+  const snap = snapshots.snapshot();
+
+  const projectedProject = snap.projects.find(item => item.projectId === longProject.id);
+  assert.ok(projectedProject);
+  assert.ok(Buffer.byteLength(projectedProject.name, "utf8") <= 120);
+
+  const projectedConv = snap.conversations.find(item => item.conversationId === longConv.id);
+  assert.ok(projectedConv);
+  assert.ok(Buffer.byteLength(projectedConv.title, "utf8") <= 200);
+  assert.equal(snap.conversations.some(item => item.conversationId.startsWith("-") || item.conversationId.startsWith("_")), false);
+
+  const projectedTask = snap.activeTasks.find(item => item.taskId === "task_long_utf8_title");
+  assert.ok(projectedTask);
+  assert.ok(Buffer.byteLength(projectedTask.title, "utf8") <= 200);
+  assert.equal(snap.activeTasks.some(item => item.taskId.startsWith("-") || item.taskId.startsWith("_")), false);
+
+  // Legacy leading-underscore message ID stays readable in message.list, but must not emit invalid message.updated events.
+  appendMessage({
+    id: "_legacy_underscore_msg",
+    conversationId: longConv.id,
+    role: "assistant",
+    status: "done",
+    content: JSON.stringify([{ kind: "text", role: "assistant", content: "legacy reply" }])
+  });
+  const page = snapshots.messagePage(longConv.id);
+  assert.ok(page);
+  assert.equal(page.items.some(item => item.messageId === "_legacy_underscore_msg"), true);
+
+  const host = createReadonlyRemoteHost({ hostId, status });
+  const sent = [];
+  const detach = host.attachEvents({ send: frame => { sent.push(frame); return true; } });
+  try {
+    broadcastEvent("messages://changed", { conversationId: longConv.id });
+    broadcastEvent("conversations://changed", { conversationId: "-legacy_dash_conv" });
+    broadcastEvent("tasks://changed", { taskId: "-legacy_dash_task" });
+    assert.equal(sent.length, 0);
+  } finally {
+    detach();
+  }
+}));

@@ -10,6 +10,7 @@ import (
 	"io"
 	"regexp"
 	"time"
+	"unicode/utf8"
 )
 
 // ErrUnsupportedVersion indicates a frame or auth payload specified an unsupported protocol major version.
@@ -111,8 +112,8 @@ func ValidateStructuredError(err StructuredError) error {
 	if !IsValidErrorCode(err.Code) {
 		return fmt.Errorf("invalid error code %q", err.Code)
 	}
-	if len(err.Message) < 1 || len(err.Message) > 512 {
-		return fmt.Errorf("error message length %d out of bounds (1-512)", len(err.Message))
+	if msgLen := utf8.RuneCountInString(err.Message); msgLen < 1 || msgLen > 512 {
+		return fmt.Errorf("error message length %d out of bounds (1-512)", msgLen)
 	}
 	if err.Details != nil {
 		if len(err.Details) > 16 {
@@ -138,8 +139,10 @@ func ValidateHostStatus(h HostStatus) error {
 	if err := ValidateRemoteID(h.HostID); err != nil {
 		return fmt.Errorf("invalid hostId: %w", err)
 	}
-	if h.DisplayName != "" && (len(h.DisplayName) < 1 || len(h.DisplayName) > 120) {
-		return fmt.Errorf("displayName length %d out of bounds (1-120)", len(h.DisplayName))
+	if h.DisplayName != "" {
+		if nameLen := utf8.RuneCountInString(h.DisplayName); nameLen < 1 || nameLen > 120 {
+			return fmt.Errorf("displayName length %d out of bounds (1-120)", nameLen)
+		}
 	}
 	if len(h.AppVersion) < 1 || len(h.AppVersion) > 64 {
 		return fmt.Errorf("appVersion length %d out of bounds (1-64)", len(h.AppVersion))
@@ -167,8 +170,8 @@ func ValidateProjectSummary(p ProjectSummary) error {
 	if err := ValidateRemoteID(p.ProjectID); err != nil {
 		return fmt.Errorf("invalid project summary projectId: %w", err)
 	}
-	if len(p.Name) < 1 || len(p.Name) > 120 {
-		return fmt.Errorf("project summary name length %d out of bounds (1-120)", len(p.Name))
+	if nameLen := utf8.RuneCountInString(p.Name); nameLen < 1 || nameLen > 120 {
+		return fmt.Errorf("project summary name length %d out of bounds (1-120)", nameLen)
 	}
 	if err := ValidateTimestamp(p.UpdatedAt); err != nil {
 		return fmt.Errorf("invalid project summary updatedAt: %w", err)
@@ -181,11 +184,13 @@ func ValidateAgentSummary(a AgentSummary) error {
 	if err := ValidateRemoteID(a.AgentID); err != nil {
 		return fmt.Errorf("invalid agent summary agentId: %w", err)
 	}
-	if len(a.Name) < 1 || len(a.Name) > 120 {
-		return fmt.Errorf("agent summary name length %d out of bounds (1-120)", len(a.Name))
+	if nameLen := utf8.RuneCountInString(a.Name); nameLen < 1 || nameLen > 120 {
+		return fmt.Errorf("agent summary name length %d out of bounds (1-120)", nameLen)
 	}
-	if a.Kind != "" && (len(a.Kind) < 1 || len(a.Kind) > 64) {
-		return fmt.Errorf("agent summary kind length %d out of bounds (1-64)", len(a.Kind))
+	if a.Kind != "" {
+		if kindLen := utf8.RuneCountInString(a.Kind); kindLen < 1 || kindLen > 64 {
+			return fmt.Errorf("agent summary kind length %d out of bounds (1-64)", kindLen)
+		}
 	}
 	return nil
 }
@@ -200,8 +205,8 @@ func ValidateConversationSummary(c ConversationSummary) error {
 			return fmt.Errorf("invalid conversation summary projectId: %w", err)
 		}
 	}
-	if len(c.Title) < 1 || len(c.Title) > 200 {
-		return fmt.Errorf("conversation summary title length %d out of bounds (1-200)", len(c.Title))
+	if titleLen := utf8.RuneCountInString(c.Title); titleLen < 1 || titleLen > 200 {
+		return fmt.Errorf("conversation summary title length %d out of bounds (1-200)", titleLen)
 	}
 	if err := ValidateTimestamp(c.UpdatedAt); err != nil {
 		return fmt.Errorf("invalid conversation summary updatedAt: %w", err)
@@ -244,8 +249,8 @@ func ValidateTaskSummary(t TaskSummary) error {
 	if err := ValidateRemoteID(t.TaskID); err != nil {
 		return fmt.Errorf("invalid task summary taskId: %w", err)
 	}
-	if len(t.Title) < 1 || len(t.Title) > 200 {
-		return fmt.Errorf("task summary title length %d out of bounds (1-200)", len(t.Title))
+	if titleLen := utf8.RuneCountInString(t.Title); titleLen < 1 || titleLen > 200 {
+		return fmt.Errorf("task summary title length %d out of bounds (1-200)", titleLen)
 	}
 	if !IsValidTaskStatus(t.Status) {
 		return fmt.Errorf("invalid task summary status %q", t.Status)
@@ -318,11 +323,13 @@ func ValidateDecisionSummary(d DecisionSummary) error {
 	if err := ValidateRemoteID(d.ConversationID); err != nil {
 		return fmt.Errorf("invalid decision summary conversationId: %w", err)
 	}
-	if len(d.Summary) < 1 || len(d.Summary) > 512 {
-		return fmt.Errorf("decision summary summary length %d out of bounds (1-512)", len(d.Summary))
+	if summaryLen := utf8.RuneCountInString(d.Summary); summaryLen < 1 || summaryLen > 512 {
+		return fmt.Errorf("decision summary summary length %d out of bounds (1-512)", summaryLen)
 	}
-	if d.Tool != "" && (len(d.Tool) < 1 || len(d.Tool) > 128) {
-		return fmt.Errorf("decision summary tool length %d out of bounds (1-128)", len(d.Tool))
+	if d.Tool != "" {
+		if toolLen := utf8.RuneCountInString(d.Tool); toolLen < 1 || toolLen > 128 {
+			return fmt.Errorf("decision summary tool length %d out of bounds (1-128)", toolLen)
+		}
 	}
 	return nil
 }
@@ -332,8 +339,8 @@ func ValidateWorkflowSummary(w WorkflowSummary) error {
 	if err := ValidateRemoteID(w.WorkflowID); err != nil {
 		return fmt.Errorf("invalid workflow summary workflowId: %w", err)
 	}
-	if len(w.Name) < 1 || len(w.Name) > 120 {
-		return fmt.Errorf("workflow summary name length %d out of bounds (1-120)", len(w.Name))
+	if nameLen := utf8.RuneCountInString(w.Name); nameLen < 1 || nameLen > 120 {
+		return fmt.Errorf("workflow summary name length %d out of bounds (1-120)", nameLen)
 	}
 	if !IsValidWorkflowStatus(w.Status) {
 		return fmt.Errorf("invalid workflow summary status %q", w.Status)
@@ -354,8 +361,8 @@ func ValidateDelegationSummary(d DelegationSummary) error {
 			return fmt.Errorf("invalid delegation summary teamId: %w", err)
 		}
 	}
-	if len(d.Name) < 1 || len(d.Name) > 120 {
-		return fmt.Errorf("delegation summary name length %d out of bounds (1-120)", len(d.Name))
+	if nameLen := utf8.RuneCountInString(d.Name); nameLen < 1 || nameLen > 120 {
+		return fmt.Errorf("delegation summary name length %d out of bounds (1-120)", nameLen)
 	}
 	if !IsValidDelegationStatus(d.Status) {
 		return fmt.Errorf("invalid delegation summary status %q", d.Status)
@@ -1571,8 +1578,8 @@ func ValidateRemoteStreamItem(rawItem []byte) error {
 		if err := unmarshalStrict(rawItem, &item); err != nil {
 			return err
 		}
-		if len(item.Tool) < 1 || len(item.Tool) > 128 {
-			return fmt.Errorf("tool-call tool length %d out of bounds (1-128)", len(item.Tool))
+		if toolLen := utf8.RuneCountInString(item.Tool); toolLen < 1 || toolLen > 128 {
+			return fmt.Errorf("tool-call tool length %d out of bounds (1-128)", toolLen)
 		}
 		if item.ID != "" {
 			if err := ValidateRemoteID(item.ID); err != nil {
@@ -1593,8 +1600,8 @@ func ValidateRemoteStreamItem(rawItem []byte) error {
 				return fmt.Errorf("invalid tool-call toolKind %q", item.ToolKind)
 			}
 		}
-		if len(item.InputPreview) > 4096 {
-			return fmt.Errorf("tool-call inputPreview length %d exceeds max 4096", len(item.InputPreview))
+		if previewLen := utf8.RuneCountInString(item.InputPreview); previewLen > 4096 {
+			return fmt.Errorf("tool-call inputPreview length %d exceeds max 4096", previewLen)
 		}
 		return nil
 
@@ -1626,8 +1633,8 @@ func ValidateRemoteStreamItem(rawItem []byte) error {
 		if err := unmarshalStrict(rawItem, &item); err != nil {
 			return err
 		}
-		if len(item.Tool) < 1 || len(item.Tool) > 128 {
-			return fmt.Errorf("tool-result tool length %d out of bounds (1-128)", len(item.Tool))
+		if toolLen := utf8.RuneCountInString(item.Tool); toolLen < 1 || toolLen > 128 {
+			return fmt.Errorf("tool-result tool length %d out of bounds (1-128)", toolLen)
 		}
 		if int64(len([]byte(item.Content))) > MaxAllowedChunkBytes {
 			return fmt.Errorf("tool-result content length %d exceeds max %d", len([]byte(item.Content)), MaxAllowedChunkBytes)
@@ -1664,8 +1671,8 @@ func ValidateRemoteStreamItem(rawItem []byte) error {
 		if err := unmarshalStrict(rawItem, &item); err != nil {
 			return err
 		}
-		if len(item.Command) < 1 || len(item.Command) > 4096 {
-			return fmt.Errorf("command stream item length %d out of bounds (1-4096)", len(item.Command))
+		if cmdLen := utf8.RuneCountInString(item.Command); cmdLen < 1 || cmdLen > 4096 {
+			return fmt.Errorf("command stream item length %d out of bounds (1-4096)", cmdLen)
 		}
 		return nil
 
@@ -1730,8 +1737,8 @@ func ValidateRemoteStreamItem(rawItem []byte) error {
 		if err := unmarshalStrict(rawItem, &item); err != nil {
 			return err
 		}
-		if len(item.Path) < 1 || len(item.Path) > 1024 {
-			return fmt.Errorf("file-edit path length %d out of bounds (1-1024)", len(item.Path))
+		if pathLen := utf8.RuneCountInString(item.Path); pathLen < 1 || pathLen > 1024 {
+			return fmt.Errorf("file-edit path length %d out of bounds (1-1024)", pathLen)
 		}
 		if item.Action != "create" && item.Action != "update" && item.Action != "delete" {
 			return fmt.Errorf("invalid file-edit action %q (expected create, update, or delete)", item.Action)
@@ -1801,8 +1808,8 @@ func ValidateRemoteStreamItem(rawItem []byte) error {
 		if err := unmarshalStrict(rawItem, &item); err != nil {
 			return err
 		}
-		if len(item.Message) < 1 || len(item.Message) > 512 {
-			return fmt.Errorf("error stream item message length %d out of bounds (1-512)", len(item.Message))
+		if msgLen := utf8.RuneCountInString(item.Message); msgLen < 1 || msgLen > 512 {
+			return fmt.Errorf("error stream item message length %d out of bounds (1-512)", msgLen)
 		}
 		return nil
 

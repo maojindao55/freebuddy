@@ -1768,7 +1768,9 @@ const DEV_DESKTOP_CLOUD_REMOTE_STATUS: CloudRemoteStatus = {
   hostId: null,
   pendingPairingId: null,
   state: "disabled",
-  recovery: "none"
+  recovery: "none",
+  preventSleep: false,
+  sleepBlockerActive: false
 };
 
 function assertCloudRemoteSettingsAvailable(): void {
@@ -1823,6 +1825,12 @@ function registerCloudRemoteIpc(): void {
     requireDesktopWindow(event);
     assertCloudRemoteSettingsAvailable();
     return cloudRemoteControl.disconnect();
+  });
+  registerHandler("cloudRemote:setPreventSleep", (event, input: unknown) => {
+    requireDesktopWindow(event);
+    assertCloudRemoteSettingsAvailable();
+    if (typeof input !== "boolean") throw new Error("Invalid prevent-sleep preference");
+    return cloudRemoteControl.setPreventSleep(input);
   });
 }
 

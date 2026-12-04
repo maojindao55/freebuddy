@@ -13,6 +13,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  Moon,
   QrCode,
   RefreshCw,
   ShieldAlert,
@@ -248,6 +249,11 @@ export function CloudRemotePanel() {
       setConfirmForget(false);
       setStatus(await api.clearLocalCredentials());
       setPairing(null);
+    });
+
+  const handleSetPreventSleep = (enabled: boolean) =>
+    void run(async () => {
+      setStatus(await api.setPreventSleep(enabled));
     });
 
   const recoveryText =
@@ -616,6 +622,34 @@ export function CloudRemotePanel() {
               placeholder={DEFAULT_CLOUD_RELAY_ENDPOINT}
             />
           </label>
+
+          <div className="cloud-remote-toggle-row">
+            <div className="cloud-remote-toggle-copy">
+              <span className="cloud-remote-field-label">
+                <Moon size={13} aria-hidden="true" />
+                <span>{t("remote.cloudPreventSleep")}</span>
+              </span>
+              <small>{t("remote.cloudPreventSleepHint")}</small>
+            </div>
+            <div className="cloud-remote-toggle-side">
+              {status?.sleepBlockerActive && (
+                <span className="cloud-remote-awake-pill">
+                  <Wifi size={11} aria-hidden="true" />
+                  <span>{t("remote.cloudPreventSleepActive")}</span>
+                </span>
+              )}
+              <label className="cloud-remote-switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(status?.preventSleep)}
+                  disabled={busy}
+                  onChange={(event) => handleSetPreventSleep(event.target.checked)}
+                  aria-label={t("remote.cloudPreventSleep")}
+                />
+                <span aria-hidden="true" />
+              </label>
+            </div>
+          </div>
         </div>
       </section>
 

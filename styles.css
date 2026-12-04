@@ -26514,6 +26514,103 @@ button.ghost:focus-visible,
   cursor: not-allowed;
 }
 
+/* Sleep prevention toggle */
+.cloud-remote-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.cloud-remote-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cloud-remote-toggle-copy small {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fb-text-tertiary);
+}
+
+.cloud-remote-toggle-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.cloud-remote-awake-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--fb-brand);
+  background: var(--fb-brand-glow);
+  border: 1px solid transparent;
+}
+
+.cloud-remote-switch {
+  position: relative;
+  display: inline-flex;
+  width: 38px;
+  height: 22px;
+  flex: 0 0 38px;
+  cursor: pointer;
+}
+
+.cloud-remote-switch input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.cloud-remote-switch > span {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--fb-border-strong);
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.cloud-remote-switch > span::after {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.18);
+  content: "";
+  transition: transform 0.18s ease;
+}
+
+.cloud-remote-switch input:checked + span {
+  background: var(--fb-brand);
+}
+
+.cloud-remote-switch input:checked + span::after {
+  transform: translateX(16px);
+}
+
+.cloud-remote-switch input:focus-visible + span {
+  box-shadow: 0 0 0 3px var(--fb-brand-glow);
+}
+
+.cloud-remote-switch:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
 /* Danger / local pairing key card */
 .cloud-remote-danger-row {
   display: flex;

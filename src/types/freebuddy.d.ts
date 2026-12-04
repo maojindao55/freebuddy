@@ -1007,6 +1007,10 @@ declare global {
     detail?: string;
     errorCode?: import("@freebuddy/protocol/remote").RemoteErrorCode;
     recovery: "none" | "start_pairing" | "complete_pairing" | "connect_paired" | "re_pair" | "upgrade_client" | "retry_backoff";
+    /** Local preference; the system sleep assertion is only held while the connection is active. */
+    preventSleep: boolean;
+    /** True only while the system sleep assertion is actually held. */
+    sleepBlockerActive: boolean;
   }
 
   interface CloudRemotePairing {
@@ -1023,6 +1027,7 @@ declare global {
     clearLocalCredentials(): Promise<CloudRemoteStatus>;
     connect(): Promise<CloudRemoteStatus>;
     disconnect(): Promise<CloudRemoteStatus>;
+    setPreventSleep(enabled: boolean): Promise<CloudRemoteStatus>;
   }
 
   interface FreebuddyMcpServers {

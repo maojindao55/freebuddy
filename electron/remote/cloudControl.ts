@@ -27,12 +27,26 @@ import {
   type RelayRecoveryAction
 } from "./relayClient.js";
 import { PAIRING_TTL_MS, type RemoteErrorCode } from "@freebuddy/protocol/remote";
+import { createPowerSaveBlocker, SleepBlockerHolder, type SleepBlockerPort } from "./sleepBlocker.js";
 
 const ENDPOINT_SETTING = "cloudRemote.endpoint.v1";
 const ENABLED_SETTING = "cloudRemote.enabled.v1";
+/** Absent means enabled; only an explicit "0" opts out. */
+const PREVENT_SLEEP_SETTING = "cloudRemote.preventSleep.v1";
 const PAIRING_CONNECT_INTERVAL_MS = 4_000;
 const PAIRING_ATTEMPT_TIMEOUT_MS = 8_000;
 const credentialStore = new SettingsCredentialStore();
+
+/**
+ * Fail-closed states where RelayClient stops reconnecting. `service.enabled` stays
+ * true there until the local user disconnects, so the sleep blocker must not follow it.
+ */
+const TERMINAL_STATES: ReadonlySet<RelayClientState> = new Set<RelayClientState>([
+  "unpaired",
+  "revoked",
+  "protocol_incompatible",
+  "auth_failed"
+]);
 
 type ClearableCredentialStore = HostCredentialStore & { clear(): void };
 type RemoteServicePort = Pick<ReadOnlyRemoteService, "enabled" | "enablePaired" | "disable">;
@@ -58,6 +72,7 @@ export interface CloudRemoteControlDependencies {
   postStart: PairingStartPoster;
   postCancel: PairingCancelPoster;
   createService(input: { hostId: string; status: () => HostStatusSource }): RemoteServicePort;
+  sleepBlocker: SleepBlockerPort;
 }
 
 export interface CloudRemoteStatus {
@@ -69,6 +84,10 @@ export interface CloudRemoteStatus {
   detail?: string;
   errorCode?: RemoteErrorCode;
   recovery: CloudRecoveryAction;
+  /** Local preference only; the assertion itself is held while the paired connection is active. */
+  preventSleep: boolean;
+  /** True only while a system assertion is actually held (false on platforms without a blocker). */
+  sleepBlockerActive: boolean;
 }
 
 /**
@@ -93,6 +112,7 @@ export class CloudRemoteControl {
   private pairingWait: PairingWait | undefined;
   private pairingIntent: symbol | undefined;
   private readonly pairingOperations = new PairingOperationGuard();
+  private readonly sleepBlocker: SleepBlockerHolder;
 
   constructor(dependencies: Partial<CloudRemoteControlDependencies> = {}) {
     this.dependencies = {
@@ -109,8 +129,10 @@ export class CloudRemoteControl {
       postStart: createFetchPairingStartPoster(),
       postCancel: createFetchPairingCancelPoster(),
       createService: input => new ReadOnlyRemoteService(input),
+      sleepBlocker: createPowerSaveBlocker(),
       ...dependencies
     };
+    this.sleepBlocker = new SleepBlockerHolder(this.dependencies.sleepBlocker);
   }
 
   status(): CloudRemoteStatus {
@@ -127,8 +149,18 @@ export class CloudRemoteControl {
       state: unpaired ? "unpaired" : this.state,
       ...(!expiredPairing && this.detail ? { detail: this.detail } : {}),
       ...(!expiredPairing && this.errorCode ? { errorCode: this.errorCode } : {}),
-      recovery: unpaired ? "start_pairing" : this.recovery
+      recovery: unpaired ? "start_pairing" : this.recovery,
+      preventSleep: this.preventSleepEnabled(),
+      sleepBlockerActive: this.sleepBlocker.active
     };
+  }
+
+  /** Persists the local preference and applies it to the live connection immediately. */
+  setPreventSleep(enabled: boolean): CloudRemoteStatus {
+    if (typeof enabled !== "boolean") throw new Error("Invalid prevent-sleep preference");
+    this.dependencies.setSetting(PREVENT_SLEEP_SETTING, enabled ? "1" : "0");
+    this.syncSleepBlocker();
+    return this.status();
   }
 
   async startPairing(endpoint: string, displayName: string): Promise<PairingQrMaterial | null> {
@@ -421,6 +453,7 @@ export class CloudRemoteControl {
     const service = this.service;
     this.service = undefined;
     service?.disable();
+    this.syncSleepBlocker();
   }
 
   disconnect(): CloudRemoteStatus {
@@ -465,6 +498,26 @@ export class CloudRemoteControl {
     this.setLocalStatus("stopped");
   }
 
+  private preventSleepEnabled(): boolean {
+    return this.dependencies.getSetting(PREVENT_SLEEP_SETTING) !== "0";
+  }
+
+  /**
+   * Holds one `prevent-app-suspension` assertion exactly while the paired connection
+   * is enabled and has not failed closed, so the host stays reachable from the phone
+   * once the user walks away. `connecting`, `authenticating` and `backoff` all count
+   * as active: releasing during a network blip would let the machine sleep before the
+   * Relay connection returns. Terminal states release it because nothing will reconnect
+   * there without a local user action.
+   */
+  private syncSleepBlocker(): void {
+    this.sleepBlocker.sync(
+      this.preventSleepEnabled() &&
+      this.service?.enabled === true &&
+      !TERMINAL_STATES.has(this.state)
+    );
+  }
+
   private setLocalStatus(
     state: RelayClientState,
     detail?: string,
@@ -475,6 +528,7 @@ export class CloudRemoteControl {
     this.detail = detail;
     this.errorCode = errorCode;
     this.recovery = recovery;
+    this.syncSleepBlocker();
   }
 }
 

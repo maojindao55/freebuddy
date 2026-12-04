@@ -145,7 +145,10 @@
     "cloudDangerTitle": "本机配对密钥",
     "cloudDangerDescription": "清除本机保存的密钥并断开连接；如需撤销云端绑定，请在微信小程序中操作。",
     "cloudForgetConfirmAction": "确认删除",
-    "cloudWorking": "处理中…"
+    "cloudWorking": "处理中…",
+    "cloudPreventSleep": "连接期间防止电脑休眠",
+    "cloudPreventSleepHint": "电脑连接手机期间不会自动休眠，离开后仍可远程访问。合盖或手动休眠仍会离线；笔记本使用电池时耗电会增加。",
+    "cloudPreventSleepActive": "正在阻止休眠"
   },
   "status": {
     "running": "运行中",

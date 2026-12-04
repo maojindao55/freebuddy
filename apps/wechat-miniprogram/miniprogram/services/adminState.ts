@@ -82,6 +82,7 @@ export interface AdminStateOptions {
   readonly canSend: () => boolean;
   readonly nowMs: () => number;
   readonly onSnapshotError?: (code: RemoteErrorCode) => void;
+  readonly onSnapshotAccepted?: (hostId: string) => void;
 }
 
 export interface AdminState {
@@ -165,14 +166,18 @@ export function createAdminState(options: AdminStateOptions): AdminState {
       diagnostic("snapshot", `${source} 快照 baseSeq 非法，已丢弃`);
       return;
     }
+    const prevGeneration = stateGeneration;
+    // Bump before notifying stores so reads started by store subscribers belong to the new baseline.
+    stateGeneration += 1;
     if (!applier.applySnapshot(payload)) {
       // An unusable payload means the entities were *not* reconstructed, so the cursor must not
       // claim they were: the session keeps asking for a snapshot it can actually trust.
+      stateGeneration = prevGeneration;
       resume.dematerialize(hostId);
       diagnostic("snapshot", `${source} 快照实体不合法，已丢弃并继续等待可用快照`);
     } else {
       // A new authoritative baseline supersedes every read that started before it.
-      stateGeneration += 1;
+      options.onSnapshotAccepted?.(hostId);
     }
     mirror();
   }
@@ -204,9 +209,9 @@ export function createAdminState(options: AdminStateOptions): AdminState {
         return false;
       }
       if (!result.ok) {
+        options.onSnapshotError?.(result.error.code);
         diagnostic("snapshot", `${reason}：${describeErrorCode(result.error.code) || result.error.message}`);
         mirror();
-        options.onSnapshotError?.(result.error.code);
         return false;
       }
       acceptSnapshot(hostId, result.value, "sync.snapshot");

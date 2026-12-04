@@ -4,10 +4,10 @@ import { getAdapterDefinition } from "../cli/adapters.js";
 import { BUTLERBUDDY_AGENT_ID } from "../cli/agentProfiles.js";
 import { listOverrides } from "../cli/store.js";
 import { listProjects, projectKeyFromCwd, type Project } from "../cli/projects.js";
-import { getTask, listTasks, readTaskLog } from "../cli/tasks.js";
+import { getTask, listTaskConversationIds, listTasks, readTaskLog, type CliTaskRow } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
-import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary } from "@freebuddy/protocol/remote";
+import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary, type TaskSummary } from "@freebuddy/protocol/remote";
 import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresentation.js";
 import { getMainWindowPresence } from "../uiPresence.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
@@ -346,11 +346,16 @@ export class SnapshotService {
     }));
     return { items: items.map(projectRemoteMessage), nextCursor, conversationAgent, messageAgents };
   }
-  tasks() { return listTasks({ limit: PAGE_MAX }).map(t => ({ taskId: t.id, title: safeText(t.promptSummary || t.prompt, 240), status: normalizeTaskStatus(t.status), updatedAt: t.updatedAt })); }
+  tasks() {
+    const rows = listTasks({ limit: PAGE_MAX });
+    const conversationIds = listTaskConversationIds(rows.map(row => row.id));
+    return rows.map(row => projectTask(row, conversationIds.get(row.id)));
+  }
   task(id: string) {
     const t = getTask(id);
     if (!t) return undefined;
-    return { taskId: t.id, title: safeText(t.promptSummary || t.prompt, 240), status: normalizeTaskStatus(t.status), updatedAt: t.updatedAt };
+    const conversationIds = listTaskConversationIds([t.id]);
+    return projectTask(t, conversationIds.get(t.id));
   }
   async taskLog(taskId: string) { const log = await readTaskLog(taskId, { limit: PAGE_MAX, maxBytes: 32_768 }); return log.entries.map((entry, index) => ({ seq: index, text: safeText(entry.content, 4096), createdAt: entry.ts || new Date(0).toISOString() })); }
   workflows() { return listActiveWorkflowRuns().map((w: any) => ({ workflowId: w.id, name: safeText(w.name || w.workflowId || w.id, 120), status: normalizeFlowStatus(w.status), updatedAt: w.updatedAt || w.startedAt || new Date(0).toISOString() })); }
@@ -358,6 +363,16 @@ export class SnapshotService {
   delegation(id: string) { const t = getDelegationTeam(id); return t ? { delegationId: t.id, name: safeText(t.name, 120), status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() } : undefined; }
   paged<T>(items: T[], cursor?: string, limit?: number) { return page(items, cursor, limit); }
 }
+function projectTask(t: CliTaskRow, conversationId?: string) {
+  return {
+    taskId: t.id,
+    title: safeText(t.promptSummary || t.prompt, 240),
+    status: normalizeTaskStatus(t.status),
+    ...(conversationId && ID.test(conversationId) ? { conversationId } : {}),
+    updatedAt: t.updatedAt
+  } satisfies TaskSummary;
+}
+
 function normalizeTaskStatus(value: string): "pending" | "running" | "blocked" | "completed" | "failed" | "cancelled" {
   if (value === "done") return "completed";
   if (value === "killed") return "cancelled";

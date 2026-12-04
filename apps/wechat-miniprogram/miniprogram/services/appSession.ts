@@ -163,6 +163,7 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     createAdminConnection({
       adminSocketUrl: adminSocketUrlFor(environment.wsBaseUrl),
       clientVersion,
+      showRelayCloseReason: envVersion === "develop",
       createSocket: options.createSocket ?? ((url) => api.connectSocket({ url })),
       scheduler: options.scheduler ?? createDefaultScheduler(),
       isoNow: () => new Date().toISOString(),

@@ -29,6 +29,7 @@ Page({
     agentCount: 0,
     terminalCount: 0,
     isIdleReady: false,
+    awaitingPairedHost: false,
     banner: {
       status: "signedOut",
       tone: "neutral",
@@ -138,6 +139,14 @@ Page({
 
   onOpenUnread(event: DatasetEventLike) {
     this.controller?.openUnreadConversation(event?.currentTarget?.dataset?.conversationId);
+  },
+
+  onOpenTask(event: DatasetEventLike) {
+    this.controller?.openTaskConversation(event?.currentTarget?.dataset?.taskId);
+  },
+
+  onMarkAllRead() {
+    this.controller?.markAllRead();
   },
 
   onApproveDecision(event: DatasetEventLike) {

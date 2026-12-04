@@ -52,6 +52,7 @@ export interface ConversationStore extends Store<ConversationListState> {
   ): void;
   markUnread(conversationId: RemoteId, kind: ConversationUnreadKind, at: RemoteTimestamp): void;
   markRead(conversationId: RemoteId, readAt?: RemoteTimestamp): void;
+  markManyRead(conversationIds: readonly RemoteId[]): void;
   setViewingConversation(conversationId: RemoteId, viewing: boolean): void;
   remove(conversationId: RemoteId): void;
   replaceFromSnapshot(items: readonly ConversationSummary[]): void;
@@ -155,6 +156,23 @@ export function createConversationStore(): ConversationStore {
       parseTimestampMs(conv?.updatedAt)
     );
     readUpToMsById.set(conversationId, watermark);
+  }
+
+  function markRead(conversationIds: readonly RemoteId[], readAt?: RemoteTimestamp): void {
+    for (const id of conversationIds) {
+      recordReadWatermark(id, readAt);
+    }
+    store.setState((previous) => {
+      const unread = previous.unreadConversations;
+      if (!unread || !conversationIds.some((id) => Object.prototype.hasOwnProperty.call(unread, id))) {
+        return previous;
+      }
+      const nextUnread = { ...unread };
+      for (const id of conversationIds) {
+        delete nextUnread[id];
+      }
+      return { ...previous, unreadConversations: nextUnread };
+    });
   }
 
   return {
@@ -361,19 +379,10 @@ export function createConversationStore(): ConversationStore {
     },
 
     markRead(conversationId, readAt) {
-      recordReadWatermark(conversationId, readAt);
-      store.setState((previous) => {
-        if (!previous.unreadConversations || !Object.prototype.hasOwnProperty.call(previous.unreadConversations, conversationId)) {
-          return previous;
-        }
-        const nextUnread = { ...previous.unreadConversations };
-        delete nextUnread[conversationId];
-        return {
-          ...previous,
-          unreadConversations: nextUnread
-        };
-      });
+      markRead([conversationId], readAt);
     },
+
+    markManyRead: markRead,
 
     setViewingConversation(conversationId, viewing) {
       if (viewing) {

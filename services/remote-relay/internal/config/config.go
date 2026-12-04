@@ -61,6 +61,17 @@ type Config struct {
 
 	HeartbeatInterval time.Duration
 	HeartbeatTimeout  time.Duration
+
+	// Abuse protection and resource limits (0 disables the corresponding limit)
+	RateLimitPairingStartPerMin int
+	RateLimitPairingClaimPerMin int
+	RateLimitAuthPerMin         int
+	RateLimitAPIPerMin          int
+	MaxWSConnsPerIP             int
+	MaxTotalWSConns             int
+	MaxHostsPerOwner            int
+	PairingGCInterval           time.Duration
+	PairingRetention            time.Duration
 }
 
 // DefaultConfig returns a Config initialized with sensible defaults.
@@ -93,8 +104,17 @@ func DefaultConfig() Config {
 		TokenTTL:              24 * time.Hour,
 		RefreshTokenTTL:       30 * 24 * time.Hour,
 		ChallengeTTL:          60 * time.Second,
-		HeartbeatInterval:     30 * time.Second,
-		HeartbeatTimeout:      10 * time.Second,
+		HeartbeatInterval:           30 * time.Second,
+		HeartbeatTimeout:            10 * time.Second,
+		RateLimitPairingStartPerMin: 20,
+		RateLimitPairingClaimPerMin: 30,
+		RateLimitAuthPerMin:         30,
+		RateLimitAPIPerMin:          120,
+		MaxWSConnsPerIP:             32,
+		MaxTotalWSConns:             4096,
+		MaxHostsPerOwner:            20,
+		PairingGCInterval:           10 * time.Minute,
+		PairingRetention:            1 * time.Hour,
 	}
 }
 
@@ -230,6 +250,69 @@ func LoadFromEnv() (Config, error) {
 		if d, err := time.ParseDuration(v); err == nil {
 			cfg.HeartbeatTimeout = d
 		}
+	}
+	if v := os.Getenv("RATE_LIMIT_PAIRING_START_PER_MIN"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid RATE_LIMIT_PAIRING_START_PER_MIN: expected an integer")
+		}
+		cfg.RateLimitPairingStartPerMin = n
+	}
+	if v := os.Getenv("RATE_LIMIT_PAIRING_CLAIM_PER_MIN"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid RATE_LIMIT_PAIRING_CLAIM_PER_MIN: expected an integer")
+		}
+		cfg.RateLimitPairingClaimPerMin = n
+	}
+	if v := os.Getenv("RATE_LIMIT_AUTH_PER_MIN"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid RATE_LIMIT_AUTH_PER_MIN: expected an integer")
+		}
+		cfg.RateLimitAuthPerMin = n
+	}
+	if v := os.Getenv("RATE_LIMIT_API_PER_MIN"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid RATE_LIMIT_API_PER_MIN: expected an integer")
+		}
+		cfg.RateLimitAPIPerMin = n
+	}
+	if v := os.Getenv("MAX_WS_CONNS_PER_IP"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid MAX_WS_CONNS_PER_IP: expected an integer")
+		}
+		cfg.MaxWSConnsPerIP = n
+	}
+	if v := os.Getenv("MAX_TOTAL_WS_CONNS"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid MAX_TOTAL_WS_CONNS: expected an integer")
+		}
+		cfg.MaxTotalWSConns = n
+	}
+	if v := os.Getenv("MAX_HOSTS_PER_OWNER"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid MAX_HOSTS_PER_OWNER: expected an integer")
+		}
+		cfg.MaxHostsPerOwner = n
+	}
+	if v := os.Getenv("PAIRING_GC_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid PAIRING_GC_INTERVAL: expected a duration")
+		}
+		cfg.PairingGCInterval = d
+	}
+	if v := os.Getenv("PAIRING_RETENTION"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return cfg, fmt.Errorf("invalid PAIRING_RETENTION: expected a duration")
+		}
+		cfg.PairingRetention = d
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -393,6 +476,33 @@ func (c *Config) Validate() error {
 		errs = append(errs, "HEARTBEAT_TIMEOUT must be positive")
 	} else if c.HeartbeatInterval > 0 && c.HeartbeatTimeout >= c.HeartbeatInterval {
 		errs = append(errs, "HEARTBEAT_TIMEOUT must be less than HEARTBEAT_INTERVAL")
+	}
+	if c.RateLimitPairingStartPerMin < 0 {
+		errs = append(errs, "RATE_LIMIT_PAIRING_START_PER_MIN must be non-negative")
+	}
+	if c.RateLimitPairingClaimPerMin < 0 {
+		errs = append(errs, "RATE_LIMIT_PAIRING_CLAIM_PER_MIN must be non-negative")
+	}
+	if c.RateLimitAuthPerMin < 0 {
+		errs = append(errs, "RATE_LIMIT_AUTH_PER_MIN must be non-negative")
+	}
+	if c.RateLimitAPIPerMin < 0 {
+		errs = append(errs, "RATE_LIMIT_API_PER_MIN must be non-negative")
+	}
+	if c.MaxWSConnsPerIP < 0 {
+		errs = append(errs, "MAX_WS_CONNS_PER_IP must be non-negative")
+	}
+	if c.MaxTotalWSConns < 0 {
+		errs = append(errs, "MAX_TOTAL_WS_CONNS must be non-negative")
+	}
+	if c.MaxHostsPerOwner < 0 {
+		errs = append(errs, "MAX_HOSTS_PER_OWNER must be non-negative")
+	}
+	if c.PairingGCInterval < 0 {
+		errs = append(errs, "PAIRING_GC_INTERVAL must be non-negative")
+	}
+	if c.PairingRetention < 0 {
+		errs = append(errs, "PAIRING_RETENTION must be non-negative")
 	}
 
 	if len(errs) > 0 {

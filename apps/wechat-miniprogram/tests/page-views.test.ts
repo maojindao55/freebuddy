@@ -125,7 +125,10 @@ describe("home view", () => {
       snapshotPayload("host-1", 3, {
         projects: [{ projectId: "p1", name: "Project one", updatedAt: ISOTIME }],
         agents: [{ agentId: "a1", name: "Agent", available: true }],
-        activeTasks: [{ taskId: "t1", title: "Task", status: "running", updatedAt: ISOTIME }],
+        activeTasks: [
+          { taskId: "t1", title: "Task", status: "running", updatedAt: ISOTIME },
+          { taskId: "t2", title: "Linked Task", status: "running", conversationId: "c-linked", updatedAt: ISOTIME }
+        ],
         pendingDecisions: [
           { decisionId: "d1", kind: "permission", runId: "r1", conversationId: "c1", summary: "Allow?" }
         ]
@@ -149,7 +152,19 @@ describe("home view", () => {
       ["运行中", "待决策", "终端", "项目", "Agent"]
     );
     assert.equal(view.projects.length, 1);
-    assert.equal(view.activeTasks.length, 1);
+    assert.equal(view.activeTasks.length, 2);
+    assert.deepEqual(
+      view.activeTasks.map((task) => ({
+        id: task.id,
+        conversationId: task.conversationId,
+        canOpen: task.canOpen,
+        route: task.route
+      })),
+      [
+        { id: "t1", conversationId: null, canOpen: false, route: "" },
+        { id: "t2", conversationId: "c-linked", canOpen: true, route: chatRoute("c-linked") }
+      ]
+    );
     assert.equal(view.hasPendingDecisions, true);
     // Tasks that share an id with an active run are omitted from activeTasks so they appear once in the clickable runs card.
     host.upsertActiveRun({ runId: "t1", conversationId: "c1", status: "running", startedAt: ISOTIME });
@@ -161,9 +176,10 @@ describe("home view", () => {
       selectedHostId: "host-1"
     });
     assert.equal(dedupView.activeRuns.length, 1);
-    assert.equal(dedupView.activeTasks.length, 0);
+    assert.equal(dedupView.activeTasks.length, 1);
+    assert.equal(dedupView.activeTasks[0]?.id, "t2");
     host.removeActiveRun("t1");
-    assert.equal(host.getState().activeTasks.length, 0);
+    assert.equal(host.getState().activeTasks.length, 1);
     assert.equal(view.isDevConnection, true);
     // A DEV session must never be presented as an administrator login.
     assert.match(view.credentialNotice, /DEV/);

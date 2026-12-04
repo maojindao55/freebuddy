@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/audit"
@@ -31,6 +32,11 @@ type Server struct {
 	httpServer   *http.Server
 	mux          *http.ServeMux
 	handler      http.Handler
+	rateLimiter  *RouteRateLimiter
+	wsLimiter    *WSConnLimiter
+	gcMu         sync.Mutex
+	gcCancel     context.CancelFunc
+	gcDone       chan struct{}
 }
 
 // NewServer creates and initializes a new HTTP API Server.
@@ -77,12 +83,16 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	mux.HandleFunc("/v1/hosts", ListHostsHandler(pairingStore, sessionStore, reg, cfg))
 	mux.HandleFunc("/v1/hosts/revoke", HostRevokeHandler(pairingStore, sessionStore, reg, rtr, cfg, auditLogger))
 
+	rateLimiter := NewRouteRateLimiter(cfg)
+	wsLimiter := NewWSConnLimiter(cfg.MaxWSConnsPerIP, cfg.MaxTotalWSConns)
+
 	// Register WebSocket endpoints
-	mux.HandleFunc("/v1/ws/admin", AdminWSHandler(rtr, reg, sessionStore, cfg, logger, auditLogger))
-	mux.HandleFunc("/v1/ws/host", HostWSHandler(rtr, reg, pairingStore, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/ws/admin", wsConnGuard(wsLimiter, cfg.TrustProxy, logger, AdminWSHandler(rtr, reg, sessionStore, cfg, logger, auditLogger)))
+	mux.HandleFunc("/v1/ws/host", wsConnGuard(wsLimiter, cfg.TrustProxy, logger, HostWSHandler(rtr, reg, pairingStore, cfg, logger, auditLogger)))
 
 	// Compose middleware chain
 	var handler http.Handler = mux
+	handler = rateLimiter.Middleware(logger)(handler)
 	handler = RequestLogger(logger)(handler)
 	handler = Recovery(logger)(handler)
 	handler = SecurityHeaders(handler)
@@ -110,6 +120,8 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 		httpServer:   httpServer,
 		mux:          mux,
 		handler:      handler,
+		rateLimiter:  rateLimiter,
+		wsLimiter:    wsLimiter,
 	}
 }
 
@@ -152,6 +164,9 @@ func (s *Server) Handler() http.Handler {
 
 // Start runs the HTTP server and blocks until it is shut down or an error occurs.
 func (s *Server) Start() error {
+	s.startPairingGC()
+	defer s.stopPairingGC()
+
 	s.logger.Info("starting http server", slog.String("addr", s.cfg.ListenAddr))
 	if err := s.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("http server failed: %w", err)
@@ -159,9 +174,81 @@ func (s *Server) Start() error {
 	return nil
 }
 
+// CleanupExpiredPairings deletes unclaimed pairing rows older than PairingRetention past expiry.
+func (s *Server) CleanupExpiredPairings(ctx context.Context, now time.Time) (int64, error) {
+	if s.pairingStore == nil {
+		return 0, nil
+	}
+	cutoff := now.UTC().Add(-s.cfg.PairingRetention)
+	return s.pairingStore.DeleteExpiredUnclaimedPairings(ctx, cutoff)
+}
+
+func (s *Server) startPairingGC() {
+	if s.pairingStore == nil || s.cfg.PairingGCInterval <= 0 {
+		return
+	}
+	s.gcMu.Lock()
+	if s.gcCancel != nil {
+		s.gcMu.Unlock()
+		return
+	}
+	gcCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.gcCancel = cancel
+	s.gcDone = done
+	s.gcMu.Unlock()
+
+	go func() {
+		defer close(done)
+		runPass := func() {
+			passCtx, passCancel := context.WithTimeout(gcCtx, 5*time.Second)
+			defer passCancel()
+			deleted, err := s.CleanupExpiredPairings(passCtx, time.Now().UTC())
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					s.logger.Warn("expired pairing cleanup failed", slog.String("error", err.Error()))
+				}
+				return
+			}
+			if deleted > 0 {
+				s.logger.Info("cleaned up expired unclaimed pairings", slog.Int64("deleted", deleted))
+			}
+		}
+
+		runPass()
+		ticker := time.NewTicker(s.cfg.PairingGCInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-gcCtx.Done():
+				return
+			case <-ticker.C:
+				runPass()
+			}
+		}
+	}()
+}
+
+func (s *Server) stopPairingGC() {
+	s.gcMu.Lock()
+	cancel := s.gcCancel
+	done := s.gcDone
+	s.gcCancel = nil
+	s.gcDone = nil
+	s.gcMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
 // Shutdown gracefully stops the HTTP server.
 // It notifies active WebSocket connections with server.draining, closes them, and shuts down HTTP.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.stopPairingGC()
 	s.logger.Info("initiating graceful shutdown: sending server.draining to all connections")
 
 	// 1. Mark server as draining

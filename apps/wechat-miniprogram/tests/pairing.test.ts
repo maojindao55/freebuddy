@@ -21,14 +21,26 @@ import { describe, test } from "node:test";
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
 import type { RequestOptions, RequestResult } from "../miniprogram/platform/wechatApi";
 import { buildPairingQrPayload } from "../miniprogram/protocol/index";
+import { createAuthSession } from "../miniprogram/services/authSession";
+import { createDevConnectController } from "../miniprogram/services/devConnect";
+import { createOperatorTokenSession } from "../miniprogram/services/adminSession";
+import { createWechatAuthTokenStore } from "../miniprogram/services/tokenStore";
+import { createHomeController, type HomePageData } from "../miniprogram/pages/home/controller";
 import {
   createPairingController,
   MAX_PAIRING_QR_CHARS,
   type PairingPageData
 } from "../miniprogram/pages/pairing/controller";
 import { ROUTES } from "../miniprogram/services/pageViews";
+import { AUTH_PATHS, authResponse, createFakeAuthApi } from "./helpers/fakeAuthApi";
 import { createRecordingPageRuntime } from "./helpers/fakePageRuntime";
-import { PAGE_HOST, createPageHarness } from "./helpers/pageHarness";
+import {
+  conversationSummary,
+  requestErrorFrame,
+  rpcResponseFrame,
+  snapshotPayload
+} from "./helpers/fakeTransport";
+import { PAGE_HOST, createPageHarness, settle } from "./helpers/pageHarness";
 
 const SECRET = "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE";
 const PAIRING_ID = "pair_fixture_001";
@@ -675,5 +687,272 @@ describe("snapshot recovery after host selection", () => {
     assert.notEqual(harness.stores.host.getState().host, null);
 
     controller.dispose();
+  });
+
+  test("claim while desktop is still connecting shows awaiting state without error banner and auto-recovers once host comes online", async () => {
+    const devSession = createOperatorTokenSession();
+    const authApi = createFakeAuthApi();
+    const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
+    const auth = createAuthSession({
+      api: authApi,
+      environment,
+      clientVersion: "0.0.0",
+      tokenStore: createWechatAuthTokenStore(authApi),
+      devSession
+    });
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("pair-home", 600, 3_600) });
+    await auth.loginWithWeChat();
+
+    const h = createPageHarness({ credential: auth.credential, devSession });
+    const runtime = createRecordingPageRuntime();
+    let computerOnline = false;
+    let listCalls = 0;
+
+    const pairing = createPairingController({
+      api: {
+        request<T>(request: RequestOptions): Promise<RequestResult<T>> {
+          if (request.url.endsWith("/v1/pairings/preview")) {
+            return Promise.resolve({
+              statusCode: 200,
+              data: { hostId: PAGE_HOST, displayName: "FreeBuddy Mac", expiresAt: "2026-12-03T15:00:00.000Z" }
+            }) as Promise<RequestResult<T>>;
+          }
+          return Promise.resolve({
+            statusCode: 200,
+            data: { hostId: PAGE_HOST, displayName: "FreeBuddy Mac" }
+          }) as Promise<RequestResult<T>>;
+        },
+        scanCode: () => Promise.resolve({ result: "" })
+      },
+      environment,
+      auth,
+      connection: h.connection,
+      runtime,
+      setData: () => undefined
+    });
+
+    pairing.start();
+    pairing.submitManual(PAIRING_ID, SECRET);
+    await flush();
+    await pairing.claim();
+    assert.deepEqual(runtime.relaunches, [ROUTES.home]);
+    assert.equal(h.connection.isAwaitingPairedHost(PAGE_HOST), true);
+
+    const homeRenders: HomePageData[] = [];
+    const home = createHomeController({
+      connection: h.connection,
+      dev: createDevConnectController({
+        target: h.connection,
+        envName: "local",
+        envVersion: "develop",
+        httpBaseUrl: "http://127.0.0.1:8080",
+        wsBaseUrl: "ws://127.0.0.1:8080"
+      }),
+      auth,
+      runtime,
+      environmentName: "local",
+      api: authApi,
+      environment,
+      preloadConversations: true,
+      listComputers: async () => {
+        listCalls += 1;
+        return {
+          ok: true,
+          value: {
+            hosts: [{ hostId: PAGE_HOST, displayName: "FreeBuddy Mac", online: computerOnline }]
+          }
+        };
+      },
+      setData: (data) => homeRenders.push(data)
+    });
+
+    home.start();
+    h.open();
+    await settle();
+
+    // Desktop is not connected to Relay yet: initial snapshot, status, and conversation list all get host_offline.
+    const snap1 = h.requests("sync.snapshot").at(-1);
+    const status1 = h.requests("host.status").at(-1);
+    const conv1 = h.requests("conversation.list").at(-1);
+    assert.ok(snap1 && status1 && conv1);
+    h.hub.deliver(requestErrorFrame(snap1.id as string, "host_offline", PAGE_HOST));
+    h.hub.deliver(requestErrorFrame(status1.id as string, "host_offline", PAGE_HOST));
+    h.hub.deliver(requestErrorFrame(conv1.id as string, "host_offline", PAGE_HOST));
+    await settle();
+
+    const waiting = homeRenders.at(-1)!;
+    assert.equal(waiting.hasHost, false);
+    assert.equal(waiting.awaitingPairedHost, true);
+    assert.equal(waiting.hostStatusError, null, "newly paired host waiting for desktop must not flash host_offline banner");
+    assert.match(waiting.hostSubtitle, /配对已成功/);
+
+    // Advance through 250ms + 500ms + 1000ms while still offline, then desktop connects before 1500ms retry.
+    for (const [idx, step] of [250, 500, 1_000].entries()) {
+      h.advance(step);
+      const snapshots = h.requests("sync.snapshot");
+      assert.equal(snapshots.length, idx + 2);
+      const pendingSnap = snapshots.at(-1)!;
+      h.hub.deliver(requestErrorFrame(pendingSnap.id as string, "host_offline", PAGE_HOST));
+      await settle();
+    }
+
+    computerOnline = true;
+    h.advance(1_500);
+    const recoveredSnaps = h.requests("sync.snapshot");
+    assert.equal(recoveredSnaps.length, 5);
+    const recoveredSnap = recoveredSnaps.at(-1)!;
+    h.hub.deliver(
+      rpcResponseFrame(
+        PAGE_HOST,
+        recoveredSnap.id as string,
+        snapshotPayload(PAGE_HOST, 0, { conversations: [conversationSummary({ conversationId: "c1", title: "Alpha" })] })
+      )
+    );
+    await settle();
+
+    // Online snapshot automatically clears awaiting state and triggers fresh conversation list + computers list.
+    const convRequests = h.requests("conversation.list");
+    assert.equal(convRequests.length, 2, "recovery from offline must re-fetch conversations");
+    const convRetry = convRequests.at(-1)!;
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, convRetry.id as string, {
+        items: [conversationSummary({ conversationId: "c1", title: "Alpha" })],
+        nextCursor: null,
+        unreadConversations: { c1: { kind: "success", at: "2026-09-14T10:00:00.000Z" } }
+      })
+    );
+    await settle();
+
+    const ready = homeRenders.at(-1)!;
+    assert.equal(ready.hasHost, true);
+    assert.equal(ready.hostTone, "ok");
+    assert.equal(ready.awaitingPairedHost, false);
+    assert.equal(ready.hostStatusError, null);
+    assert.equal(ready.unreadConversations.length, 1);
+    assert.equal(listCalls, 2);
+    assert.equal(ready.computers[0]?.online, true);
+
+    home.stop();
+    pairing.dispose();
+  });
+
+  test("exhausted pairing retries reveal hostStatusError and Home reconnect() re-requests snapshot while socket is online", async () => {
+    const devSession = createOperatorTokenSession();
+    const authApi = createFakeAuthApi();
+    const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
+    const auth = createAuthSession({
+      api: authApi,
+      environment,
+      clientVersion: "0.0.0",
+      tokenStore: createWechatAuthTokenStore(authApi),
+      devSession
+    });
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("pair-exhaust", 600, 3_600) });
+    await auth.loginWithWeChat();
+
+    const h = createPageHarness({ credential: auth.credential, devSession });
+    const runtime = createRecordingPageRuntime();
+    const pairing = createPairingController({
+      api: {
+        request<T>(request: RequestOptions): Promise<RequestResult<T>> {
+          if (request.url.endsWith("/v1/pairings/preview")) {
+            return Promise.resolve({
+              statusCode: 200,
+              data: { hostId: PAGE_HOST, displayName: "FreeBuddy Mac", expiresAt: "2026-12-03T15:00:00.000Z" }
+            }) as Promise<RequestResult<T>>;
+          }
+          return Promise.resolve({
+            statusCode: 200,
+            data: { hostId: PAGE_HOST, displayName: "FreeBuddy Mac" }
+          }) as Promise<RequestResult<T>>;
+        },
+        scanCode: () => Promise.resolve({ result: "" })
+      },
+      environment,
+      auth,
+      connection: h.connection,
+      runtime,
+      setData: () => undefined
+    });
+
+    pairing.start();
+    pairing.submitManual(PAIRING_ID, SECRET);
+    await flush();
+    await pairing.claim();
+
+    const homeRenders: HomePageData[] = [];
+    const home = createHomeController({
+      connection: h.connection,
+      dev: createDevConnectController({
+        target: h.connection,
+        envName: "local",
+        envVersion: "develop",
+        httpBaseUrl: "http://127.0.0.1:8080",
+        wsBaseUrl: "ws://127.0.0.1:8080"
+      }),
+      auth,
+      runtime,
+      environmentName: "local",
+      api: authApi,
+      environment,
+      setData: (data) => homeRenders.push(data)
+    });
+
+    home.start();
+    h.open();
+    await settle();
+
+    const initialStatus = h.requests("host.status").at(-1);
+    assert.ok(initialStatus);
+    h.hub.deliver(requestErrorFrame(initialStatus.id as string, "host_offline", PAGE_HOST));
+
+    for (const delay of [250, 500, 1_000, 1_500, 2_000, 3_000, 3_000, 4_000]) {
+      const snap = h.requests("sync.snapshot").at(-1);
+      assert.ok(snap);
+      h.hub.deliver(requestErrorFrame(snap.id as string, "host_offline", PAGE_HOST));
+      await settle();
+      h.advance(delay);
+    }
+    const finalSnap = h.requests("sync.snapshot").at(-1);
+    assert.ok(finalSnap);
+    h.hub.deliver(requestErrorFrame(finalSnap.id as string, "host_offline", PAGE_HOST));
+    await settle();
+
+    const exhausted = homeRenders.at(-1)!;
+    assert.equal(exhausted.awaitingPairedHost, false);
+    assert.equal(exhausted.hostStatusError, "主机离线");
+
+    // Socket is still online; operator taps reconnect/retry button and desktop is now online.
+    const snapsBefore = h.requests("sync.snapshot").length;
+    const statusBefore = h.requests("host.status").length;
+    home.reconnect();
+    assert.equal(h.requests("sync.snapshot").length, snapsBefore + 1);
+    assert.equal(h.requests("host.status").length, statusBefore + 1);
+
+    const retrySnap = h.requests("sync.snapshot").at(-1)!;
+    const retryStatus = h.requests("host.status").at(-1)!;
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, retrySnap.id as string, snapshotPayload(PAGE_HOST, 0)));
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, retryStatus.id as string, {
+        hostId: PAGE_HOST,
+        displayName: "FreeBuddy Mac",
+        online: true,
+        appVersion: "0.9.10",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: 0,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0,
+        serverTime: "2026-09-14T10:00:05.000Z"
+      })
+    );
+    await settle();
+    const recovered = homeRenders.at(-1)!;
+    assert.equal(recovered.hasHost, true);
+    assert.equal(recovered.hostTone, "ok");
+    assert.equal(recovered.hostStatusError, null);
+
+    home.stop();
+    pairing.dispose();
   });
 });

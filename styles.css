@@ -25920,6 +25920,711 @@ button.ghost:focus-visible,
   flex-direction: column;
   gap: var(--fb-spacing-lg);
   position: relative;
+  width: 100%;
+  max-width: 680px;
+  padding: 6px 4px 32px;
+}
+
+.cloud-remote-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cloud-remote-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 2px;
+}
+
+.cloud-remote-header-icon {
+  display: inline-flex;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  color: var(--fb-brand);
+  background: var(--fb-brand-glow);
+  border: 1px solid color-mix(in srgb, var(--fb-brand) 18%, transparent);
+}
+
+.cloud-remote-header-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.cloud-remote-header-copy h3 {
+  margin: 0 0 3px;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--fb-text-primary);
+}
+
+.cloud-remote-header-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fb-text-secondary);
+}
+
+.cloud-remote-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--fb-danger) 28%, transparent);
+  background: var(--fb-danger-subtle);
+  color: var(--fb-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.cloud-remote-alert-icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.cloud-remote-alert-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.cloud-remote-alert-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  padding: 2px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.cloud-remote-alert-close:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--fb-danger) 12%, transparent);
+}
+
+.cloud-remote-card {
+  overflow: hidden;
+  border: 1px solid var(--fb-border-strong);
+  border-radius: 14px;
+  background: var(--fb-panel-bg);
+  box-shadow: var(--fb-shadow-sm);
+}
+
+.cloud-remote-hero.is-online {
+  border-color: color-mix(in srgb, var(--fb-brand) 30%, var(--fb-border-strong));
+}
+
+.cloud-remote-hero.is-danger {
+  border-color: color-mix(in srgb, var(--fb-danger) 30%, var(--fb-border-strong));
+}
+
+.cloud-remote-hero-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 16px 18px;
+}
+
+.cloud-remote-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.cloud-remote-status-avatar {
+  display: inline-flex;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px solid var(--fb-border);
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-secondary);
+}
+
+.cloud-remote-status-avatar.is-online {
+  color: var(--fb-brand);
+  background: var(--fb-brand-glow);
+  border-color: color-mix(in srgb, var(--fb-brand) 22%, transparent);
+}
+
+.cloud-remote-status-avatar.is-pending {
+  color: var(--fb-warning);
+  background: var(--fb-bg-warning-subtle);
+  border-color: color-mix(in srgb, var(--fb-warning) 24%, transparent);
+}
+
+.cloud-remote-status-avatar.is-danger {
+  color: var(--fb-danger);
+  background: var(--fb-danger-subtle);
+  border-color: color-mix(in srgb, var(--fb-danger) 24%, transparent);
+}
+
+.cloud-remote-status-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cloud-remote-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-remote-status-label {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--fb-text-primary);
+}
+
+.cloud-remote-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--fb-text-secondary);
+  background: var(--fb-panel-soft);
+  border: 1px solid var(--fb-border);
+}
+
+.cloud-remote-badge.is-online {
+  color: var(--fb-link);
+  background: var(--fb-brand-glow);
+  border-color: color-mix(in srgb, var(--fb-brand) 26%, transparent);
+}
+
+.cloud-remote-badge.is-pending {
+  color: var(--fb-warning);
+  background: var(--fb-bg-warning-subtle);
+  border-color: color-mix(in srgb, var(--fb-warning) 26%, transparent);
+}
+
+.cloud-remote-badge.is-danger {
+  color: var(--fb-danger);
+  background: var(--fb-danger-subtle);
+  border-color: color-mix(in srgb, var(--fb-danger) 26%, transparent);
+}
+
+.cloud-remote-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.cloud-remote-badge.is-online .cloud-remote-badge-dot {
+  background: var(--fb-brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fb-brand) 24%, transparent);
+}
+
+.cloud-remote-badge.is-pending .cloud-remote-badge-dot {
+  animation: cloud-remote-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes cloud-remote-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+@keyframes cloud-remote-spin {
+  to { transform: rotate(360deg); }
+}
+
+.cloud-remote-spin {
+  animation: cloud-remote-spin 1s linear infinite;
+}
+
+.cloud-remote-recovery {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fb-text-secondary);
+}
+
+.cloud-remote-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cloud-remote-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.cloud-remote-ghost-btn {
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fb-text-secondary);
+  cursor: pointer;
+}
+
+.cloud-remote-ghost-btn:hover:not(:disabled) {
+  color: var(--fb-text-primary);
+  background: var(--fb-hover);
+}
+
+.cloud-remote-ghost-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cloud-remote-divider {
+  height: 1px;
+  background: var(--fb-border);
+  margin: 0 18px;
+}
+
+.cloud-remote-host-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 11px 18px;
+  background: color-mix(in srgb, var(--fb-panel-soft) 55%, var(--fb-panel-bg));
+}
+
+.cloud-remote-meta-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--fb-text-secondary);
+  flex: none;
+}
+
+.cloud-remote-host-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cloud-remote-host-value code {
+  font-family: var(--fb-mono);
+  font-size: 12px;
+  color: var(--fb-text-primary);
+  background: var(--fb-panel-bg);
+  border: 1px solid var(--fb-border);
+  border-radius: 6px;
+  padding: 3px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+
+.cloud-remote-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--fb-border-strong);
+  background: var(--fb-panel-bg);
+  color: var(--fb-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex: none;
+  cursor: pointer;
+}
+
+.cloud-remote-copy-btn:hover {
+  color: var(--fb-text-primary);
+  border-color: color-mix(in srgb, var(--fb-brand) 42%, var(--fb-border-strong));
+}
+
+.cloud-remote-copy-btn.is-copied {
+  color: var(--fb-link);
+  background: var(--fb-brand-glow);
+  border-color: color-mix(in srgb, var(--fb-brand) 30%, transparent);
+}
+
+/* Pairing QR code card */
+.cloud-remote-qr-card {
+  padding: 18px;
+}
+
+.cloud-remote-qr-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.cloud-remote-qr-frame {
+  flex: 0 0 auto;
+  padding: 12px;
+  border-radius: 14px;
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cloud-remote-qr-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cloud-remote-qr-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fb-text-primary);
+}
+
+.cloud-remote-code-grid {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-remote-code-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 9px;
+  background: var(--fb-panel-soft);
+  border: 1px solid var(--fb-border);
+}
+
+.cloud-remote-code-label {
+  font-size: 11.5px;
+  color: var(--fb-text-secondary);
+}
+
+.cloud-remote-display-code {
+  font-family: var(--fb-mono);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--fb-text-primary);
+}
+
+.cloud-remote-expiry-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--fb-text-secondary);
+  background: var(--fb-panel-soft);
+  border: 1px solid var(--fb-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.cloud-remote-manual {
+  border-top: 1px solid var(--fb-border);
+  padding-top: 10px;
+}
+
+.cloud-remote-manual-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--fb-text-secondary);
+  cursor: pointer;
+}
+
+.cloud-remote-manual-toggle:hover {
+  color: var(--fb-text-primary);
+}
+
+.cloud-remote-manual-toggle svg {
+  transition: transform 0.18s ease;
+}
+
+.cloud-remote-manual-toggle.is-open svg {
+  transform: rotate(180deg);
+}
+
+.cloud-remote-manual-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--fb-panel-soft);
+  border: 1px solid var(--fb-border);
+}
+
+.cloud-remote-manual-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cloud-remote-secret-preview {
+  letter-spacing: 0.12em;
+  color: var(--fb-text-tertiary);
+}
+
+.cloud-remote-secret-note {
+  margin: 2px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fb-text-tertiary);
+}
+
+.cloud-remote-secret-note svg {
+  flex: none;
+  color: var(--fb-warning);
+}
+
+/* Configuration card */
+.cloud-remote-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px 0;
+}
+
+.cloud-remote-card-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--fb-text-primary);
+}
+
+.cloud-remote-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fb-text-tertiary);
+  background: var(--fb-panel-soft);
+  border: 1px solid var(--fb-border);
+}
+
+.cloud-remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 18px 18px;
+}
+
+.cloud-remote-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cloud-remote-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fb-text-secondary);
+}
+
+.cloud-remote-field-label svg {
+  color: var(--fb-text-tertiary);
+}
+
+.cloud-remote-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--fb-border-strong);
+  background: var(--fb-panel-bg);
+  color: var(--fb-text-primary);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.cloud-remote-input.is-mono {
+  font-family: var(--fb-mono);
+  font-size: 12.5px;
+}
+
+.cloud-remote-input:focus {
+  border-color: var(--fb-brand);
+  box-shadow: 0 0 0 3px var(--fb-brand-glow);
+}
+
+.cloud-remote-input:disabled {
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-secondary);
+  border-color: var(--fb-border);
+  cursor: not-allowed;
+}
+
+/* Danger / local pairing key card */
+.cloud-remote-danger-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  flex-wrap: wrap;
+}
+
+.cloud-remote-danger-icon {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid var(--fb-border);
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-secondary);
+}
+
+.cloud-remote-danger-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.cloud-remote-danger-copy strong {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--fb-text-primary);
+  margin-bottom: 2px;
+}
+
+.cloud-remote-danger-copy p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fb-text-tertiary);
+}
+
+.cloud-remote-danger-btn {
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--fb-danger) 30%, var(--fb-border-strong));
+  background: transparent;
+  color: var(--fb-danger);
+  cursor: pointer;
+}
+
+.cloud-remote-danger-btn:hover:not(:disabled) {
+  background: var(--fb-danger-subtle);
+  border-color: color-mix(in srgb, var(--fb-danger) 48%, transparent);
+}
+
+.cloud-remote-danger-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cloud-remote-danger-solid-btn {
+  border-radius: 8px;
+  border: none;
+  background: var(--fb-danger);
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.cloud-remote-danger-solid-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.cloud-remote-danger-solid-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cloud-remote-confirm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  border-top: 1px solid color-mix(in srgb, var(--fb-danger) 20%, var(--fb-border));
+  background: var(--fb-danger-subtle);
+}
+
+.cloud-remote-confirm-bar p {
+  margin: 0;
+  flex: 1 1 240px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fb-danger);
+}
+
+.cloud-remote-confirm-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .cloud-remote-qr-layout {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .cloud-remote-qr-info {
+    width: 100%;
+  }
 }
 
 .remote-toast {

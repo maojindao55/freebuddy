@@ -151,6 +151,12 @@ export interface HomeRowView {
   readonly subtitle: string;
 }
 
+export interface HomeTaskRowView extends HomeRowView {
+  readonly conversationId: string | null;
+  readonly canOpen: boolean;
+  readonly route: string;
+}
+
 /** A pending decision row; the action fields are inert unless `HomeView.canWrite` is true. */
 export interface HomeDecisionRowView extends HomeRowView {
   readonly kind: "permission" | "authentication";
@@ -202,7 +208,7 @@ export interface HomeView {
   readonly metrics: readonly HomeMetricView[];
   readonly projects: readonly HomeRowView[];
   readonly pendingDecisions: readonly HomeDecisionRowView[];
-  readonly activeTasks: readonly HomeRowView[];
+  readonly activeTasks: readonly HomeTaskRowView[];
   readonly activeRuns: readonly HomeRunRowView[];
   readonly unreadConversations: readonly HomeUnreadRowView[];
   readonly hasPendingDecisions: boolean;
@@ -486,13 +492,22 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   });
 
   const activeRunIds = new Set(host.activeRuns.map((run) => run.runId));
-  const activeTasks: HomeRowView[] = host.activeTasks
+  const activeTasks: HomeTaskRowView[] = host.activeTasks
     .filter((task) => !activeRunIds.has(task.taskId))
-    .map((task) => ({
-      id: task.taskId,
-      title: previewText(task.title, 80),
-      subtitle: `${task.status} · ${formatClock(task.updatedAt)}`
-    }));
+    .map((task) => {
+      const conversationId =
+        typeof task.conversationId === "string" && task.conversationId.trim().length > 0
+          ? task.conversationId.trim()
+          : null;
+      return {
+        id: task.taskId,
+        title: previewText(task.title, 80),
+        subtitle: `${task.status} · ${formatClock(task.updatedAt)}`,
+        conversationId,
+        canOpen: conversationId !== null,
+        route: conversationId !== null ? chatRoute(conversationId) : ""
+      };
+    });
 
   const isDevConnection = input.credentialSource === "dev_operator_token";
   const isDemoConnection = input.credentialSource === "demo";

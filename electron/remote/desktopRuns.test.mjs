@@ -330,3 +330,78 @@ test("cli_tasks broadcasts task.updated on completion and snapshot deduplicates 
     }
   });
 });
+
+test("cli_tasks project conversationId when linked via conversation_messages and omit it for standalone tasks", async () => {
+  await withEnv(async ({ conv }) => {
+    const sent = [];
+    const relay = { send: frame => { sent.push(frame); return true; } };
+    const host = createReadonlyRemoteHost({
+      hostId: HOST_ID,
+      status: () => ({
+        hostId: HOST_ID,
+        online: true,
+        appVersion: "test",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: 0,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0
+      })
+    });
+    const detach = host.attachEvents(relay);
+    try {
+      appendMessage({
+        id: "msg_task_linked_1",
+        conversationId: conv.id,
+        role: "assistant",
+        status: "running",
+        content: "[]",
+        taskId: "task_linked_1"
+      });
+      insertTask({
+        sessionId: "task_linked_1",
+        conversationId: conv.id,
+        agentId: "cli-agy-acp",
+        agentName: "Antigravity",
+        adapter: "agy-acp",
+        prompt: "Linked conversation task"
+      }, "");
+      insertTask({
+        sessionId: "task_unlinked_1",
+        agentId: "cli-agy-acp",
+        agentName: "Antigravity",
+        adapter: "agy-acp",
+        prompt: "Standalone task"
+      }, "");
+
+      const snapshot = host.dispatcher.runAsLocalOwner(() => host.snapshots.snapshot());
+      const linkedInSnap = snapshot.activeTasks.find(item => item.taskId === "task_linked_1");
+      const unlinkedInSnap = snapshot.activeTasks.find(item => item.taskId === "task_unlinked_1");
+      assert.equal(linkedInSnap?.conversationId, conv.id);
+      assert.equal(unlinkedInSnap?.conversationId, undefined);
+
+      const listed = host.dispatcher.runAsLocalOwner(() => host.snapshots.tasks());
+      assert.equal(listed.find(item => item.taskId === "task_linked_1")?.conversationId, conv.id);
+      assert.equal(listed.find(item => item.taskId === "task_unlinked_1")?.conversationId, undefined);
+
+      assert.equal(
+        host.dispatcher.runAsLocalOwner(() => host.snapshots.task("task_linked_1"))?.conversationId,
+        conv.id
+      );
+      assert.equal(
+        host.dispatcher.runAsLocalOwner(() => host.snapshots.task("task_unlinked_1"))?.conversationId,
+        undefined
+      );
+
+      updateTaskStatus("task_linked_1", "done", 0);
+      const linkedEvents = sent.filter(
+        frame => frame.type === "event" && frame.payload?.name === "task.updated" && frame.payload?.data?.taskId === "task_linked_1"
+      );
+      assert.equal(linkedEvents.length, 2);
+      assert.equal(linkedEvents[0]?.payload?.data?.conversationId, conv.id);
+      assert.equal(linkedEvents[1]?.payload?.data?.conversationId, conv.id);
+    } finally {
+      detach();
+    }
+  });
+});

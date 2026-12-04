@@ -26,6 +26,7 @@
 
 import { getHostTargetRegistry, type HostTargetRegistry, type HostTargetState } from "../config/hostTarget";
 import { getAdminStores, type AdminStores } from "../stores/adminStores";
+import { MAX_CONVERSATION_ITEMS } from "../stores/conversationStore";
 import { buildResumeFrame } from "../protocol/frameRules";
 import type { EventFrame, RemoteErrorCode, RemoteId, SnapshotFrame } from "../protocol/remote.generated";
 import type { SocketTaskLike } from "../platform/wechatApi";
@@ -35,7 +36,7 @@ import { getOperatorTokenSession, type OperatorTokenSession, type SetTokenResult
 import { createAdminState, type AdminState } from "./adminState";
 import { createReadRpcApi, type ReadRpcApi } from "./readRpc";
 import { createRelaySocket, type ConnectionSnapshot, type RelaySocketHandlers } from "./relaySocket";
-import { createRpcClient, type RpcClient, type RpcFailure } from "./rpcClient";
+import { createRpcClient, DEFAULT_MAX_PENDING, type RpcClient, type RpcFailure } from "./rpcClient";
 import { createResumeManager, type ResumeManager } from "./resumeManager";
 import type { ResumeCursorStorage } from "./resumeCursorStorage";
 import { createActionFlow, type ActionFlow } from "./actionFlow";
@@ -90,6 +91,7 @@ export interface AdminConnectionOptions {
   /** Full admin endpoint, e.g. `${wsBaseUrl}/v1/ws/admin`. */
   readonly adminSocketUrl: string;
   readonly clientVersion: string;
+  readonly showRelayCloseReason?: boolean;
   readonly createSocket: (url: string) => SocketTaskLike;
   readonly scheduler: Scheduler;
   readonly isoNow: () => string;
@@ -169,6 +171,11 @@ export interface AdminConnection {
   canWrite(): boolean;
   /** Marks a conversation read locally and best-effort syncs the read state to the host. */
   markConversationRead(conversationId: RemoteId, options?: { readonly force?: boolean }): void;
+  markConversationsRead(conversationIds: readonly RemoteId[]): void;
+  /** Marks a newly claimed host so UI can present a waiting-to-come-online state. */
+  noteHostJustPaired(hostId: RemoteId): void;
+  /** True while waiting for the first baseline snapshot right after pairing. */
+  isAwaitingPairedHost(hostId?: RemoteId | null): boolean;
   /** Recovery + cache coordination. Pages read state from here, never from the socket. */
   readonly state: AdminState;
   readonly resume: ResumeManager;
@@ -186,31 +193,46 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
 
   const eventListeners = new Set<(frame: EventFrame) => void>();
   const snapshotListeners = new Set<(frame: SnapshotFrame) => void>();
-  const devSnapshotRetryDelays = [250, 500, 1_000, 2_000, 3_000];
-  let devSnapshotTimer: unknown = null;
-  let devSnapshotAttempts = 0;
+  const BASELINE_SNAPSHOT_RETRY_DELAYS = [250, 500, 1_000, 1_500, 2_000, 3_000, 3_000, 4_000];
+  let baselineSnapshotTimer: unknown = null;
+  let baselineSnapshotAttempts = 0;
+  let pendingPairedHostId: RemoteId | null = null;
 
-  function clearDevSnapshotRetry(): void {
-    if (devSnapshotTimer === null) return;
-    options.scheduler.clearTimeout(devSnapshotTimer);
-    devSnapshotTimer = null;
+  function clearBaselineSnapshotRetry(): void {
+    if (baselineSnapshotTimer === null) return;
+    options.scheduler.clearTimeout(baselineSnapshotTimer);
+    baselineSnapshotTimer = null;
   }
 
-  function waitingForDevSnapshot(): boolean {
-    if (options.lockHostId !== true || disposed || suspended) return false;
+  function resetBaselineSnapshotRetry(): void {
+    clearBaselineSnapshotRetry();
+    baselineSnapshotAttempts = 0;
+  }
+
+  function waitingForBaselineSnapshot(): boolean {
+    if (disposed || suspended) return false;
     const snapshot = socket.getSnapshot();
     const hostId = hostTarget.getHostId();
     return snapshot.status === "online" && !snapshot.suspended && hostId !== null && !resume.state(hostId).materialized;
   }
 
-  function retryDevSnapshot(code: RemoteErrorCode): void {
-    if (code !== "host_offline" || devSnapshotTimer !== null || !waitingForDevSnapshot()) return;
-    const delay = devSnapshotRetryDelays[devSnapshotAttempts];
-    if (delay === undefined) return;
-    devSnapshotAttempts += 1;
-    devSnapshotTimer = options.scheduler.setTimeout(() => {
-      devSnapshotTimer = null;
-      if (waitingForDevSnapshot()) void state.requestSnapshot("等待本机开发版主机上线");
+  function retryBaselineSnapshot(code: RemoteErrorCode): void {
+    if (code !== "host_offline" || !waitingForBaselineSnapshot()) {
+      pendingPairedHostId = null;
+      return;
+    }
+    if (baselineSnapshotTimer !== null) return;
+    const delay = BASELINE_SNAPSHOT_RETRY_DELAYS[baselineSnapshotAttempts];
+    if (delay === undefined) {
+      pendingPairedHostId = null;
+      return;
+    }
+    baselineSnapshotAttempts += 1;
+    baselineSnapshotTimer = options.scheduler.setTimeout(() => {
+      baselineSnapshotTimer = null;
+      if (waitingForBaselineSnapshot()) {
+        void state.requestSnapshot(options.lockHostId === true ? "等待本机开发版主机上线" : "等待主机上线");
+      }
     }, delay);
   }
 
@@ -227,6 +249,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
   const socket = createRelaySocket({
     adminSocketUrl: options.adminSocketUrl,
     clientVersion: options.clientVersion,
+    showRelayCloseReason: options.showRelayCloseReason,
     getAccessToken: () => credential.getAccessToken(),
     createSocket: options.createSocket,
     scheduler: options.scheduler,
@@ -236,7 +259,15 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     handlers: {
       ...options.handlers,
       onStatusChange(snapshot) {
-        if (snapshot.status !== "online" || snapshot.suspended) clearDevSnapshotRetry();
+        if (snapshot.status !== "online" || snapshot.suspended) clearBaselineSnapshotRetry();
+        if (
+          snapshot.status === "signedOut" ||
+          snapshot.status === "forbidden" ||
+          snapshot.status === "incompatible" ||
+          snapshot.status === "offline"
+        ) {
+          pendingPairedHostId = null;
+        }
         // Mirror the socket snapshot into the connection store so a page reads one source of
         // truth: status/reason/limits from the socket, plus the resync and diagnostic fields
         // `adminState` maintains. Without this a page would have to subscribe to both.
@@ -265,8 +296,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
         options.handlers?.onAuthOk?.(frame);
         // A connection is only useful once it has a baseline: resume from the last completely
         // applied seq, or take the snapshot when there is nothing to resume from.
-        clearDevSnapshotRetry();
-        devSnapshotAttempts = 0;
+        resetBaselineSnapshotRetry();
         state.onAuthenticated();
         flushPendingRemoteReads();
       },
@@ -286,8 +316,18 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
           listener(frame as SnapshotFrame);
         }
       },
-      onDisconnected() {
-        options.handlers?.onDisconnected?.();
+      onDisconnected(event) {
+        options.handlers?.onDisconnected?.(event);
+        // A Relay that predates conversation.markRead closes with 1000/handler_exit before
+        // routing the write. Some WeChat runtimes omit the reason from the close event.
+        if (
+          remoteReadSyncAvailable === null &&
+          inFlightRemoteReadIds.size > 0 &&
+          event?.code === 1000 &&
+          (!event.reason || event.reason === "handler_exit")
+        ) {
+          disableRemoteReadSync();
+        }
         // Fail every in-flight request now: once the transport is gone its outcome is unknown
         // and must be re-read, never assumed and never blindly retried.
         rpcClient.rejectAll(DISCONNECTED_FAILURE);
@@ -357,7 +397,13 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     getHostId: () => hostTarget.getHostId(),
     canSend: () => socket.getSnapshot().status === "online",
     nowMs: () => Date.now(),
-    onSnapshotError: retryDevSnapshot
+    onSnapshotError: retryBaselineSnapshot,
+    onSnapshotAccepted: (hostId) => {
+      resetBaselineSnapshotRetry();
+      if (pendingPairedHostId === hostId) {
+        pendingPairedHostId = null;
+      }
+    }
   });
 
   /**
@@ -379,64 +425,81 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     canWrite: canWriteNow,
     isoNow: options.isoNow
   });
+  const queuedRemoteReadIds = new Set<RemoteId>();
   const pendingRemoteReadIds = new Set<RemoteId>();
   const inFlightRemoteReadIds = new Set<RemoteId>();
-  const reSyncRemoteReadIds = new Set<RemoteId>();
   const lastSyncedReadAtMs = new Map<RemoteId, number>();
-  const MAX_PENDING_REMOTE_READS = 50;
+  // Reserve RPC slots for conversation loads, sends, and other Home actions during a batch.
+  const maxInFlightRemoteReads = Math.max(1, Math.min(8, (options.maxPending ?? DEFAULT_MAX_PENDING) - 1));
   const READ_SYNC_DEDUPE_MS = 2_000;
+  let remoteReadRevision = 0;
+  let remoteReadSyncAvailable: boolean | null = null;
 
   function clearRemoteReadSyncState(): void {
+    remoteReadRevision += 1;
+    remoteReadSyncAvailable = null;
+    queuedRemoteReadIds.clear();
     pendingRemoteReadIds.clear();
     inFlightRemoteReadIds.clear();
-    reSyncRemoteReadIds.clear();
     lastSyncedReadAtMs.clear();
+  }
+
+  function disableRemoteReadSync(): void {
+    remoteReadSyncAvailable = false;
+    queuedRemoteReadIds.clear();
+    pendingRemoteReadIds.clear();
   }
 
   function queuePendingRemoteRead(conversationId: RemoteId): void {
     pendingRemoteReadIds.delete(conversationId);
     pendingRemoteReadIds.add(conversationId);
-    while (pendingRemoteReadIds.size > MAX_PENDING_REMOTE_READS) {
+    while (pendingRemoteReadIds.size > MAX_CONVERSATION_ITEMS) {
       const oldest = pendingRemoteReadIds.values().next().value;
       if (oldest === undefined) break;
       pendingRemoteReadIds.delete(oldest);
     }
   }
 
-  function syncRemoteRead(conversationId: RemoteId, force: boolean): void {
-    if (disposed || !isValidRemoteId(conversationId)) {
-      return;
-    }
-    const targetHostId = hostTarget.getHostId();
-    if (targetHostId === null || options.canWrite?.() !== true) {
+  function enqueueRemoteRead(conversationId: RemoteId, force: boolean): void {
+    if (
+      disposed || remoteReadSyncAvailable === false || hostTarget.getHostId() === null ||
+      options.canWrite?.() !== true || !isValidRemoteId(conversationId)
+    ) {
       return;
     }
     if (!canWriteNow()) {
       queuePendingRemoteRead(conversationId);
       return;
     }
-    if (inFlightRemoteReadIds.has(conversationId)) {
-      if (force) {
-        reSyncRemoteReadIds.add(conversationId);
-      }
-      return;
-    }
     const lastSynced = lastSyncedReadAtMs.get(conversationId);
-    if (!force && lastSynced !== undefined && Date.now() - lastSynced < READ_SYNC_DEDUPE_MS) {
+    if (!force && (
+      inFlightRemoteReadIds.has(conversationId) ||
+      (lastSynced !== undefined && Date.now() - lastSynced < READ_SYNC_DEDUPE_MS)
+    )) {
       return;
     }
+    queuedRemoteReadIds.add(conversationId);
+  }
+
+  function sendRemoteRead(conversationId: RemoteId): void {
     pendingRemoteReadIds.delete(conversationId);
     inFlightRemoteReadIds.add(conversationId);
     const startEpoch = sessionEpoch;
+    const revision = remoteReadRevision;
     void writes
       .markConversationRead({ conversationId })
       .then((outcome) => {
-        if (disposed || startEpoch !== sessionEpoch || hostTarget.getHostId() !== targetHostId) {
+        if (startEpoch !== sessionEpoch || revision !== remoteReadRevision || remoteReadSyncAvailable === false) {
           return;
         }
         if (outcome.ok) {
+          remoteReadSyncAvailable = true;
           lastSyncedReadAtMs.set(conversationId, Date.now());
           stores.conversations.markRead(conversationId, outcome.ack.readAt);
+          return;
+        }
+        if (outcome.error.code === "method_not_allowed" && outcome.receipt !== null) {
+          disableRemoteReadSync();
           return;
         }
         if (
@@ -450,27 +513,29 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
         }
       })
       .finally(() => {
+        if (revision !== remoteReadRevision) return;
         inFlightRemoteReadIds.delete(conversationId);
-        if (
-          reSyncRemoteReadIds.delete(conversationId) &&
-          !disposed &&
-          startEpoch === sessionEpoch &&
-          hostTarget.getHostId() === targetHostId
-        ) {
-          syncRemoteRead(conversationId, true);
-        }
+        flushQueuedRemoteReads();
       });
   }
 
+  function flushQueuedRemoteReads(): void {
+    if (disposed || !canWriteNow()) return;
+    for (const id of queuedRemoteReadIds) {
+      if (inFlightRemoteReadIds.size >= maxInFlightRemoteReads) return;
+      if (inFlightRemoteReadIds.has(id)) continue;
+      queuedRemoteReadIds.delete(id);
+      sendRemoteRead(id);
+    }
+  }
+
   function flushPendingRemoteReads(): void {
-    if (disposed || !canWriteNow() || pendingRemoteReadIds.size === 0) {
-      return;
+    if (disposed || !canWriteNow()) return;
+    for (const id of pendingRemoteReadIds) {
+      queuedRemoteReadIds.add(id);
     }
-    const ids = [...pendingRemoteReadIds];
     pendingRemoteReadIds.clear();
-    for (const id of ids) {
-      syncRemoteRead(id, true);
-    }
+    flushQueuedRemoteReads();
   }
 
   const creations = createConversationCreateFlow(writes, stores.conversations);
@@ -527,6 +592,8 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
         // Re-selecting the same host must not wipe the caches it just filled.
         return target;
       }
+      resetBaselineSnapshotRetry();
+      pendingPairedHostId = null;
       // Caches are host-scoped: the previous host's entities must not survive the switch.
       state.onHostChanged(previous, target.hostId);
       if (previous !== null) {
@@ -556,17 +623,25 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
         return;
       }
       socket.connect(reason);
+      if (waitingForBaselineSnapshot()) {
+        resetBaselineSnapshotRetry();
+        void state.requestSnapshot(reason);
+      }
     },
 
     close(reason) {
       // Persist before the connection goes away: a cursor saved at a snapshot boundary is what
       // makes the next session's recovery cheap (and it is never used without entities anyway).
+      resetBaselineSnapshotRetry();
+      pendingPairedHostId = null;
       state.flush();
       socket.close(reason);
     },
 
     signOut(reason) {
       sessionEpoch += 1;
+      resetBaselineSnapshotRetry();
+      pendingPairedHostId = null;
       socket.close(reason);
       // Both layers: the credential owner drops a persisted WeChat session, and the transport's
       // own DEV session is cleared as well, so no combination can survive an explicit sign-out.
@@ -585,15 +660,16 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
 
     notifyForeground() {
       socket.notifyForeground();
-      if (devSnapshotTimer === null && waitingForDevSnapshot()) {
-        void state.requestSnapshot("恢复本机开发版快照");
+      if (baselineSnapshotTimer === null && waitingForBaselineSnapshot()) {
+        baselineSnapshotAttempts = 0;
+        void state.requestSnapshot(options.lockHostId === true ? "恢复本机开发版快照" : "恢复主机快照");
       }
     },
 
     notifyBackground() {
       // WeChat may reclaim the app here; the cursor is persisted while it is still accurate.
       state.flush();
-      clearDevSnapshotRetry();
+      clearBaselineSnapshotRetry();
       socket.notifyBackground();
     },
 
@@ -646,7 +722,8 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
 
     dispose() {
       disposed = true;
-      clearDevSnapshotRetry();
+      clearBaselineSnapshotRetry();
+      pendingPairedHostId = null;
       sessionEpoch += 1;
       state.flush();
       socket.close("dispose");
@@ -661,6 +738,8 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
 
     suspend() {
       sessionEpoch += 1;
+      clearBaselineSnapshotRetry();
+      pendingPairedHostId = null;
       // Reversible detach, not sign-out: closing the socket already settles in-flight RPCs and
       // marks sends `unknown` (key and draft preserved). Do NOT call `sends.onSessionEnded()` —
       // that is sign-out cleanup and would destroy the state we promised to restore.
@@ -681,7 +760,24 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     canWrite: canWriteNow,
     markConversationRead(conversationId, readOptions) {
       stores.conversations.markRead(conversationId);
-      syncRemoteRead(conversationId, readOptions?.force === true);
+      enqueueRemoteRead(conversationId, readOptions?.force === true);
+      flushQueuedRemoteReads();
+    },
+    markConversationsRead(conversationIds) {
+      stores.conversations.markManyRead(conversationIds);
+      for (const id of conversationIds) {
+        enqueueRemoteRead(id, true);
+      }
+      flushQueuedRemoteReads();
+    },
+    noteHostJustPaired(hostId) {
+      if (!disposed && !suspended && hostTarget.getHostId() === hostId && !resume.state(hostId).materialized) {
+        pendingPairedHostId = hostId;
+      }
+    },
+    isAwaitingPairedHost(hostId) {
+      const target = hostId === undefined ? hostTarget.getHostId() : hostId;
+      return !disposed && !suspended && target !== null && pendingPairedHostId === target && !resume.state(target).materialized;
     },
     state,
     resume,

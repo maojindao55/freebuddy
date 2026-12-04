@@ -1083,6 +1083,70 @@ describe("W5 home page controls", () => {
     });
   });
 
+  test("Home marks every visible unread conversation read and syncs large batches without saturating RPC", async () => {
+    const { h, runtime, controller, last } = await homeFixture();
+    const unreadIds = Array.from({ length: 40 }, (_, index) => `unread-${index}`);
+    for (const id of unreadIds) {
+      h.stores.conversations.markUnread(id, "message", ISOTIME);
+    }
+    h.stores.conversations.markUnread(CONVERSATION, "message", ISOTIME);
+    assert.equal(last().unreadConversations.length, unreadIds.length);
+
+    controller.markAllRead();
+    assert.equal(last().unreadConversations.length, 0);
+    assert.equal(last().activeRuns.length, 1);
+    assert.equal(last().pendingDecisions.length, 1);
+    assert.deepEqual(runtime.navigations, []);
+    assert.deepEqual(h.stores.conversations.getState().unreadConversations, {
+      [CONVERSATION]: { kind: "message", at: ISOTIME }
+    });
+    controller.markAllRead();
+    assert.deepEqual(runtime.toasts, ["已全部标为已读"]);
+
+    const syncedIds: string[] = [];
+    while (syncedIds.length < unreadIds.length) {
+      await tick();
+      const batch = h.requests("conversation.markRead").slice(syncedIds.length);
+      assert.ok(batch.length > 0 && batch.length < 32, "each batch leaves room for other RPCs");
+      for (const frame of batch) {
+        const { conversationId } = (frame.payload as { params: { conversationId: string } }).params;
+        syncedIds.push(conversationId);
+        h.hub.deliver(rpcResponseFrame(HOST, frame.id as string, { conversationId, readAt: ISOTIME }));
+      }
+    }
+    await tick();
+    assert.deepEqual(syncedIds, unreadIds);
+    assert.equal(h.requests("conversation.markRead").length, unreadIds.length);
+  });
+
+  test("an old Relay closing during markRead does not replay the batch after reconnecting", async () => {
+    for (const reason of ["handler_exit", ""]) {
+      const { h, controller } = await homeFixture();
+      for (let index = 0; index < 12; index += 1) {
+        h.stores.conversations.markUnread(`unread-${index}`, "message", ISOTIME);
+      }
+      controller.markAllRead();
+      await tick();
+      const sentBeforeClose = h.requests("conversation.markRead").length;
+      assert.ok(sentBeforeClose > 0 && sentBeforeClose < 12);
+
+      h.hub.last().fireClose(1000, reason);
+      await tick();
+      h.scheduler.advance(800);
+      h.hub.last().fireOpen();
+      h.hub.deliver(adminAuthOkFrame());
+      await h.pumpReads();
+      assert.equal(h.connection.getSnapshot().status, "online");
+
+      h.stores.conversations.markUnread("another-unread", "message", ISOTIME);
+      controller.markAllRead();
+      await tick();
+      assert.deepEqual(h.stores.conversations.getState().unreadConversations, {});
+      assert.equal(h.requests("conversation.markRead").length, sentBeforeClose);
+      h.connection.dispose();
+    }
+  });
+
   test("chat view syncs conversation.markRead on open and when new replies arrive while viewing", async () => {
     const h = writableHarness();
     await h.boot();

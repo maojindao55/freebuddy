@@ -86,8 +86,8 @@
 
     <block wx:if="{{!hasHost}}">
       <view class="empty-box home-empty" wx:if="{{selectedHostId}}">
-        <view class="empty-title">正在等待电脑连接</view>
-        <view class="empty-desc">确认电脑已开机，且 FreeBuddy 正在运行。</view>
+        <view class="empty-title">{{awaitingPairedHost ? '配对成功，正在连接电脑' : '正在等待电脑连接'}}</view>
+        <view class="empty-desc">{{awaitingPairedHost ? '电脑上线后会自动刷新页面，通常只需几秒。' : '确认电脑已开机，且 FreeBuddy 正在运行。'}}</view>
       </view>
 
       <view class="empty-box home-empty" wx:else>
@@ -102,7 +102,7 @@
           class="btn btn--primary"
           wx:if="{{selectedHostId}}"
           bindtap="onReconnect"
-        >重连电脑</button>
+        >{{awaitingPairedHost ? '立即刷新' : '重连电脑'}}</button>
         <button
           class="btn btn--primary"
           wx:elif="{{canOpenPairing}}"
@@ -207,8 +207,11 @@
 
   <block wx:if="{{unreadConversations.length}}">
     <view class="group-label home-section-label">
-      <text>未读会话</text>
-      <view class="badge badge--unread">{{unreadConversations.length}}</view>
+      <view class="home-unread-heading">
+        <text>未读会话</text>
+        <view class="badge badge--unread">{{unreadConversations.length}}</view>
+      </view>
+      <button class="btn btn--ghost btn--sm" bindtap="onMarkAllRead">一键已读</button>
     </view>
     <view class="project-sheet home-conv-sheet">
       <view class="conv-list">
@@ -268,11 +271,19 @@
       <view class="badge badge--ok">{{activeTasks.length}}</view>
     </view>
     <view class="row-list">
-      <view class="row" wx:for="{{activeTasks}}" wx:key="id">
+      <view
+        class="row {{item.canOpen ? 'row--tap' : ''}}"
+        hover-class="{{item.canOpen ? 'row--hover' : 'none'}}"
+        wx:for="{{activeTasks}}"
+        wx:key="id"
+        data-task-id="{{item.id}}"
+        bindtap="onOpenTask"
+      >
         <view class="row-main">
           <view class="row-title">{{item.title}}</view>
           <view class="row-subtitle mono">{{item.subtitle}}</view>
         </view>
+        <view class="icon-chevron icon-chevron--right" wx:if="{{item.canOpen}}" />
       </view>
     </view>
   </view>

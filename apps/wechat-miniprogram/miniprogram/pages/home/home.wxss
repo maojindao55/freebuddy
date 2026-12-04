@@ -194,6 +194,12 @@
   margin-top: 4rpx;
 }
 
+.home-unread-heading {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
 .home-conv-sheet {
   margin-bottom: 22rpx;
   border-color: var(--border);

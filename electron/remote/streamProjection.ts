@@ -74,19 +74,8 @@ function redactSecretsAndPaths(value: string, roots: readonly string[]): string 
     .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{16,}\b/gi, "$1 [redacted]");
 }
 
-function sliceCodePoints(value: string, maxChars: number): string {
-  if (value.length <= maxChars) return value;
-  let result = "";
-  let count = 0;
-  for (const character of value) {
-    if (count + character.length > maxChars) break;
-    result += character;
-    count += character.length;
-  }
-  return result;
-}
-
-function truncateUtf8Bytes(value: string, maxBytes: number): string {
+export function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
   if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
   let bytes = 0;
   let result = "";
@@ -129,14 +118,14 @@ function projectEditPath(rawPath: string, roots: readonly string[]): string {
   if (!trimmed) return "[local-path]";
   if (path.isAbsolute(trimmed) || /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\")) {
     const rel = relativeToRoots(trimmed, roots);
-    if (rel) return sliceCodePoints(rel, 1024) || "[local-path]";
+    if (rel) return truncateUtf8Bytes(rel, 1024).trim() || "[local-path]";
     return "[local-path]";
   }
   const normalized = trimmed.split("\\").join("/").replace(/^\.\//, "");
   if (!normalized || normalized === ".." || normalized.startsWith("../")) {
     return "[local-path]";
   }
-  return sliceCodePoints(redactSecretsAndPaths(normalized, roots), 1024) || "[local-path]";
+  return truncateUtf8Bytes(redactSecretsAndPaths(normalized, roots), 1024).trim() || "[local-path]";
 }
 
 function previewInput(input: unknown, roots: readonly string[]): string | undefined {
@@ -152,18 +141,18 @@ function previewInput(input: unknown, roots: readonly string[]): string | undefi
     }
   }
   if (!raw) return undefined;
-  const sanitized = sliceCodePoints(redactSecretsAndPaths(raw, roots), 4096).trim();
+  const sanitized = truncateUtf8Bytes(redactSecretsAndPaths(raw, roots), 4096).trim();
   return sanitized || undefined;
 }
 
-/** Sanitizes and bounds a remote summary string (decision summary, tool label, etc.). */
+/** Sanitizes and bounds a remote summary string (decision summary, tool label, etc.) by UTF-8 bytes. */
 export function sanitizeRemoteSummaryText(
   value: string,
-  maxChars: number,
+  maxBytes: number,
   options?: { cwd?: string; workspaceRoots?: readonly string[] }
 ): string {
   const roots = normalizeRoots(options);
-  return sliceCodePoints(redactSecretsAndPaths(value, roots), maxChars).trim();
+  return truncateUtf8Bytes(redactSecretsAndPaths(value, roots), maxBytes).trim();
 }
 
 /** Projects internal `CliStreamItem[]` entries into bounded, redacted protocol `RemoteStreamItem[]` entries. */
@@ -217,7 +206,7 @@ export function projectRemoteStreamItems(
       }
 
       case "tool-call": {
-        const tool = sliceCodePoints(redactSecretsAndPaths(String(item.tool ?? ""), roots), 128).trim() || "tool";
+        const tool = truncateUtf8Bytes(redactSecretsAndPaths(String(item.tool ?? ""), roots), 128).trim() || "tool";
         const id = asRemoteId(item.id);
         const status = typeof item.status === "string" && TOOL_CALL_STATUSES.has(item.status)
           ? (item.status as "pending" | "running" | "completed" | "failed")
@@ -238,7 +227,7 @@ export function projectRemoteStreamItems(
       }
 
       case "tool-result": {
-        const tool = sliceCodePoints(redactSecretsAndPaths(String(item.tool ?? ""), roots), 128).trim() || "tool";
+        const tool = truncateUtf8Bytes(redactSecretsAndPaths(String(item.tool ?? ""), roots), 128).trim() || "tool";
         const id = asRemoteId(item.id);
         const sanitized = redactSecretsAndPaths(typeof item.content === "string" ? item.content : "", roots);
         const content = truncateUtf8Bytes(sanitized, DEFAULT_MAX_CHUNK_BYTES);
@@ -254,7 +243,7 @@ export function projectRemoteStreamItems(
 
       case "command": {
         if (typeof item.command !== "string") break;
-        const command = sliceCodePoints(redactSecretsAndPaths(item.command, roots), 4096).trim();
+        const command = truncateUtf8Bytes(redactSecretsAndPaths(item.command, roots), 4096).trim();
         if (!command) break;
         projected.push({ kind: "command", command });
         break;
@@ -331,7 +320,7 @@ export function projectRemoteStreamItems(
       }
 
       case "error": {
-        const message = sliceCodePoints(redactSecretsAndPaths(String(item.message ?? ""), roots), 512).trim() ||
+        const message = truncateUtf8Bytes(redactSecretsAndPaths(String(item.message ?? ""), roots), 512).trim() ||
           "Agent run error.";
         projected.push({
           kind: "error",

@@ -80,9 +80,25 @@ describe("connection banner", () => {
     const backoff = buildConnectionBanner(
       connectionState("backoff", { nextRetryInMs: 4_000 })
     );
-    assert.equal(backoff.tone, "warn");
+    assert.equal(backoff.tone, "neutral");
     assert.equal(backoff.canReconnect, true);
     assert.match(backoff.detail, /4 秒后重试/);
+  });
+
+  test("backoff, connecting and authenticating share one label and tone", () => {
+    const views = (["backoff", "connecting", "authenticating"] as const).map((status) =>
+      buildConnectionBanner(connectionState(status))
+    );
+    assert.equal(new Set(views.map((banner) => `${banner.tone}:${banner.label}`)).size, 1);
+  });
+
+  test("only states that resolve on their own float over the page", () => {
+    for (const status of ["backoff", "connecting", "authenticating", "offline"] as const) {
+      assert.equal(buildConnectionBanner(connectionState(status)).floating, true, status);
+    }
+    for (const status of ["signedOut", "forbidden", "incompatible"] as const) {
+      assert.equal(buildConnectionBanner(connectionState(status)).floating, false, status);
+    }
   });
 
   test("forbidden is terminal, needs a credential and never auto-retries", () => {

@@ -112,7 +112,8 @@ function sameBanner(a: ConnectionBanner, b: ConnectionBanner): boolean {
     a.detail === b.detail &&
     a.canReconnect === b.canReconnect &&
     a.needsCredential === b.needsCredential &&
-    a.terminal === b.terminal
+    a.terminal === b.terminal &&
+    a.floating === b.floating
   );
 }
 

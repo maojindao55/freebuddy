@@ -49,7 +49,8 @@ Page({
       detail: "",
       canReconnect: false,
       needsCredential: true,
-      terminal: true
+      terminal: true,
+      floating: false
     },
     conversationId: "",
     title: "",

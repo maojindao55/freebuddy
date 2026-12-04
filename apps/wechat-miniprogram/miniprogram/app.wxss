@@ -398,6 +398,70 @@ button::after {
   word-break: break-word;
 }
 
+/*
+ * Transient connection states float over the page instead of pushing content down, appear only
+ * after 1.5s (a quick reconnect removes the node before it is ever seen) and stay one line tall.
+ * `visibility` in the first keyframe keeps the invisible bar from swallowing taps meanwhile.
+ */
+.banner--float {
+  position: fixed;
+  top: 16rpx;
+  left: 28rpx;
+  right: 28rpx;
+  z-index: 25;
+  margin-bottom: 0;
+  min-height: 72rpx;
+  box-sizing: border-box;
+  box-shadow: 0 8rpx 24rpx rgba(15, 23, 42, 0.1);
+  animation: banner-float-in 200ms ease-out 1500ms both;
+}
+
+.banner--float.banner--warn {
+  background: linear-gradient(var(--warn-bg-subtle), var(--warn-bg-subtle)), var(--bg-card);
+}
+
+.banner--float.banner--error,
+.banner--float.banner--err {
+  background: linear-gradient(var(--danger-bg-subtle), var(--danger-bg-subtle)), var(--bg-card);
+}
+
+.banner--float.banner--neutral,
+.banner--float.banner--muted {
+  background: linear-gradient(var(--neutral-bg), var(--neutral-bg)), var(--bg-card);
+}
+
+.banner--float .banner-body {
+  display: flex;
+  align-items: baseline;
+  gap: 12rpx;
+}
+
+.banner--float .banner-title {
+  flex-shrink: 0;
+}
+
+.banner--float .banner-detail {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes banner-float-in {
+  from {
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-8rpx);
+  }
+  to {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+  }
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

@@ -10,7 +10,7 @@
     <text class="demo-banner__action" hover-class="row--hover" bindtap="onExitDemo">连接真实电脑</text>
   </view>
 
-  <view class="banner banner--{{banner.tone}}" wx:if="{{banner.tone !== 'ok'}}">
+  <view class="banner banner--{{banner.tone}} {{banner.floating ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}">
     <view class="banner-dot" />
     <view class="banner-body">
       <view class="banner-title">{{banner.label}}</view>

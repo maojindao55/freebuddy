@@ -342,7 +342,9 @@ test('actual IPC handlers acknowledge the outbox only after launch and release t
       return new Promise(resolve=>{finish=()=>{c.db.prepare("UPDATE cli_tasks SET status = 'done' WHERE id = ?").run(args.sessionId);onEvent({type:'done',exitCode:0});owners.clearSessionOwner(args.sessionId);resolve();};});
     },
     callerCanAccessMessage:c.conversations.callerCanAccessMessage,updateMessage:c.conversations.updateMessage,
-    safeSendToWebContents:()=>{},channelName:id=>id
+    safeSendToWebContents:()=>{},channelName:id=>id,
+    getOwnerUser:()=>({id:'alice'}),
+    startDesktopRun:()=>{},onDesktopRunEvent:()=>{},cancelDesktopRun:()=>{},finishDesktopRunForMessage:()=>{}
   };
   async function handler(channel){
     let callback;

@@ -6,6 +6,7 @@ import type { RelayClient } from "./relayClient.js";
 import { AdminDispatcher } from "./adminDispatcher.js";
 import { EventRingBuffer, type RemoteEventInput } from "./eventRingBuffer.js";
 import { SnapshotService, type HostStatusSource, type SnapshotRuntimeState } from "./snapshotService.js";
+import { truncateUtf8Bytes } from "./streamProjection.js";
 import type { DevConversationSendHandler } from "./devConversationSend.js";
 import type { TurnWriteDispatcher } from "./turnWriteDispatcher.js";
 import { isTurnWriteMethod } from "./turnWriteParams.js";
@@ -26,11 +27,11 @@ function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService)
   if (!name) return undefined;
   // Do not forward arbitrary internal payloads. Only stable IDs are allowed.
   const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
-  if (name === "conversation.updated" && typeof record.conversationId === "string") { const item = snapshots.conversation(record.conversationId); return item ? { name, data: { ...item } } : undefined; }
-  if (name === "message.updated" && typeof record.conversationId === "string") { const item = snapshots.messages(record.conversationId).at(-1); return item ? { name, data: { ...item } } : undefined; }
-  if (name === "task.updated" && typeof record.taskId === "string") { const item = snapshots.task(record.taskId); return item ? { name, data: item } : undefined; }
-  if (name === "workflow.updated" && typeof record.workflowId === "string") { const item = snapshots.workflows().find(x => x.workflowId === record.workflowId); return item ? { name, data: item } : undefined; }
-  if (name === "delegation.updated" && typeof record.delegationId === "string") { const item = snapshots.delegation(record.delegationId); return item ? { name, data: item } : undefined; }
+  if (name === "conversation.updated" && typeof record.conversationId === "string" && REMOTE_ID_RE.test(record.conversationId)) { const item = snapshots.conversation(record.conversationId); return item && REMOTE_ID_RE.test(item.conversationId) ? { name, data: { ...item } } : undefined; }
+  if (name === "message.updated" && typeof record.conversationId === "string" && REMOTE_ID_RE.test(record.conversationId)) { const item = snapshots.messages(record.conversationId).at(-1); return item && REMOTE_ID_RE.test(item.messageId) && REMOTE_ID_RE.test(item.conversationId) ? { name, data: { ...item } } : undefined; }
+  if (name === "task.updated" && typeof record.taskId === "string" && REMOTE_ID_RE.test(record.taskId)) { const item = snapshots.task(record.taskId); return item && REMOTE_ID_RE.test(item.taskId) ? { name, data: item } : undefined; }
+  if (name === "workflow.updated" && typeof record.workflowId === "string" && REMOTE_ID_RE.test(record.workflowId)) { const item = snapshots.workflows().find(x => x.workflowId === record.workflowId); return item && REMOTE_ID_RE.test(item.workflowId) ? { name, data: item } : undefined; }
+  if (name === "delegation.updated" && typeof record.delegationId === "string" && REMOTE_ID_RE.test(record.delegationId)) { const item = snapshots.delegation(record.delegationId); return item && REMOTE_ID_RE.test(item.delegationId) ? { name, data: item } : undefined; }
   if (
     name === "run.started" ||
     name === "run.stream" ||
@@ -83,7 +84,7 @@ function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService)
           conversationId: record.conversationId,
           error: {
             code: typeof err?.code === "string" ? err.code : "internal_error",
-            message: typeof err?.message === "string" ? err.message : "Agent run failed.",
+            message: (typeof err?.message === "string" ? truncateUtf8Bytes(err.message, 512).trim() : "") || "Agent run failed.",
             retryable: typeof err?.retryable === "boolean" ? err.retryable : true
           }
         }

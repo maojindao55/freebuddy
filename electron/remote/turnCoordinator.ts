@@ -58,6 +58,12 @@ import {
   sessionTitleFromItems,
   shouldApplyAgentSessionTitle
 } from "../shared/conversationTitle.js";
+import {
+  getDesktopRunConversationId,
+  listActiveDesktopRuns,
+  stopDesktopRun,
+  wasDesktopRunStopped
+} from "./desktopRuns.js";
 
 type PermissionOutcome = { outcome: "selected"; optionId: string } | { outcome: "cancelled" };
 type AuthenticationOutcome = { outcome: "selected"; methodId: string } | { outcome: "cancelled" };
@@ -111,6 +117,10 @@ export interface TurnCoordinatorDependencies {
   getContextReferences(conversationId: string): ReturnType<typeof listResolvedConversationContextPayloads>;
   getContextPrompt(references: ReturnType<typeof listResolvedConversationContextPayloads>): string;
   getAdapterDefinition(adapter: string): ReturnType<typeof getAdapterDefinition>;
+  listDesktopRuns?(ownerId: string): RunSummary[];
+  getDesktopRunConversationId?(runId: string): string | undefined;
+  wasDesktopRunStopped?(runId: string): boolean;
+  stopDesktopRun?(runId: string, ownerId: string, killSession: (sessionId: string) => boolean): boolean;
 }
 
 interface PendingDecisionRecord {
@@ -259,7 +269,19 @@ export class RemoteTurnCoordinator {
 
   async stop(runId: string): Promise<boolean> {
     const turn = this.activeByRunId.get(runId);
-    if (!turn || turn.closing || turn.terminal) return false;
+    if (!turn) {
+      const desktopConversationId = this.dependencies.getDesktopRunConversationId?.(runId);
+      if (!desktopConversationId) return false;
+      const stop = await this.dependencies.loadStop();
+      const owner = this.getEnabledOwner();
+      if (!owner) return false;
+      return this.dependencies.runAsOwner(owner.id, () => {
+        const conv = this.dependencies.requireOwnedConversation(desktopConversationId);
+        if (!conv || (conv.ownerId !== null && conv.ownerId !== undefined && conv.ownerId !== owner.id)) return false;
+        return this.dependencies.stopDesktopRun?.(runId, owner.id, stop) ?? false;
+      });
+    }
+    if (turn.closing || turn.terminal) return false;
     // Resolve the runtime before checking current access so authorization and stop are synchronous.
     const stop = await this.dependencies.loadStop();
     if (turn.closing || turn.terminal) return false;
@@ -310,9 +332,11 @@ export class RemoteTurnCoordinator {
     const owner = this.getEnabledOwner();
     if (!owner) return [];
     const runs: RunSummary[] = [];
+    const seen = new Set<string>();
     for (const turn of this.activeByRunId.values()) {
       if (turn.ownerId !== owner.id || turn.closing || turn.terminal || turn.stopped) continue;
       if (!REMOTE_ID_RE.test(turn.runId) || !REMOTE_ID_RE.test(turn.conversationId)) continue;
+      seen.add(turn.runId);
       runs.push({
         runId: turn.runId,
         conversationId: turn.conversationId,
@@ -320,6 +344,12 @@ export class RemoteTurnCoordinator {
         status: "running",
         startedAt: turn.startedAt
       });
+    }
+    for (const run of this.dependencies.listDesktopRuns?.(owner.id) ?? []) {
+      if (seen.has(run.runId)) continue;
+      if (!REMOTE_ID_RE.test(run.runId) || !REMOTE_ID_RE.test(run.conversationId)) continue;
+      seen.add(run.runId);
+      runs.push(run);
     }
     return runs;
   }
@@ -347,11 +377,19 @@ export class RemoteTurnCoordinator {
   }
 
   wasStopped(runId: string): boolean {
-    return Boolean(this.activeByRunId.get(runId)?.stopped || this.recentStoppedRunIds.has(runId));
+    return Boolean(
+      this.activeByRunId.get(runId)?.stopped ||
+      this.recentStoppedRunIds.has(runId) ||
+      this.dependencies.wasDesktopRunStopped?.(runId)
+    );
   }
 
   getRunConversationId(runId: string): string | undefined {
-    return this.activeByRunId.get(runId)?.conversationId ?? this.recentRunConversations.get(runId);
+    return (
+      this.activeByRunId.get(runId)?.conversationId ??
+      this.recentRunConversations.get(runId) ??
+      this.dependencies.getDesktopRunConversationId?.(runId)
+    );
   }
 
   getRunContext(runId: string): {
@@ -904,7 +942,11 @@ const productionDependencies: TurnCoordinatorDependencies = {
   resolveWorkspaceRoots: resolveWorkspaceRootsForConversation,
   getContextReferences: listResolvedConversationContextPayloads,
   getContextPrompt: conversationContextPromptPrefix,
-  getAdapterDefinition
+  getAdapterDefinition,
+  listDesktopRuns: listActiveDesktopRuns,
+  getDesktopRunConversationId,
+  wasDesktopRunStopped,
+  stopDesktopRun
 };
 
 /** Constructed only inside the Electron main process; intentionally absent from the v1 RPC registry. */

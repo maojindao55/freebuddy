@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -50,7 +50,7 @@ const sha256 = createHash("sha256").update(source, "utf8").digest("hex");
 const HEADER_LINE_COUNT = 4;
 const header = [
   "// GENERATED FILE - DO NOT EDIT.",
-  `// Source: ${SOURCE_RELATIVE.split(join.sep).join("/")} (sha256 ${sha256})`,
+  `// Source: ${SOURCE_RELATIVE.split(sep).join("/")} (sha256 ${sha256})`,
   "// Wire authority: protocol/remote/v1",
   "// Regenerate with: npm run sync:protocol"
 ];
@@ -64,4 +64,4 @@ const output = `${header.join("\n")}\n${source}`;
 mkdirSync(dirname(targetPath), { recursive: true });
 writeFileSync(targetPath, output, "utf8");
 
-console.log(`[sync-protocol] ${TARGET_RELATIVE.split(join.sep).join("/")} <- ${SOURCE_RELATIVE.split(join.sep).join("/")} (sha256 ${sha256.slice(0, 12)})`);
+console.log(`[sync-protocol] ${TARGET_RELATIVE.split(sep).join("/")} <- ${SOURCE_RELATIVE.split(sep).join("/")} (sha256 ${sha256.slice(0, 12)})`);

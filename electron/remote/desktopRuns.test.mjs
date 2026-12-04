@@ -1,0 +1,332 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Database from "better-sqlite3";
+
+import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
+import { createRemoteTurnCoordinator } from "../../dist-electron/remote/turnCoordinator.js";
+import { createTurnWriteDispatcher } from "../../dist-electron/remote/turnWriteDispatcher.js";
+import {
+  finishDesktopRunForMessage,
+  markDesktopRunStopped,
+  onDesktopRunEvent,
+  resetDesktopRunsForTests,
+  startDesktopRun
+} from "../../dist-electron/remote/desktopRuns.js";
+import { appendMessage, createConversation, updateMessage } from "../../dist-electron/cli/conversations.js";
+import { insertTask, updateTaskStatus } from "../../dist-electron/cli/runtimeShared.js";
+import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
+import { createProject } from "../../dist-electron/cli/projects.js";
+import { createUser } from "../../dist-electron/cli/users.js";
+
+const HOST_ID = "host_desktop_runs";
+
+async function withEnv(run) {
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  resetDesktopRunsForTests();
+  try {
+    const { user: owner } = createUser({ username: "owner", password: "password123", isOwner: true });
+    const { user: other } = createUser({ username: "other", password: "password123", isOwner: false });
+    const project = createProject({ name: "Desktop Sync", folders: [process.cwd()], primaryPath: process.cwd() });
+    const conv = createConversation({
+      id: "conv_desktop_sync",
+      title: "Desktop Sync Chat",
+      agentId: "cli-agy-acp",
+      agentName: "Antigravity",
+      adapter: "agy-acp",
+      projectId: project.id,
+      ownerId: owner.id
+    });
+    return await run({ database, owner, other, conv });
+  } finally {
+    resetDesktopRunsForTests();
+    database.close();
+    setDbForTest(null);
+  }
+}
+
+test("desktop-initiated runs sync run.started, run.stream, snapshot activeRuns, and run.finished to remote host", async () => {
+  await withEnv(async ({ owner, other, conv }) => {
+    const coordinator = createRemoteTurnCoordinator({
+      loadStop: () => () => true
+    });
+    const sent = [];
+    const relay = { send: frame => { sent.push(frame); return true; } };
+    const host = createReadonlyRemoteHost({
+      hostId: HOST_ID,
+      status: () => ({
+        hostId: HOST_ID,
+        online: true,
+        appVersion: "test",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: coordinator.activeRuns().length,
+        pendingDecisionCount: coordinator.pendingDecisions().length,
+        activeTerminalCount: 0
+      }),
+      runtimeState: {
+        activeRuns: () => coordinator.activeRuns(),
+        pendingDecisions: () => coordinator.pendingDecisions()
+      }
+    });
+    const detach = host.attachEvents(relay);
+    try {
+      // Non-owner run must never leak to the owner's remote stream or snapshot.
+      startDesktopRun({
+        runId: "run_other_user",
+        conversationId: conv.id,
+        ownerId: other.id,
+        agentId: "cli-agy-acp"
+      });
+      assert.equal(sent.length, 0);
+      assert.equal(coordinator.activeRuns().length, 0);
+
+      // Owner desktop run starts with placeholder assistant message.
+      const assistantMsg = appendMessage({
+        id: "msg_desktop_asst_1",
+        conversationId: conv.id,
+        role: "assistant",
+        status: "running",
+        content: "[]",
+        taskId: "run_desktop_1"
+      });
+      startDesktopRun({
+        runId: "run_desktop_1",
+        conversationId: conv.id,
+        ownerId: owner.id,
+        agentId: "cli-agy-acp",
+        cwd: process.cwd(),
+        workspaceRoots: [process.cwd()]
+      });
+
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].type, "event");
+      assert.equal(sent[0].payload.name, "run.started");
+      assert.deepEqual(sent[0].payload.data, {
+        runId: "run_desktop_1",
+        conversationId: conv.id,
+        agentId: "cli-agy-acp"
+      });
+      assert.equal("ownerId" in sent[0].payload.data, false);
+
+      // Snapshot and activeRuns include the running desktop turn.
+      const snap = host.snapshots.snapshot();
+      assert.equal(snap.activeRuns.length, 1);
+      assert.equal(snap.activeRuns[0].runId, "run_desktop_1");
+      assert.equal(snap.activeRuns[0].conversationId, conv.id);
+      assert.equal(snap.host.activeRunCount, 1);
+
+      // Streamed ACP items are sanitized and forwarded as run.stream.
+      onDesktopRunEvent("run_desktop_1", {
+        type: "items",
+        items: [{ kind: "text", role: "assistant", content: "Working on ([App.tsx](file:///C:/Users/Alice/App.tsx#L1)) with token=secret123", append: true }]
+      });
+      const streamFrame = sent.find(frame => frame.payload?.name === "run.stream");
+      assert.ok(streamFrame, "expected run.stream event");
+      assert.equal(streamFrame.payload.data.runId, "run_desktop_1");
+      assert.equal(streamFrame.payload.data.index, 0);
+      assert.equal(streamFrame.payload.data.item.content, "Working on ([App.tsx]([local-path])) with token=[redacted]");
+
+      // `done` waits for cli:updateMessage so remote message.list sees the finalized content.
+      onDesktopRunEvent("run_desktop_1", { type: "done", exitCode: 0 });
+      assert.equal(sent.some(frame => frame.payload?.name === "run.finished"), false);
+      assert.equal(coordinator.activeRuns().length, 1);
+
+      // Once desktop renderer commits the final assistant message, run.finished fires.
+      updateMessage({
+        id: assistantMsg.id,
+        status: "done",
+        content: JSON.stringify([{ kind: "text", role: "assistant", content: "All done." }])
+      });
+      finishDesktopRunForMessage(assistantMsg.id, "done");
+
+      const finishedFrame = sent.find(frame => frame.payload?.name === "run.finished");
+      assert.ok(finishedFrame, "expected run.finished event");
+      assert.deepEqual(finishedFrame.payload.data, {
+        runId: "run_desktop_1",
+        conversationId: conv.id
+      });
+      assert.equal(coordinator.activeRuns().length, 0);
+    } finally {
+      detach();
+    }
+  });
+});
+
+test("remote run.stop cancels a desktop-initiated run without emitting duplicate run.stopped events", async () => {
+  await withEnv(async ({ owner, conv }) => {
+    const killedIds = [];
+    const coordinator = createRemoteTurnCoordinator({
+      loadStop: () => (sessionId) => {
+        killedIds.push(sessionId);
+        return true;
+      }
+    });
+    const writeDispatcher = createTurnWriteDispatcher({
+      hostId: HOST_ID,
+      authenticatedAdminId: `paired-admin:${HOST_ID}`,
+      coordinator,
+      notifyMessagesChanged: () => {},
+      notifyConversationsChanged: () => {}
+    });
+    const sent = [];
+    const relay = { send: frame => { sent.push(frame); return true; } };
+    const host = createReadonlyRemoteHost({
+      hostId: HOST_ID,
+      status: () => ({
+        hostId: HOST_ID,
+        online: true,
+        appVersion: "test",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: coordinator.activeRuns().length,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0
+      }),
+      writeDispatcher,
+      runtimeState: {
+        activeRuns: () => coordinator.activeRuns(),
+        pendingDecisions: () => []
+      }
+    });
+    const detach = host.attachEvents(relay);
+    try {
+      const assistantMsg = appendMessage({
+        id: "msg_desktop_stop_1",
+        conversationId: conv.id,
+        role: "assistant",
+        status: "running",
+        content: "[]",
+        taskId: "run_desktop_stop_1"
+      });
+      startDesktopRun({
+        runId: "run_desktop_stop_1",
+        conversationId: conv.id,
+        ownerId: owner.id,
+        agentId: "cli-agy-acp"
+      });
+
+      const now = Date.now();
+      host.onFrame({
+        v: 1,
+        type: "rpc.request",
+        id: "msg_stop_desktop_req",
+        hostId: HOST_ID,
+        sentAt: new Date(now).toISOString(),
+        expiresAt: new Date(now + 30_000).toISOString(),
+        idempotencyKey: "idem_stop_desktop_run_0001",
+        payload: { method: "run.stop", params: { runId: "run_desktop_stop_1" } }
+      }, relay);
+      await new Promise(resolve => setImmediate(resolve));
+
+      assert.deepEqual(killedIds, ["run_desktop_stop_1"], JSON.stringify(sent));
+      const resp = sent.find(frame => frame.type === "rpc.response" && frame.payload?.requestId === "msg_stop_desktop_req");
+      assert.equal(resp?.payload?.ok, true);
+      assert.deepEqual(resp?.payload?.result, { runId: "run_desktop_stop_1", status: "stopped" });
+      assert.equal(coordinator.activeRuns().length, 0);
+
+      // Desktop finalizes the killed message afterwards -> no duplicate run.stopped.
+      onDesktopRunEvent("run_desktop_stop_1", { type: "done", exitCode: -1 });
+      updateMessage({ id: assistantMsg.id, status: "killed", content: "[]" });
+      finishDesktopRunForMessage(assistantMsg.id, "killed");
+
+      const stoppedEvents = sent.filter(frame => frame.type === "event" && frame.payload?.name === "run.stopped");
+      assert.equal(stoppedEvents.length, 1);
+
+      // Desktop-side stop emits run.stopped cleanly too.
+      const msg2 = appendMessage({
+        id: "msg_desktop_stop_2",
+        conversationId: conv.id,
+        role: "assistant",
+        status: "running",
+        content: "[]",
+        taskId: "run_desktop_stop_2"
+      });
+      startDesktopRun({
+        runId: "run_desktop_stop_2",
+        conversationId: conv.id,
+        ownerId: owner.id
+      });
+      markDesktopRunStopped("run_desktop_stop_2");
+      onDesktopRunEvent("run_desktop_stop_2", { type: "done", exitCode: -1 });
+      updateMessage({ id: msg2.id, status: "killed", content: "[]" });
+      finishDesktopRunForMessage(msg2.id, "killed");
+
+      const desktopStopped = sent.filter(
+        frame => frame.type === "event" && frame.payload?.name === "run.stopped" && frame.payload?.data?.runId === "run_desktop_stop_2"
+      );
+      assert.equal(desktopStopped.length, 1);
+    } finally {
+      detach();
+    }
+  });
+});
+
+test("cli_tasks broadcasts task.updated on completion and snapshot deduplicates tasks already in activeRuns", async () => {
+  await withEnv(async ({ owner, conv }) => {
+    const coordinator = createRemoteTurnCoordinator({
+      loadStop: () => () => true
+    });
+    const sent = [];
+    const relay = { send: frame => { sent.push(frame); return true; } };
+    const host = createReadonlyRemoteHost({
+      hostId: HOST_ID,
+      status: () => ({
+        hostId: HOST_ID,
+        online: true,
+        appVersion: "test",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: coordinator.activeRuns().length,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0
+      }),
+      runtimeState: {
+        activeRuns: () => coordinator.activeRuns(),
+        pendingDecisions: () => []
+      }
+    });
+    const detach = host.attachEvents(relay);
+    try {
+      startDesktopRun({
+        runId: "run_task_dedup_1",
+        conversationId: conv.id,
+        ownerId: owner.id,
+        agentId: "cli-agy-acp"
+      });
+      insertTask({
+        sessionId: "run_task_dedup_1",
+        conversationId: conv.id,
+        agentId: "cli-agy-acp",
+        agentName: "Antigravity",
+        adapter: "agy-acp",
+        prompt: "Check home task deduplication"
+      }, "");
+      insertTask({
+        sessionId: "task_standalone_1",
+        agentId: "cli-agy-acp",
+        agentName: "Antigravity",
+        adapter: "agy-acp",
+        prompt: "Standalone background task"
+      }, "");
+
+      const snapWhileRunning = host.snapshots.snapshot();
+      assert.equal(snapWhileRunning.activeRuns.length, 1);
+      assert.deepEqual(
+        snapWhileRunning.activeTasks.map(item => item.taskId),
+        ["task_standalone_1"],
+        "snapshot.activeTasks omits runs already shown in activeRuns"
+      );
+
+      updateTaskStatus("task_standalone_1", "done", 0);
+      const taskDoneEvents = sent.filter(
+        frame => frame.type === "event" && frame.payload?.name === "task.updated" && frame.payload?.data?.taskId === "task_standalone_1"
+      );
+      assert.equal(taskDoneEvents.at(-1)?.payload?.data?.status, "completed");
+      assert.equal(host.snapshots.snapshot().activeTasks.length, 0);
+    } finally {
+      detach();
+    }
+  });
+});

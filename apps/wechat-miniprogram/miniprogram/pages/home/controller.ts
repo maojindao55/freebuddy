@@ -578,7 +578,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (run === undefined) {
         return;
       }
-      connection.stores.conversations.markRead(run.conversationId);
+      connection.markConversationRead(run.conversationId);
       runtime.navigateTo(chatRoute(run.conversationId));
     },
 
@@ -587,7 +587,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (unread === undefined) {
         return;
       }
-      connection.stores.conversations.markRead(unread.conversationId);
+      connection.markConversationRead(unread.conversationId);
       runtime.navigateTo(chatRoute(unread.conversationId));
     },
 

@@ -80,6 +80,8 @@ Read methods may omit `idempotencyKey`. Write methods must send `idempotencyKey`
 
 `conversation.models` returns the current model and available choices for the host owner's conversation. `conversation.setModel` accepts a choice ID from that list and saves it for the next turn. The host checks current availability and rejects changes during active runs.
 
+`conversation.markRead` clears the unread state for the host owner's conversation on the desktop client and returns the host timestamp (`readAt`) at which it was acknowledged.
+
 `terminal.snapshot` is a **write** method. Envelope schema requires `idempotencyKey` and `expiresAt` on `rpc.request` frames whose `payload.method` is in `WriteMethodName`, including `terminal.snapshot`.
 
 Host write replay is keyed by authenticated admin identity (from the connection, not a wire field) plus `hostId` / `method` / `idempotencyKey`. A duplicate write must **not** execute again. The host returns either the original `rpc.response` result (`ok: true`, same `result`) or `ok: false` with `error.code: "duplicate_request"` and `retryable: false`. Both outcomes are frozen in [`fixtures/runtime/write-idempotency-replay.json`](./fixtures/runtime/write-idempotency-replay.json). A new `messageId` / `runId` (or any other mutated result) is a forbidden re-execution.

@@ -312,6 +312,45 @@ export function clearMainWindowPresence(): void {
   latestPresence = null;
 }
 
+export function markMainWindowConversationRead(conversationId: string): boolean {
+  if (!latestPresence || !isNonEmptyString(conversationId)) return false;
+  const hadCompletedUnread = latestPresence.completedUnreadTasks.some(
+    (task) => task.id === conversationId
+  );
+  const hadUnreadEntry =
+    latestPresence.unreadConversations !== undefined &&
+    Object.prototype.hasOwnProperty.call(
+      latestPresence.unreadConversations,
+      conversationId
+    );
+  if (!hadCompletedUnread && !hadUnreadEntry) return false;
+
+  const completedUnreadTasks = hadCompletedUnread
+    ? latestPresence.completedUnreadTasks.filter(
+        (task) => task.id !== conversationId
+      )
+    : latestPresence.completedUnreadTasks;
+  let unreadConversations = latestPresence.unreadConversations;
+  if (hadUnreadEntry && unreadConversations) {
+    const nextUnread = { ...unreadConversations };
+    delete nextUnread[conversationId];
+    unreadConversations = nextUnread;
+  }
+  const unreadCount =
+    unreadConversations !== undefined
+      ? Object.keys(unreadConversations).length
+      : Math.max(0, latestPresence.unreadCount - (hadCompletedUnread ? 1 : 0));
+
+  latestPresence = {
+    ...latestPresence,
+    completedUnreadTasks,
+    ...(unreadConversations !== undefined ? { unreadConversations } : {}),
+    unreadCount,
+    updatedAt: new Date().toISOString()
+  };
+  return true;
+}
+
 export function formatMainWindowPresenceSummary(
   presence: MainWindowPresence
 ): string {

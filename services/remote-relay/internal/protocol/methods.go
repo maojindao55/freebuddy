@@ -28,6 +28,7 @@ var WriteMethods = map[string]struct{}{
 	"conversation.archive":   {},
 	"conversation.delete":    {},
 	"conversation.send":      {},
+	"conversation.markRead":  {},
 	"run.stop":               {},
 	"permission.respond":     {},
 	"authentication.respond": {},

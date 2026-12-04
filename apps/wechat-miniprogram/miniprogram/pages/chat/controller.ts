@@ -93,6 +93,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeSends: (() => void) | null = null;
   let unsubscribeRuns: (() => void) | null = null;
   let unsubscribeActions: (() => void) | null = null;
+  let unsubscribeEvents: (() => void) | null = null;
   const failedAgentIcons = new Set<string>();
   let modelPicker = EMPTY_MODEL_PICKER;
   let modelHostId = connection.getHostId();
@@ -257,6 +258,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const previous = lastStatus;
     lastStatus = status;
     if (status === "online" && previous !== "online") {
+      connection.markConversationRead(conversationId);
       void load(true);
       refreshModels();
     }
@@ -268,8 +270,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const previous = lastRunStatus;
     lastRunStatus = runStatus;
     if (
-      previous === "running" &&
-      (runStatus === "finished" || runStatus === "failed" || runStatus === "stopped")
+      (previous !== "running" && runStatus === "running") ||
+      (previous === "running" &&
+        (runStatus === "finished" || runStatus === "failed" || runStatus === "stopped"))
     ) {
       void load(true);
     }
@@ -301,6 +304,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       lastRunStatus = connection.stores.runs.latestRunForConversation(conversationId)?.status ?? null;
       pendingRefresh = false;
       connection.stores.conversations.setViewingConversation(conversationId, true);
+      connection.markConversationRead(conversationId);
       unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
       // The conversation title lives in another store and can be renamed on the host.
@@ -309,6 +313,23 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeSends = connection.sends.subscribe(render);
       unsubscribeRuns = connection.stores.runs.subscribe(handleRunsChange);
       unsubscribeActions = connection.actions.subscribe(render);
+      unsubscribeEvents = connection.onEvent((frame) => {
+        if (!started) {
+          return;
+        }
+        const name = frame.payload?.name;
+        const data = frame.payload?.data as { conversationId?: unknown; role?: unknown } | undefined;
+        if (data?.conversationId !== conversationId) {
+          return;
+        }
+        if (
+          (name === "message.created" && data.role === "assistant") ||
+          name === "run.finished" ||
+          name === "run.failed"
+        ) {
+          connection.markConversationRead(conversationId, { force: true });
+        }
+      });
       refreshModels();
       render();
       void load(true);
@@ -343,6 +364,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeRuns = null;
       unsubscribeActions?.();
       unsubscribeActions = null;
+      unsubscribeEvents?.();
+      unsubscribeEvents = null;
     },
 
     render,

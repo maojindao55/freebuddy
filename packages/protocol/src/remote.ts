@@ -80,6 +80,7 @@ export const WRITE_REMOTE_METHODS = [
   "conversation.archive",
   "conversation.delete",
   "conversation.send",
+  "conversation.markRead",
   "run.stop",
   "permission.respond",
   "authentication.respond",
@@ -382,6 +383,7 @@ export interface RemoteMethodParamsMap {
   "conversation.archive": { conversationId: RemoteId };
   "conversation.delete": { conversationId: RemoteId };
   "conversation.send": { conversationId: RemoteId; content: string };
+  "conversation.markRead": { conversationId: RemoteId };
   "run.stop": { runId: RemoteId };
   "permission.respond": { decisionId: RemoteId; allow: boolean };
   "authentication.respond": { decisionId: RemoteId; allow: boolean };
@@ -433,6 +435,10 @@ export interface RemoteMethodResultMap {
     conversationId: RemoteId;
     messageId: RemoteId;
     runId: RemoteId;
+  };
+  "conversation.markRead": {
+    conversationId: RemoteId;
+    readAt: RemoteTimestamp;
   };
   "run.stop": { runId: RemoteId; status: "stopped" };
   "permission.respond": { decisionId: RemoteId; resolved: true };
@@ -492,6 +498,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
     "run.finished",
     "run.failed"
   ],
+  "conversation.markRead": [],
   "run.stop": ["run.stopped"],
   "permission.respond": ["permission.resolved"],
   "authentication.respond": ["authentication.resolved"],

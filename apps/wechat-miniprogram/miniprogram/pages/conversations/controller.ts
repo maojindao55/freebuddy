@@ -414,6 +414,7 @@ export function createConversationsController(
       if (typeof conversationId !== "string" || conversationId.length === 0) {
         return;
       }
+      connection.markConversationRead(conversationId);
       runtime.navigateTo(chatRoute(conversationId));
     },
 

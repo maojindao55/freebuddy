@@ -44,6 +44,7 @@ import { createSendFlow, type SendFlow } from "./sendFlow";
 import {
   CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
+  isValidRemoteId,
   type SecureEntropy,
   type WriteRpcApi
 } from "./writeRpc";
@@ -166,6 +167,8 @@ export interface AdminConnection {
   readonly actions: ActionFlow;
   /** Full write gate, including online + selected host. */
   canWrite(): boolean;
+  /** Marks a conversation read locally and best-effort syncs the read state to the host. */
+  markConversationRead(conversationId: RemoteId, options?: { readonly force?: boolean }): void;
   /** Recovery + cache coordination. Pages read state from here, never from the socket. */
   readonly state: AdminState;
   readonly resume: ResumeManager;
@@ -265,6 +268,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
         clearDevSnapshotRetry();
         devSnapshotAttempts = 0;
         state.onAuthenticated();
+        flushPendingRemoteReads();
       },
       onEventFrame(frame) {
         options.handlers?.onEventFrame?.(frame);
@@ -375,6 +379,100 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     canWrite: canWriteNow,
     isoNow: options.isoNow
   });
+  const pendingRemoteReadIds = new Set<RemoteId>();
+  const inFlightRemoteReadIds = new Set<RemoteId>();
+  const reSyncRemoteReadIds = new Set<RemoteId>();
+  const lastSyncedReadAtMs = new Map<RemoteId, number>();
+  const MAX_PENDING_REMOTE_READS = 50;
+  const READ_SYNC_DEDUPE_MS = 2_000;
+
+  function clearRemoteReadSyncState(): void {
+    pendingRemoteReadIds.clear();
+    inFlightRemoteReadIds.clear();
+    reSyncRemoteReadIds.clear();
+    lastSyncedReadAtMs.clear();
+  }
+
+  function queuePendingRemoteRead(conversationId: RemoteId): void {
+    pendingRemoteReadIds.delete(conversationId);
+    pendingRemoteReadIds.add(conversationId);
+    while (pendingRemoteReadIds.size > MAX_PENDING_REMOTE_READS) {
+      const oldest = pendingRemoteReadIds.values().next().value;
+      if (oldest === undefined) break;
+      pendingRemoteReadIds.delete(oldest);
+    }
+  }
+
+  function syncRemoteRead(conversationId: RemoteId, force: boolean): void {
+    if (disposed || !isValidRemoteId(conversationId)) {
+      return;
+    }
+    const targetHostId = hostTarget.getHostId();
+    if (targetHostId === null || options.canWrite?.() !== true) {
+      return;
+    }
+    if (!canWriteNow()) {
+      queuePendingRemoteRead(conversationId);
+      return;
+    }
+    if (inFlightRemoteReadIds.has(conversationId)) {
+      if (force) {
+        reSyncRemoteReadIds.add(conversationId);
+      }
+      return;
+    }
+    const lastSynced = lastSyncedReadAtMs.get(conversationId);
+    if (!force && lastSynced !== undefined && Date.now() - lastSynced < READ_SYNC_DEDUPE_MS) {
+      return;
+    }
+    pendingRemoteReadIds.delete(conversationId);
+    inFlightRemoteReadIds.add(conversationId);
+    const startEpoch = sessionEpoch;
+    void writes
+      .markConversationRead({ conversationId })
+      .then((outcome) => {
+        if (disposed || startEpoch !== sessionEpoch || hostTarget.getHostId() !== targetHostId) {
+          return;
+        }
+        if (outcome.ok) {
+          lastSyncedReadAtMs.set(conversationId, Date.now());
+          stores.conversations.markRead(conversationId, outcome.ack.readAt);
+          return;
+        }
+        if (
+          outcome.error.code === "host_offline" ||
+          outcome.error.code === "rpc_timeout" ||
+          outcome.error.unknownOutcome === true
+        ) {
+          if (options.canWrite?.() === true) {
+            queuePendingRemoteRead(conversationId);
+          }
+        }
+      })
+      .finally(() => {
+        inFlightRemoteReadIds.delete(conversationId);
+        if (
+          reSyncRemoteReadIds.delete(conversationId) &&
+          !disposed &&
+          startEpoch === sessionEpoch &&
+          hostTarget.getHostId() === targetHostId
+        ) {
+          syncRemoteRead(conversationId, true);
+        }
+      });
+  }
+
+  function flushPendingRemoteReads(): void {
+    if (disposed || !canWriteNow() || pendingRemoteReadIds.size === 0) {
+      return;
+    }
+    const ids = [...pendingRemoteReadIds];
+    pendingRemoteReadIds.clear();
+    for (const id of ids) {
+      syncRemoteRead(id, true);
+    }
+  }
+
   const creations = createConversationCreateFlow(writes, stores.conversations);
 
   const sends: SendFlow = createSendFlow({
@@ -439,6 +537,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       sends.onHostChanged(previous, target.hostId);
       actions.onHostChanged(previous, target.hostId);
       creations.reset();
+      clearRemoteReadSyncState();
       // Establish the new host's baseline now, while the transport is still usable.
       if (target.hostId !== null) {
         state.onAuthenticated();
@@ -479,6 +578,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       sends.onSessionEnded();
       actions.onSessionEnded();
       creations.reset();
+      clearRemoteReadSyncState();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
       state.clearAll();
     },
@@ -554,6 +654,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       sends.onSessionEnded();
       actions.onSessionEnded();
       creations.reset();
+      clearRemoteReadSyncState();
       eventListeners.clear();
       snapshotListeners.clear();
     },
@@ -578,6 +679,10 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     sends,
     actions,
     canWrite: canWriteNow,
+    markConversationRead(conversationId, readOptions) {
+      stores.conversations.markRead(conversationId);
+      syncRemoteRead(conversationId, readOptions?.force === true);
+    },
     state,
     resume,
     stores

@@ -151,6 +151,19 @@ describe("home view", () => {
     assert.equal(view.projects.length, 1);
     assert.equal(view.activeTasks.length, 1);
     assert.equal(view.hasPendingDecisions, true);
+    // Tasks that share an id with an active run are omitted from activeTasks so they appear once in the clickable runs card.
+    host.upsertActiveRun({ runId: "t1", conversationId: "c1", status: "running", startedAt: ISOTIME });
+    const dedupView = buildHomeView({
+      connection: connectionState("online"),
+      host: host.getState(),
+      environmentName: "local",
+      credentialSource: "dev_operator_token",
+      selectedHostId: "host-1"
+    });
+    assert.equal(dedupView.activeRuns.length, 1);
+    assert.equal(dedupView.activeTasks.length, 0);
+    host.removeActiveRun("t1");
+    assert.equal(host.getState().activeTasks.length, 0);
     assert.equal(view.isDevConnection, true);
     // A DEV session must never be presented as an administrator login.
     assert.match(view.credentialNotice, /DEV/);

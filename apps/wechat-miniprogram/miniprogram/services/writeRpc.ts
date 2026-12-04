@@ -24,6 +24,7 @@ import { pickConversationModel } from "../stores/entityFields";
 export const CREATE_WRITE_METHOD = "conversation.create" as const;
 export const SET_MODEL_WRITE_METHOD = "conversation.setModel" as const;
 export const SEND_WRITE_METHOD = "conversation.send" as const;
+export const MARK_READ_WRITE_METHOD = "conversation.markRead" as const;
 export const STOP_WRITE_METHOD = "run.stop" as const;
 export const PERMISSION_WRITE_METHOD = "permission.respond" as const;
 export const AUTHENTICATION_WRITE_METHOD = "authentication.respond" as const;
@@ -32,6 +33,7 @@ export const CONVERSATION_WRITE_ALLOWLIST = [
   CREATE_WRITE_METHOD,
   SET_MODEL_WRITE_METHOD,
   SEND_WRITE_METHOD,
+  MARK_READ_WRITE_METHOD,
   STOP_WRITE_METHOD,
   PERMISSION_WRITE_METHOD,
   AUTHENTICATION_WRITE_METHOD
@@ -174,6 +176,7 @@ export interface WriteRpcApi {
   createConversation(request: ConversationCreateRequest, retryReceipt?: WriteActionReceipt): Promise<WriteActionOutcome<ConversationCreateAck>>;
   setConversationModel(request: RemoteMethodParamsMap["conversation.setModel"]): Promise<WriteActionOutcome<RemoteMethodResultMap["conversation.setModel"]>>;
   sendText(request: ConversationSendRequest): Promise<ConversationSendOutcome>;
+  markConversationRead(request: RemoteMethodParamsMap["conversation.markRead"]): Promise<WriteActionOutcome<RemoteMethodResultMap["conversation.markRead"]>>;
   stopRun(request: RunStopRequest): Promise<WriteActionOutcome<RunStopAck>>;
   respondPermission(request: DecisionRespondRequest): Promise<WriteActionOutcome<DecisionRespondAck>>;
   respondAuthentication(request: DecisionRespondRequest): Promise<WriteActionOutcome<DecisionRespondAck>>;
@@ -376,6 +379,33 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
             conversationId: candidate.conversationId,
             messageId: candidate.messageId,
             runId: candidate.runId
+          };
+        }
+      );
+    },
+
+    markConversationRead(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.conversationId)) {
+        return Promise.resolve(refused("invalid_request", "会话 ID 无效"));
+      }
+      const { conversationId } = request;
+      return executeWrite(
+        MARK_READ_WRITE_METHOD,
+        { conversationId },
+        "当前连接无法同步已读状态",
+        (raw) => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<RemoteMethodResultMap["conversation.markRead"]>;
+          if (
+            candidate.conversationId !== conversationId ||
+            typeof candidate.readAt !== "string" ||
+            !Number.isFinite(Date.parse(candidate.readAt))
+          ) {
+            return null;
+          }
+          return {
+            conversationId: candidate.conversationId,
+            readAt: candidate.readAt
           };
         }
       );

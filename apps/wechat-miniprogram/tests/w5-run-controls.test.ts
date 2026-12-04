@@ -135,6 +135,7 @@ describe("W5 typed write seam", () => {
     assert.deepEqual([...CONVERSATION_WRITE_ALLOWLIST].sort(), [
       "authentication.respond",
       "conversation.create",
+      "conversation.markRead",
       "conversation.send",
       "conversation.setModel",
       "permission.respond",
@@ -148,6 +149,7 @@ describe("W5 typed write seam", () => {
     const outcomes = [
       await writes.createConversation({ projectId: "project_1", agentId: "agent_1" }),
       await writes.setConversationModel({ conversationId: CONVERSATION, modelId: "a".repeat(64) }),
+      await writes.markConversationRead({ conversationId: CONVERSATION }),
       await writes.stopRun({ runId: RUN }),
       await writes.respondPermission({ decisionId: DECISION, allow: true }),
       await writes.respondAuthentication({ decisionId: DECISION, allow: false })
@@ -342,6 +344,7 @@ function actionFixture() {
     createConversation: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     setConversationModel: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     sendText: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    markConversationRead: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     stopRun(request) {
       stopCalls.push(request);
       return pendingStop.promise;
@@ -1072,6 +1075,87 @@ describe("W5 home page controls", () => {
     controller.openUnreadConversation(CONVERSATION);
     assert.equal(runtime.navigations.length, 2);
     assert.equal(last().unreadConversations.length, 0);
+    await tick();
+    const markReadFrames = h.requests("conversation.markRead");
+    assert.ok(markReadFrames.length >= 1, "opening an unread conversation syncs conversation.markRead to the host");
+    assert.deepEqual((markReadFrames.at(-1)?.payload as { params?: unknown })?.params, {
+      conversationId: CONVERSATION
+    });
+  });
+
+  test("chat view syncs conversation.markRead on open and when new replies arrive while viewing", async () => {
+    const h = writableHarness();
+    await h.boot();
+    const runtime = createRecordingPageRuntime();
+    const renders: ChatPageData[] = [];
+    const controller = createChatController({
+      connection: h.connection,
+      runtime,
+      conversationId: CONVERSATION,
+      setData: (data) => renders.push(data)
+    });
+    controller.start();
+    await h.pumpReads();
+    await tick();
+    assert.equal(h.requests("conversation.markRead").length, 1);
+
+    // Answer the initial markRead request with host timestamp.
+    const firstId = h.requests("conversation.markRead")[0].id as string;
+    h.hub.deliver(rpcResponseFrame(HOST, firstId, { conversationId: CONVERSATION, readAt: "2026-09-14T10:05:00.000Z" }));
+    await tick();
+
+    // A new assistant reply arriving while viewing triggers a fresh markRead sync.
+    h.event("message.created", {
+      messageId: "msg-live-1",
+      conversationId: CONVERSATION,
+      role: "assistant",
+      content: "done",
+      createdAt: "2026-09-14T10:05:05.000Z"
+    });
+    await tick();
+    assert.equal(h.requests("conversation.markRead").length, 2);
+
+    // Even if an older relay rejects markRead with method_not_allowed, chat stays healthy.
+    const secondId = h.requests("conversation.markRead")[1].id as string;
+    h.hub.deliver(rpcFailureFrame(HOST, secondId, "method_not_allowed"));
+    await tick();
+    assert.equal(renders.at(-1)?.conversationId, CONVERSATION);
+
+    controller.stop();
+  });
+
+  test("chat view locks sending and refreshes messages when a desktop-initiated run starts and finishes", async () => {
+    const h = writableHarness();
+    h.setSnapshotHasRun(false);
+    await h.boot();
+    const runtime = createRecordingPageRuntime();
+    const renders: ChatPageData[] = [];
+    const controller = createChatController({
+      connection: h.connection,
+      runtime,
+      conversationId: CONVERSATION,
+      setData: (data) => renders.push(data)
+    });
+    controller.start();
+    await h.pumpReads();
+    controller.onDraftInput({ detail: { value: "phone reply" } });
+    assert.equal(renders.at(-1)?.canSubmit, true);
+
+    const listCountBefore = h.requests("message.list").length;
+    h.event("run.started", { runId: "run-desktop-1", conversationId: CONVERSATION, agentId: "cli-agy-acp" });
+    await h.pumpReads();
+    assert.equal(renders.at(-1)?.activeRun?.isRunning, true);
+    assert.equal(renders.at(-1)?.canSubmit, false, "sending is blocked while desktop run is active");
+    assert.ok(h.requests("message.list").length > listCountBefore, "chat reloads to show desktop prompt");
+
+    const listCountDuring = h.requests("message.list").length;
+    h.event("run.finished", { runId: "run-desktop-1", conversationId: CONVERSATION });
+    await h.pumpReads();
+    assert.equal(Boolean(renders.at(-1)?.activeRun?.isRunning), false);
+    assert.equal(renders.at(-1)?.canSubmit, true, "sending re-enables once desktop run finishes");
+    assert.ok(h.requests("message.list").length > listCountDuring, "chat reloads final desktop reply");
+
+    controller.stop();
   });
 
   test("renders pendingDecisions, enforces double-tap/gate/forged checks, and clears row on ACK", async () => {

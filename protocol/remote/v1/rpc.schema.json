@@ -403,6 +403,25 @@
           "if": {
             "properties": {
               "method": {
+                "const": "conversation.markRead"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/conversation.schema.json#/$defs/conversation.markRead.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "run.stop"
               }
             },

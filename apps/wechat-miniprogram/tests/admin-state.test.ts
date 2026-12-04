@@ -810,6 +810,20 @@ describe("cached entity whitelist", () => {
     assert.equal((await staleUnreadPending).ok, true);
     assert.deepEqual(h.stores.conversations.getState().unreadConversations, {});
 
+    // When desktop clears unread on a conversation, refreshing conversation.list clears it on phone too.
+    h.stores.conversations.markUnread("c1", "message", "2026-09-14T10:04:00.000Z");
+    assert.equal(h.stores.conversations.getState().unreadConversations?.c1?.kind, "message");
+    const desktopReadPending = h.connection.state.loadConversations(true);
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, h.lastRequest("conversation.list").id as string, {
+        items: [conversationSummary({ conversationId: "c1" })],
+        nextCursor: null,
+        unreadConversations: {}
+      })
+    );
+    assert.equal((await desktopReadPending).ok, true);
+    assert.deepEqual(h.stores.conversations.getState().unreadConversations, {});
+
     const msgPending = h.connection.state.loadMessages("c1", true);
     h.hub.deliver(
       rpcResponseFrame(HOST_ID, h.lastRequest("message.list").id as string, {

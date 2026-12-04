@@ -485,11 +485,14 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     };
   });
 
-  const activeTasks: HomeRowView[] = host.activeTasks.map((task) => ({
-    id: task.taskId,
-    title: previewText(task.title, 80),
-    subtitle: `${task.status} · ${formatClock(task.updatedAt)}`
-  }));
+  const activeRunIds = new Set(host.activeRuns.map((run) => run.runId));
+  const activeTasks: HomeRowView[] = host.activeTasks
+    .filter((task) => !activeRunIds.has(task.taskId))
+    .map((task) => ({
+      id: task.taskId,
+      title: previewText(task.title, 80),
+      subtitle: `${task.status} · ${formatClock(task.updatedAt)}`
+    }));
 
   const isDevConnection = input.credentialSource === "dev_operator_token";
   const isDemoConnection = input.credentialSource === "demo";

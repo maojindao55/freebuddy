@@ -202,6 +202,16 @@
       "events": ["message.created", "run.started", "run.stream", "run.finished", "run.failed"]
     },
     {
+      "method": "conversation.markRead",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/conversation.schema.json",
+      "events": []
+    },
+    {
       "method": "run.stop",
       "kind": "write",
       "timeoutMs": 30000,

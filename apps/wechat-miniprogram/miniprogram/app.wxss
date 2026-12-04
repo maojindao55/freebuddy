@@ -1010,3 +1010,88 @@ button::after {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Shared by templates/usage.wxml (Home usage card, Chat usage sheet). */
+.usage-row {
+  margin-top: 14rpx;
+}
+
+.usage-row__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  font-size: 24rpx;
+}
+
+.usage-row__label {
+  color: var(--text-body);
+  font-weight: 500;
+}
+
+.usage-row__left {
+  font-size: 23rpx;
+  font-weight: 600;
+}
+
+.usage-row__left--ok {
+  color: var(--text-secondary);
+}
+
+.usage-row__left--warn {
+  color: var(--warn-text);
+}
+
+.usage-row__left--error {
+  color: var(--danger-text);
+}
+
+.usage-track {
+  margin-top: 10rpx;
+  height: 10rpx;
+  border-radius: 999rpx;
+  background: var(--neutral-bg);
+  overflow: hidden;
+}
+
+.usage-track__fill {
+  height: 100%;
+  border-radius: 999rpx;
+  background: var(--brand);
+}
+
+.usage-track__fill--warn {
+  background: var(--warn);
+}
+
+.usage-track__fill--error {
+  background: var(--danger);
+}
+
+.usage-row__reset {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 21rpx;
+  color: var(--text-muted);
+}
+
+.usage-group + .usage-group {
+  margin-top: 18rpx;
+}
+
+.usage-group__label {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.usage-notice,
+.usage-credits {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: var(--text-muted);
+  line-height: 1.5;
+}

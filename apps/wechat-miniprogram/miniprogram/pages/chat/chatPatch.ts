@@ -37,8 +37,15 @@ const SCALAR_KEYS = [
   "sendHint",
   "canSubmit",
   "canPickModel",
-  "modeLabel"
+  "modeLabel",
+  "usageSheetOpen"
 ] as const;
+
+function sameUsagePill(a: ChatPageData["usagePill"], b: ChatPageData["usagePill"]): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
 
 function sameSpans(a: readonly MarkdownSpan[], b: readonly MarkdownSpan[]): boolean {
   if (a === b) return true;
@@ -305,6 +312,10 @@ export function diffChatPageData(
     patch.modelPicker = next.modelPicker;
     hasChanges = true;
   }
+  if (!sameUsagePill(prev.usagePill, next.usagePill)) {
+    patch.usagePill = next.usagePill;
+    hasChanges = true;
+  }
   if (!sameDecisions(prev.decisions, next.decisions)) {
     patch.decisions = next.decisions;
     hasChanges = true;
@@ -331,6 +342,7 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     prev.draft !== next.draft ||
     prev.sendPhase !== next.sendPhase ||
     prev.sendHint !== next.sendHint ||
+    prev.usageSheetOpen !== next.usageSheetOpen ||
     prev.loading !== next.loading ||
     prev.error !== next.error ||
     prev.decisions.length !== next.decisions.length ||

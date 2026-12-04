@@ -18,6 +18,7 @@ var ReadMethods = map[string]struct{}{
 	"workflow.get":        {},
 	"delegation.list":     {},
 	"delegation.get":      {},
+	"usage.summary":       {},
 }
 
 // WriteMethods defines the frozen set of write (state-mutating) v1 methods.

@@ -42,6 +42,7 @@ import type { ResumeCursorStorage } from "./resumeCursorStorage";
 import { createActionFlow, type ActionFlow } from "./actionFlow";
 import { createConversationCreateFlow } from "./conversationCreateFlow";
 import { createSendFlow, type SendFlow } from "./sendFlow";
+import { createUsageFlow, type UsageFlow } from "./usageFlow";
 import {
   CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
@@ -167,6 +168,8 @@ export interface AdminConnection {
   readonly sends: SendFlow;
   /** App-owned stop/decision state: single-flight, unknown-outcome lock, same-key recovery. */
   readonly actions: ActionFlow;
+  /** App-owned Codex/Antigravity usage cache shared by Home and Chat. */
+  readonly usage: UsageFlow;
   /** Full write gate, including online + selected host. */
   canWrite(): boolean;
   /** Marks a conversation read locally and best-effort syncs the read state to the host. */
@@ -424,6 +427,11 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     entropy: options.entropy ?? { randomBytes: async () => null },
     canWrite: canWriteNow,
     isoNow: options.isoNow
+  });
+  const usage = createUsageFlow({
+    reads,
+    getHostId: () => hostTarget.getHostId(),
+    isOnline: () => socket.getSnapshot().status === "online"
   });
   const queuedRemoteReadIds = new Set<RemoteId>();
   const pendingRemoteReadIds = new Set<RemoteId>();
@@ -731,6 +739,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       sends.onSessionEnded();
       actions.onSessionEnded();
       creations.reset();
+      usage.reset();
       clearRemoteReadSyncState();
       eventListeners.clear();
       snapshotListeners.clear();
@@ -757,6 +766,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     creations,
     sends,
     actions,
+    usage,
     canWrite: canWriteNow,
     markConversationRead(conversationId, readOptions) {
       stores.conversations.markRead(conversationId);

@@ -1,3 +1,5 @@
+<import src="/templates/usage.wxml" />
+
 <view class="theme-root theme--{{theme}}">
 <view class="page page--tab home-page">
   <view class="demo-banner" wx:if="{{isDemoConnection}}">
@@ -110,6 +112,36 @@
         >扫码连接电脑</button>
       </view>
     </block>
+  </view>
+
+  <view class="card usage-card" wx:if="{{usage.visible}}">
+    <view class="card-head">
+      <text class="section-title">Agent 用量</text>
+      <text class="usage-card__updated">{{usage.updatedText}}</text>
+    </view>
+    <view class="usage-provider" wx:for="{{usage.providers}}" wx:for-item="provider" wx:key="provider">
+      <view
+        class="usage-provider__head"
+        hover-class="row--hover"
+        data-provider="{{provider.provider}}"
+        bindtap="onToggleUsage"
+      >
+        <text class="usage-provider__name">{{provider.name}}</text>
+        <view class="badge badge--muted usage-provider__plan" wx:if="{{provider.planLabel}}">{{provider.planLabel}}</view>
+        <text
+          class="usage-provider__summary usage-row__left--{{provider.summary.tone}}"
+          wx:if="{{!provider.expanded && provider.summary}}"
+        >{{provider.summary.leftText}}</text>
+        <view class="icon-chevron usage-provider__chevron {{provider.expanded ? 'usage-provider__chevron--open' : ''}}" />
+      </view>
+      <block wx:if="{{provider.expanded}}">
+        <template is="usageDetail" data="{{provider}}" />
+      </block>
+      <block wx:else>
+        <text class="usage-notice" wx:if="{{provider.notice}}">{{provider.notice}}</text>
+        <template is="usageRow" wx:if="{{provider.summary}}" data="{{row: provider.summary}}" />
+      </block>
+    </view>
   </view>
 
   <view class="card card--warn" wx:if="{{hasPendingDecisions}}">

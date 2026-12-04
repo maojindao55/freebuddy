@@ -71,9 +71,11 @@ Page({
     canSubmit: false,
     canPickModel: false,
     modelPicker: EMPTY_MODEL_PICKER,
-    modeLabel: "只读",
+    modeLabel: "",
     activeRun: null,
     decisions: [],
+    usagePill: null,
+    usageSheetOpen: false,
     headerInsets: { top: 0, height: 44, right: 104 }
   } as ChatPageData & ThemePageData & { headerInsets: ReturnType<typeof readHeaderInsets> },
 
@@ -239,5 +241,13 @@ Page({
 
   onAgentAvatarError(event: DatasetEventLike) {
     this.controller?.onAgentAvatarError(event?.currentTarget?.dataset?.key);
+  },
+
+  onOpenUsage() {
+    this.controller?.onOpenUsage();
+  },
+
+  onCloseUsage() {
+    this.controller?.onCloseUsage();
   }
 });

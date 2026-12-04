@@ -904,7 +904,7 @@ export interface ChatView {
   readonly sendHint: string;
   /** False while a run is active, a send is in flight, or the send outcome is unknown. */
   readonly canSubmit: boolean;
-  /** Header pill: 只读 / 本地 DEV / 管理员控制. */
+  /** Header pill for non-production sessions (演示模式 / 本地 DEV); empty otherwise. */
   readonly modeLabel: string;
   /** The conversation's latest tracked run (live or just ended), or null. */
   readonly activeRun: ChatRunView | null;
@@ -1291,7 +1291,7 @@ export function buildChatView(
       (send.state?.phase === undefined ||
         (send.state.phase !== "sending" && send.state.phase !== "unknown")) &&
       (send.draft ?? "").trim().length > 0,
-    modeLabel: send?.enabled === true ? (isDemo ? "演示模式" : isAdmin ? "管理员控制" : "本地 DEV") : "只读",
+    modeLabel: send?.enabled === true && !isAdmin ? (isDemo ? "演示模式" : "本地 DEV") : "",
     activeRun,
     decisions: runtime === undefined ? [] : buildDecisionViews(runtime, writable)
   };

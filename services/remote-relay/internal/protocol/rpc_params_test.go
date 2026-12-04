@@ -27,6 +27,7 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"workflow.get":           `{"workflowId":"workflow_1"}`,
 		"delegation.list":        `{"cursor":"next","limit":100}`,
 		"delegation.get":         `{"delegationId":"delegation_1"}`,
+		"usage.summary":          `{}`,
 		"conversation.create":    `{"projectId":"project_1","title":"Title","agentId":"agent_1"}`,
 		"conversation.models":    `{"conversationId":"conversation_1"}`,
 		"conversation.setModel":  `{"conversationId":"conversation_1","modelId":"model_1"}`,

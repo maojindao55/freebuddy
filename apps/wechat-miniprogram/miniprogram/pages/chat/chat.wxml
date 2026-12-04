@@ -45,6 +45,8 @@
   </view>
 </template>
 
+<import src="/templates/usage.wxml" />
+
 <template name="agentAvatar">
   <image wx:if="{{agent.iconSrc}}" class="msg__agent-avatar" src="{{agent.iconSrc}}" mode="aspectFit"
     webp="{{true}}" data-key="{{agent.iconKey}}" binderror="onAgentAvatarError" />
@@ -82,15 +84,15 @@
     </view>
   </view>
 
-  <view class="chat-bar">
-    <view class="chat-bar__meta">
+  <view class="chat-bar" wx:if="{{modeLabel || hasMore}}">
+    <view class="chat-bar__meta" wx:if="{{modeLabel}}">
       <text class="mono">{{subtitle}}</text>
       <text class="chat-bar__sep">·</text>
       <text>{{modeLabel}}</text>
     </view>
     <button
       wx:if="{{hasMore}}"
-      class="btn btn--ghost btn--sm"
+      class="btn btn--ghost btn--sm chat-bar__older"
       disabled="{{!loadOlderEnabled}}"
       bindtap="onLoadOlder"
     >加载更早消息</button>
@@ -194,6 +196,12 @@
   </view>
 
   <view class="composer" wx:if="{{canSend}}">
+    <text
+      class="composer__usage composer__usage--{{usagePill.tone}}"
+      wx:if="{{usagePill}}"
+      aria-label="查看 {{usagePill.detail.name}} 用量"
+      bindtap="onOpenUsage"
+    >{{usagePill.text}}</text>
     <input
       class="composer__input"
       type="text"
@@ -249,6 +257,18 @@
       </scroll-view>
       <button class="btn btn--secondary btn--sm" wx:if="{{modelPicker.error && !modelPicker.saving}}"
         disabled="{{!canPickModel}}" bindtap="onOpenModelPicker">重新读取</button>
+    </view>
+  </view>
+
+  <view class="model-picker" wx:if="{{usageSheetOpen && usagePill}}">
+    <view class="model-picker__backdrop" bindtap="onCloseUsage" />
+    <view class="model-picker__panel">
+      <view class="model-picker__header">
+        <text>{{usagePill.detail.name}} 用量{{usagePill.detail.planLabel ? ' · ' + usagePill.detail.planLabel : ''}}</text>
+        <button class="btn btn--ghost btn--sm" bindtap="onCloseUsage">关闭</button>
+      </view>
+      <template is="usageDetail" data="{{provider: usagePill.detail}}" />
+      <text class="usage-sheet__updated" wx:if="{{usagePill.updatedText}}">{{usagePill.updatedText}}</text>
     </view>
   </view>
 

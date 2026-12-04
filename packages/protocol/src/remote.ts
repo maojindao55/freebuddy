@@ -70,7 +70,8 @@ export const READ_REMOTE_METHODS = [
   "workflow.list",
   "workflow.get",
   "delegation.list",
-  "delegation.get"
+  "delegation.get",
+  "usage.summary"
 ] as const;
 
 export const WRITE_REMOTE_METHODS = [
@@ -188,6 +189,36 @@ export interface MessageSummary {
   truncated?: boolean;
   createdAt: RemoteTimestamp;
   runId?: RemoteId;
+}
+
+export type UsageProviderId = "codex" | "antigravity";
+export type UsageProviderStatus = "ok" | "not_signed_in" | "expired" | "unavailable";
+
+export interface UsageWindow {
+  group?: string;
+  windowSeconds: number;
+  leftPercent: number;
+  resetAt?: RemoteTimestamp;
+}
+
+export interface UsageResetCredits {
+  available: number;
+  total: number;
+  nextExpiresAt?: RemoteTimestamp;
+}
+
+export interface UsageProvider {
+  provider: UsageProviderId;
+  status: UsageProviderStatus;
+  planType?: string;
+  agentIds: RemoteId[];
+  windows: UsageWindow[];
+  resetCredits?: UsageResetCredits;
+}
+
+export interface UsageSummary {
+  fetchedAt: RemoteTimestamp;
+  providers: UsageProvider[];
 }
 
 export interface AgentPresentation {
@@ -377,6 +408,7 @@ export interface RemoteMethodParamsMap {
   "workflow.get": { workflowId: RemoteId };
   "delegation.list": RemotePageParams;
   "delegation.get": { delegationId: RemoteId };
+  "usage.summary": Record<string, never>;
   "conversation.create": { projectId: RemoteId; title?: string; agentId?: RemoteId };
   "conversation.setModel": { conversationId: RemoteId; modelId: RemoteId };
   "conversation.rename": { conversationId: RemoteId; title: string };
@@ -413,6 +445,7 @@ export interface RemoteMethodResultMap {
   "workflow.get": WorkflowSummary & { stepCount?: number };
   "delegation.list": RemotePageResult<DelegationSummary>;
   "delegation.get": DelegationSummary;
+  "usage.summary": UsageSummary;
   "conversation.create": {
     conversationId: RemoteId;
     projectId: RemoteId;
@@ -486,6 +519,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "workflow.get": [],
   "delegation.list": [],
   "delegation.get": [],
+  "usage.summary": [],
   "conversation.create": ["conversation.created"],
   "conversation.setModel": ["conversation.updated"],
   "conversation.rename": ["conversation.updated"],
@@ -520,7 +554,9 @@ export const REMOTE_METHOD_SPECS: { [K in RemoteMethod]: RemoteMethodSpec<K> } =
       const spec = {
         method,
         kind: write ? "write" : "read",
-        timeoutMs: write || method === "conversation.models" ? DEFAULT_WRITE_TIMEOUT_MS : DEFAULT_READ_TIMEOUT_MS,
+        timeoutMs: write || method === "conversation.models" || method === "usage.summary"
+          ? DEFAULT_WRITE_TIMEOUT_MS
+          : DEFAULT_READ_TIMEOUT_MS,
         autoRetry: !write,
         idempotencyRequired: write,
         expiresAtRequired: write,

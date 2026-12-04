@@ -19,7 +19,7 @@ import type {
   SnapshotPayload
 } from "../protocol/remote.generated";
 import type { RpcClient, RpcResult } from "./rpcClient";
-import { pickConversationModel } from "../stores/entityFields";
+import { pickConversationModel, pickUsageSummary } from "../stores/entityFields";
 
 export interface ReadRpcApi {
   hostStatus(): Promise<RpcResult<HostStatus>>;
@@ -52,6 +52,7 @@ export interface ReadRpcApi {
   getDelegation(
     delegationId: RemoteId
   ): Promise<RpcResult<RemoteMethodResultMap["delegation.get"]>>;
+  getUsageSummary(): Promise<RpcResult<RemoteMethodResultMap["usage.summary"]>>;
 }
 
 const NO_HOST_FAILURE = {
@@ -151,6 +152,17 @@ export function createReadRpcApi(client: RpcClient, getHostId: () => string | nu
       return hostId === null
         ? NO_HOST_FAILURE
         : client.request("delegation.get", hostId, { delegationId });
+    },
+
+    async getUsageSummary() {
+      const hostId = getHostId();
+      if (hostId === null) return NO_HOST_FAILURE;
+      const result = await client.request("usage.summary", hostId, {});
+      if (!result.ok) return result;
+      const summary = pickUsageSummary(result.value);
+      return summary
+        ? { ok: true, value: summary }
+        : { ok: false, error: { code: "internal_error", message: "主机返回的用量数据无效", retryable: false } };
     }
   };
 }

@@ -24,6 +24,8 @@ function makePageData(overrides: Partial<ChatPageData> = {}): ChatPageData {
     ...view,
     modelPicker: EMPTY_MODEL_PICKER,
     canPickModel: false,
+    usagePill: null,
+    usageSheetOpen: false,
     ...overrides
   };
 }

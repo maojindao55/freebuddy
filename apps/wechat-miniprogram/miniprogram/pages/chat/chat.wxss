@@ -96,6 +96,10 @@
   color: var(--text-chevron);
 }
 
+.chat-bar__older {
+  margin-left: auto;
+}
+
 .chat-callout {
   margin-bottom: 16rpx;
 }
@@ -590,6 +594,34 @@
   height: 22rpx;
   border: 3rpx solid currentColor;
   border-radius: 5rpx;
+}
+
+.composer__usage {
+  flex-shrink: 0;
+  padding: 10rpx 18rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--neutral-bg);
+  color: var(--text-secondary);
+}
+
+.composer__usage--warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.composer__usage--error {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.usage-sheet__updated {
+  display: block;
+  margin-top: 18rpx;
+  font-size: 21rpx;
+  color: var(--text-subtle);
 }
 
 .composer__hint {

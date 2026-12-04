@@ -2,6 +2,14 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.1] - 2026-12-04
+
+### 新功能
+
+- polish running indicators and optimize chat streaming smoothness
+- polish desktop mobile UI, harden relay limits, and sync miniprogram updates
+- sync read state, desktop runs, task lifecycle, and large message projection
+
 ## [0.11.0] - 2026-12-03
 
 ### 新功能

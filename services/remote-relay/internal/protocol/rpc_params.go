@@ -125,6 +125,9 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 		"conversationId": remoteIDParam(true),
 		"content":        stringParam(true, 1, 32768),
 	},
+	"conversation.markRead": {
+		"conversationId": remoteIDParam(true),
+	},
 	"run.stop": {
 		"runId": remoteIDParam(true),
 	},

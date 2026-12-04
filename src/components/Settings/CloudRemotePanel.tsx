@@ -1,126 +1,678 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { QRCode } from "antd";
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  Clock,
+  Copy,
+  Globe,
+  KeyRound,
+  Laptop,
+  Link2,
+  Loader2,
+  Lock,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+  Trash2,
+  Unplug,
+  Wifi,
+  X
+} from "lucide-react";
 import { copyToClipboard } from "@/utils/clipboard";
+
+type CloudState = CloudRemoteStatus["state"];
+type StatusTone = "online" | "pending" | "danger" | "neutral";
+type CopyField = "hostId" | "pairingId" | "secret";
+
+const DEFAULT_CLOUD_RELAY_ENDPOINT = "wss://fb.okrd.cn/v1/ws/host";
+
+function getStatusTone(state: CloudState): StatusTone {
+  if (state === "online") return "online";
+  if (
+    state === "pairing" ||
+    state === "connecting" ||
+    state === "authenticating" ||
+    state === "backoff"
+  ) {
+    return "pending";
+  }
+  if (
+    state === "revoked" ||
+    state === "protocol_incompatible" ||
+    state === "auth_failed"
+  ) {
+    return "danger";
+  }
+  return "neutral";
+}
+
+function extractSecret(qrPayload: string): string | null {
+  try {
+    return new URL(qrPayload).searchParams.get("secret");
+  } catch {
+    return null;
+  }
+}
+
+function formatCountdown(ms: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
 
 /** Cloud Relay settings for pairing this desktop host with the WeChat Mini Program. */
 export function CloudRemotePanel() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<CloudRemoteStatus | null>(null);
-  const [endpoint, setEndpoint] = useState("");
+  const [endpoint, setEndpoint] = useState(DEFAULT_CLOUD_RELAY_ENDPOINT);
   const [displayName, setDisplayName] = useState("FreeBuddy desktop");
   const [pairing, setPairing] = useState<CloudRemotePairing | null>(null);
+  const [remainingMs, setRemainingMs] = useState<number>(0);
+  const [manualOpen, setManualOpen] = useState(false);
+  const [confirmForget, setConfirmForget] = useState(false);
+  const [copiedField, setCopiedField] = useState<CopyField | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const endpointEditedRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const currentState: CloudState = status?.state ?? "disabled";
+  const fastPoll =
+    Boolean(pairing) ||
+    currentState === "pairing" ||
+    currentState === "connecting" ||
+    currentState === "authenticating" ||
+    currentState === "backoff";
 
   useEffect(() => {
     const api = window.freebuddy?.cloudRemote;
     if (!api) return;
     let alive = true;
-    const refresh = () => void api.status().then(next => {
-      if (!alive) return;
-      setStatus(next);
-      setEndpoint(current => current || next.endpoint);
-      setPairing(current => current?.pairingId === next.pendingPairingId ? current : null);
-    }).catch(() => {});
+    const refresh = () =>
+      void api
+        .status()
+        .then((next) => {
+          if (!alive) return;
+          setStatus(next);
+          if (!endpointEditedRef.current && next.endpoint) {
+            setEndpoint(next.endpoint);
+          }
+          setPairing((current) =>
+            current?.pairingId === next.pendingPairingId ? current : null
+          );
+        })
+        .catch(() => {});
     refresh();
-    const interval = window.setInterval(refresh, 5_000);
-    return () => { alive = false; window.clearInterval(interval); };
-  }, []);
+    const interval = window.setInterval(refresh, fastPoll ? 2_000 : 5_000);
+    return () => {
+      alive = false;
+      window.clearInterval(interval);
+    };
+  }, [fastPoll]);
 
   useEffect(() => {
-    if (!pairing) return;
-    const remaining = Date.parse(pairing.expiresAt) - Date.now();
-    if (remaining <= 0) { setPairing(null); return; }
-    const timer = window.setTimeout(() => setPairing(null), remaining);
-    return () => window.clearTimeout(timer);
+    if (!pairing) {
+      setRemainingMs(0);
+      setManualOpen(false);
+      return;
+    }
+    const updateRemaining = () => {
+      const remaining = Date.parse(pairing.expiresAt) - Date.now();
+      if (remaining <= 0) {
+        setRemainingMs(0);
+        setPairing(null);
+        return false;
+      }
+      setRemainingMs(remaining);
+      return true;
+    };
+    if (!updateRemaining()) return;
+    const interval = window.setInterval(() => {
+      if (!updateRemaining()) {
+        window.clearInterval(interval);
+      }
+    }, 1_000);
+    return () => window.clearInterval(interval);
   }, [pairing]);
+
+  useEffect(() => {
+    if (!status?.hostId) {
+      setConfirmForget(false);
+    }
+  }, [status?.hostId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const api = window.freebuddy?.cloudRemote;
   if (!api) return null;
-  const secret = pairing ? new URL(pairing.qrPayload).searchParams.get("secret") : null;
-  const waitingForPairing = status?.state === "pairing" && !!status.pendingPairingId;
+
+  const secret = pairing ? extractSecret(pairing.qrPayload) : null;
+  const waitingForPairing =
+    status?.state === "pairing" && Boolean(status.pendingPairingId);
+  const isConnected = Boolean(status?.enabled);
+  const tone = getStatusTone(currentState);
+  const canStartPairing =
+    !busy && !isConnected && Boolean(endpoint.trim()) && Boolean(displayName.trim());
+  const canConnect =
+    !busy &&
+    !isConnected &&
+    !waitingForPairing &&
+    Boolean(status?.hostId) &&
+    currentState !== "protocol_incompatible" &&
+    currentState !== "revoked";
+  const showConnectPrimary =
+    !isConnected &&
+    !waitingForPairing &&
+    Boolean(status?.hostId) &&
+    currentState !== "protocol_incompatible" &&
+    currentState !== "revoked";
+  const isSpinningState =
+    currentState === "connecting" ||
+    currentState === "authenticating" ||
+    currentState === "backoff";
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError("");
-    try { await action(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : t("remote.cloudError")); }
-    finally { setBusy(false); }
+    try {
+      await action();
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : t("remote.cloudError")
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
+  const handleCopy = async (field: CopyField, value: string) => {
+    await copyToClipboard(value);
+    setCopiedField(field);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedField((current) => (current === field ? null : current));
+    }, 2_000);
+  };
+
+  const handleStartPairing = () =>
+    void run(async () => {
+      setConfirmForget(false);
+      try {
+        setPairing(await api.startPairing({ endpoint, displayName }));
+      } finally {
+        const next = await api.status().catch(() => null);
+        if (next) {
+          setStatus(next);
+          setPairing((current) =>
+            current?.pairingId === next.pendingPairingId ? current : null
+          );
+        }
+      }
+    });
+
+  const handleCancelPairing = () =>
+    void run(async () => {
+      setStatus(await api.cancelPairing());
+      setPairing(null);
+    });
+
+  const handleConnect = () =>
+    void run(async () => {
+      setConfirmForget(false);
+      setStatus(await api.connect());
+      setPairing(null);
+    });
+
+  const handleDisconnect = () =>
+    void run(async () => {
+      setConfirmForget(false);
+      setStatus(await api.disconnect());
+      setPairing(null);
+    });
+
+  const handleForgetCredentials = () =>
+    void run(async () => {
+      setConfirmForget(false);
+      setStatus(await api.clearLocalCredentials());
+      setPairing(null);
+    });
+
+  const recoveryText =
+    status && status.recovery !== "none"
+      ? t(`remote.cloudRecovery.${status.recovery}`)
+      : null;
+
   return (
-    <section className="settings-section">
-      <h3>{t("remote.cloudTitle")}</h3>
-      <p className="settings-hint">{t("remote.cloudDescription")}</p>
-      <p>{t("remote.cloudState")}: {t(`remote.cloudStates.${status?.state ?? "disabled"}`)}</p>
-      {status && status.recovery !== "none" && (
-        <p className="settings-hint" role="status">{t(`remote.cloudRecovery.${status.recovery}`)}</p>
-      )}
-      {status?.hostId && <p>{t("remote.cloudHostId")}: <code>{status.hostId}</code></p>}
-      <label className="remote-field">
-        <span>{t("remote.cloudEndpoint")}</span>
-        <input className="remote-input" type="url" value={endpoint} disabled={busy || status?.enabled}
-          onChange={event => setEndpoint(event.target.value)} placeholder="wss://example.com/v1/ws/host" />
-      </label>
-      <label className="remote-field">
-        <span>{t("remote.cloudHostName")}</span>
-        <input className="remote-input" value={displayName} maxLength={120} disabled={busy || status?.enabled}
-          onChange={event => setDisplayName(event.target.value)} />
-      </label>
-      <div className="remote-actions">
-        <button type="button" className="permission-btn" disabled={busy || status?.enabled || !endpoint || !displayName.trim()}
-          onClick={() => void run(async () => {
-            try {
-              setPairing(await api.startPairing({ endpoint, displayName }));
-            } finally {
-              const next = await api.status().catch(() => null);
-              if (next) {
-                setStatus(next);
-                setPairing(current => current?.pairingId === next.pendingPairingId ? current : null);
-              }
-            }
-          })}>{t(status?.pendingPairingId ? "remote.cloudRefreshPairing" : "remote.cloudStartPairing")}</button>
-        {status?.pendingPairingId && (
-          <button type="button" className="permission-btn" disabled={busy}
-            onClick={() => void run(async () => { setStatus(await api.cancelPairing()); setPairing(null); })}>
-            {t("remote.cloudCancelPairing")}
+    <div className="cloud-remote-page">
+      <header className="cloud-remote-header">
+        <span className="cloud-remote-header-icon" aria-hidden="true">
+          <Smartphone size={18} strokeWidth={1.9} />
+        </span>
+        <div className="cloud-remote-header-copy">
+          <h3>{t("remote.cloudTitle")}</h3>
+          <p>{t("remote.cloudDescription")}</p>
+        </div>
+      </header>
+
+      {error && (
+        <div className="cloud-remote-alert" role="alert">
+          <AlertCircle size={15} className="cloud-remote-alert-icon" aria-hidden="true" />
+          <span className="cloud-remote-alert-text">{error}</span>
+          <button
+            type="button"
+            className="cloud-remote-alert-close"
+            onClick={() => setError("")}
+            aria-label={t("common.close")}
+          >
+            <X size={14} />
           </button>
-        )}
-        {!waitingForPairing && (
-          <button type="button" className="permission-btn" disabled={busy || status?.enabled || !status?.hostId || status?.state === "protocol_incompatible" || status?.state === "revoked"}
-            onClick={() => void run(async () => { setStatus(await api.connect()); setPairing(null); })}>
-            {t("remote.cloudConnect")}
-          </button>
-        )}
-        <button type="button" className="permission-btn" disabled={busy || !status?.enabled}
-          onClick={() => void run(async () => { setStatus(await api.disconnect()); setPairing(null); })}>
-          {t("remote.cloudDisconnect")}</button>
-        {status?.hostId && (
-          <button type="button" className="permission-btn" disabled={busy || !!status.pendingPairingId}
-            onClick={() => {
-              if (!window.confirm(t("remote.cloudForgetConfirmation"))) return;
-              void run(async () => { setStatus(await api.clearLocalCredentials()); setPairing(null); });
-            }}>
-            {t("remote.cloudForgetCredentials")}
-          </button>
-        )}
-      </div>
-      {pairing && secret && (
-        <div className="remote-access-body">
-          <p>{t("remote.cloudPairingHint")}</p>
-          <QRCode value={pairing.qrPayload} size={224} bordered={false} />
-          <p>{t("remote.cloudPairingId")}: <code>{pairing.pairingId}</code></p>
-          <p>{t("remote.cloudDisplayCode")}: <code>{pairing.displayCode}</code></p>
-          <p>{t("remote.cloudExpires")}: {new Date(pairing.expiresAt).toLocaleString()}</p>
-          <button type="button" className="permission-btn" onClick={() => void copyToClipboard(pairing.pairingId)}>
-            {t("remote.cloudCopyPairingId")}</button>
-          <button type="button" className="permission-btn" onClick={() => void copyToClipboard(secret)}>
-            {t("remote.cloudCopySecret")}</button>
-          <p className="settings-hint">{t("remote.cloudSecretWarning")}</p>
         </div>
       )}
-      {error && <p role="alert" className="settings-hint">{error}</p>}
-    </section>
+
+      {/* Status & primary controls */}
+      <section className={`cloud-remote-card cloud-remote-hero is-${tone}`}>
+        <div className="cloud-remote-hero-main">
+          <div className="cloud-remote-hero-left">
+            <span className={`cloud-remote-status-avatar is-${tone}`} aria-hidden="true">
+              {currentState === "online" ? (
+                <Wifi size={18} strokeWidth={2} />
+              ) : isSpinningState ? (
+                <Loader2 size={18} strokeWidth={2} className="cloud-remote-spin" />
+              ) : currentState === "pairing" ? (
+                <QrCode size={18} strokeWidth={1.9} />
+              ) : tone === "danger" ? (
+                <AlertCircle size={18} strokeWidth={2} />
+              ) : (
+                <Smartphone size={18} strokeWidth={1.9} />
+              )}
+            </span>
+
+            <div className="cloud-remote-status-meta">
+              <div className="cloud-remote-status-row">
+                <span className="cloud-remote-status-label">
+                  {t("remote.cloudState")}
+                </span>
+                <span className={`cloud-remote-badge is-${tone}`}>
+                  <span className="cloud-remote-badge-dot" aria-hidden="true" />
+                  <span>{t(`remote.cloudStates.${currentState}`)}</span>
+                </span>
+              </div>
+              {recoveryText && (
+                <p className="cloud-remote-recovery" role="status">
+                  {recoveryText}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="cloud-remote-hero-actions">
+            {isConnected ? (
+              <button
+                type="button"
+                className="secondary-btn cloud-remote-btn"
+                disabled={busy}
+                onClick={handleDisconnect}
+              >
+                {busy ? (
+                  <Loader2 size={14} className="cloud-remote-spin" aria-hidden="true" />
+                ) : (
+                  <Unplug size={14} aria-hidden="true" />
+                )}
+                <span>{busy ? t("remote.cloudWorking") : t("remote.cloudDisconnect")}</span>
+              </button>
+            ) : waitingForPairing ? (
+              <>
+                <button
+                  type="button"
+                  className="secondary-btn cloud-remote-btn"
+                  disabled={!canStartPairing}
+                  onClick={handleStartPairing}
+                >
+                  <RefreshCw size={14} className={busy ? "cloud-remote-spin" : undefined} aria-hidden="true" />
+                  <span>{t("remote.cloudRefreshPairing")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="cloud-remote-ghost-btn cloud-remote-btn"
+                  disabled={busy}
+                  onClick={handleCancelPairing}
+                >
+                  <X size={14} aria-hidden="true" />
+                  <span>{t("remote.cloudCancelPairing")}</span>
+                </button>
+              </>
+            ) : showConnectPrimary ? (
+              <>
+                <button
+                  type="button"
+                  className="secondary-btn cloud-remote-btn"
+                  disabled={!canStartPairing}
+                  onClick={handleStartPairing}
+                >
+                  <QrCode size={14} aria-hidden="true" />
+                  <span>{t("remote.cloudShowQrAgain")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="primary-btn cloud-remote-btn"
+                  disabled={!canConnect}
+                  onClick={handleConnect}
+                >
+                  {busy ? (
+                    <Loader2 size={14} className="cloud-remote-spin" aria-hidden="true" />
+                  ) : (
+                    <Link2 size={14} aria-hidden="true" />
+                  )}
+                  <span>{busy ? t("remote.cloudWorking") : t("remote.cloudConnect")}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                {status?.pendingPairingId && (
+                  <button
+                    type="button"
+                    className="cloud-remote-ghost-btn cloud-remote-btn"
+                    disabled={busy}
+                    onClick={handleCancelPairing}
+                  >
+                    <X size={14} aria-hidden="true" />
+                    <span>{t("remote.cloudCancelPairing")}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="primary-btn cloud-remote-btn"
+                  disabled={!canStartPairing}
+                  onClick={handleStartPairing}
+                >
+                  {busy ? (
+                    <Loader2 size={14} className="cloud-remote-spin" aria-hidden="true" />
+                  ) : (
+                    <QrCode size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {t(
+                      status?.pendingPairingId
+                        ? "remote.cloudRefreshPairing"
+                        : "remote.cloudStartPairing"
+                    )}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {status?.hostId && (
+          <>
+            <div className="cloud-remote-divider" />
+            <div className="cloud-remote-host-row">
+              <span className="cloud-remote-meta-label">{t("remote.cloudHostId")}</span>
+              <div className="cloud-remote-host-value">
+                <code>{status.hostId}</code>
+                <button
+                  type="button"
+                  className={`cloud-remote-copy-btn${copiedField === "hostId" ? " is-copied" : ""}`}
+                  onClick={() => void handleCopy("hostId", status.hostId!)}
+                  title={t("remote.cloudCopyHostId")}
+                  aria-label={t("remote.cloudCopyHostId")}
+                >
+                  {copiedField === "hostId" ? (
+                    <>
+                      <Check size={12} aria-hidden="true" />
+                      <span>{t("remote.cloudCopied")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy size={12} aria-hidden="true" />
+                      <span>{t("common.copy")}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Pairing QR code card */}
+      {pairing && secret && (
+        <section className="cloud-remote-card cloud-remote-qr-card">
+          <div className="cloud-remote-qr-layout">
+            <div className="cloud-remote-qr-frame">
+              <QRCode
+                value={pairing.qrPayload}
+                size={184}
+                bordered={false}
+                color="#0f172a"
+                bgColor="#ffffff"
+              />
+            </div>
+
+            <div className="cloud-remote-qr-info">
+              <p className="cloud-remote-qr-desc">{t("remote.cloudQrSteps")}</p>
+
+              <div className="cloud-remote-code-grid">
+                <div className="cloud-remote-code-box">
+                  <span className="cloud-remote-code-label">
+                    {t("remote.cloudDisplayCode")}
+                  </span>
+                  <strong className="cloud-remote-display-code">
+                    {pairing.displayCode}
+                  </strong>
+                </div>
+
+                <div
+                  className="cloud-remote-expiry-chip"
+                  title={`${t("remote.cloudExpires")}: ${new Date(pairing.expiresAt).toLocaleString()}`}
+                >
+                  <Clock size={13} aria-hidden="true" />
+                  <span>
+                    {t("remote.cloudExpiresIn", {
+                      time: formatCountdown(remainingMs)
+                    })}
+                  </span>
+                </div>
+              </div>
+
+              <div className="cloud-remote-manual">
+                <button
+                  type="button"
+                  className={`cloud-remote-manual-toggle${manualOpen ? " is-open" : ""}`}
+                  aria-expanded={manualOpen}
+                  onClick={() => setManualOpen((open) => !open)}
+                >
+                  <span>{t("remote.cloudManualToggle")}</span>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+
+                {manualOpen && (
+                  <div className="cloud-remote-manual-body">
+                    <div className="cloud-remote-manual-row">
+                      <span className="cloud-remote-meta-label">
+                        {t("remote.cloudPairingId")}
+                      </span>
+                      <div className="cloud-remote-host-value">
+                        <code>{pairing.pairingId}</code>
+                        <button
+                          type="button"
+                          className={`cloud-remote-copy-btn${copiedField === "pairingId" ? " is-copied" : ""}`}
+                          onClick={() => void handleCopy("pairingId", pairing.pairingId)}
+                          title={t("remote.cloudCopyPairingId")}
+                          aria-label={t("remote.cloudCopyPairingId")}
+                        >
+                          {copiedField === "pairingId" ? (
+                            <>
+                              <Check size={12} aria-hidden="true" />
+                              <span>{t("remote.cloudCopied")}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} aria-hidden="true" />
+                              <span>{t("common.copy")}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="cloud-remote-manual-row">
+                      <span className="cloud-remote-meta-label">
+                        {t("remote.cloudSecret")}
+                      </span>
+                      <div className="cloud-remote-host-value">
+                        <code className="cloud-remote-secret-preview">
+                          {"•".repeat(12)}
+                        </code>
+                        <button
+                          type="button"
+                          className={`cloud-remote-copy-btn${copiedField === "secret" ? " is-copied" : ""}`}
+                          onClick={() => void handleCopy("secret", secret)}
+                          title={t("remote.cloudCopySecret")}
+                          aria-label={t("remote.cloudCopySecret")}
+                        >
+                          {copiedField === "secret" ? (
+                            <>
+                              <Check size={12} aria-hidden="true" />
+                              <span>{t("remote.cloudCopied")}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} aria-hidden="true" />
+                              <span>{t("common.copy")}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="cloud-remote-secret-note">
+                      <ShieldAlert size={13} aria-hidden="true" />
+                      <span>{t("remote.cloudSecretWarning")}</span>
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Connection configuration */}
+      <section className="cloud-remote-card">
+        <div className="cloud-remote-card-head">
+          <h4>{t("remote.cloudConfigTitle")}</h4>
+          {isConnected && (
+            <span className="cloud-remote-lock-pill">
+              <Lock size={11} aria-hidden="true" />
+              <span>{t("remote.cloudConfigLockedHint")}</span>
+            </span>
+          )}
+        </div>
+
+        <div className="cloud-remote-form">
+          <label className="cloud-remote-field">
+            <span className="cloud-remote-field-label">
+              <Laptop size={13} aria-hidden="true" />
+              <span>{t("remote.cloudHostName")}</span>
+            </span>
+            <input
+              className="cloud-remote-input"
+              value={displayName}
+              maxLength={120}
+              disabled={busy || isConnected}
+              onChange={(event) => setDisplayName(event.target.value)}
+              placeholder="FreeBuddy desktop"
+            />
+          </label>
+
+          <label className="cloud-remote-field">
+            <span className="cloud-remote-field-label">
+              <Globe size={13} aria-hidden="true" />
+              <span>{t("remote.cloudEndpoint")}</span>
+            </span>
+            <input
+              className="cloud-remote-input is-mono"
+              type="url"
+              value={endpoint}
+              disabled={busy || isConnected}
+              onChange={(event) => {
+                endpointEditedRef.current = true;
+                setEndpoint(event.target.value);
+              }}
+              placeholder={DEFAULT_CLOUD_RELAY_ENDPOINT}
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Local pairing credentials / danger zone */}
+      {status?.hostId && (
+        <section className="cloud-remote-card cloud-remote-danger-card">
+          <div className="cloud-remote-danger-row">
+            <span className="cloud-remote-danger-icon" aria-hidden="true">
+              <KeyRound size={16} strokeWidth={1.9} />
+            </span>
+            <div className="cloud-remote-danger-copy">
+              <strong>{t("remote.cloudDangerTitle")}</strong>
+              <p>{t("remote.cloudDangerDescription")}</p>
+            </div>
+            {!confirmForget && (
+              <button
+                type="button"
+                className="cloud-remote-danger-btn cloud-remote-btn"
+                disabled={busy || Boolean(status.pendingPairingId)}
+                onClick={() => setConfirmForget(true)}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>{t("remote.cloudForgetCredentials")}</span>
+              </button>
+            )}
+          </div>
+
+          {confirmForget && (
+            <div className="cloud-remote-confirm-bar">
+              <p>{t("remote.cloudForgetConfirmation")}</p>
+              <div className="cloud-remote-confirm-actions">
+                <button
+                  type="button"
+                  className="secondary-btn cloud-remote-btn"
+                  disabled={busy}
+                  onClick={() => setConfirmForget(false)}
+                >
+                  {t("common.cancel")}
+                </button>
+                <button
+                  type="button"
+                  className="cloud-remote-danger-solid-btn cloud-remote-btn"
+                  disabled={busy}
+                  onClick={handleForgetCredentials}
+                >
+                  {busy ? (
+                    <Loader2 size={13} className="cloud-remote-spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 size={13} aria-hidden="true" />
+                  )}
+                  <span>{t("remote.cloudForgetConfirmAction")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
   );
 }

@@ -43,7 +43,7 @@ import {
   type ServerDrainingFrame,
   type SnapshotFrame
 } from "../protocol/remote.generated";
-import type { SocketTaskLike } from "../platform/wechatApi";
+import type { SocketCloseEvent, SocketTaskLike } from "../platform/wechatApi";
 import { safeMessage } from "../utils/redact";
 import type { IdFactory, Scheduler } from "../utils/scheduler";
 
@@ -90,7 +90,7 @@ export interface RelaySocketHandlers {
   onSnapshotFrame?(frame: SnapshotFrame): void;
   onServerDraining?(frame: ServerDrainingFrame): void;
   onViolation?(violation: InboundViolation): void;
-  onDisconnected?(): void;
+  onDisconnected?(event?: SocketCloseEvent): void;
 }
 
 export interface RelaySocketOptions {
@@ -105,6 +105,7 @@ export interface RelaySocketOptions {
   readonly nextId: IdFactory;
   readonly random: () => number;
   readonly handlers?: RelaySocketHandlers;
+  readonly showRelayCloseReason?: boolean;
   readonly authTimeoutMs?: number;
   readonly heartbeatTimeoutMs?: number;
   readonly backoffBaseMs?: number;
@@ -132,6 +133,18 @@ const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEFAULT_BACKOFF_BASE_MS = 800;
 const DEFAULT_BACKOFF_CAP_MS = 20_000;
 const DEFAULT_MAX_AUTO_ATTEMPTS = 5;
+
+// Close frames are peer-supplied. Display only reasons that the Relay itself defines.
+const RELAY_CLOSE_REASONS: ReadonlyMap<string, string> = new Map([
+  ["session_refreshed", "登录凭证已刷新"],
+  ["session_expired", "登录凭证已过期"],
+  ["session_invalidated", "登录凭证已失效"],
+  ["session_revoked", "登录会话已撤销"],
+  ["logout", "登录会话已退出"],
+  ["heartbeat_timeout", "Relay 心跳超时"],
+  ["write_error", "Relay 发送失败"],
+  ["handler_exit", "Relay 结束了连接"]
+]);
 
 /** `rpc.request`, `resume`, `admin.auth`, `ping`, `pong` — everything the admin may emit. */
 export type AdminOutboundFrameType = AdminOutboundFrame["type"];
@@ -464,10 +477,10 @@ export function createRelaySocket(options: RelaySocketOptions): RelaySocket {
     }, delay);
   }
 
-  function handleTransportClosed(message: string): void {
+  function handleTransportClosed(message: string, event?: SocketCloseEvent): void {
     closeTransport();
     clearReconnectTimer();
-    handlers.onDisconnected?.();
+    handlers.onDisconnected?.(event);
     connectionId = null;
     serverTime = null;
     limits = null;
@@ -513,7 +526,9 @@ export function createRelaySocket(options: RelaySocketOptions): RelaySocket {
         return;
       }
       socket = null;
-      handleTransportClosed(`连接已关闭 (${event.code})`);
+      const reason = options.showRelayCloseReason ? RELAY_CLOSE_REASONS.get(event.reason) : undefined;
+      const message = `连接已关闭 (${event.code})`;
+      handleTransportClosed(reason ? `${message} · ${reason} (${event.reason})` : message, event);
     });
     task.onError((event) => {
       if (myGeneration !== generation) {

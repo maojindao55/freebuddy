@@ -763,6 +763,22 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
         return;
       }
 
+      case "conversation.markRead": {
+        const p = params as { conversationId: RemoteId };
+        if (!conversations.some((item) => item.conversationId === p.conversationId)) {
+          emitRpcError(reqId, "not_found", "演示会话不存在");
+          return;
+        }
+        delete unreadMap[p.conversationId];
+        const result: RemoteMethodResultMap["conversation.markRead"] = {
+          conversationId: p.conversationId,
+          readAt: isoNow()
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        return;
+      }
+
       case "conversation.send": {
         const p = params as { conversationId: RemoteId; content: string };
         if (!conversations.some((item) => item.conversationId === p.conversationId)) {

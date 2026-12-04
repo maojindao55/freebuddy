@@ -281,6 +281,13 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const off = window.freebuddy?.cli?.onConversationRead?.((conversationId) => {
+      useConversationStore.getState().markConversationRead(conversationId);
+    });
+    return () => off?.();
+  }, []);
+
+  useEffect(() => {
     const off = window.freebuddy?.cli?.onIdlePermission?.((event) => {
       if (!event?.conversationId) return;
       const store = usePermissionStore.getState();

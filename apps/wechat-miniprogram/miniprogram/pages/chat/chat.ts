@@ -6,11 +6,22 @@
  * through `renderMessageText` as plain text.
  */
 
-import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
+import {
+  getPageRuntime,
+  type DatasetEventLike,
+  type InputEventLike,
+  type ScrollToBottomOptions
+} from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
 import { readConversationId, ROUTES } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
+import { createChatDataFlusher, type ChatDataFlusher } from "./chatPatch";
 import { createChatController, EMPTY_MODEL_PICKER, type ChatController, type ChatPageData } from "./controller";
+
+function readViewportHeight(): number {
+  const window = wx.getWindowInfo?.() ?? wx.getSystemInfoSync();
+  return window.windowHeight || 667;
+}
 
 function readHeaderInsets() {
   const window = wx.getWindowInfo?.() ?? wx.getSystemInfoSync();
@@ -67,9 +78,16 @@ Page({
   } as ChatPageData & ThemePageData & { headerInsets: ReturnType<typeof readHeaderInsets> },
 
   controller: null as ChatController | null,
+  flusher: null as ChatDataFlusher | null,
   unsubscribeTheme: null as (() => void) | null,
+  autoFollow: true,
+  lastScrollTop: 0,
+  lastAutoScrollAt: 0,
+  lastBottomCheckAt: 0,
+  viewportHeight: 667,
 
   onLoad(query: Record<string, unknown>) {
+    this.viewportHeight = readViewportHeight();
     this.setData({ headerInsets: readHeaderInsets() });
     const conversationId = readConversationId(query);
     if (conversationId === null) {
@@ -79,14 +97,39 @@ Page({
       this.onBack();
       return;
     }
+    const baseRuntime = getPageRuntime();
+    this.flusher = createChatDataFlusher({
+      applyPatch: (patch, onCommitted) => {
+        this.setData(patch, onCommitted);
+      },
+      onScrollRequested: (request) => {
+        if (!request.force && !this.autoFollow) {
+          return;
+        }
+        if (request.force) {
+          this.autoFollow = true;
+        }
+        this.lastAutoScrollAt = Date.now();
+        baseRuntime.scrollToBottom?.({ immediate: request.immediate, force: request.force });
+      }
+    });
+    const chatRuntime = {
+      ...baseRuntime,
+      scrollToBottom: (options?: ScrollToBottomOptions) => {
+        this.flusher?.requestScroll({
+          immediate: options?.immediate === true,
+          force: options?.force === true
+        });
+      }
+    };
     const session = getAppSession();
     this.controller = createChatController({
       connection: session.connection,
       isWechatAdmin: () => session.auth.getState().mode === "wechat",
       isDemo: () => session.auth.getState().mode === "demo",
-      runtime: getPageRuntime(),
+      runtime: chatRuntime,
       conversationId,
-      setData: (data) => this.setData(data)
+      setData: (data) => this.flusher?.push(data)
     });
   },
 
@@ -97,7 +140,30 @@ Page({
   },
 
   onResize() {
+    this.viewportHeight = readViewportHeight();
     this.setData({ headerInsets: readHeaderInsets() });
+  },
+
+  onPageScroll(event: { scrollTop?: number }) {
+    const scrollTop = typeof event?.scrollTop === "number" ? event.scrollTop : 0;
+    const now = Date.now();
+    if (scrollTop < this.lastScrollTop - 24 && now - this.lastAutoScrollAt > 200) {
+      this.autoFollow = false;
+    } else if (!this.autoFollow && scrollTop > this.lastScrollTop && now - this.lastBottomCheckAt >= 150) {
+      this.lastBottomCheckAt = now;
+      if (typeof wx !== "undefined" && typeof wx.createSelectorQuery === "function") {
+        wx.createSelectorQuery()
+          .in(this)
+          .select(".chat-page")
+          .boundingClientRect((rect) => {
+            if (rect && typeof rect.bottom === "number" && rect.bottom <= this.viewportHeight + 80) {
+              this.autoFollow = true;
+            }
+          })
+          .exec();
+      }
+    }
+    this.lastScrollTop = scrollTop;
   },
 
   onBack() {
@@ -110,12 +176,15 @@ Page({
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
+    this.flusher?.reset();
   },
 
   onUnload() {
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
+    this.flusher?.dispose();
+    this.flusher = null;
   },
 
   onPullDownRefresh() {

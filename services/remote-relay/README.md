@@ -74,6 +74,16 @@ services/remote-relay/
 | `SHUTDOWN_GRACE_PERIOD` | `10s` | Maximum time allowed for graceful shutdown |
 | `HEARTBEAT_INTERVAL` | `30s` | Native WebSocket ping interval |
 | `HEARTBEAT_TIMEOUT` | `10s` | Native WebSocket pong timeout |
+| `TRUST_PROXY` | `false` | Trust reverse-proxy IP headers (`X-Forwarded-For` / `X-Real-IP`); enable behind Caddy/Nginx |
+| `RATE_LIMIT_PAIRING_START_PER_MIN` | `20` | Per-IP `/v1/pairings/start` requests per minute (`0` disables) |
+| `RATE_LIMIT_PAIRING_CLAIM_PER_MIN` | `30` | Per-IP pairing claim/preview/cancel requests per minute (`0` disables) |
+| `RATE_LIMIT_AUTH_PER_MIN` | `30` | Per-IP `/v1/auth/wechat` & `/v1/auth/refresh` requests per minute (`0` disables) |
+| `RATE_LIMIT_API_PER_MIN` | `120` | Per-IP general API & WS handshake requests per minute (`0` disables) |
+| `MAX_WS_CONNS_PER_IP` | `32` | Max concurrent WebSocket connections per client IP (`0` disables) |
+| `MAX_TOTAL_WS_CONNS` | `4096` | Max total concurrent WebSocket connections across the server (`0` disables) |
+| `MAX_HOSTS_PER_OWNER` | `20` | Max active paired computers per account (`0` disables) |
+| `PAIRING_GC_INTERVAL` | `10m` | Interval for cleaning up expired unclaimed pairings (`0` disables) |
+| `PAIRING_RETENTION` | `1h` | Grace period after `expires_at` before unclaimed pairings are deleted |
 
 ## Local Native Go Startup & Self-Test
 

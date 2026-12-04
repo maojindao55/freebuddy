@@ -809,6 +809,42 @@ describe("home page controller", () => {
     assert.equal(h.hub.tasks.length, socketsBefore + 1, "显式重连必须发起新连接");
   });
 
+  test("reconnect and refresh re-request baseline snapshot when socket is online but unmaterialized", async () => {
+    const { h, controller, runtime, renders } = await coldStartRace();
+    const snap1 = h.requests("sync.snapshot").at(-1);
+    const status1 = h.requests("host.status").at(-1);
+    assert.ok(snap1 && status1);
+    h.hub.deliver(requestErrorFrame(snap1.id as string, "host_offline", PAGE_HOST));
+    h.hub.deliver(requestErrorFrame(status1.id as string, "host_offline", PAGE_HOST));
+    await settle();
+
+    const snapsBefore = h.requests("sync.snapshot").length;
+    const statusBefore = h.requests("host.status").length;
+    controller.reconnect();
+    assert.equal(h.requests("sync.snapshot").length, snapsBefore + 1);
+    assert.equal(h.requests("host.status").length, statusBefore + 1);
+
+    const snap2 = h.requests("sync.snapshot").at(-1);
+    const status2 = h.requests("host.status").at(-1);
+    assert.ok(snap2 && status2);
+    h.hub.deliver(requestErrorFrame(snap2.id as string, "host_offline", PAGE_HOST));
+    h.hub.deliver(requestErrorFrame(status2.id as string, "host_offline", PAGE_HOST));
+    await settle();
+
+    controller.refresh();
+    assert.equal(h.requests("sync.snapshot").length, snapsBefore + 2);
+    const snap3 = h.requests("sync.snapshot").at(-1)!;
+    const status3 = h.requests("host.status").at(-1)!;
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, snap3.id as string, snapshotPayload(PAGE_HOST, 0)));
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, status3.id as string, onlineHostStatus()));
+    await settle();
+
+    assert.equal(runtime.pullDownStops(), 1);
+    assert.equal(renders.last().hasHost, true);
+    assert.equal(renders.last().hostTone, "ok");
+    assert.equal(renders.last().hostStatusError, null);
+  });
+
   test("logout clears the credential and relaunches the connect page", async () => {
     const { h, runtime, controller } = await homeFixture();
     controller.start();
@@ -907,6 +943,39 @@ describe("home page controller", () => {
     assert.deepEqual(devHome.renders.last().computers, []);
     assert.equal(devHome.renders.last().currentComputerName, "");
     assert.equal(devHome.controller.selectComputer("host_1"), false);
+  });
+
+  test("openTaskConversation navigates only when an active task carries a conversationId", async () => {
+    const { h, controller, runtime, renders } = await homeFixture();
+    controller.start();
+    await h.pump();
+
+    h.hub.deliver(
+      eventFrame(PAGE_HOST, "task.updated", 8, {
+        taskId: "task-unlinked",
+        title: "Standalone task",
+        status: "running",
+        updatedAt: ISOTIME
+      })
+    );
+    h.hub.deliver(
+      eventFrame(PAGE_HOST, "task.updated", 9, {
+        taskId: "task-linked",
+        title: "Linked task",
+        status: "running",
+        conversationId: "c-task-1",
+        updatedAt: ISOTIME
+      })
+    );
+    await settle();
+
+    assert.equal(renders.last().activeTasks.length, 2);
+    controller.openTaskConversation("task-unlinked");
+    controller.openTaskConversation("unknown-task");
+    assert.deepEqual(runtime.navigations, []);
+
+    controller.openTaskConversation("task-linked");
+    assert.deepEqual(runtime.navigations, [chatRoute("c-task-1")]);
   });
 });
 
@@ -1094,6 +1163,79 @@ describe("conversations page controller", () => {
     await h.pump();
 
     assert.equal(h.requests("conversation.list").length, 1, "新连接上重新读取一次");
+  });
+
+  test("recovers conversations, projects, and computer status automatically when baseline snapshot arrives after initial host_offline", async () => {
+    const h = createPageHarness();
+    h.connection.setToken(PAGE_TOKEN);
+    h.connection.setHostId(PAGE_HOST);
+    h.connection.connect("test");
+
+    let listCalls = 0;
+    let hostOnline = false;
+    const { controller, renders } = conversationsFixture(h, async () => {
+      listCalls += 1;
+      return {
+        ok: true,
+        value: { hosts: [{ hostId: PAGE_HOST, displayName: "Desktop", online: hostOnline }] }
+      };
+    });
+
+    controller.start();
+    h.open();
+    await settle();
+
+    const snap1 = h.requests("sync.snapshot").at(-1);
+    const conv1 = h.requests("conversation.list").at(-1);
+    const proj1 = h.requests("project.list").at(-1);
+    assert.ok(snap1 && conv1 && proj1);
+    h.hub.deliver(requestErrorFrame(snap1.id as string, "host_offline", PAGE_HOST));
+    h.hub.deliver(requestErrorFrame(conv1.id as string, "host_offline", PAGE_HOST));
+    h.hub.deliver(requestErrorFrame(proj1.id as string, "host_offline", PAGE_HOST));
+    await settle();
+    assert.match(renders.last().error ?? "", /主机离线/);
+
+    hostOnline = true;
+    h.advance(250);
+    const snaps = h.requests("sync.snapshot");
+    assert.equal(snaps.length, 2);
+    const snap2 = snaps.at(-1)!;
+    h.hub.deliver(
+      rpcResponseFrame(
+        PAGE_HOST,
+        snap2.id as string,
+        snapshotPayload(PAGE_HOST, 0, {
+          projects: [{ projectId: "p1", name: "Proj 1", updatedAt: ISOTIME }],
+          conversations: [conversationSummary({ conversationId: "c1", projectId: "p1", title: "Alpha" })]
+        })
+      )
+    );
+    await settle();
+
+    const convRequests = h.requests("conversation.list");
+    const projRequests = h.requests("project.list");
+    assert.equal(convRequests.length, 2, "recovering snapshot must re-read conversation.list");
+    assert.equal(projRequests.length, 2, "recovering snapshot must re-read project.list");
+    const conv2 = convRequests.at(-1)!;
+    const proj2 = projRequests.at(-1)!;
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, conv2.id as string, {
+        items: [conversationSummary({ conversationId: "c1", projectId: "p1", title: "Alpha" })],
+        nextCursor: null
+      })
+    );
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, proj2.id as string, {
+        items: [{ projectId: "p1", name: "Proj 1", updatedAt: ISOTIME }],
+        nextCursor: null
+      })
+    );
+    await settle();
+
+    assert.equal(listCalls, 2);
+    assert.equal(renders.last().error, null);
+    assert.equal(renders.last().hostOnline, true);
+    assert.equal(renders.last().items.length, 1);
   });
 
   test("supports project toggle, showAllInProject, loadMoreInProject, showAll toggles, reconnect, and host reset", async () => {

@@ -14,8 +14,8 @@ import {
   Newspaper,
   Pin,
   Puzzle,
-  Share2,
   Server,
+  Smartphone,
   UsersRound
 } from "lucide-react";
 import { AboutTab } from "./AboutTab";
@@ -76,7 +76,7 @@ const TAB_ICONS: Record<SettingsTab, ComponentType<{ size?: number | string }>> 
   feed: Newspaper,
   usage: ChartColumn,
   archived: Archive,
-  remote: Share2,
+  remote: Smartphone,
   about: Info,
 };
 

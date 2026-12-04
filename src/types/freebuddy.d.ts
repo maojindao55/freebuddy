@@ -169,6 +169,7 @@ declare global {
     onRuntimeUpdated(cb: (runtime: CliRuntime) => void): () => void;
     onConversationsChanged(cb: () => void): () => void;
     onMessagesChanged(cb: (conversationId: string) => void): () => void;
+    onConversationRead?(cb: (conversationId: string) => void): () => void;
     onConversationDigestChanged?(
       cb: (event: ConversationDigestChangedEvent) => void
     ): () => void;

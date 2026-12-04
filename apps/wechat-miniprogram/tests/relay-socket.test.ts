@@ -238,6 +238,21 @@ describe("heartbeat", () => {
 });
 
 describe("reconnect", () => {
+  test("Relay close details are shown only when requested and only for known reasons", () => {
+    const h = harness();
+    goOnline(h);
+    h.hub.last().fireClose(1000, "handler_exit");
+    assert.equal(h.socket.getSnapshot().reasonMessage, "连接已关闭 (1000)");
+
+    const dev = harness({ showRelayCloseReason: true });
+    goOnline(dev);
+    dev.hub.last().fireClose(1000, "handler_exit");
+    assert.match(dev.socket.getSnapshot().reasonMessage, /handler_exit/);
+    goOnline(dev);
+    dev.hub.last().fireClose(1000, "arbitrary private reason");
+    assert.equal(dev.socket.getSnapshot().reasonMessage, "连接已关闭 (1000)");
+  });
+
   test("attempts back off with jitter behind a single timer", () => {
     const h = harness();
     goOnline(h);

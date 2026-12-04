@@ -86,8 +86,8 @@
 
     <block wx:if="{{!hasHost}}">
       <view class="empty-box home-empty" wx:if="{{selectedHostId}}">
-        <view class="empty-title">正在等待电脑连接</view>
-        <view class="empty-desc">确认电脑已开机，且 FreeBuddy 正在运行。</view>
+        <view class="empty-title">{{awaitingPairedHost ? '配对成功，正在连接电脑' : '正在等待电脑连接'}}</view>
+        <view class="empty-desc">{{awaitingPairedHost ? '电脑上线后会自动刷新页面，通常只需几秒。' : '确认电脑已开机，且 FreeBuddy 正在运行。'}}</view>
       </view>
 
       <view class="empty-box home-empty" wx:else>
@@ -102,7 +102,7 @@
           class="btn btn--primary"
           wx:if="{{selectedHostId}}"
           bindtap="onReconnect"
-        >重连电脑</button>
+        >{{awaitingPairedHost ? '立即刷新' : '重连电脑'}}</button>
         <button
           class="btn btn--primary"
           wx:elif="{{canOpenPairing}}"
@@ -187,16 +187,19 @@
               </view>
               <view class="conv-row__right">
                 <view
-                  class="dot conv-row__dot {{item.hasPendingDecision ? 'dot--warn' : 'dot--ok dot--pulse'}}"
+                  wx:if="{{item.hasPendingDecision}}"
+                  class="dot conv-row__dot dot--warn"
                 />
-                <text class="conv-row__time" wx:if="{{item.updatedAt}}">{{item.updatedAt}}</text>
+                <view class="conv-spinner" />
                 <view class="icon-chevron icon-chevron--right conv-row__arrow" />
               </view>
             </view>
-            <view class="conv-row__badges">
+            <view
+              class="conv-row__badges"
+              wx:if="{{item.projectName || item.hasPendingDecision || item.archived}}"
+            >
               <view class="badge badge--muted conv-badge" wx:if="{{item.projectName}}">{{item.projectName}}</view>
               <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
-              <view class="badge badge--ok conv-badge">运行中</view>
               <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
             </view>
           </view>
@@ -207,8 +210,11 @@
 
   <block wx:if="{{unreadConversations.length}}">
     <view class="group-label home-section-label">
-      <text>未读会话</text>
-      <view class="badge badge--unread">{{unreadConversations.length}}</view>
+      <view class="home-unread-heading">
+        <text>未读会话</text>
+        <view class="badge badge--unread">{{unreadConversations.length}}</view>
+      </view>
+      <button class="btn btn--ghost btn--sm" bindtap="onMarkAllRead">一键已读</button>
     </view>
     <view class="project-sheet home-conv-sheet">
       <view class="conv-list">
@@ -268,11 +274,19 @@
       <view class="badge badge--ok">{{activeTasks.length}}</view>
     </view>
     <view class="row-list">
-      <view class="row" wx:for="{{activeTasks}}" wx:key="id">
+      <view
+        class="row {{item.canOpen ? 'row--tap' : ''}}"
+        hover-class="{{item.canOpen ? 'row--hover' : 'none'}}"
+        wx:for="{{activeTasks}}"
+        wx:key="id"
+        data-task-id="{{item.id}}"
+        bindtap="onOpenTask"
+      >
         <view class="row-main">
           <view class="row-title">{{item.title}}</view>
           <view class="row-subtitle mono">{{item.subtitle}}</view>
         </view>
+        <view class="icon-chevron icon-chevron--right" wx:if="{{item.canOpen}}" />
       </view>
     </view>
   </view>

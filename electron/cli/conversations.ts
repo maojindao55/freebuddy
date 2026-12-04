@@ -26,6 +26,7 @@ import {
 } from "./remoteWorkspaces.js";
 import { safeSendToWebContents } from "./ipcSend.js";
 import { broadcastEvent } from "../eventBus.js";
+import { markMainWindowConversationRead } from "../uiPresence.js";
 import { supportsMessageQueue } from "../shared/messageQueueTypes.js";
 import {
   IPC_LIST_MESSAGES_PAGE_SIZE,
@@ -38,6 +39,7 @@ let notifyMessagesChangedHandler: ((conversationId: string) => void) | null = nu
 let notifyScheduledTasksChangedHandler: (() => void) | null = null;
 let notifyTurnFinishedHandler: ((conversationId: string) => void) | null = null;
 let notifyConversationDeletedHandler: ((conversationId: string) => void) | null = null;
+let notifyConversationReadHandler: ((conversationId: string) => void) | null = null;
 
 export function bindConversationNotifier(
   fn: ((conversationId: string) => void) | null
@@ -61,6 +63,30 @@ export function bindConversationDeletedNotifier(
   fn: ((conversationId: string) => void) | null
 ): void {
   notifyConversationDeletedHandler = fn;
+}
+
+export function bindConversationReadNotifier(
+  fn: ((conversationId: string) => void) | null
+): void {
+  notifyConversationReadHandler = fn;
+}
+
+export function notifyConversationRead(conversationId: string): void {
+  markMainWindowConversationRead(conversationId);
+  try {
+    notifyConversationReadHandler?.(conversationId);
+  } catch {
+    /* isolated */
+  }
+  const BrowserWindow = electronModule()?.BrowserWindow;
+  const windows = BrowserWindow?.getAllWindows().filter((win) => !win.isDestroyed()) ?? [];
+  const payload = { conversationId, at: Date.now() };
+  if (windows.length === 0) {
+    broadcastEvent("conversations://read", payload);
+  }
+  for (const win of windows) {
+    safeSendToWebContents(win.webContents, "conversations://read", payload);
+  }
 }
 
 export function notifyConversationsChanged(conversationId?: string): void {
@@ -1010,8 +1036,13 @@ export function recoverInterruptedMessages(): number {
 // upgrade refuse to start while any related row is running, so those orphans
 // would block the agent forever.
 export function recoverInterruptedTasks(): number {
+  const db = getDb();
+  const runningIds = (
+    db.prepare(`SELECT id FROM cli_tasks WHERE status = 'running'`).all() as Array<{ id: string }>
+  ).map((row) => row.id);
+  if (runningIds.length === 0) return 0;
   const now = new Date().toISOString();
-  const result = getDb()
+  const result = db
     .prepare(
       `UPDATE cli_tasks
        SET status = 'failed',
@@ -1021,6 +1052,9 @@ export function recoverInterruptedTasks(): number {
        WHERE status = 'running'`
     )
     .run(now, now);
+  for (const taskId of runningIds) {
+    broadcastEvent("tasks://changed", { taskId });
+  }
   return result.changes;
 }
 

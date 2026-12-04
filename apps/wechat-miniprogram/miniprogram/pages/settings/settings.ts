@@ -32,6 +32,7 @@ Page({
     agentCount: 0,
     terminalCount: 0,
     isIdleReady: false,
+    awaitingPairedHost: false,
     banner: {
       status: "signedOut",
       tone: "neutral",

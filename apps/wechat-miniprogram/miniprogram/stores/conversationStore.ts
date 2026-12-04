@@ -52,6 +52,7 @@ export interface ConversationStore extends Store<ConversationListState> {
   ): void;
   markUnread(conversationId: RemoteId, kind: ConversationUnreadKind, at: RemoteTimestamp): void;
   markRead(conversationId: RemoteId, readAt?: RemoteTimestamp): void;
+  markManyRead(conversationIds: readonly RemoteId[]): void;
   setViewingConversation(conversationId: RemoteId, viewing: boolean): void;
   remove(conversationId: RemoteId): void;
   replaceFromSnapshot(items: readonly ConversationSummary[]): void;
@@ -84,10 +85,18 @@ function retainUnreadConversations(
   existing: Readonly<Record<RemoteId, ConversationUnreadInfo>> | undefined,
   incoming: Readonly<Record<RemoteId, ConversationUnreadInfo>> | undefined,
   viewingConversationId: RemoteId | null,
-  readUpToMsById: ReadonlyMap<RemoteId, number>
+  readUpToMsById: ReadonlyMap<RemoteId, number>,
+  authoritativeIds?: ReadonlySet<RemoteId>
 ): Readonly<Record<RemoteId, ConversationUnreadInfo>> {
   const merged: Record<RemoteId, ConversationUnreadInfo> = { ...(existing ?? {}) };
   if (incoming !== undefined) {
+    if (authoritativeIds !== undefined) {
+      for (const id of authoritativeIds) {
+        if (!Object.prototype.hasOwnProperty.call(incoming, id)) {
+          delete merged[id];
+        }
+      }
+    }
     for (const [conversationId, info] of Object.entries(incoming)) {
       if (conversationId === viewingConversationId) {
         continue;
@@ -149,6 +158,23 @@ export function createConversationStore(): ConversationStore {
     readUpToMsById.set(conversationId, watermark);
   }
 
+  function markRead(conversationIds: readonly RemoteId[], readAt?: RemoteTimestamp): void {
+    for (const id of conversationIds) {
+      recordReadWatermark(id, readAt);
+    }
+    store.setState((previous) => {
+      const unread = previous.unreadConversations;
+      if (!unread || !conversationIds.some((id) => Object.prototype.hasOwnProperty.call(unread, id))) {
+        return previous;
+      }
+      const nextUnread = { ...unread };
+      for (const id of conversationIds) {
+        delete nextUnread[id];
+      }
+      return { ...previous, unreadConversations: nextUnread };
+    });
+  }
+
   return {
     getState: store.getState,
     setState: store.setState,
@@ -191,6 +217,8 @@ export function createConversationStore(): ConversationStore {
       const nextCursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
       const capped = capTail(merged, MAX_CONVERSATION_ITEMS);
 
+      const incomingIds = new Set(incoming.map((item) => item.conversationId));
+
       store.setState((previous) => ({
         ...previous,
         items: capped,
@@ -204,7 +232,8 @@ export function createConversationStore(): ConversationStore {
           previous.unreadConversations,
           page.unreadConversations,
           viewingConversationId,
-          readUpToMsById
+          readUpToMsById,
+          incomingIds
         ),
         cursor: nextCursor,
         hasMore: nextCursor !== null,
@@ -274,10 +303,11 @@ export function createConversationStore(): ConversationStore {
     mergeItems(incoming, incomingAgents, incomingUnread) {
       const hasItems = Array.isArray(incoming) && incoming.length > 0;
       const hasAgents = incomingAgents !== undefined && Object.keys(incomingAgents).length > 0;
-      const hasUnread = incomingUnread !== undefined && Object.keys(incomingUnread).length > 0;
+      const hasUnread = incomingUnread !== undefined;
       if (!hasItems && !hasAgents && !hasUnread) {
         return;
       }
+      const incomingIds = hasItems ? new Set(incoming.map((item) => item.conversationId)) : undefined;
       store.setState((previous) => {
         const merged = [...previous.items];
         let itemsChanged = false;
@@ -315,7 +345,8 @@ export function createConversationStore(): ConversationStore {
             previous.unreadConversations,
             incomingUnread,
             viewingConversationId,
-            readUpToMsById
+            readUpToMsById,
+            incomingIds
           ),
           truncated: previous.truncated || capped.length < merged.length
         };
@@ -348,19 +379,10 @@ export function createConversationStore(): ConversationStore {
     },
 
     markRead(conversationId, readAt) {
-      recordReadWatermark(conversationId, readAt);
-      store.setState((previous) => {
-        if (!previous.unreadConversations || !Object.prototype.hasOwnProperty.call(previous.unreadConversations, conversationId)) {
-          return previous;
-        }
-        const nextUnread = { ...previous.unreadConversations };
-        delete nextUnread[conversationId];
-        return {
-          ...previous,
-          unreadConversations: nextUnread
-        };
-      });
+      markRead([conversationId], readAt);
     },
+
+    markManyRead: markRead,
 
     setViewingConversation(conversationId, viewing) {
       if (viewing) {

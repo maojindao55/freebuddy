@@ -3,7 +3,7 @@ import type { Database } from "better-sqlite3";
 import type { ConversationSummary, RemoteErrorCode, RemoteMethodParamsMap, RpcRequestFrame } from "@freebuddy/protocol/remote";
 import { getAdapterDefinition } from "../cli/adapters.js";
 import { runAsCaller } from "../cli/callerContext.js";
-import { createConversation, setConversationConfigOptionOverrides, notifyConversationsChanged as notifyDesktopConversationsChanged } from "../cli/conversations.js";
+import { createConversation, getConversation, setConversationConfigOptionOverrides, notifyConversationsChanged as notifyDesktopConversationsChanged, notifyConversationRead as notifyDesktopConversationRead } from "../cli/conversations.js";
 import { getDb } from "../cli/db.js";
 import { listCliMembers } from "../cli/members.js";
 import { getProject } from "../cli/projects.js";
@@ -78,6 +78,7 @@ export function createTurnWriteDispatcher(input: {
   now?: () => number;
   notifyMessagesChanged?: (conversationId: string) => void;
   notifyConversationsChanged?: (conversationId: string) => void;
+  notifyConversationRead?: (conversationId: string) => void;
 }): TurnWriteDispatcher {
   const guard = createRemoteWriteGuard({
     database: input.database ?? (() => getDb()),
@@ -91,6 +92,9 @@ export function createTurnWriteDispatcher(input: {
   const checkpointClock = input.now ?? (() => performance.now());
   const notifyConversationsChanged = input.notifyConversationsChanged ?? ((conversationId: string) => {
     try { broadcastEvent("conversations://changed", { conversationId }); } catch { /* event fan-out isolated */ }
+  });
+  const notifyConversationRead = input.notifyConversationRead ?? ((conversationId: string) => {
+    try { notifyDesktopConversationRead(conversationId); } catch { /* event fan-out isolated */ }
   });
 
   const publishedTerminalRuns = new Set<string>();
@@ -130,6 +134,31 @@ export function createTurnWriteDispatcher(input: {
       });
       if (guarded.ok && guarded.value.ok && changedConversationId) {
         try { notifyDesktopConversationsChanged(changedConversationId); } catch { /* event fan-out isolated */ }
+      }
+      return guarded.ok ? guarded.value : guarded;
+    }
+
+    if (request.payload.method === "conversation.markRead") {
+      let readConversationId: string | undefined;
+      const guarded = await guard.executeWithReceipt<DispatchOutcome>(request, (validated, database) => {
+        if (database !== getDb()) throw new Error("Conversation storage differs from receipt storage");
+        const { conversationId } = validated.payload.params as RemoteMethodParamsMap["conversation.markRead"];
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, () => {
+          const conversation = getConversation(conversationId);
+          if (!conversation) {
+            return { ok: false, error: { code: "not_found", message: "Conversation was not found", retryable: false } };
+          }
+          readConversationId = conversationId;
+          const readAt = new Date((input.now ?? Date.now)()).toISOString();
+          return { ok: true, value: { conversationId, readAt } };
+        }, true);
+      });
+      if (guarded.ok && guarded.value.ok && readConversationId) {
+        try { notifyConversationRead(readConversationId); } catch { /* event fan-out isolated */ }
       }
       return guarded.ok ? guarded.value : guarded;
     }

@@ -4,6 +4,7 @@ import type { Readable, Writable } from "node:stream";
 
 import { getDb } from "./db.js";
 import { getCallerUserId } from "./callerContext.js";
+import { broadcastEvent } from "../eventBus.js";
 import type { CLIAdapterId } from "./adapters.js";
 import type { AcpStreamItem } from "./acp.js";
 import type { SkillSnapshot } from "./skillTypes.js";
@@ -252,6 +253,7 @@ export function insertTask(
       now
     );
   if (toolSessionId) linkAgentUsageSessionForTask(args.sessionId);
+  broadcastEvent("tasks://changed", { taskId: args.sessionId });
   trackTelemetryEvent("agent_run_started", {
     adapter: normalizeTelemetryAdapter(args.adapter),
     run_context: args.toolSessionScope?.startsWith("workflow:")
@@ -289,6 +291,7 @@ export function updateTaskStatus(
        WHERE id = ?`
     )
     .run(status, exitCode ?? null, errorMessage ?? null, endedAt, now, id);
+  broadcastEvent("tasks://changed", { taskId: id });
   if (status !== "running" && previous?.status === "running") {
     trackTelemetryEvent("agent_run_finished", {
       adapter: normalizeTelemetryAdapter(previous.adapter),
@@ -349,6 +352,7 @@ export function finishTaskAfterChildExit(
       : {})
   });
   scheduleAgentUsageReconciliation();
+  broadcastEvent("tasks://changed", { taskId: id });
   return status;
 }
 
@@ -385,6 +389,7 @@ export function failTaskAfterStartupError(
     error_category: categorizeTelemetryError(errorMessage)
   });
   scheduleAgentUsageReconciliation();
+  broadcastEvent("tasks://changed", { taskId: id });
   return true;
 }
 

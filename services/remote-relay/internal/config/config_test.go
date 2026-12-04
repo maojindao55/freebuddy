@@ -688,3 +688,45 @@ func TestLoadFromEnv_WeChatPublicSignIn(t *testing.T) {
 		t.Fatalf("expected invalid WECHAT_PUBLIC_SIGNIN error, got: %v", err)
 	}
 }
+
+func TestLoadFromEnv_AbuseProtectionLimits(t *testing.T) {
+	t.Setenv("DEV_AUTH_MODE", "true")
+	t.Setenv("DEV_AUTH_ADMIN_TOKEN", "dev-admin-token-with-sufficient-entropy-32")
+	t.Setenv("DEV_AUTH_HOST_TOKEN", "dev-host-token-with-sufficient-entropy-32")
+	t.Setenv("RATE_LIMIT_PAIRING_START_PER_MIN", "15")
+	t.Setenv("RATE_LIMIT_PAIRING_CLAIM_PER_MIN", "25")
+	t.Setenv("RATE_LIMIT_AUTH_PER_MIN", "12")
+	t.Setenv("RATE_LIMIT_API_PER_MIN", "0")
+	t.Setenv("MAX_WS_CONNS_PER_IP", "16")
+	t.Setenv("MAX_TOTAL_WS_CONNS", "512")
+	t.Setenv("MAX_HOSTS_PER_OWNER", "8")
+	t.Setenv("PAIRING_GC_INTERVAL", "5m")
+	t.Setenv("PAIRING_RETENTION", "30m")
+
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatalf("unexpected error loading abuse protection config: %v", err)
+	}
+	if cfg.RateLimitPairingStartPerMin != 15 || cfg.RateLimitPairingClaimPerMin != 25 || cfg.RateLimitAuthPerMin != 12 || cfg.RateLimitAPIPerMin != 0 {
+		t.Fatalf("unexpected rate limits: %+v", cfg)
+	}
+	if cfg.MaxWSConnsPerIP != 16 || cfg.MaxTotalWSConns != 512 || cfg.MaxHostsPerOwner != 8 {
+		t.Fatalf("unexpected connection/host caps: %+v", cfg)
+	}
+	if cfg.PairingGCInterval != 5*time.Minute || cfg.PairingRetention != 30*time.Minute {
+		t.Fatalf("unexpected pairing GC timings: interval=%v retention=%v", cfg.PairingGCInterval, cfg.PairingRetention)
+	}
+
+	// Negative value fails validation
+	t.Setenv("MAX_HOSTS_PER_OWNER", "-1")
+	if _, err := LoadFromEnv(); err == nil || !strings.Contains(err.Error(), "MAX_HOSTS_PER_OWNER") {
+		t.Fatalf("expected MAX_HOSTS_PER_OWNER validation error, got: %v", err)
+	}
+	t.Setenv("MAX_HOSTS_PER_OWNER", "8")
+
+	// Non-integer value fails load
+	t.Setenv("RATE_LIMIT_PAIRING_START_PER_MIN", "abc")
+	if _, err := LoadFromEnv(); err == nil || !strings.Contains(err.Error(), "RATE_LIMIT_PAIRING_START_PER_MIN") {
+		t.Fatalf("expected invalid RATE_LIMIT_PAIRING_START_PER_MIN error, got: %v", err)
+	}
+}

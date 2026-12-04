@@ -26,17 +26,25 @@
           <text class="conv-row__title {{item.isRunning || item.hasPendingDecision || item.isUnread ? 'conv-row__title--active' : ''}} {{item.archived ? 'conv-row__title--archived' : ''}}">{{item.title}}</text>
         </view>
         <view class="conv-row__right">
-          <view
-            wx:if="{{item.hasPendingDecision || item.isRunning || item.isUnread}}"
-            class="dot conv-row__dot {{item.hasPendingDecision ? 'dot--warn' : item.isRunning ? 'dot--ok dot--pulse' : item.unreadKind === 'failure' ? 'dot--error' : 'dot--unread'}}"
-          />
-          <text class="conv-row__time">{{item.updatedAt}}</text>
+          <block wx:if="{{item.isRunning}}">
+            <view
+              wx:if="{{item.hasPendingDecision}}"
+              class="dot conv-row__dot dot--warn"
+            />
+            <view class="conv-spinner" />
+          </block>
+          <block wx:else>
+            <view
+              wx:if="{{item.hasPendingDecision || item.isUnread}}"
+              class="dot conv-row__dot {{item.hasPendingDecision ? 'dot--warn' : item.unreadKind === 'failure' ? 'dot--error' : 'dot--unread'}}"
+            />
+            <text class="conv-row__time" wx:if="{{item.updatedAt}}">{{item.updatedAt}}</text>
+          </block>
           <view class="icon-chevron icon-chevron--right conv-row__arrow" />
         </view>
       </view>
       <view class="conv-row__badges" wx:if="{{item.hasBadges}}">
         <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
-        <view class="badge badge--ok conv-badge" wx:if="{{item.isRunning}}">运行中</view>
         <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
       </view>
     </view>
@@ -197,9 +205,9 @@
             wx:if="{{!group.expanded && group.hasPendingDecision}}"
           >待审批</view>
           <view
-            class="badge badge--ok conv-badge"
+            class="conv-spinner conv-spinner--sm"
             wx:elif="{{!group.expanded && group.hasRunning}}"
-          >运行中</view>
+          />
           <text class="project-head__count">{{group.totalCount}}</text>
           <view class="icon-chevron project-head__chevron {{group.expanded ? 'project-head__chevron--open' : ''}}" />
         </view>

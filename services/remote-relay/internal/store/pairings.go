@@ -23,6 +23,8 @@ var (
 	// ErrHostNotFound indicates the host record was not found.
 	ErrHostNotFound     = errors.New("host not found")
 	ErrPairingCancelled = errors.New("pairing cancelled")
+	// ErrOwnerHostLimitReached indicates the account has reached its maximum active paired hosts.
+	ErrOwnerHostLimitReached = errors.New("owner active host limit reached")
 )
 
 // Pairing represents a one-time host pairing record.
@@ -65,7 +67,9 @@ type PairingStore interface {
 	GetPairing(ctx context.Context, id string) (*Pairing, error)
 	ClaimPairing(ctx context.Context, pairingID string, secretHash string, now time.Time) (*Host, error)
 	ClaimPairingForOwner(ctx context.Context, pairingID, secretHash, ownerSubject string, now time.Time) (*Host, error)
+	ClaimPairingForOwnerWithLimit(ctx context.Context, pairingID, secretHash, ownerSubject string, maxActiveHosts int, now time.Time) (*Host, error)
 	CancelPairing(ctx context.Context, pairingID, hostID, secretHash string, now time.Time) error
+	DeleteExpiredUnclaimedPairings(ctx context.Context, expiredBefore time.Time) (int64, error)
 	RevokeHost(ctx context.Context, hostID string, now time.Time) error
 	RevokeHostForOwner(ctx context.Context, hostID, ownerSubject string, now time.Time) error
 	GetHost(ctx context.Context, id string) (*Host, error)
@@ -187,6 +191,12 @@ func (s *SQLitePairingStore) ClaimPairing(ctx context.Context, pairingID string,
 }
 
 func (s *SQLitePairingStore) ClaimPairingForOwner(ctx context.Context, pairingID, secretHash, ownerSubject string, now time.Time) (*Host, error) {
+	return s.ClaimPairingForOwnerWithLimit(ctx, pairingID, secretHash, ownerSubject, 0, now)
+}
+
+// ClaimPairingForOwnerWithLimit atomically claims a pairing for ownerSubject while enforcing
+// maxActiveHosts when maxActiveHosts > 0 and ownerSubject is non-empty.
+func (s *SQLitePairingStore) ClaimPairingForOwnerWithLimit(ctx context.Context, pairingID, secretHash, ownerSubject string, maxActiveHosts int, now time.Time) (*Host, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
@@ -249,6 +259,18 @@ func (s *SQLitePairingStore) ClaimPairingForOwner(ctx context.Context, pairingID
 	}
 	if hostCount > 0 {
 		return nil, ErrHostColliding
+	}
+
+	// 4b. Enforce per-account active host quota atomically before consuming the pairing.
+	if maxActiveHosts > 0 && ownerSubject != "" {
+		var ownedCount int
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts WHERE owner_subject = ? AND revoked_at IS NULL`, ownerSubject).Scan(&ownedCount)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check owner host quota: %w", err)
+		}
+		if ownedCount >= maxActiveHosts {
+			return nil, ErrOwnerHostLimitReached
+		}
 	}
 
 	// 5. Mark pairing claimed (conditional update handles concurrent attempts atomically)
@@ -512,4 +534,23 @@ func (s *SQLitePairingStore) IsHostActive(ctx context.Context, hostID string) (b
 		return false, err
 	}
 	return h.RevokedAt == nil, nil
+}
+
+// DeleteExpiredUnclaimedPairings removes unclaimed pairing rows whose expires_at
+// is strictly before expiredBefore. Claimed pairings and rows with invalid timestamps
+// are preserved.
+func (s *SQLitePairingStore) DeleteExpiredUnclaimedPairings(ctx context.Context, expiredBefore time.Time) (int64, error) {
+	res, err := s.db.ExecContext(
+		ctx,
+		`DELETE FROM pairings WHERE claimed_at IS NULL AND julianday(expires_at) < julianday(?)`,
+		expiredBefore.UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("failed to delete expired unclaimed pairings: %w", err)
+	}
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("failed to read deleted pairing count: %w", err)
+	}
+	return deleted, nil
 }

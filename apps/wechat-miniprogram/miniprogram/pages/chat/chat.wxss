@@ -9,34 +9,38 @@
 .chat-header__row {
   display: flex;
   align-items: center;
-  gap: 4rpx;
+  gap: 8rpx;
 }
 
 .chat-header__back {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex: 0 0 32px;
-  width: 32px;
-  height: 44px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
   margin: 0;
-  padding: 0 5px 0 0;
+  padding: 0 8rpx 0 28rpx;
+  gap: 6rpx;
   background: transparent;
   color: var(--text-primary);
 }
 
+.chat-header__back--hover {
+  opacity: 0.6;
+}
+
 .chat-header__back-icon {
+  flex-shrink: 0;
   width: 18rpx;
   height: 18rpx;
   border: solid currentColor;
-  border-width: 0 0 3rpx 3rpx;
-  transform: rotate(45deg);
+  border-width: 0 0 3.5rpx 3.5rpx;
+  transform: translateX(4rpx) rotate(45deg);
 }
 
 .chat-header__title {
   flex: 1;
   min-width: 0;
-  margin-right: 8rpx;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -44,6 +48,7 @@
   color: var(--text-primary);
   font-size: 32rpx;
   font-weight: 600;
+  line-height: 1.25;
 }
 
 .chat-header__model {

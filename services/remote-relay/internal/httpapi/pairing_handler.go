@@ -101,6 +101,10 @@ func PairingStartHandler(pairingStore store.PairingStore, cfg config.Config, log
 				writeStructuredError(w, http.StatusConflict, protocol.ErrCodeConflict, "host already paired", false)
 				return
 			}
+			if errors.Is(err, store.ErrOwnerHostLimitReached) {
+				writeStructuredError(w, http.StatusTooManyRequests, protocol.ErrCodeBackpressure, "maximum active paired computers reached for this account", false)
+				return
+			}
 			writeStructuredError(w, http.StatusInternalServerError, protocol.ErrCodeInternalError, "failed to persist pairing", true)
 			return
 		}
@@ -199,6 +203,8 @@ func PairingClaimHandlerWithRegistry(pairingStore store.PairingStore, sessionSto
 		var host *store.Host
 		if session.AdminSubject == auth.DevAdminSubject {
 			host, err = pairingStore.ClaimPairing(r.Context(), req.PairingID, secretHash, now)
+		} else if cfg.MaxHostsPerOwner > 0 {
+			host, err = pairingStore.ClaimPairingForOwnerWithLimit(r.Context(), req.PairingID, secretHash, session.AdminSubject, cfg.MaxHostsPerOwner, now)
 		} else {
 			host, err = pairingStore.ClaimPairingForOwner(r.Context(), req.PairingID, secretHash, session.AdminSubject, now)
 		}
@@ -221,6 +227,10 @@ func PairingClaimHandlerWithRegistry(pairingStore store.PairingStore, sessionSto
 			}
 			if errors.Is(err, store.ErrHostColliding) {
 				writeStructuredError(w, http.StatusConflict, protocol.ErrCodeConflict, "host already paired", false)
+				return
+			}
+			if errors.Is(err, store.ErrOwnerHostLimitReached) {
+				writeStructuredError(w, http.StatusTooManyRequests, protocol.ErrCodeBackpressure, "maximum active paired computers reached for this account", false)
 				return
 			}
 			writeStructuredError(w, http.StatusInternalServerError, protocol.ErrCodeInternalError, "failed to claim pairing", true)

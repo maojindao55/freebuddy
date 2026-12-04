@@ -4,10 +4,10 @@ import { getAdapterDefinition } from "../cli/adapters.js";
 import { BUTLERBUDDY_AGENT_ID } from "../cli/agentProfiles.js";
 import { listOverrides } from "../cli/store.js";
 import { listProjects, projectKeyFromCwd, type Project } from "../cli/projects.js";
-import { listTasks, readTaskLog } from "../cli/tasks.js";
+import { getTask, listTaskConversationIds, listTasks, readTaskLog, type CliTaskRow } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
-import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary } from "@freebuddy/protocol/remote";
+import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary, type TaskSummary } from "@freebuddy/protocol/remote";
 import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresentation.js";
 import { getMainWindowPresence } from "../uiPresence.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
@@ -21,7 +21,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // (including the percent-encoded spelling seen in copied logs). A recognized local reference
 // ends at a syntax delimiter or newline; that is conservative for ambiguous
 // prose while keeping the replacement scope bounded by one text line.
-const LOCAL_REFERENCE = /(https?:\/\/[^\s"'“”‘’<>\[\]{}]+)|(file(?:%3a|:)(?:(?:%2f|\/){2,})[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*)|(\/(?:Applications|Library|Users|Volumes|bin|dev|etc|home|mnt|opt|private|proc|root|run|sbin|srv|sys|tmp|usr|var)(?:[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*?\.[\p{L}\p{N}]{1,16}(?=\s|$)|[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*))|([A-Za-z]:[\\/](?:[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*?\.[\p{L}\p{N}]{1,16}(?=\s|$)|[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*))|((?:\\\\|(?<!:)\/\/)[^\\/\r\n"'“”‘’<>\[\]{},;，；!?！？：。]+[\\/][^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*)/giu;
+const LOCAL_REFERENCE = /(https?:\/\/[^\s"'“”‘’<>\[\]{}]+)|(file(?:%3a|:)(?:(?:%2f|\/){2,})(?:[^\r\n"'“”‘’<>\[\]{}()），,;；!?！？：。]+|\([^\r\n"'“”‘’<>\[\]{}()），,;；!?！？：。]*\))*)|(\/(?:Applications|Library|Users|Volumes|bin|dev|etc|home|mnt|opt|private|proc|root|run|sbin|srv|sys|tmp|usr|var)(?:[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*?\.[\p{L}\p{N}]{1,16}(?=\s|$)|[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*))|([A-Za-z]:[\\/](?:[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*?\.[\p{L}\p{N}]{1,16}(?=\s|$)|[^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*))|((?:\\\\|(?<!:)\/\/)[^\\/\r\n"'“”‘’<>\[\]{},;，；!?！？：。]+[\\/][^\r\n"'“”‘’<>\[\]{},;，；!?！？：。]*)/giu;
 
 function isAttachedToRelativeText(source: string, offset: number): boolean {
   // A slash immediately following a word, digit, dot, underscore, or dash is
@@ -45,7 +45,11 @@ const safeText = (value: string, max = 8_192) => value
   ) => webUrl || (unixPath && isAttachedToRelativeText(source, offset)) ? reference : "[local-path]")
   .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=[redacted]")
   .slice(0, max);
-const MAX_PERSISTED_STREAM_BYTES = 256 * 1024;
+// Persisted assistant stream rows can legitimately reach MAX_IPC_MESSAGE_CONTENT_CHARS
+// (400k chars, up to ~1.6 MiB UTF-8) because they include thinking and tool I/O alongside
+// the final reply text. Keep a generous safety ceiling above that so real coding turns
+// still project their reply text while pathological multi-megabyte blobs fail closed.
+const MAX_PERSISTED_STREAM_BYTES = 4 * 1024 * 1024;
 
 function buildFolderToProjectIdMap(projects: readonly Project[]): Map<string, string> {
   const folderToProjectId = new Map<string, string>();
@@ -202,6 +206,7 @@ export class SnapshotService {
   ) {}
   snapshot(conversationLimit = 50): RemoteMethodResultMap["sync.snapshot"] {
     const activeRuns = (this.runtimeState?.activeRuns?.() ?? []).slice(0, 50);
+    const activeRunIds = new Set(activeRuns.map(run => run.runId));
     const pendingDecisions = (this.runtimeState?.pendingDecisions?.() ?? []).slice(0, 50);
     return {
       baseSeq: this.baseSeq(),
@@ -213,7 +218,7 @@ export class SnapshotService {
       pendingDecisions,
       activeWorkflows: [],
       activeDelegations: [],
-      activeTasks: this.tasks().filter(x => x.status === "running"),
+      activeTasks: this.tasks().filter(x => x.status === "running" && !activeRunIds.has(x.taskId)),
       activeTerminals: []
     };
   }
@@ -341,14 +346,33 @@ export class SnapshotService {
     }));
     return { items: items.map(projectRemoteMessage), nextCursor, conversationAgent, messageAgents };
   }
-  tasks() { return listTasks({ limit: PAGE_MAX }).map(t => ({ taskId: t.id, title: safeText(t.promptSummary || t.prompt, 240), status: normalizeTaskStatus(t.status), updatedAt: t.updatedAt })); }
-  task(id: string) { return this.tasks().find(task => task.taskId === id); }
+  tasks() {
+    const rows = listTasks({ limit: PAGE_MAX });
+    const conversationIds = listTaskConversationIds(rows.map(row => row.id));
+    return rows.map(row => projectTask(row, conversationIds.get(row.id)));
+  }
+  task(id: string) {
+    const t = getTask(id);
+    if (!t) return undefined;
+    const conversationIds = listTaskConversationIds([t.id]);
+    return projectTask(t, conversationIds.get(t.id));
+  }
   async taskLog(taskId: string) { const log = await readTaskLog(taskId, { limit: PAGE_MAX, maxBytes: 32_768 }); return log.entries.map((entry, index) => ({ seq: index, text: safeText(entry.content, 4096), createdAt: entry.ts || new Date(0).toISOString() })); }
   workflows() { return listActiveWorkflowRuns().map((w: any) => ({ workflowId: w.id, name: safeText(w.name || w.workflowId || w.id, 120), status: normalizeFlowStatus(w.status), updatedAt: w.updatedAt || w.startedAt || new Date(0).toISOString() })); }
   delegations() { return listDelegationTeams().map(t => ({ delegationId: t.id, name: safeText(t.name, 120), status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() })); }
   delegation(id: string) { const t = getDelegationTeam(id); return t ? { delegationId: t.id, name: safeText(t.name, 120), status: t.enabled ? "idle" as const : "stopped" as const, updatedAt: new Date(0).toISOString() } : undefined; }
   paged<T>(items: T[], cursor?: string, limit?: number) { return page(items, cursor, limit); }
 }
+function projectTask(t: CliTaskRow, conversationId?: string) {
+  return {
+    taskId: t.id,
+    title: safeText(t.promptSummary || t.prompt, 240),
+    status: normalizeTaskStatus(t.status),
+    ...(conversationId && ID.test(conversationId) ? { conversationId } : {}),
+    updatedAt: t.updatedAt
+  } satisfies TaskSummary;
+}
+
 function normalizeTaskStatus(value: string): "pending" | "running" | "blocked" | "completed" | "failed" | "cancelled" {
   if (value === "done") return "completed";
   if (value === "killed") return "cancelled";

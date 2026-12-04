@@ -119,10 +119,17 @@ export function createHostStore(): HostStore {
     removeActiveRun(runId) {
       store.setState((previous) => {
         const activeRuns = previous.activeRuns.filter((item) => item.runId !== runId);
-        if (activeRuns.length === previous.activeRuns.length) return previous;
+        const activeTasks = previous.activeTasks.filter((item) => item.taskId !== runId);
+        if (
+          activeRuns.length === previous.activeRuns.length &&
+          activeTasks.length === previous.activeTasks.length
+        ) {
+          return previous;
+        }
         return {
           ...previous,
           activeRuns,
+          activeTasks,
           host: previous.host ? { ...previous.host, activeRunCount: activeRuns.length } : null,
           revision: previous.revision + 1
         };

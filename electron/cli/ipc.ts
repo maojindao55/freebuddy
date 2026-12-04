@@ -4,6 +4,14 @@ import {
   acceptConversationSend, acknowledgeConversationSend, cancelConversationSend, changeMessageQueue, claimConversationSend,
   conversationSendEvent, getMessageQueue, listMessageQueues, pauseMessageQueue, releaseConversationSend
 } from "./messageQueue.js";
+import {
+  cancelDesktopRun,
+  finishDesktopRunForMessage,
+  markDesktopRunStopped,
+  onDesktopRunEvent,
+  startDesktopRun
+} from "../remote/desktopRuns.js";
+import { getOwnerUser } from "./users.js";
 import type { ConversationSendClaim, MessageQueueCommand } from "../shared/messageQueueTypes.js";
 import { appendRendererLogEntries } from "../debugLog.js";
 import {
@@ -1124,13 +1132,29 @@ export function registerCliIpc() {
       }
     }
     // Don't await: spawn returns immediately, streaming continues via events.
-    if (args.conversationId) acceptConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+    if (args.conversationId) {
+      acceptConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+      startDesktopRun({
+        runId: args.sessionId,
+        conversationId: args.conversationId,
+        ownerId: conversation?.ownerId ?? getCallerUserId() ?? getOwnerUser()?.id ?? undefined,
+        agentId: runArgs.agentId ?? conversation?.agentId,
+        cwd: runArgs.cwd,
+        workspaceRoots: runArgs.workspaceRoots
+      });
+    }
     void cliRun(win.webContents, runArgs, (e) => {
-      if (args.conversationId) conversationSendEvent(args.conversationId, args.sessionId, e);
+      if (args.conversationId) {
+        conversationSendEvent(args.conversationId, args.sessionId, e);
+        onDesktopRunEvent(args.sessionId, e);
+      }
     }).catch((error) => {
       const message = (error as Error)?.message || String(error);
       console.error(`[cli] run failed for ${args.sessionId}:`, error);
-      if (args.conversationId) conversationSendEvent(args.conversationId, args.sessionId, { type: "done", exitCode: -1 });
+      if (args.conversationId) {
+        conversationSendEvent(args.conversationId, args.sessionId, { type: "done", exitCode: -1 });
+        onDesktopRunEvent(args.sessionId, { type: "done", exitCode: -1 });
+      }
       safeSendToWebContents(
         win.webContents,
         channelName(args.sessionId),
@@ -1145,7 +1169,10 @@ export function registerCliIpc() {
     });
     return { sessionId: args.sessionId };
     } catch (error) {
-      if (args.conversationId) releaseConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+      if (args.conversationId) {
+        releaseConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+        cancelDesktopRun(args.sessionId);
+      }
       throw error;
     }
   });
@@ -1162,6 +1189,7 @@ export function registerCliIpc() {
   registerHandler("cli:kill", (_e, sessionId: string) => {
     if (!callerCanControlSession(sessionId)) return false;
     cancelConversationSend(sessionId);
+    markDesktopRunStopped(sessionId);
     const killed = cliKill(sessionId);
     // A live run clears its owner after broadcasting its terminal event.
     // Clean up here only when there is no process that can do so.
@@ -1982,7 +2010,10 @@ export function registerCliIpc() {
   registerHandler("cli:updateMessage", (_e, input: UpdateMessageInput) => {
     if (!callerCanAccessMessage(input.id)) return;
     updateMessage(input);
-    if (input.status === "done" || input.status === "failed" || input.status === "killed") acknowledgeConversationSend(input.id);
+    if (input.status === "done" || input.status === "failed" || input.status === "killed") {
+      acknowledgeConversationSend(input.id);
+      finishDesktopRunForMessage(input.id, input.status);
+    }
   });
 
   registerHandler("settings:get", (_e, key: string) => getSetting(key));

@@ -8,13 +8,14 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
 import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
 import { projectMessageContent, SnapshotService } from "../../dist-electron/remote/snapshotService.js";
-import { appendMessage, createConversation } from "../../dist-electron/cli/conversations.js";
+import { createTurnWriteDispatcher } from "../../dist-electron/remote/turnWriteDispatcher.js";
+import { appendMessage, bindConversationReadNotifier, createConversation } from "../../dist-electron/cli/conversations.js";
 import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
 import { createProject, listProjects } from "../../dist-electron/cli/projects.js";
 import { upsertOverride } from "../../dist-electron/cli/store.js";
 import { createUser } from "../../dist-electron/cli/users.js";
-import { clearMainWindowPresence, setMainWindowPresence } from "../../dist-electron/uiPresence.js";
-import { broadcastEvent } from "../../dist-electron/eventBus.js";
+import { clearMainWindowPresence, getMainWindowPresence, setMainWindowPresence } from "../../dist-electron/uiPresence.js";
+import { broadcastEvent, subscribeEventBroadcaster } from "../../dist-electron/eventBus.js";
 
 const commonSchema = JSON.parse(readFileSync(path.join(process.cwd(), "protocol/remote/v1/common.schema.json"), "utf8"));
 const validator = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
@@ -91,7 +92,19 @@ test("legacy text remains readable while malformed or oversized assistant stream
   const malformed = projectMessageContent("assistant", '[{"kind":"text","content":"token=malformed-secret"}');
   assert.equal(malformed.content, "");
   assert.equal(malformed.truncated, true);
-  const oversized = projectMessageContent("assistant", `[${"x".repeat(256 * 1024)}]`);
+  // Real multi-step coding turns exceed 256 KiB due to tool I/O and thinking,
+  // yet still carry a normal assistant reply that must project cleanly.
+  const largeValidStream = JSON.stringify([
+    { kind: "thinking", content: "t".repeat(120_000) },
+    { kind: "tool-result", tool: "read_file", content: "token=secret-output " + "x".repeat(260_000) },
+    { kind: "text", role: "assistant", content: "已完成所有改动并验证通过。" }
+  ]);
+  assert.ok(Buffer.byteLength(largeValidStream) > 256 * 1024);
+  assert.deepEqual(projectMessageContent("assistant", largeValidStream), {
+    content: "已完成所有改动并验证通过。",
+    truncated: false
+  });
+  const oversized = projectMessageContent("assistant", `[${"x".repeat(4 * 1024 * 1024)}]`);
   assert.deepEqual(oversized, { content: "", truncated: true });
 });
 
@@ -118,6 +131,9 @@ test("message projection redacts bounded local references while preserving norma
 test("message projection redacts local paths independent of surrounding punctuation or encoding", () => {
   const examples = [
     ["file:///Users/Alice/秘密.txt", "[local-path]"],
+    ["file:///Users/Alice/file_(v1).txt", "[local-path]"],
+    ["（见 [App.tsx](file:///C:/Users/Alice/src/App.tsx#L10-L20)）。", "（见 [App.tsx]([local-path])）。"],
+    ["([adminDispatcher.ts](file:///C:/Users/Alice/adminDispatcher.ts#L60-L107))。", "([adminDispatcher.ts]([local-path]))。"],
     ["file:///tmp/秘密.txt", "[local-path]"],
     ["全角连接：/home/用户/项目/秘密.txt；以及 /private/资料/秘密.txt。", "全角连接：[local-path]；以及 [local-path]。"],
     ["prefixC:\\Users\\Alice\\secret.txt suffix", "prefix[local-path] suffix"],
@@ -345,6 +361,147 @@ test("SnapshotService resolves cwd-matched projectId, respects projectDetached, 
       assert.deepEqual(response.payload.result.unreadConversations, {
         conv_cwd_fallback: { kind: "success", at: "2026-09-02T10:05:00.000Z" }
       });
+    }
+  } finally {
+    clearMainWindowPresence();
+    database.close();
+    setDbForTest(null);
+  }
+});
+
+test("conversation.markRead clears desktop presence, notifies desktop listeners, and replays idempotently", async () => {
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  try {
+    createUser({ username: "owner", password: "password123", isOwner: true });
+    const project = createProject({ name: "Read Sync Project", folders: [process.cwd()], primaryPath: process.cwd() });
+    createConversation({
+      id: "conv_mark_read_1",
+      title: "Unread Conversation",
+      agentId: "agent_projection",
+      agentName: "Agent",
+      adapter: "codex",
+      projectId: project.id
+    });
+    createConversation({
+      id: "conv_mark_read_2",
+      title: "Other Unread Conversation",
+      agentId: "agent_projection",
+      agentName: "Agent",
+      adapter: "codex",
+      projectId: project.id
+    });
+
+    setMainWindowPresence({
+      workspaceView: "chat",
+      settingsOpen: false,
+      settingsTab: null,
+      activeConversation: null,
+      streaming: false,
+      runningTasks: [],
+      completedUnreadTasks: [
+        {
+          id: "conv_mark_read_1",
+          title: "Unread Conversation",
+          result: "success",
+          completedAt: "2026-09-02T10:05:00.000Z"
+        }
+      ],
+      unreadConversations: {
+        conv_mark_read_1: { kind: "success", at: "2026-09-02T10:05:00.000Z" },
+        conv_mark_read_2: { kind: "message", at: "2026-09-02T09:05:00.000Z" }
+      },
+      unreadCount: 2,
+      updatedAt: "2026-09-02T10:05:00.000Z"
+    });
+
+    const snapshots = new SnapshotService(status, () => 0);
+    const dispatcher = new AdminDispatcher(hostId, snapshots);
+    const readNotifications = [];
+    const busEvents = [];
+    bindConversationReadNotifier(id => readNotifications.push(id));
+    const unsubscribeBus = subscribeEventBroadcaster((channel, payload) => {
+      if (channel === "conversations://read") busEvents.push(payload);
+    });
+    try {
+      const fixedNow = Date.parse("2026-09-02T10:06:00.000Z");
+      const writeDispatcher = createTurnWriteDispatcher({
+        hostId,
+        authenticatedAdminId: "paired-admin:host_projection",
+        coordinator: {},
+        now: () => fixedNow
+      });
+      const markReadReq = {
+        v: 1,
+        type: "rpc.request",
+        id: "msg_mark_read_1",
+        hostId,
+        sentAt: new Date(fixedNow).toISOString(),
+        expiresAt: new Date(fixedNow + 30_000).toISOString(),
+        idempotencyKey: "idem_mark_read_conv_000001",
+        payload: {
+          method: "conversation.markRead",
+          params: { conversationId: "conv_mark_read_1" }
+        }
+      };
+      const markReadResult = await writeDispatcher(markReadReq, () => {});
+      assert.equal(markReadResult.ok, true);
+      if (markReadResult.ok) {
+        assert.deepEqual(markReadResult.value, {
+          conversationId: "conv_mark_read_1",
+          readAt: "2026-09-02T10:06:00.000Z"
+        });
+      }
+      assert.deepEqual(readNotifications, ["conv_mark_read_1"]);
+      assert.equal(busEvents.length, 1);
+      assert.equal(busEvents[0]?.conversationId, "conv_mark_read_1");
+      assert.equal(getMainWindowPresence()?.unreadCount, 1);
+      assert.deepEqual(getMainWindowPresence()?.completedUnreadTasks, []);
+      assert.deepEqual(getMainWindowPresence()?.unreadConversations, {
+        conv_mark_read_2: { kind: "message", at: "2026-09-02T09:05:00.000Z" }
+      });
+
+      const afterReadList = await dispatcher.dispatch({
+        v: 1,
+        type: "rpc.request",
+        id: "msg_proj_list_after_read",
+        hostId,
+        sentAt: new Date(fixedNow).toISOString(),
+        payload: {
+          method: "conversation.list",
+          params: { projectId: project.id, limit: 50 }
+        }
+      });
+      assert.equal(afterReadList?.payload.ok, true);
+      if (afterReadList?.payload.ok) {
+        assert.deepEqual(afterReadList.payload.result.unreadConversations, {
+          conv_mark_read_2: { kind: "message", at: "2026-09-02T09:05:00.000Z" }
+        });
+      }
+
+      // Same idempotency key replays cached receipt without re-notifying desktop.
+      const replayed = await writeDispatcher(markReadReq, () => {});
+      assert.equal(replayed.ok, true);
+      assert.deepEqual(readNotifications, ["conv_mark_read_1"]);
+
+      // Unknown conversation yields not_found.
+      const missingResult = await writeDispatcher({
+        ...markReadReq,
+        id: "msg_mark_read_missing",
+        idempotencyKey: "idem_mark_read_missing_001",
+        payload: {
+          method: "conversation.markRead",
+          params: { conversationId: "conv_does_not_exist" }
+        }
+      }, () => {});
+      assert.equal(missingResult.ok, false);
+      if (!missingResult.ok) {
+        assert.equal(missingResult.error.code, "not_found");
+      }
+    } finally {
+      unsubscribeBus();
+      bindConversationReadNotifier(null);
     }
   } finally {
     clearMainWindowPresence();

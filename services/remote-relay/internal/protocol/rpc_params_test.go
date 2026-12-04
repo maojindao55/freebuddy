@@ -34,6 +34,7 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"conversation.archive":   `{"conversationId":"conversation_1"}`,
 		"conversation.delete":    `{"conversationId":"conversation_1"}`,
 		"conversation.send":      `{"conversationId":"conversation_1","content":"hello"}`,
+		"conversation.markRead":  `{"conversationId":"conversation_1"}`,
 		"run.stop":               `{"runId":"run_1"}`,
 		"permission.respond":     `{"decisionId":"decision_1","allow":true}`,
 		"authentication.respond": `{"decisionId":"decision_1","allow":false}`,

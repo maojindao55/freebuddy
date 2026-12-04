@@ -97,6 +97,10 @@ export function createConversationsController(
   let computerListEpoch = 0;
   let loadInFlight = false;
   let projectsLoadInFlight = false;
+  let conversationsFailedHostId: string | null = null;
+  let projectsFailedHostId: string | null = null;
+  let resyncConversationsAfterInFlight = false;
+  let resyncProjectsAfterInFlight = false;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeList: (() => void) | null = null;
   let unsubscribeRuns: (() => void) | null = null;
@@ -120,6 +124,10 @@ export function createConversationsController(
       return;
     }
     lastHostId = currentHostId;
+    conversationsFailedHostId = null;
+    projectsFailedHostId = null;
+    resyncConversationsAfterInFlight = false;
+    resyncProjectsAfterInFlight = false;
     form = null;
     expandedProjectIds.clear();
     collapsedProjectIds.clear();
@@ -204,32 +212,96 @@ export function createConversationsController(
     if (loadInFlight) {
       return;
     }
-    if (connection.stores.connection.getState().status !== "online") {
+    const hostId = connection.getHostId();
+    if (hostId === null || connection.stores.connection.getState().status !== "online") {
       // Asking while offline would only produce a local failure; the reconnect path re-reads.
       render();
       return;
     }
     loadInFlight = true;
     try {
-      await connection.state.loadConversations(refresh);
+      const outcome = await connection.state.loadConversations(refresh);
+      if (outcome.ok) {
+        if (conversationsFailedHostId === hostId) {
+          conversationsFailedHostId = null;
+        }
+      } else if (outcome.reason === "rpc_error" && connection.getHostId() === hostId) {
+        conversationsFailedHostId = hostId;
+      }
     } finally {
       loadInFlight = false;
     }
     render();
+    if (resyncConversationsAfterInFlight) {
+      resyncConversationsAfterInFlight = false;
+      if (started) {
+        void load(true);
+      }
+    }
   }
 
   async function loadProjects(): Promise<void> {
     if (projectsLoadInFlight) {
       return;
     }
-    if (connection.stores.connection.getState().status !== "online") {
+    const hostId = connection.getHostId();
+    if (hostId === null || connection.stores.connection.getState().status !== "online") {
       return;
     }
     projectsLoadInFlight = true;
     try {
-      await connection.state.loadProjects();
+      const outcome = await connection.state.loadProjects();
+      if (outcome.ok) {
+        if (projectsFailedHostId === hostId) {
+          projectsFailedHostId = null;
+        }
+      } else if (outcome.reason === "rpc_error" && connection.getHostId() === hostId) {
+        projectsFailedHostId = hostId;
+      }
     } finally {
       projectsLoadInFlight = false;
+    }
+    render();
+    if (resyncProjectsAfterInFlight) {
+      resyncProjectsAfterInFlight = false;
+      if (started) {
+        void loadProjects();
+      }
+    }
+  }
+
+  function handleHostChange(): void {
+    syncHostScope();
+    const hostId = connection.getHostId();
+    const hostState = connection.stores.host.getState();
+    const hasOnlineSnapshot =
+      hostId !== null &&
+      hostState.baseSeq !== null &&
+      hostState.host !== null &&
+      hostState.host.hostId === hostId &&
+      hostState.host.online === true;
+    if (hasOnlineSnapshot) {
+      const retryConversations = conversationsFailedHostId === hostId;
+      const retryProjects = projectsFailedHostId === hostId;
+      if (retryConversations) {
+        conversationsFailedHostId = null;
+        if (loadInFlight) {
+          resyncConversationsAfterInFlight = true;
+        } else {
+          void load(true);
+        }
+      }
+      if (retryProjects) {
+        projectsFailedHostId = null;
+        if (projectsLoadInFlight) {
+          resyncProjectsAfterInFlight = true;
+        } else {
+          void loadProjects();
+        }
+      }
+      if (retryConversations || retryProjects) {
+        void loadComputers();
+      }
     }
     render();
   }
@@ -369,7 +441,7 @@ export function createConversationsController(
       unsubscribeList = connection.stores.conversations.subscribe(render);
       unsubscribeRuns = connection.stores.runs.subscribe(render);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
-      unsubscribeHost = connection.stores.host.subscribe(render);
+      unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
       unsubscribeCreate = connection.creations.subscribe(handleCreationChange);
       handleCreationChange();
       void load(true);
@@ -414,6 +486,7 @@ export function createConversationsController(
       if (typeof conversationId !== "string" || conversationId.length === 0) {
         return;
       }
+      connection.markConversationRead(conversationId);
       runtime.navigateTo(chatRoute(conversationId));
     },
 

@@ -39,6 +39,7 @@ export interface HomePageData extends HomeView {
   readonly agentCount: number;
   readonly terminalCount: number;
   readonly isIdleReady: boolean;
+  readonly awaitingPairedHost: boolean;
   /** Last `host.status` read failure, redacted for display. */
   readonly hostStatusError: string | null;
   /** True from confirmation through the revoke HTTP request; the action is single-flight. */
@@ -85,6 +86,9 @@ export interface HomeController {
   openRunConversation(conversationId: unknown): void;
   /** Opens the chat page of an unread conversation and marks it read. */
   openUnreadConversation(conversationId: unknown): void;
+  /** Opens the chat page of an active task when it is linked to a conversation. */
+  openTaskConversation(taskId: unknown): void;
+  markAllRead(): void;
   approveDecision(decisionId: unknown, kind: unknown): void;
   denyDecision(decisionId: unknown, kind: unknown): void;
   confirmDecision(decisionId: unknown): void;
@@ -126,6 +130,9 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
   let lastSelectedHostId: string | null = connection.getHostId();
   let statusReadInFlight = false;
   let conversationsLoadInFlight = false;
+  let conversationsSyncFailedHostId: string | null = null;
+  let resyncConversationsAfterInFlight = false;
+  let computersRefreshedForOnlineHostId: string | null = null;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeHost: (() => void) | null = null;
   let unsubscribeConversations: (() => void) | null = null;
@@ -181,6 +188,15 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
         hostSubtitle = `离线 · 应用 ${status.appVersion} · 协议 v${status.protocolVersion}`;
       }
     }
+    const awaitingPairedHost =
+      !view.hasHost &&
+      selectedHostId !== null &&
+      connection.isAwaitingPairedHost?.(selectedHostId) === true;
+    if (awaitingPairedHost) {
+      hostSubtitle = "配对已成功，正在等待电脑上线…";
+    }
+    const visibleHostStatusError =
+      awaitingPairedHost && hostStatusErrorCode === "host_offline" ? null : hostStatusError;
     return {
       ...view,
       computers: credentialSource() === "wechat_code" ? computers : [],
@@ -196,9 +212,10 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
         view.activeRuns.length === 0 &&
         view.unreadConversations.length === 0 &&
         view.activeTasks.length === 0,
+      awaitingPairedHost,
       hostTone,
       hostSubtitle,
-      hostStatusError,
+      hostStatusError: visibleHostStatusError,
       revokeInFlight,
       revokeNotice,
       revokeError
@@ -250,6 +267,14 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
 
   function handleHostChange(): void {
     const hostId = connection.getHostId();
+    if (conversationsSyncFailedHostId !== null && hostId !== conversationsSyncFailedHostId) {
+      conversationsSyncFailedHostId = null;
+      resyncConversationsAfterInFlight = false;
+    }
+    if (computersRefreshedForOnlineHostId !== null && hostId !== computersRefreshedForOnlineHostId) {
+      computersRefreshedForOnlineHostId = null;
+    }
+    let recoveredFromOffline = false;
     if (
       hostStatusErrorCode !== null &&
       hostStatusErrorHostId !== null &&
@@ -262,7 +287,32 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       hostId !== null &&
       onlineSnapshotSuperseded(hostId, hostStatusErrorRevision)
     ) {
+      recoveredFromOffline = true;
       clearHostStatusError();
+    }
+    const hostState = connection.stores.host.getState();
+    const hasOnlineSnapshot =
+      hostId !== null &&
+      hostState.baseSeq !== null &&
+      hostState.host !== null &&
+      hostState.host.hostId === hostId &&
+      hostState.host.online === true;
+    if (hasOnlineSnapshot && (recoveredFromOffline || conversationsSyncFailedHostId === hostId)) {
+      conversationsSyncFailedHostId = null;
+      if (conversationsLoadInFlight) {
+        resyncConversationsAfterInFlight = true;
+      } else {
+        void syncConversationsIfEnabled();
+      }
+    }
+    if (
+      hasOnlineSnapshot &&
+      (recoveredFromOffline ||
+        (computersRefreshedForOnlineHostId !== hostId &&
+          computers.some((item) => item.hostId === hostId && !item.online)))
+    ) {
+      computersRefreshedForOnlineHostId = hostId;
+      void loadComputers();
     }
     render();
   }
@@ -351,16 +401,28 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     if (!options.preloadConversations || !started || conversationsLoadInFlight) {
       return;
     }
-    if (connection.getHostId() === null || connection.stores.connection.getState().status !== "online") {
+    const hostId = connection.getHostId();
+    if (hostId === null || connection.stores.connection.getState().status !== "online") {
       return;
     }
     conversationsLoadInFlight = true;
     try {
-      await connection.state.loadConversations(true);
+      const outcome = await connection.state.loadConversations(true);
+      if (outcome.ok) {
+        if (conversationsSyncFailedHostId === hostId) {
+          conversationsSyncFailedHostId = null;
+        }
+      } else if (outcome.reason === "rpc_error" && connection.getHostId() === hostId) {
+        conversationsSyncFailedHostId = hostId;
+      }
     } finally {
       conversationsLoadInFlight = false;
     }
     render();
+    if (resyncConversationsAfterInFlight) {
+      resyncConversationsAfterInFlight = false;
+      void syncConversationsIfEnabled();
+    }
   }
 
   function handleConnectionChange(): void {
@@ -437,8 +499,17 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     },
 
     refresh() {
+      const hostId = connection.getHostId();
+      const tasks: Promise<unknown>[] = [loadStatus(), syncConversationsIfEnabled()];
+      if (
+        hostId !== null &&
+        connection.stores.connection.getState().status === "online" &&
+        !connection.resume.state(hostId).materialized
+      ) {
+        tasks.push(connection.state.requestSnapshot("手动刷新恢复快照"));
+      }
       void loadComputers();
-      void Promise.all([loadStatus(), syncConversationsIfEnabled()]).then(() => {
+      void Promise.all(tasks).then(() => {
         runtime.stopPullDownRefresh();
       });
       render();
@@ -447,6 +518,11 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     reconnect() {
       // Explicit operator action only: automatic backoff is the socket layer's job.
       connection.connect("操作员手动重连");
+      if (connection.stores.connection.getState().status === "online") {
+        void loadStatus();
+        void loadComputers();
+        void syncConversationsIfEnabled();
+      }
       render();
     },
 
@@ -578,7 +654,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (run === undefined) {
         return;
       }
-      connection.stores.conversations.markRead(run.conversationId);
+      connection.markConversationRead(run.conversationId);
       runtime.navigateTo(chatRoute(run.conversationId));
     },
 
@@ -587,8 +663,25 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (unread === undefined) {
         return;
       }
-      connection.stores.conversations.markRead(unread.conversationId);
+      connection.markConversationRead(unread.conversationId);
       runtime.navigateTo(chatRoute(unread.conversationId));
+    },
+
+    openTaskConversation(taskId) {
+      const task = build().activeTasks.find((item) => item.id === taskId);
+      if (task === undefined || task.conversationId === null) {
+        return;
+      }
+      connection.markConversationRead(task.conversationId);
+      runtime.navigateTo(chatRoute(task.conversationId));
+    },
+
+    markAllRead() {
+      if (!started) return;
+      const { unreadConversations } = build();
+      if (unreadConversations.length === 0) return;
+      connection.markConversationsRead(unreadConversations.map((item) => item.conversationId));
+      runtime.showToast({ title: "已全部标为已读", icon: "success" });
     },
 
     approveDecision(decisionId, kind) {

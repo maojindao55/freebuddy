@@ -5,6 +5,7 @@ export const TURN_WRITE_METHODS = [
   "conversation.create",
   "conversation.setModel",
   "conversation.send",
+  "conversation.markRead",
   "run.stop",
   "permission.respond",
   "authentication.respond"
@@ -38,6 +39,7 @@ function loadValidators() {
     "conversation.create": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.create.params` }),
     "conversation.setModel": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.setModel.params` }),
     "conversation.send": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.send.params` }),
+    "conversation.markRead": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.markRead.params` }),
     "run.stop": ajv.compile({ $ref: `${runSchema}#/$defs/run.stop.params` }),
     "permission.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/permission.respond.params` }),
     "authentication.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/authentication.respond.params` })

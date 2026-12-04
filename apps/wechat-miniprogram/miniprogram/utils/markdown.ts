@@ -35,6 +35,31 @@ export type MarkdownBlock =
 export const MAX_MARKDOWN_BLOCKS = 120;
 export const MAX_INLINE_SPANS = 80;
 export const MAX_TABLE_ROWS = 40;
+const MAX_MARKDOWN_CACHE_ENTRIES = 256;
+
+const markdownCache = new Map<string, readonly MarkdownBlock[]>();
+
+function readMarkdownCache(key: string): readonly MarkdownBlock[] | undefined {
+  const hit = markdownCache.get(key);
+  if (hit === undefined) {
+    return undefined;
+  }
+  markdownCache.delete(key);
+  markdownCache.set(key, hit);
+  return hit;
+}
+
+function writeMarkdownCache(key: string, value: readonly MarkdownBlock[]): void {
+  if (markdownCache.has(key)) {
+    markdownCache.delete(key);
+  } else if (markdownCache.size >= MAX_MARKDOWN_CACHE_ENTRIES) {
+    const oldest = markdownCache.keys().next().value;
+    if (oldest !== undefined) {
+      markdownCache.delete(oldest);
+    }
+  }
+  markdownCache.set(key, value);
+}
 
 function isWordChar(ch: string | undefined): boolean {
   return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
@@ -340,6 +365,10 @@ export function parseMarkdown(rawText: string): readonly MarkdownBlock[] {
   if (normalized.trim().length === 0) {
     return [];
   }
+  const cached = readMarkdownCache(normalized);
+  if (cached !== undefined) {
+    return cached;
+  }
 
   const lines = normalized.split("\n");
   const blocks: MarkdownBlock[] = [];
@@ -473,5 +502,6 @@ export function parseMarkdown(rawText: string): readonly MarkdownBlock[] {
     blocks.push({ type: "paragraph", spans: parseInlineMarkdown(paragraphLines.join("\n")) });
   }
 
+  writeMarkdownCache(normalized, blocks);
   return blocks;
 }

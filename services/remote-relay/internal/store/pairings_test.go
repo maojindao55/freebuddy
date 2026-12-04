@@ -888,3 +888,116 @@ func TestPairingStore_BindingEpoch_IncrementsOnSameKeyRebindAndFailsClosed(t *te
 		t.Fatalf("expected IsHostActive to fail closed on binding_epoch=0, active=%t err=%v", active, err)
 	}
 }
+
+func TestPairingStore_OwnerHostQuotaAndRevokeFreesSlot(t *testing.T) {
+	_, pStore, cleanup := setupTestPairingStore(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	makePairing := func(id, hostID string) *Pairing {
+		p := &Pairing{
+			ID:          id,
+			HostID:      hostID,
+			KeyID:       "key_" + hostID,
+			PublicKey:   "pub_" + hostID,
+			DisplayName: "Host " + hostID,
+			SecretHash:  "hash_" + id,
+			CreatedAt:   now,
+			ExpiresAt:   now.Add(5 * time.Minute),
+		}
+		if err := pStore.CreatePairing(ctx, p); err != nil {
+			t.Fatalf("create pairing %s: %v", id, err)
+		}
+		return p
+	}
+
+	p1 := makePairing("pair_q1", "host_q1")
+	p2 := makePairing("pair_q2", "host_q2")
+	p3 := makePairing("pair_q3", "host_q3")
+
+	// Owner A claims first host under limit=1 -> succeeds.
+	if _, err := pStore.ClaimPairingForOwnerWithLimit(ctx, p1.ID, p1.SecretHash, "owner_a", 1, now); err != nil {
+		t.Fatalf("owner_a first claim failed: %v", err)
+	}
+
+	// Owner A tries to claim second host under limit=1 -> ErrOwnerHostLimitReached, pairing NOT consumed.
+	if _, err := pStore.ClaimPairingForOwnerWithLimit(ctx, p2.ID, p2.SecretHash, "owner_a", 1, now); !errors.Is(err, ErrOwnerHostLimitReached) {
+		t.Fatalf("expected ErrOwnerHostLimitReached, got %v", err)
+	}
+	gotP2, err := pStore.GetPairing(ctx, p2.ID)
+	if err != nil {
+		t.Fatalf("GetPairing p2: %v", err)
+	}
+	if gotP2.ClaimedAt != nil {
+		t.Fatalf("rejected pairing should not be marked claimed")
+	}
+
+	// Owner B has an independent quota -> can claim p3.
+	if _, err := pStore.ClaimPairingForOwnerWithLimit(ctx, p3.ID, p3.SecretHash, "owner_b", 1, now); err != nil {
+		t.Fatalf("owner_b claim failed: %v", err)
+	}
+
+	// Owner A revokes host_q1 -> quota slot freed -> claiming p2 now succeeds.
+	if err := pStore.RevokeHostForOwner(ctx, "host_q1", "owner_a", now.Add(time.Second)); err != nil {
+		t.Fatalf("revoke host_q1: %v", err)
+	}
+	if _, err := pStore.ClaimPairingForOwnerWithLimit(ctx, p2.ID, p2.SecretHash, "owner_a", 1, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("owner_a claim after revoke failed: %v", err)
+	}
+}
+
+func TestPairingStore_DeleteExpiredUnclaimedPairings(t *testing.T) {
+	_, pStore, cleanup := setupTestPairingStore(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	cutoff := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	create := func(id, hostID string, expiresAt time.Time) *Pairing {
+		p := &Pairing{
+			ID:          id,
+			HostID:      hostID,
+			KeyID:       "key_" + hostID,
+			PublicKey:   "pub_" + hostID,
+			DisplayName: "Host " + hostID,
+			SecretHash:  "hash_" + id,
+			CreatedAt:   expiresAt.Add(-5 * time.Minute),
+			ExpiresAt:   expiresAt,
+		}
+		if err := pStore.CreatePairing(ctx, p); err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+		return p
+	}
+
+	// 1. Old expired unclaimed pairing -> should be deleted.
+	pOld := create("pair_gc_old", "host_gc_old", cutoff.Add(-10*time.Minute))
+	// 2. Old expired CLAIMED pairing -> must be preserved.
+	pClaimed := create("pair_gc_claimed", "host_gc_claimed", cutoff.Add(-10*time.Minute))
+	if _, err := pStore.ClaimPairing(ctx, pClaimed.ID, pClaimed.SecretHash, pClaimed.ExpiresAt.Add(-time.Minute)); err != nil {
+		t.Fatalf("claim pClaimed: %v", err)
+	}
+	// 3. Sub-second AFTER cutoff (12:00:00.5Z vs 12:00:00Z) -> must NOT be deleted!
+	pAfterSubsec := create("pair_gc_subsec", "host_gc_subsec", cutoff.Add(500*time.Millisecond))
+	// 4. Future active pairing -> must NOT be deleted.
+	pActive := create("pair_gc_active", "host_gc_active", cutoff.Add(5*time.Minute))
+
+	deleted, err := pStore.DeleteExpiredUnclaimedPairings(ctx, cutoff)
+	if err != nil {
+		t.Fatalf("DeleteExpiredUnclaimedPairings: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("expected 1 deleted pairing, got %d", deleted)
+	}
+
+	if _, err := pStore.GetPairing(ctx, pOld.ID); !errors.Is(err, ErrPairingNotFound) {
+		t.Fatalf("expected old unclaimed pairing to be deleted, got err=%v", err)
+	}
+	for _, keepID := range []string{pClaimed.ID, pAfterSubsec.ID, pActive.ID} {
+		if _, err := pStore.GetPairing(ctx, keepID); err != nil {
+			t.Fatalf("expected pairing %s to be preserved, got err=%v", keepID, err)
+		}
+	}
+}

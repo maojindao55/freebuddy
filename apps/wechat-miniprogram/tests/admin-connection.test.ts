@@ -88,6 +88,118 @@ describe("fixed development desktop baseline", () => {
     h.advance(250);
     assert.equal(framesOfMethod(h.hub.last(), "sync.snapshot").length, 1);
   });
+
+  test("paired non-locked hosts retry baseline snapshot on host_offline and stop once materialized", async () => {
+    const h = harness(false);
+    h.connection.setToken(TOKEN);
+    h.connection.setHostId(HOST_ID);
+    h.connection.connect("test");
+    h.hub.last().fireOpen();
+    h.hub.deliver(adminAuthOkFrame());
+
+    const [first] = framesOfMethod(h.hub.last(), "sync.snapshot");
+    assert.ok(first);
+    h.hub.deliver(requestErrorFrame(first.id as string, "host_offline", HOST_ID));
+    await new Promise(resolve => setImmediate(resolve));
+
+    h.advance(249);
+    assert.equal(framesOfMethod(h.hub.last(), "sync.snapshot").length, 1);
+    h.advance(1);
+    const afterFirstRetry = framesOfMethod(h.hub.last(), "sync.snapshot");
+    assert.equal(afterFirstRetry.length, 2);
+
+    h.hub.deliver(requestErrorFrame(afterFirstRetry[1].id as string, "host_offline", HOST_ID));
+    await new Promise(resolve => setImmediate(resolve));
+    h.advance(500);
+    const afterSecondRetry = framesOfMethod(h.hub.last(), "sync.snapshot");
+    assert.equal(afterSecondRetry.length, 3);
+
+    h.hub.deliver(rpcResponseFrame(HOST_ID, afterSecondRetry[2].id as string, snapshotPayload(HOST_ID, 0)));
+    await new Promise(resolve => setImmediate(resolve));
+    h.advance(20_000);
+    assert.equal(h.connection.resume.state(HOST_ID).materialized, true);
+    assert.equal(framesOfMethod(h.hub.last(), "sync.snapshot").length, 3);
+  });
+
+  test("noteHostJustPaired tracks waiting state across retries and clears on snapshot, exhaustion, non-offline error, switch or signOut", async () => {
+    // 1. Clears when snapshot succeeds during retry window.
+    const h = harness(false);
+    h.connection.setToken(TOKEN);
+    h.connection.setHostId(HOST_ID);
+    h.connection.noteHostJustPaired(HOST_ID);
+    assert.equal(h.connection.isAwaitingPairedHost(HOST_ID), true);
+    h.connection.connect("test");
+    h.hub.last().fireOpen();
+    h.hub.deliver(adminAuthOkFrame());
+    assert.equal(h.connection.isAwaitingPairedHost(), true);
+
+    const [req1] = framesOfMethod(h.hub.last(), "sync.snapshot");
+    h.hub.deliver(requestErrorFrame(req1.id as string, "host_offline", HOST_ID));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.connection.isAwaitingPairedHost(), true);
+
+    h.advance(250);
+    const snapshots = framesOfMethod(h.hub.last(), "sync.snapshot");
+    assert.equal(snapshots.length, 2);
+    h.hub.deliver(rpcResponseFrame(HOST_ID, snapshots[1].id as string, snapshotPayload(HOST_ID, 0)));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.connection.isAwaitingPairedHost(), false);
+
+    // 2. Clears on non-host_offline error and resets retry budget on explicit online connect().
+    const h2 = harness(false);
+    h2.connection.setToken(TOKEN);
+    h2.connection.setHostId(HOST_ID);
+    h2.connection.noteHostJustPaired(HOST_ID);
+    h2.connection.connect("test");
+    h2.hub.last().fireOpen();
+    h2.hub.deliver(adminAuthOkFrame());
+    const [firstReq] = framesOfMethod(h2.hub.last(), "sync.snapshot");
+    h2.hub.deliver(requestErrorFrame(firstReq.id as string, "rpc_timeout", HOST_ID));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h2.connection.isAwaitingPairedHost(), false);
+    h2.advance(10_000);
+    assert.equal(framesOfMethod(h2.hub.last(), "sync.snapshot").length, 1);
+
+    // Calling connect() while already online and unmaterialized requests a fresh snapshot immediately.
+    h2.connection.connect("manual retry while online");
+    assert.equal(framesOfMethod(h2.hub.last(), "sync.snapshot").length, 2);
+
+    // 3. Clears on host switch, signOut, and retry exhaustion.
+    const h3 = harness(false);
+    h3.connection.setToken(TOKEN);
+    h3.connection.setHostId(HOST_ID);
+    h3.connection.noteHostJustPaired(HOST_ID);
+    assert.equal(h3.connection.isAwaitingPairedHost(), true);
+    h3.connection.setHostId("host-2");
+    assert.equal(h3.connection.isAwaitingPairedHost(HOST_ID), false);
+    assert.equal(h3.connection.isAwaitingPairedHost("host-2"), false);
+
+    h3.connection.noteHostJustPaired("host-2");
+    assert.equal(h3.connection.isAwaitingPairedHost("host-2"), true);
+    h3.connection.signOut("bye");
+    assert.equal(h3.connection.isAwaitingPairedHost("host-2"), false);
+
+    const h4 = harness(false);
+    h4.connection.setToken(TOKEN);
+    h4.connection.setHostId(HOST_ID);
+    h4.connection.noteHostJustPaired(HOST_ID);
+    h4.connection.connect("test");
+    h4.hub.last().fireOpen();
+    h4.hub.deliver(adminAuthOkFrame());
+    for (const delay of [250, 500, 1_000, 1_500, 2_000, 3_000, 3_000, 4_000]) {
+      const latest = framesOfMethod(h4.hub.last(), "sync.snapshot").at(-1);
+      assert.ok(latest);
+      h4.hub.deliver(requestErrorFrame(latest.id as string, "host_offline", HOST_ID));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h4.connection.isAwaitingPairedHost(), true);
+      h4.advance(delay);
+    }
+    const finalAttempt = framesOfMethod(h4.hub.last(), "sync.snapshot").at(-1);
+    assert.ok(finalAttempt);
+    h4.hub.deliver(requestErrorFrame(finalAttempt.id as string, "host_offline", HOST_ID));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h4.connection.isAwaitingPairedHost(), false);
+  });
 });
 
 /**

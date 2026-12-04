@@ -26,6 +26,11 @@ export interface ConfirmOptions {
   readonly cancelText?: string;
 }
 
+export interface ScrollToBottomOptions {
+  readonly immediate?: boolean;
+  readonly force?: boolean;
+}
+
 export interface PageRuntime {
   /** Pushes a mini-program route. Best effort: a full page stack fails quietly, as WeChat does. */
   navigateTo(url: string): void;
@@ -33,7 +38,7 @@ export interface PageRuntime {
   reLaunch(url: string): void;
   switchTab(url: string): void;
   setTabBarBadge?(index: number, count: number): void;
-  scrollToBottom?(): void;
+  scrollToBottom?(options?: ScrollToBottomOptions): void;
   showToast(options: ToastOptions): void;
   showConfirm(options: ConfirmOptions): Promise<boolean>;
   stopPullDownRefresh(): void;
@@ -150,10 +155,10 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
       }
     },
 
-    scrollToBottom() {
+    scrollToBottom(options) {
       host.pageScrollTo?.({
         scrollTop: 999999,
-        duration: 120,
+        duration: options?.immediate ? 0 : 120,
         fail: () => undefined,
       });
     },

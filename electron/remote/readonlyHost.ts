@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { REMOTE_PROTOCOL_VERSION, type RemoteErrorCode, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame } from "@freebuddy/protocol/remote";
+import { getCallerUserId } from "../cli/callerContext.js";
 import { subscribeEventBroadcaster } from "../eventBus.js";
 import type { RelayClient } from "./relayClient.js";
 import { AdminDispatcher } from "./adminDispatcher.js";
@@ -9,10 +10,16 @@ import type { DevConversationSendHandler } from "./devConversationSend.js";
 import type { TurnWriteDispatcher } from "./turnWriteDispatcher.js";
 import { isTurnWriteMethod } from "./turnWriteParams.js";
 
+const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const eventNames: Record<string, RemoteEventInput["name"]> = {
   "conversations://changed": "conversation.updated", "messages://changed": "message.updated",
   "tasks://changed": "task.updated", "workflows://changed": "workflow.updated",
-  "delegation://finished": "delegation.updated"
+  "delegation://finished": "delegation.updated",
+  "remote-run://started": "run.started",
+  "remote-run://stream": "run.stream",
+  "remote-run://finished": "run.finished",
+  "remote-run://failed": "run.failed",
+  "remote-run://stopped": "run.stopped"
 };
 function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService): RemoteEventInput | undefined {
   const name = eventNames[channel];
@@ -21,9 +28,75 @@ function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService)
   const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
   if (name === "conversation.updated" && typeof record.conversationId === "string") { const item = snapshots.conversation(record.conversationId); return item ? { name, data: { ...item } } : undefined; }
   if (name === "message.updated" && typeof record.conversationId === "string") { const item = snapshots.messages(record.conversationId).at(-1); return item ? { name, data: { ...item } } : undefined; }
-  if (name === "task.updated" && typeof record.taskId === "string") { const item = snapshots.tasks().find(x => x.taskId === record.taskId); return item ? { name, data: item } : undefined; }
+  if (name === "task.updated" && typeof record.taskId === "string") { const item = snapshots.task(record.taskId); return item ? { name, data: item } : undefined; }
   if (name === "workflow.updated" && typeof record.workflowId === "string") { const item = snapshots.workflows().find(x => x.workflowId === record.workflowId); return item ? { name, data: item } : undefined; }
   if (name === "delegation.updated" && typeof record.delegationId === "string") { const item = snapshots.delegation(record.delegationId); return item ? { name, data: item } : undefined; }
+  if (
+    name === "run.started" ||
+    name === "run.stream" ||
+    name === "run.finished" ||
+    name === "run.failed" ||
+    name === "run.stopped"
+  ) {
+    const callerId = getCallerUserId();
+    if (callerId !== undefined && typeof record.ownerId === "string" && record.ownerId !== callerId) {
+      return undefined;
+    }
+    if (
+      typeof record.runId !== "string" || !REMOTE_ID_RE.test(record.runId) ||
+      typeof record.conversationId !== "string" || !REMOTE_ID_RE.test(record.conversationId)
+    ) {
+      return undefined;
+    }
+    if (name === "run.started") {
+      return {
+        name,
+        data: {
+          runId: record.runId,
+          conversationId: record.conversationId,
+          ...(typeof record.agentId === "string" && REMOTE_ID_RE.test(record.agentId) ? { agentId: record.agentId } : {})
+        }
+      };
+    }
+    if (name === "run.stream") {
+      if (typeof record.index !== "number" || !Number.isInteger(record.index) || record.index < 0 || !record.item || typeof record.item !== "object") {
+        return undefined;
+      }
+      return {
+        name,
+        data: {
+          runId: record.runId,
+          conversationId: record.conversationId,
+          item: record.item,
+          index: record.index
+        }
+      };
+    }
+    if (name === "run.failed") {
+      const err = record.error && typeof record.error === "object" && !Array.isArray(record.error)
+        ? record.error as Record<string, unknown>
+        : undefined;
+      return {
+        name,
+        data: {
+          runId: record.runId,
+          conversationId: record.conversationId,
+          error: {
+            code: typeof err?.code === "string" ? err.code : "internal_error",
+            message: typeof err?.message === "string" ? err.message : "Agent run failed.",
+            retryable: typeof err?.retryable === "boolean" ? err.retryable : true
+          }
+        }
+      };
+    }
+    return {
+      name,
+      data: {
+        runId: record.runId,
+        conversationId: record.conversationId
+      }
+    };
+  }
   return undefined;
 }
 

@@ -91,6 +91,7 @@ export interface PairingHostTarget {
   setHostId(hostId: RemoteId | null): unknown;
   getHostId(): RemoteId | null;
   connect(reason: string): void;
+  noteHostJustPaired?(hostId: RemoteId): void;
 }
 
 export interface PairingControllerOptions {
@@ -516,6 +517,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
           }
           // Save the validated target as part of claim, before the user can leave the success screen.
           connection.setHostId(outcome.value.hostId);
+          connection.noteHostJustPaired?.(outcome.value.hostId);
           claimedHost = outcome.value;
           failure = null;
           transientMessage = "";

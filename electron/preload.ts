@@ -62,6 +62,14 @@ const cli = {
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.off(channel, handler);
   },
+  onConversationRead: (cb: (conversationId: string) => void): (() => void) => {
+    const channel = "conversations://read";
+    const handler = (_e: IpcRendererEvent, payload: { conversationId?: string }) => {
+      if (payload?.conversationId) cb(payload.conversationId);
+    };
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.off(channel, handler);
+  },
   onConversationDigestChanged: (
     cb: (event: {
       conversationId: string;

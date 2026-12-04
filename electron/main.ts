@@ -29,6 +29,7 @@ import { ensureOwnerUser, getOwnerUser } from "./cli/users.js";
 import {
   bindConversationDeletedNotifier,
   bindConversationNotifier,
+  bindConversationReadNotifier,
   bindConversationTurnFinishedNotifier
 } from "./cli/conversations.js";
 import {
@@ -1651,39 +1652,45 @@ function registerButlerBuddyWindowIpc() {
       return true;
     }
   );
+  const applyMainWindowPresenceOutputs = () => {
+    const presence = getMainWindowPresence();
+    const previousState = butlerBuddyStateCoordinator.getState();
+    const resolvedTask = presence
+      ? resolveButlerBuddyTaskPresence(presence)
+      : null;
+    const nextTask = resolvedTask
+      ? {
+          conversationId: resolvedTask.conversationId,
+          taskText: normalizeButlerBuddyTaskText(resolvedTask.taskText),
+          taskKind: resolvedTask.taskKind,
+          taskCount: resolvedTask.taskCount
+        }
+      : null;
+    const taskChanged =
+      butlerBuddyTask?.conversationId !== nextTask?.conversationId ||
+      butlerBuddyTask?.taskText !== nextTask?.taskText ||
+      butlerBuddyTask?.taskKind !== nextTask?.taskKind ||
+      butlerBuddyTask?.taskCount !== nextTask?.taskCount;
+    butlerBuddyTask = nextTask;
+    butlerBuddyStateCoordinator.setStreaming(
+      Boolean(presence?.runningTasks.length)
+    );
+    if (
+      taskChanged &&
+      previousState === butlerBuddyStateCoordinator.getState()
+    ) {
+      broadcastButlerBuddyRuntimeState();
+    }
+    applyUnreadBadge(presence?.unreadCount ?? 0);
+  };
+  bindConversationReadNotifier(() => {
+    applyMainWindowPresenceOutputs();
+  });
   ipcMain.on("freebuddy:uiPresence", (event, payload) => {
     const win = mainWindow;
     if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
     if (setMainWindowPresence(payload)) {
-      const presence = getMainWindowPresence();
-      const previousState = butlerBuddyStateCoordinator.getState();
-      const resolvedTask = presence
-        ? resolveButlerBuddyTaskPresence(presence)
-        : null;
-      const nextTask = resolvedTask
-        ? {
-            conversationId: resolvedTask.conversationId,
-            taskText: normalizeButlerBuddyTaskText(resolvedTask.taskText),
-            taskKind: resolvedTask.taskKind,
-            taskCount: resolvedTask.taskCount
-          }
-        : null;
-      const taskChanged =
-        butlerBuddyTask?.conversationId !== nextTask?.conversationId ||
-        butlerBuddyTask?.taskText !== nextTask?.taskText ||
-        butlerBuddyTask?.taskKind !== nextTask?.taskKind ||
-        butlerBuddyTask?.taskCount !== nextTask?.taskCount;
-      butlerBuddyTask = nextTask;
-      butlerBuddyStateCoordinator.setStreaming(
-        Boolean(presence?.runningTasks.length)
-      );
-      if (
-        taskChanged &&
-        previousState === butlerBuddyStateCoordinator.getState()
-      ) {
-        broadcastButlerBuddyRuntimeState();
-      }
-      applyUnreadBadge(presence?.unreadCount ?? 0);
+      applyMainWindowPresenceOutputs();
     }
   });
   ipcMain.on("freebuddy:themeBroadcast", (event, theme) => {

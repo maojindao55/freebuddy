@@ -187,16 +187,19 @@
               </view>
               <view class="conv-row__right">
                 <view
-                  class="dot conv-row__dot {{item.hasPendingDecision ? 'dot--warn' : 'dot--ok dot--pulse'}}"
+                  wx:if="{{item.hasPendingDecision}}"
+                  class="dot conv-row__dot dot--warn"
                 />
-                <text class="conv-row__time" wx:if="{{item.updatedAt}}">{{item.updatedAt}}</text>
+                <view class="conv-spinner" />
                 <view class="icon-chevron icon-chevron--right conv-row__arrow" />
               </view>
             </view>
-            <view class="conv-row__badges">
+            <view
+              class="conv-row__badges"
+              wx:if="{{item.projectName || item.hasPendingDecision || item.archived}}"
+            >
               <view class="badge badge--muted conv-badge" wx:if="{{item.projectName}}">{{item.projectName}}</view>
               <view class="badge badge--warn conv-badge" wx:if="{{item.hasPendingDecision}}">待审批</view>
-              <view class="badge badge--ok conv-badge">运行中</view>
               <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
             </view>
           </view>

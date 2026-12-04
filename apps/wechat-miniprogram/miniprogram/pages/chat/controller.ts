@@ -78,6 +78,15 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let started = false;
   let lastStatus: string | null = null;
   let lastRunStatus: string | null = null;
+  let lastThreadRef: unknown = undefined;
+  let lastTitle: string | null | undefined = undefined;
+  let lastAgentsRef: unknown = undefined;
+  let lastDraftSnapshot: string | undefined = undefined;
+  let lastSendStateRef: unknown = undefined;
+  let lastRunRef: unknown = undefined;
+  let lastDecisionRefs: readonly unknown[] = [];
+  let lastStopStateRef: unknown = undefined;
+  let lastDecisionActionRefs: readonly unknown[] = [];
   let wasLoaded = false;
   let lastMessageCount = 0;
   let lastLiveRunId: string | null = null;
@@ -225,7 +234,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
 
     options.setData(view);
     if (shouldScroll) {
-      runtime.scrollToBottom?.();
+      runtime.scrollToBottom?.({
+        immediate: hasLiveRunUpdate || becameLoaded,
+        force: becameLoaded || hasNewMessages || hasNewDecisions
+      });
     }
   }
 
@@ -265,8 +277,75 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     render();
   }
 
+  function sameRefList(a: readonly unknown[], b: readonly unknown[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function snapshotRelevantSlices(): void {
+    lastThreadRef = connection.stores.messages.getState().threads[conversationId] ?? null;
+    lastTitle = titleOf();
+    lastAgentsRef = connection.stores.host.getState().agents;
+    lastDraftSnapshot = connection.sends.draft(conversationId);
+    lastSendStateRef = connection.sends.state(conversationId);
+    const run = connection.stores.runs.latestRunForConversation(conversationId);
+    const decisions = connection.stores.runs.decisionsForConversation(conversationId);
+    lastRunRef = run;
+    lastDecisionRefs = decisions;
+    lastStopStateRef = run === null ? null : connection.actions.stopState(run.runId);
+    lastDecisionActionRefs = decisions.map((item) => connection.actions.decisionState(item.decisionId));
+  }
+
+  function handleMessagesChange(): void {
+    const nextThread = connection.stores.messages.getState().threads[conversationId] ?? null;
+    if (nextThread === lastThreadRef) return;
+    lastThreadRef = nextThread;
+    render();
+  }
+
+  function handleConversationsChange(): void {
+    const nextTitle = titleOf();
+    if (nextTitle === lastTitle) return;
+    lastTitle = nextTitle;
+    render();
+  }
+
+  function handleHostChange(): void {
+    const nextAgents = connection.stores.host.getState().agents;
+    if (nextAgents === lastAgentsRef) return;
+    lastAgentsRef = nextAgents;
+    render();
+  }
+
+  function handleSendsChange(): void {
+    const nextDraft = connection.sends.draft(conversationId);
+    const nextState = connection.sends.state(conversationId);
+    if (nextDraft === lastDraftSnapshot && nextState === lastSendStateRef) return;
+    lastDraftSnapshot = nextDraft;
+    lastSendStateRef = nextState;
+    render();
+  }
+
+  function handleActionsChange(): void {
+    const run = connection.stores.runs.latestRunForConversation(conversationId);
+    const decisions = connection.stores.runs.decisionsForConversation(conversationId);
+    const nextStopState = run === null ? null : connection.actions.stopState(run.runId);
+    const nextDecisionActions = decisions.map((item) => connection.actions.decisionState(item.decisionId));
+    if (nextStopState === lastStopStateRef && sameRefList(nextDecisionActions, lastDecisionActionRefs)) {
+      return;
+    }
+    lastStopStateRef = nextStopState;
+    lastDecisionActionRefs = nextDecisionActions;
+    render();
+  }
+
   function handleRunsChange(): void {
-    const runStatus = connection.stores.runs.latestRunForConversation(conversationId)?.status ?? null;
+    const run = connection.stores.runs.latestRunForConversation(conversationId);
+    const decisions = connection.stores.runs.decisionsForConversation(conversationId);
+    const runStatus = run?.status ?? null;
     const previous = lastRunStatus;
     lastRunStatus = runStatus;
     if (
@@ -276,6 +355,11 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     ) {
       void load(true);
     }
+    if (run === lastRunRef && sameRefList(decisions, lastDecisionRefs)) {
+      return;
+    }
+    lastRunRef = run;
+    lastDecisionRefs = decisions;
     render();
   }
 
@@ -302,17 +386,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       started = true;
       lastStatus = connection.stores.connection.getState().status;
       lastRunStatus = connection.stores.runs.latestRunForConversation(conversationId)?.status ?? null;
+      snapshotRelevantSlices();
       pendingRefresh = false;
       connection.stores.conversations.setViewingConversation(conversationId, true);
       connection.markConversationRead(conversationId);
       unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
-      unsubscribeMessages = connection.stores.messages.subscribe(render);
+      unsubscribeMessages = connection.stores.messages.subscribe(handleMessagesChange);
       // The conversation title lives in another store and can be renamed on the host.
-      unsubscribeConversations = connection.stores.conversations.subscribe(render);
-      unsubscribeHost = connection.stores.host.subscribe(render);
-      unsubscribeSends = connection.sends.subscribe(render);
+      unsubscribeConversations = connection.stores.conversations.subscribe(handleConversationsChange);
+      unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
+      unsubscribeSends = connection.sends.subscribe(handleSendsChange);
       unsubscribeRuns = connection.stores.runs.subscribe(handleRunsChange);
-      unsubscribeActions = connection.actions.subscribe(render);
+      unsubscribeActions = connection.actions.subscribe(handleActionsChange);
       unsubscribeEvents = connection.onEvent((frame) => {
         if (!started) {
           return;
@@ -339,6 +424,15 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       started = false;
       connection.stores.conversations.setViewingConversation(conversationId, false);
       lastRunStatus = null;
+      lastThreadRef = undefined;
+      lastTitle = undefined;
+      lastAgentsRef = undefined;
+      lastDraftSnapshot = undefined;
+      lastSendStateRef = undefined;
+      lastRunRef = undefined;
+      lastDecisionRefs = [];
+      lastStopStateRef = undefined;
+      lastDecisionActionRefs = [];
       wasLoaded = false;
       lastMessageCount = 0;
       lastLiveRunId = null;
@@ -413,7 +507,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         }
         render();
         if (started && outcome.started) {
-          runtime.scrollToBottom?.();
+          runtime.scrollToBottom?.({ immediate: false, force: true });
         }
       });
     },

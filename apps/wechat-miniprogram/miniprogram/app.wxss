@@ -928,6 +928,31 @@ button::after {
   height: 12rpx;
 }
 
+@keyframes conv-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.conv-spinner {
+  width: 24rpx;
+  height: 24rpx;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 3rpx solid var(--brand-border);
+  border-top-color: var(--brand);
+  animation: conv-spin 0.85s linear infinite;
+}
+
+.conv-spinner--sm {
+  width: 18rpx;
+  height: 18rpx;
+  border-width: 2.5rpx;
+}
+
 .conv-row__title {
   flex: 1;
   min-width: 0;

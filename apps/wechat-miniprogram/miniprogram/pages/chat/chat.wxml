@@ -1,11 +1,11 @@
 <template name="mdBlocks">
   <view class="md">
-    <block wx:for="{{blocks}}" wx:for-item="block" wx:key="*this">
+    <block wx:for="{{blocks}}" wx:for-item="block">
       <view class="md-h md-h--{{block.level}}" wx:if="{{block.type === 'heading'}}">
-        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span">{{span.text}}</text></text>
       </view>
       <view class="md-p" wx:elif="{{block.type === 'paragraph'}}">
-        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span">{{span.text}}</text></text>
       </view>
       <view class="md-code" wx:elif="{{block.type === 'code'}}">
         <view class="md-code__head" wx:if="{{block.language}}">
@@ -16,26 +16,26 @@
         </scroll-view>
       </view>
       <view class="md-list" wx:elif="{{block.type === 'list'}}">
-        <view class="md-li" wx:for="{{block.items}}" wx:for-item="li" wx:key="*this">
+        <view class="md-li" wx:for="{{block.items}}" wx:for-item="li">
           <text class="md-li__marker">{{li.marker}}</text>
           <view class="md-li__body">
-            <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{li.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+            <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{li.spans}}" wx:for-item="span">{{span.text}}</text></text>
           </view>
         </view>
       </view>
       <view class="md-quote" wx:elif="{{block.type === 'quote'}}">
-        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span">{{span.text}}</text></text>
       </view>
       <scroll-view class="md-table-scroll" scroll-x="{{true}}" wx:elif="{{block.type === 'table'}}">
         <view class="md-table">
           <view class="md-tr md-tr--head">
-            <view class="md-th" wx:for="{{block.headers}}" wx:for-item="cell" wx:key="*this">
-              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+            <view class="md-th" wx:for="{{block.headers}}" wx:for-item="cell">
+              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span">{{span.text}}</text></text>
             </view>
           </view>
-          <view class="md-tr" wx:for="{{block.rows}}" wx:for-item="row" wx:key="*this">
-            <view class="md-td" wx:for="{{row}}" wx:for-item="cell" wx:key="*this">
-              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span" wx:key="*this">{{span.text}}</text></text>
+          <view class="md-tr" wx:for="{{block.rows}}" wx:for-item="row">
+            <view class="md-td" wx:for="{{row}}" wx:for-item="cell">
+              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span">{{span.text}}</text></text>
             </view>
           </view>
         </view>
@@ -54,10 +54,17 @@
 <view class="theme-root theme--{{theme}}">
 <view class="chat-header" style="padding-top: {{headerInsets.top}}px;">
   <view class="chat-header__row" style="height: {{headerInsets.height}}px; padding-right: {{headerInsets.right}}px;">
-    <button class="chat-header__back" aria-label="返回" bindtap="onBack">
+    <view
+      class="chat-header__back"
+      hover-class="chat-header__back--hover"
+      hover-stay-time="100"
+      role="button"
+      aria-label="返回"
+      bindtap="onBack"
+    >
       <view class="chat-header__back-icon" aria-hidden="true" />
-    </button>
-    <text class="chat-header__title">{{title || '会话'}}</text>
+      <text class="chat-header__title">{{title || '会话'}}</text>
+    </view>
     <button class="btn btn--ghost btn--sm chat-header__model" wx:if="{{canSend}}" disabled="{{!canPickModel}}"
       aria-label="选择模型" bindtap="onOpenModelPicker">
       <text class="chat-header__model-name">{{modelPicker.current.name || (modelPicker.loading ? '读取中…' : '模型')}}</text>
@@ -97,7 +104,7 @@
     <text>更早的消息已超出本地窗口，未缓存。</text>
   </view>
 
-  <view class="loading-bar" wx:if="{{loading}}">
+  <view class="loading-bar" wx:if="{{loading && !messages.length}}">
     <text class="muted">正在加载消息…</text>
   </view>
 
@@ -107,16 +114,16 @@
   </view>
 
   <view class="stream" wx:if="{{messages.length}}">
-    <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="id">
+    <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="renderKey">
       <view class="msg msg--{{item.role}}">
         <view class="msg__meta">
           <template wx:if="{{item.agent}}" is="agentAvatar" data="{{agent: item.agent}}" />
           <text class="msg__role">{{item.roleLabel}}</text>
+          <view class="conv-spinner conv-spinner--sm" wx:if="{{item.running}}" aria-hidden="true" />
           <text class="msg__time mono" wx:if="{{item.at}}">{{item.at}}</text>
         </view>
         <view class="msg__waiting" wx:if="{{item.waiting}}">
-          <text class="msg__waiting-dots" aria-hidden="true">●●●</text>
-          <text>思考中</text>
+          <text>思考中…</text>
         </view>
         <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:elif="{{item.blocks && item.blocks.length}}" />
         <text class="msg__text" user-select="{{true}}" wx:else>{{item.text}}</text>
@@ -126,8 +133,12 @@
   </view>
 
   <block wx:if="{{activeRun}}">
-    <view class="run-status" wx:if="{{!activeRun.isRunning || activeRun.canConfirmStop}}">
-      <view class="run-status__label" wx:if="{{!activeRun.isRunning}}">
+    <view class="run-status" wx:if="{{!activeRun.isRunning || activeRun.stopping || activeRun.canConfirmStop}}">
+      <view class="run-status__label" wx:if="{{activeRun.isRunning}}">
+        <view class="conv-spinner conv-spinner--sm" aria-hidden="true" />
+        <text>{{activeRun.stopping ? '正在停止…' : activeRun.statusLabel}}</text>
+      </view>
+      <view class="run-status__label" wx:else>
         <view class="dot {{activeRun.status === 'failed' ? 'dot--error' : 'dot--neutral'}}" />
         <text>{{activeRun.statusLabel}}</text>
       </view>

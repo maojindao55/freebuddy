@@ -115,12 +115,12 @@ export function createMessageStore(): MessageStore {
       return store.getState().threads[conversationId] ?? createThread(conversationId);
     },
 
-    beginFetch(conversationId, refresh) {
+    beginFetch(conversationId, _refresh) {
       const current = store.getState().threads[conversationId] ?? createThread(conversationId);
       const fetchSeq = current.fetchSeq + 1;
+      // Preserve existing pagination metadata (`hasMore`/`cursor`) until `applyPage` settles so
+      // background refreshes (e.g. on run start/finish) do not flash header controls off and on.
       writeThread(conversationId, {
-        // A refresh re-reads the newest window, so older-history paging starts over.
-        ...(refresh ? { cursor: null, hasMore: false, loadedOlder: false } : {}),
         fetchSeq,
         loading: true,
         error: null

@@ -723,7 +723,7 @@ export function buildConversationListView(
       isUnread,
       ...(unreadInfo ? { unreadKind: unreadInfo.kind } : {}),
       hasPendingDecision,
-      hasBadges: hasPendingDecision || isRunning || conversation.archived,
+      hasBadges: hasPendingDecision || conversation.archived,
       agent
     };
     items.push(row);
@@ -867,11 +867,13 @@ interface ChatAgentView {
 
 export interface ChatMessageView {
   readonly id: string;
+  readonly renderKey: string;
   readonly role: MessageSummary["role"];
   readonly roleLabel: string;
   readonly agent?: ChatAgentView;
   readonly text: string;
   readonly blocks: readonly MarkdownBlock[];
+  readonly running?: boolean;
   readonly waiting?: boolean;
   readonly truncated: boolean;
   readonly at: string;
@@ -915,6 +917,7 @@ export interface ChatRunView {
   readonly status: TrackedRun["status"];
   readonly statusLabel: string;
   readonly isRunning: boolean;
+  readonly waiting: boolean;
   readonly replyMessageId: string | null;
   readonly errorMessage: string;
   readonly canStop: boolean;
@@ -1098,7 +1101,8 @@ function buildRunView(
   stop: StopActionState | null,
   writable: boolean,
   replyMessageId: string | null,
-  awaitingReply: boolean
+  awaitingReply: boolean,
+  waiting: boolean
 ): ChatRunView | null {
   if (
     run.status === "finished" &&
@@ -1114,6 +1118,7 @@ function buildRunView(
     status: run.status,
     statusLabel: runStatusLabel(run.status),
     isRunning: run.status === "running",
+    waiting,
     replyMessageId,
     errorMessage: run.errorMessage === null ? "" : renderMessageText(run.errorMessage, 512),
     canStop: writable && run.status === "running" && !locked,
@@ -1179,37 +1184,59 @@ export function buildChatView(
   const replyMessageId = run && (replyText || hasStoredReply || waitingForReply)
     ? storedReply?.messageId ?? `live/${run.runId}` : null;
 
-  const messages: ChatMessageView[] = thread.items
-    .map((message) => {
-      // Never the raw value: control characters are removed and the length is bounded.
-      const text = message === storedReply ? replyText : renderMessageText(message.content);
-      const agent = message.role === "assistant" ? chatAgentView(
-        thread.messageAgents?.get(message.messageId) ??
-          (run && message === storedReply ? agentForRun(run, thread, runtime?.agents) : thread.conversationAgent),
-        runtime?.failedAgentIcons
-      ) : undefined;
-      return {
-        id: message.messageId,
-        role: message.role,
-        roleLabel: agent?.name ?? roleLabelOf(message.role),
-        ...(agent ? { agent } : {}),
-        text,
-        blocks: parseMarkdown(text),
-        waiting: message === storedReply && waitingForReply,
-        truncated: message.truncated === true,
-        at: formatClock(message.createdAt)
-      };
-    })
-    .filter(message => message.role !== "assistant" || message.waiting || message.truncated || message.text.trim());
+  const claimedRunKeys = new Set<string>();
+  const messages: ChatMessageView[] = [];
+  for (const message of thread.items) {
+    // Never the raw value: control characters are removed and the length is bounded.
+    const text = message === storedReply ? replyText : renderMessageText(message.content);
+    const waiting = message === storedReply && waitingForReply;
+    const truncated = message.truncated === true;
+    if (message.role === "assistant" && !waiting && !truncated && !text.trim()) {
+      continue;
+    }
+    const agent = message.role === "assistant" ? chatAgentView(
+      thread.messageAgents?.get(message.messageId) ??
+        (run && message === storedReply ? agentForRun(run, thread, runtime?.agents) : thread.conversationAgent),
+      runtime?.failedAgentIcons
+    ) : undefined;
+    const runKeySource = message.role === "assistant"
+      ? (message === storedReply && run ? run.runId : message.runId)
+      : undefined;
+    let renderKey = message.messageId;
+    if (runKeySource) {
+      const candidate = `run/${runKeySource}`;
+      if (!claimedRunKeys.has(candidate)) {
+        claimedRunKeys.add(candidate);
+        renderKey = candidate;
+      }
+    }
+    messages.push({
+      id: message.messageId,
+      renderKey,
+      role: message.role,
+      roleLabel: agent?.name ?? roleLabelOf(message.role),
+      ...(agent ? { agent } : {}),
+      text,
+      blocks: parseMarkdown(text),
+      running: message === storedReply && run?.status === "running",
+      waiting,
+      truncated,
+      at: formatClock(message.createdAt)
+    });
+  }
   if (run && !storedReply && replyMessageId) {
     const agent = chatAgentView(agentForRun(run, thread, runtime?.agents), runtime?.failedAgentIcons);
+    const runKey = `run/${run.runId}`;
+    const renderKey = claimedRunKeys.has(runKey) ? replyMessageId : runKey;
     messages.push({
       id: replyMessageId,
+      renderKey,
       role: "assistant",
       roleLabel: agent.name,
       agent,
       text: replyText,
       blocks: parseMarkdown(replyText),
+      running: run.status === "running",
       waiting: waitingForReply,
       truncated: false,
       at: ""
@@ -1217,20 +1244,23 @@ export function buildChatView(
   }
   if (waitingForStart) {
     const agent = chatAgentView(thread.conversationAgent, runtime?.failedAgentIcons);
+    const pendingId = `pending/${conversationId}`;
     messages.push({
-      id: `pending/${conversationId}`,
+      id: pendingId,
+      renderKey: pendingId,
       role: "assistant",
       roleLabel: agent.name,
       agent,
       text: "",
       blocks: [],
+      running: true,
       waiting: true,
       truncated: false,
       at: ""
     });
   }
   const activeRun = run && runtime
-    ? buildRunView(run, runtime.stopState, writable, replyMessageId, !hasStoredReply && replyText.length > 0)
+    ? buildRunView(run, runtime.stopState, writable, replyMessageId, !hasStoredReply && replyText.length > 0, waitingForReply)
     : null;
 
   return {

@@ -157,7 +157,7 @@
     "cloudForgetConfirmAction": "Confirm removal",
     "cloudWorking": "Working…",
     "cloudPreventSleep": "Keep the computer awake while connected",
-    "cloudPreventSleepHint": "Prevents idle sleep while this computer is connected, so it stays reachable when you step away. Closing the lid or sleeping manually still takes it offline, and laptops use more battery.",
+    "cloudPreventSleepHint": "Requests that the system stay awake while this computer is connected, so it can remain reachable when you step away. Closing the lid or sleeping manually still takes it offline, some Linux desktops may ignore the request, and laptops use more battery.",
     "cloudPreventSleepActive": "Sleep prevention requested"
   },
   "general": {

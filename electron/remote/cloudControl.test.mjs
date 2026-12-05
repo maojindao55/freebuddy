@@ -598,32 +598,32 @@ test("a platform without powerSaveBlocker still connects and reports no active a
   fixture.control.disconnect();
 });
 
+/** A control whose settings reads and writes can be made to fail mid-test. */
+function createWithFlakyStore(sleepBlocker) {
+  const values = new Map();
+  const store = { failReads: false, failWrites: false, values };
+  const recorded = recordPairingConnections({
+    sleepBlocker,
+    getSetting: key => {
+      if (store.failReads) throw new Error("settings store unavailable");
+      return values.get(key) ?? null;
+    },
+    setSetting: (key, value) => {
+      if (store.failWrites) throw new Error("settings store unavailable");
+      values.set(key, value);
+    }
+  });
+  return { fixture: { ...recorded.fixture, connections: recorded.connections }, store };
+}
+
+async function bringOnline(fixture) {
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().sleepBlockerActive, true);
+}
+
 test("releasing the sleep blocker never depends on the settings store", async () => {
-  /** A control whose settings reads and writes can be made to fail mid-test. */
-  function createWithFlakyStore(sleepBlocker) {
-    const values = new Map();
-    const store = { failReads: false, failWrites: false };
-    const recorded = recordPairingConnections({
-      sleepBlocker,
-      getSetting: key => {
-        if (store.failReads) throw new Error("settings store unavailable");
-        return values.get(key) ?? null;
-      },
-      setSetting: (key, value) => {
-        if (store.failWrites) throw new Error("settings store unavailable");
-        values.set(key, value);
-      }
-    });
-    return { fixture: { ...recorded.fixture, connections: recorded.connections }, store };
-  }
-
-  async function bringOnline(fixture) {
-    await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
-    fixture.advance(4_000);
-    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
-    assert.equal(fixture.control.status().sleepBlockerActive, true);
-  }
-
   // Relay fails closed while the store cannot be read.
   {
     const sleep = recordSleepBlocker();
@@ -670,8 +670,8 @@ test("releasing the sleep blocker never depends on the settings store", async ()
     assert.equal(sleep.blocker.released, 1, "shutdown must release without reading settings");
   }
 
-  // While the connection is still active, an unreadable store keeps the default
-  // (enabled) instead of silently dropping the assertion during a reconnect.
+  // While the connection is still active, an unreadable store keeps the last known
+  // preference (here the untouched default) instead of dropping the assertion mid-reconnect.
   {
     const sleep = recordSleepBlocker();
     const { fixture, store } = createWithFlakyStore(sleep.port);
@@ -681,5 +681,54 @@ test("releasing the sleep blocker never depends on the settings store", async ()
     fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
     assert.equal(sleep.blocker.released, 0, "an active connection keeps its assertion across a store read failure");
     assert.equal(sleep.blocker.acquired, 1, "and never stacks a second one");
+  }
+});
+
+test("a failed settings read never overrides a preference the user explicitly turned off", async () => {
+  // Opting out through the settings action is remembered even if later reads fail.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    fixture.control.setPreventSleep(false);
+    assert.equal(sleep.blocker.released, 1);
+
+    store.failReads = true;
+    fixture.connections[0].relay.onStatus({ state: "backoff", attempt: 1, recovery: "retry_backoff" });
+    fixture.connections[0].relay.onStatus({ state: "connecting", attempt: 1, recovery: "retry_backoff" });
+    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(sleep.blocker.acquired, 1, "a reconnect must not re-acquire against the remembered opt-out");
+
+    store.failReads = false;
+    const recovered = fixture.control.status();
+    assert.equal(recovered.preventSleep, false);
+    assert.equal(recovered.sleepBlockerActive, false, "the switch and the indicator agree once reads recover");
+  }
+
+  // A preference learned from an earlier successful read counts the same way.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    store.values.set("cloudRemote.preventSleep.v1", "0");
+    assert.equal(fixture.control.status().preventSleep, false, "the status read learns the stored opt-out");
+    store.failReads = true;
+    await bringOnline(fixture).catch(() => {});
+    store.failReads = false;
+    assert.equal(fixture.control.status().state, "online");
+    assert.equal(sleep.blocker.acquired, 0, "coming online with unreadable settings honours the remembered opt-out");
+    assert.equal(fixture.control.status().sleepBlockerActive, false);
+  }
+
+  // The default applies only while no preference has ever been obtained.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    store.failReads = true;
+    await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+    fixture.advance(4_000);
+    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(sleep.blocker.acquired, 1, "with nothing remembered, the default (enabled) is used");
+    store.failReads = false;
+    assert.equal(fixture.control.status().sleepBlockerActive, true);
   }
 });

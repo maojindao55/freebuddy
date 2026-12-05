@@ -118,6 +118,8 @@ export class CloudRemoteControl {
   private pairingIntent: symbol | undefined;
   private readonly pairingOperations = new PairingOperationGuard();
   private readonly sleepBlocker: SleepBlockerHolder;
+  /** Last preference obtained from a successful settings read or write; undefined until the first one. */
+  private preventSleepPreference: boolean | undefined;
 
   constructor(dependencies: Partial<CloudRemoteControlDependencies> = {}) {
     this.dependencies = {
@@ -164,6 +166,7 @@ export class CloudRemoteControl {
   setPreventSleep(enabled: boolean): CloudRemoteStatus {
     if (typeof enabled !== "boolean") throw new Error("Invalid prevent-sleep preference");
     this.dependencies.setSetting(PREVENT_SLEEP_SETTING, enabled ? "1" : "0");
+    this.preventSleepPreference = enabled;
     this.syncSleepBlocker();
     return this.status();
   }
@@ -503,8 +506,11 @@ export class CloudRemoteControl {
     this.setLocalStatus("stopped");
   }
 
+  /** Unguarded: `status()` must surface a broken store. Every successful read refreshes the remembered value. */
   private preventSleepEnabled(): boolean {
-    return this.dependencies.getSetting(PREVENT_SLEEP_SETTING) !== "0";
+    const enabled = this.dependencies.getSetting(PREVENT_SLEEP_SETTING) !== "0";
+    this.preventSleepPreference = enabled;
+    return enabled;
   }
 
   /**
@@ -527,12 +533,17 @@ export class CloudRemoteControl {
     this.sleepBlocker.sync(this.readPreventSleepPreference());
   }
 
-  /** An unreadable store keeps the default (enabled) instead of silently dropping the assertion. */
+  /**
+   * A failed read falls back to the last preference that was actually read or written,
+   * so a transient store failure during a reconnect can neither drop the assertion nor
+   * override an explicit opt-out. Only a process that has never obtained the preference
+   * uses the default (enabled).
+   */
   private readPreventSleepPreference(): boolean {
     try {
-      return this.dependencies.getSetting(PREVENT_SLEEP_SETTING) !== "0";
+      return this.preventSleepEnabled();
     } catch {
-      return true;
+      return this.preventSleepPreference ?? true;
     }
   }
 

@@ -597,3 +597,89 @@ test("a platform without powerSaveBlocker still connects and reports no active a
   assert.equal(fixture.control.status().sleepBlockerActive, false);
   fixture.control.disconnect();
 });
+
+test("releasing the sleep blocker never depends on the settings store", async () => {
+  /** A control whose settings reads and writes can be made to fail mid-test. */
+  function createWithFlakyStore(sleepBlocker) {
+    const values = new Map();
+    const store = { failReads: false, failWrites: false };
+    const recorded = recordPairingConnections({
+      sleepBlocker,
+      getSetting: key => {
+        if (store.failReads) throw new Error("settings store unavailable");
+        return values.get(key) ?? null;
+      },
+      setSetting: (key, value) => {
+        if (store.failWrites) throw new Error("settings store unavailable");
+        values.set(key, value);
+      }
+    });
+    return { fixture: { ...recorded.fixture, connections: recorded.connections }, store };
+  }
+
+  async function bringOnline(fixture) {
+    await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+    fixture.advance(4_000);
+    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(fixture.control.status().sleepBlockerActive, true);
+  }
+
+  // Relay fails closed while the store cannot be read.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    assert.doesNotThrow(() =>
+      fixture.connections[0].relay.onStatus({ state: "revoked", errorCode: "forbidden", attempt: 0, recovery: "re_pair" })
+    );
+    assert.equal(sleep.blocker.released, 1, "a fail-closed state must release without reading settings");
+  }
+
+  // The user disconnects while the store cannot be read. The connection is torn down
+  // and the assertion released first; only the returned status snapshot still fails
+  // loudly, exactly as it did before this feature.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    assert.throws(() => fixture.control.disconnect(), /settings store unavailable/);
+    assert.equal(sleep.blocker.released, 1, "disconnect must release before reading settings for its status snapshot");
+  }
+
+  // The user disconnects while the store cannot be read or written: the enablement
+  // write also fails loudly, but only after the assertion is already gone.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    store.failWrites = true;
+    assert.throws(() => fixture.control.disconnect(), /settings store unavailable/);
+    assert.equal(sleep.blocker.released, 1, "the assertion must be released before the enablement write");
+  }
+
+  // Shutdown while the store cannot be read.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    assert.doesNotThrow(() => fixture.control.shutdown());
+    assert.equal(sleep.blocker.released, 1, "shutdown must release without reading settings");
+  }
+
+  // While the connection is still active, an unreadable store keeps the default
+  // (enabled) instead of silently dropping the assertion during a reconnect.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    fixture.connections[0].relay.onStatus({ state: "backoff", attempt: 1, recovery: "retry_backoff" });
+    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(sleep.blocker.released, 0, "an active connection keeps its assertion across a store read failure");
+    assert.equal(sleep.blocker.acquired, 1, "and never stacks a second one");
+  }
+});

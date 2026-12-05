@@ -86,7 +86,12 @@ export interface CloudRemoteStatus {
   recovery: CloudRecoveryAction;
   /** Local preference only; the assertion itself is held while the paired connection is active. */
   preventSleep: boolean;
-  /** True only while a system assertion is actually held (false on platforms without a blocker). */
+  /**
+   * True while this app holds a `prevent-app-suspension` assertion. Electron only reports
+   * that the request was registered, never that the OS honored it: Linux desktops without
+   * the D-Bus session services Chromium expects may still idle-sleep. UI copy must say
+   * "requested", not "effective".
+   */
   sleepBlockerActive: boolean;
 }
 
@@ -509,13 +514,26 @@ export class CloudRemoteControl {
    * as active: releasing during a network blip would let the machine sleep before the
    * Relay connection returns. Terminal states release it because nothing will reconnect
    * there without a local user action.
+   *
+   * Whether to release is decided from in-memory state only. The settings store is
+   * consulted after the connection is known to be active, so a failing read can never
+   * keep the desktop awake after a disconnect or a fail-closed state.
    */
   private syncSleepBlocker(): void {
-    this.sleepBlocker.sync(
-      this.preventSleepEnabled() &&
-      this.service?.enabled === true &&
-      !TERMINAL_STATES.has(this.state)
-    );
+    if (this.service?.enabled !== true || TERMINAL_STATES.has(this.state)) {
+      this.sleepBlocker.releaseNow();
+      return;
+    }
+    this.sleepBlocker.sync(this.readPreventSleepPreference());
+  }
+
+  /** An unreadable store keeps the default (enabled) instead of silently dropping the assertion. */
+  private readPreventSleepPreference(): boolean {
+    try {
+      return this.dependencies.getSetting(PREVENT_SLEEP_SETTING) !== "0";
+    } catch {
+      return true;
+    }
   }
 
   private setLocalStatus(

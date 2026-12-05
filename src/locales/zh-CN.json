@@ -148,7 +148,7 @@
     "cloudWorking": "处理中…",
     "cloudPreventSleep": "连接期间防止电脑休眠",
     "cloudPreventSleepHint": "电脑连接手机期间不会自动休眠，离开后仍可远程访问。合盖或手动休眠仍会离线；笔记本使用电池时耗电会增加。",
-    "cloudPreventSleepActive": "正在阻止休眠"
+    "cloudPreventSleepActive": "已请求防止休眠"
   },
   "status": {
     "running": "运行中",

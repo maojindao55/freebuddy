@@ -158,7 +158,7 @@
     "cloudWorking": "Working…",
     "cloudPreventSleep": "Keep the computer awake while connected",
     "cloudPreventSleepHint": "Prevents idle sleep while this computer is connected, so it stays reachable when you step away. Closing the lid or sleeping manually still takes it offline, and laptops use more battery.",
-    "cloudPreventSleepActive": "Sleep prevention active"
+    "cloudPreventSleepActive": "Sleep prevention requested"
   },
   "general": {
     "languageLabel": "Language",

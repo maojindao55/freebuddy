@@ -1009,7 +1009,11 @@ declare global {
     recovery: "none" | "start_pairing" | "complete_pairing" | "connect_paired" | "re_pair" | "upgrade_client" | "retry_backoff";
     /** Local preference; the system sleep assertion is only held while the connection is active. */
     preventSleep: boolean;
-    /** True only while the system sleep assertion is actually held. */
+    /**
+     * True while the app holds a sleep-prevention assertion. Electron cannot confirm the
+     * OS honored it (some Linux sessions lack the required D-Bus services), so present
+     * this as "requested", not as a guarantee.
+     */
     sleepBlockerActive: boolean;
   }
 

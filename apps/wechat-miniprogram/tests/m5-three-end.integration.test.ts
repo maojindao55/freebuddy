@@ -681,7 +681,7 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
           15_000,
           "ACP chat controller ready"
         );
-        assert.equal(acpReady.modeLabel, "管理员控制");
+        assert.equal(acpReady.modeLabel, "");
         assert.equal(acpReady.title, "新会话");
 
         acpChat.onDraftInput({ detail: { value: "D5_ACP_SELECT" } });

@@ -13,6 +13,7 @@
 
 import type { ChatDecisionView, ChatMessageView, ChatRunView } from "../../services/pageViews";
 import type { ConnectionBanner } from "../../services/pageViews";
+import type { UsageGroupView, UsagePillView, UsageProviderView, UsageRowView } from "../../services/usageView";
 import type { MarkdownBlock, MarkdownSpan } from "../../utils/markdown";
 import type { ChatModelPicker, ChatPageData } from "./controller";
 
@@ -37,8 +38,68 @@ const SCALAR_KEYS = [
   "sendHint",
   "canSubmit",
   "canPickModel",
-  "modeLabel"
+  "modeLabel",
+  "usageSheetOpen"
 ] as const;
+
+function sameUsageRow(a: UsageRowView | null, b: UsageRowView | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.key === b.key &&
+    a.label === b.label &&
+    a.leftText === b.leftText &&
+    a.leftPercent === b.leftPercent &&
+    a.tone === b.tone &&
+    a.resetText === b.resetText
+  );
+}
+
+function sameUsageGroups(a: readonly UsageGroupView[], b: readonly UsageGroupView[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left.key !== right.key || left.label !== right.label || left.rows.length !== right.rows.length) {
+      return false;
+    }
+    for (let r = 0; r < left.rows.length; r += 1) {
+      if (!sameUsageRow(left.rows[r], right.rows[r])) return false;
+    }
+  }
+  return true;
+}
+
+function sameUsageDetail(a: UsageProviderView, b: UsageProviderView): boolean {
+  if (a === b) return true;
+  return (
+    a.provider === b.provider &&
+    a.name === b.name &&
+    a.iconKey === b.iconKey &&
+    a.iconSrc === b.iconSrc &&
+    a.planLabel === b.planLabel &&
+    a.expanded === b.expanded &&
+    a.expandable === b.expandable &&
+    a.expandHint === b.expandHint &&
+    a.notice === b.notice &&
+    a.creditsText === b.creditsText &&
+    sameUsageRow(a.summary, b.summary) &&
+    sameUsageGroups(a.groups, b.groups)
+  );
+}
+
+function sameUsagePill(a: UsagePillView | null, b: UsagePillView | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.text === b.text &&
+    a.tone === b.tone &&
+    a.loading === b.loading &&
+    a.updatedText === b.updatedText &&
+    sameUsageDetail(a.detail, b.detail)
+  );
+}
 
 function sameSpans(a: readonly MarkdownSpan[], b: readonly MarkdownSpan[]): boolean {
   if (a === b) return true;
@@ -105,7 +166,8 @@ function sameBanner(a: ConnectionBanner, b: ConnectionBanner): boolean {
     a.detail === b.detail &&
     a.canReconnect === b.canReconnect &&
     a.needsCredential === b.needsCredential &&
-    a.terminal === b.terminal
+    a.terminal === b.terminal &&
+    a.floating === b.floating
   );
 }
 
@@ -305,6 +367,10 @@ export function diffChatPageData(
     patch.modelPicker = next.modelPicker;
     hasChanges = true;
   }
+  if (!sameUsagePill(prev.usagePill, next.usagePill)) {
+    patch.usagePill = next.usagePill;
+    hasChanges = true;
+  }
   if (!sameDecisions(prev.decisions, next.decisions)) {
     patch.decisions = next.decisions;
     hasChanges = true;
@@ -331,12 +397,14 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     prev.draft !== next.draft ||
     prev.sendPhase !== next.sendPhase ||
     prev.sendHint !== next.sendHint ||
+    prev.usageSheetOpen !== next.usageSheetOpen ||
     prev.loading !== next.loading ||
     prev.error !== next.error ||
     prev.decisions.length !== next.decisions.length ||
     prev.messages.length !== next.messages.length ||
     !sameBanner(prev.banner, next.banner) ||
-    !sameModelPicker(prev.modelPicker, next.modelPicker)
+    !sameModelPicker(prev.modelPicker, next.modelPicker) ||
+    !sameUsagePill(prev.usagePill, next.usagePill)
   ) {
     return false;
   }

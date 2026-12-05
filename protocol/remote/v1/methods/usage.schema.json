@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://freebuddy.dev/protocol/remote/v1/methods/usage.schema.json",
+  "title": "usage method params and results",
+  "$defs": {
+    "usage.summary.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "usage.summary.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fetchedAt", "providers"],
+      "properties": {
+        "fetchedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "providers": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/UsageProvider" }
+        }
+      }
+    },
+    "UsageProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "status", "agentIds", "windows"],
+      "properties": {
+        "provider": { "type": "string", "enum": ["codex", "antigravity"] },
+        "status": { "type": "string", "enum": ["ok", "not_signed_in", "expired", "unavailable"] },
+        "planType": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "agentIds": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/UsageWindow" }
+        },
+        "resetCredits": { "$ref": "#/$defs/UsageResetCredits" }
+      }
+    },
+    "UsageWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["windowSeconds", "leftPercent"],
+      "properties": {
+        "group": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+        "windowSeconds": { "type": "integer", "minimum": 0, "maximum": 31536000 },
+        "leftPercent": { "type": "number", "minimum": 0, "maximum": 100 },
+        "resetAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "UsageResetCredits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["available", "total"],
+      "properties": {
+        "available": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "total": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "nextExpiresAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    }
+  }
+}

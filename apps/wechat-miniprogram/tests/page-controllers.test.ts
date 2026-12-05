@@ -945,6 +945,95 @@ describe("home page controller", () => {
     assert.equal(devHome.controller.selectComputer("host_1"), false);
   });
 
+  test("selectComputer refreshes usage for the newly selected host while online", async () => {
+    const devSession = createOperatorTokenSession();
+    const authApi = createFakeAuthApi();
+    const auth = createAuthSession({
+      api: authApi,
+      environment: resolveEnvironment({ envVersion: "develop", override: "local" }),
+      clientVersion: "0.0.0",
+      tokenStore: createWechatAuthTokenStore(authApi),
+      devSession
+    });
+    const wechatH = createPageHarness({ credential: auth.credential, devSession });
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("home-switch-usage", 600, 3_600) });
+    await auth.loginWithWeChat();
+    wechatH.connection.setHostId("host_1");
+    wechatH.connection.connect("test");
+    wechatH.open();
+    const snap1 = wechatH.unanswered("sync.snapshot").at(-1)!;
+    wechatH.hub.deliver(rpcResponseFrame("host_1", snap1.id as string, snapshotPayload("host_1", 0)));
+    await settle();
+
+    const renders = recorder<HomePageData>();
+    const runtime = createRecordingPageRuntime();
+    const env = resolveEnvironment({ envVersion: "develop", override: "local" });
+    const controller = createHomeController({
+      connection: wechatH.connection,
+      dev: devFor(wechatH),
+      auth,
+      runtime,
+      environmentName: "local",
+      api: authApi,
+      environment: env,
+      loadUsage: true,
+      listComputers: async () => ({
+        ok: true,
+        value: {
+          hosts: [
+            { hostId: "host_1", displayName: "Primary Mac", online: true },
+            { hostId: "host_2", displayName: "Studio Mac", online: true }
+          ]
+        }
+      }),
+      setData: (data) => renders.all.push(data)
+    });
+
+    controller.start();
+    await settle();
+    const usage1 = wechatH.unanswered("usage.summary").find((req) => req.hostId === "host_1");
+    assert.ok(usage1, "initial host should request usage.summary");
+    wechatH.hub.deliver(
+      rpcResponseFrame("host_1", usage1.id as string, {
+        fetchedAt: ISOTIME,
+        providers: [
+          {
+            provider: "codex",
+            status: "ok",
+            agentIds: ["cli-codex-acp"],
+            windows: [{ windowSeconds: 18_000, leftPercent: 85 }]
+          }
+        ]
+      })
+    );
+    await settle();
+    assert.equal(renders.last().usage.providers[0]?.summary?.leftText, "剩余 85%");
+
+    assert.equal(controller.selectComputer("host_2"), true);
+    const snap2 = wechatH.unanswered("sync.snapshot").find((req) => req.hostId === "host_2");
+    assert.ok(snap2);
+    wechatH.hub.deliver(rpcResponseFrame("host_2", snap2.id as string, snapshotPayload("host_2", 0)));
+    const usage2 = wechatH.unanswered("usage.summary").find((req) => req.hostId === "host_2");
+    assert.ok(usage2, "switching computers while online must request usage.summary for the new host");
+    wechatH.hub.deliver(
+      rpcResponseFrame("host_2", usage2.id as string, {
+        fetchedAt: ISOTIME,
+        providers: [
+          {
+            provider: "codex",
+            status: "ok",
+            agentIds: ["cli-codex-acp"],
+            windows: [{ windowSeconds: 18_000, leftPercent: 42 }]
+          }
+        ]
+      })
+    );
+    await settle();
+    assert.equal(wechatH.hub.tasks.length, 1);
+    assert.equal(renders.last().usage.providers[0]?.summary?.leftText, "剩余 42%");
+    controller.stop();
+  });
+
   test("openTaskConversation navigates only when an active task carries a conversationId", async () => {
     const { h, controller, runtime, renders } = await homeFixture();
     controller.start();
@@ -1674,5 +1763,78 @@ describe("chat page controller", () => {
         `只读页面不得提供 ${forbidden}`
       );
     }
+  });
+
+  test("chat usage refreshes forcefully on open sheet, manual refresh, pull-down refresh, and run end", async () => {
+    const h = await connectedConversations();
+    const { controller, renders, runtime } = chatFixture(h);
+
+    const makeSummary = (leftPercent: number) => ({
+      fetchedAt: ISOTIME,
+      providers: [
+        {
+          provider: "codex",
+          status: "ok",
+          agentIds: ["cli-codex-acp"],
+          windows: [{ windowSeconds: 18_000, leftPercent }]
+        }
+      ]
+    });
+
+    const deliverPending = (leftPercent: number) => {
+      for (const req of h.unanswered("message.list")) {
+        h.hub.deliver(
+          rpcResponseFrame(PAGE_HOST, req.id as string, {
+            items: [messageSummary({ messageId: "m1", role: "assistant", content: "hi" })],
+            nextCursor: null,
+            conversationAgent: { agentId: "cli-codex-acp", name: "Codex", iconKey: "openai" }
+          })
+        );
+      }
+      for (const req of h.unanswered("usage.summary")) {
+        h.hub.deliver(rpcResponseFrame(PAGE_HOST, req.id as string, makeSummary(leftPercent)));
+      }
+    };
+
+    controller.start();
+    assert.equal(h.requests("usage.summary").length, 1);
+    deliverPending(80);
+    await settle();
+    assert.equal(renders.last().usagePill?.text, "5h 剩 80%");
+
+    controller.onOpenUsage();
+    assert.equal(h.requests("usage.summary").length, 2, "opening usage sheet should force refresh within reuse window");
+    deliverPending(76);
+    await settle();
+    assert.equal(renders.last().usagePill?.text, "5h 剩 76%");
+    assert.equal(renders.last().usageSheetOpen, true);
+
+    controller.onRefreshUsage();
+    assert.equal(h.requests("usage.summary").length, 3, "manual usage refresh should force refresh");
+    deliverPending(74);
+    await settle();
+    assert.equal(renders.last().usagePill?.text, "5h 剩 74%");
+
+    controller.refresh();
+    assert.equal(h.requests("usage.summary").length, 4, "pull-down refresh should force usage refresh");
+    deliverPending(72);
+    await settle();
+    assert.equal(runtime.pullDownStops(), 1);
+    assert.equal(renders.last().usagePill?.text, "5h 剩 72%");
+
+    h.hub.deliver(
+      eventFrame(PAGE_HOST, "run.started", 8, {
+        runId: "r-usage-1",
+        conversationId: "c1",
+        agentId: "cli-codex-acp"
+      })
+    );
+    h.hub.deliver(eventFrame(PAGE_HOST, "run.finished", 9, { runId: "r-usage-1", conversationId: "c1" }));
+    assert.equal(h.requests("usage.summary").length, 5, "run end should force usage refresh");
+    deliverPending(68);
+    await settle();
+    assert.equal(renders.last().usagePill?.text, "5h 剩 68%");
+
+    controller.stop();
   });
 });

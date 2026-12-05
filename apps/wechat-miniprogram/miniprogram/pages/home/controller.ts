@@ -28,6 +28,8 @@ import { describeErrorCode } from "../../stores/connectionStore";
 import { pickHostStatus } from "../../stores/entityFields";
 import type { OwnedHost, OwnedHostsResponse } from "../../protocol/index";
 import type { PairingOutcome } from "../../services/pairingClient";
+import { buildUsageCardView, EMPTY_USAGE_CARD, type UsageCardView } from "../../services/usageView";
+import type { UsageProviderId } from "../../protocol/remote.generated";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
 export interface HomePageData extends HomeView {
@@ -48,6 +50,7 @@ export interface HomePageData extends HomeView {
   readonly revokeNotice: string;
   /** Redacted failure text (401/404/network each have their own wording); empty otherwise. */
   readonly revokeError: string;
+  readonly usage: UsageCardView;
 }
 
 export interface HomeControllerOptions {
@@ -63,6 +66,8 @@ export interface HomeControllerOptions {
   readonly listComputers?: () => Promise<PairingOutcome<OwnedHostsResponse>>;
   /** When set by the Home page UI, preloads the first conversation page so desktop unread state and icons sync immediately. */
   readonly preloadConversations?: boolean;
+  /** Set by the Home page UI only; Settings reuses this controller without the usage card. */
+  readonly loadUsage?: boolean;
   readonly setData: (data: HomePageData) => void;
 }
 
@@ -93,6 +98,8 @@ export interface HomeController {
   denyDecision(decisionId: unknown, kind: unknown): void;
   confirmDecision(decisionId: unknown): void;
   onAgentAvatarError(iconKey: unknown): void;
+  toggleUsageProvider(provider: unknown): void;
+  refreshUsage(): void;
 }
 
 const NOT_ADMIN_REVOKE_MESSAGE = "请先使用微信登录，再删除电脑。";
@@ -140,7 +147,9 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
   let unsubscribeAuth: (() => void) | null = null;
   let unsubscribeRuns: (() => void) | null = null;
   let unsubscribeActions: (() => void) | null = null;
+  let unsubscribeUsage: (() => void) | null = null;
   const failedAgentIcons = new Set<string>();
+  const expandedUsageProviders = new Set<UsageProviderId>();
 
   function credentialSource(): "wechat_code" | "dev_operator_token" | "demo" | "none" {
     const mode = auth.getState().mode;
@@ -158,6 +167,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     if (selectedHostId !== lastSelectedHostId) {
       lastSelectedHostId = selectedHostId;
       failedAgentIcons.clear();
+      expandedUsageProviders.clear();
     }
     const hostState = connection.stores.host.getState();
     const view = buildHomeView({
@@ -218,8 +228,15 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       hostStatusError: visibleHostStatusError,
       revokeInFlight,
       revokeNotice,
-      revokeError
+      revokeError,
+      usage: options.loadUsage && view.hasHost
+        ? buildUsageCardView(connection.usage.getState(), expandedUsageProviders, undefined, failedAgentIcons)
+        : EMPTY_USAGE_CARD
     };
+  }
+
+  function loadUsage(force = false): Promise<void> {
+    return options.loadUsage ? connection.usage.refresh({ force }) : Promise.resolve();
   }
 
   async function loadComputers(): Promise<void> {
@@ -433,6 +450,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       // A count that was stale while the host was disconnected must not be shown as current.
       void loadStatus();
       void syncConversationsIfEnabled();
+      void loadUsage();
     }
     render();
   }
@@ -466,10 +484,12 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       unsubscribeAuth = auth.subscribe(render);
       unsubscribeRuns = connection.stores.runs.subscribe(render);
       unsubscribeActions = connection.actions.subscribe(render);
+      if (options.loadUsage) unsubscribeUsage = connection.usage.subscribe(render);
       render();
       void loadStatus();
       void loadComputers();
       void syncConversationsIfEnabled();
+      void loadUsage();
     },
 
     stop() {
@@ -489,6 +509,8 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       unsubscribeRuns = null;
       unsubscribeActions?.();
       unsubscribeActions = null;
+      unsubscribeUsage?.();
+      unsubscribeUsage = null;
     },
 
     render,
@@ -500,7 +522,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
 
     refresh() {
       const hostId = connection.getHostId();
-      const tasks: Promise<unknown>[] = [loadStatus(), syncConversationsIfEnabled()];
+      const tasks: Promise<unknown>[] = [loadStatus(), syncConversationsIfEnabled(), loadUsage(true)];
       if (
         hostId !== null &&
         connection.stores.connection.getState().status === "online" &&
@@ -522,6 +544,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
         void loadStatus();
         void loadComputers();
         void syncConversationsIfEnabled();
+        void loadUsage(true);
       }
       render();
     },
@@ -546,6 +569,8 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
         connection.setHostId(computer.hostId);
         connection.connect("切换电脑");
         void loadStatus();
+        void syncConversationsIfEnabled();
+        void loadUsage(true);
       }
       return true;
     },
@@ -708,6 +733,23 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
         failedAgentIcons.add(iconKey);
         render();
       }
+    },
+
+    toggleUsageProvider(provider) {
+      if (provider !== "codex" && provider !== "antigravity") return;
+      if (expandedUsageProviders.has(provider)) {
+        expandedUsageProviders.delete(provider);
+        render();
+        return;
+      }
+      const target = build().usage.providers.find((item) => item.provider === provider);
+      if (!target?.expandable) return;
+      expandedUsageProviders.add(provider);
+      render();
+    },
+
+    refreshUsage() {
+      void loadUsage(true);
     },
 
     exitDemo() {

@@ -279,9 +279,13 @@ describe("public interactive Demo Sandbox", () => {
       }
     });
     chat.start();
+    await waitUntil(() => chatBox.data?.usagePill !== null && chatBox.data?.usagePill !== undefined);
     assert.ok(chatBox.data);
     assert.equal(chatBox.data.modeLabel, "演示模式");
     assert.equal(chatBox.data.canSend, true);
+    assert.equal(chatBox.data.usagePill?.text, "5h 剩 64%");
+    assert.equal(chatBox.data.usagePill?.tone, "ok");
+    assert.equal(chatBox.data.usagePill?.detail.name, "Codex");
 
     chat.stop();
     settings.stop();

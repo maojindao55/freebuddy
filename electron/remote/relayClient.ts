@@ -181,6 +181,27 @@ export class RelayClient {
     socket?.close();
     this.transition("stopped");
   }
+  /**
+   * The machine just resumed from sleep. A socket that outlived the suspend usually
+   * still reports OPEN while being dead, and a pending backoff timer may have been
+   * frozen with the process, so drop both and reconnect immediately instead of waiting
+   * for a heartbeat deadline. Stopped and fail-closed clients never reconnect here.
+   */
+  reconnectNow(): void {
+    if (this.stopped || this.state === "disabled" || this.isTerminalState()) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    const socket = this.socket;
+    // Detaching first makes the retired socket's own open/message/close handlers no-ops,
+    // so its late close cannot schedule a second backoff on top of this reconnect.
+    this.socket = undefined;
+    this.authenticated = false;
+    this.challengeConnectionId = undefined;
+    this.clearHeartbeatTimers();
+    this.clearAuthTimeout();
+    socket?.close();
+    this.connect();
+  }
   send(frame: RemoteFrame): boolean {
     if (!this.authenticated || this.state !== "online") return false;
     const serialized = JSON.stringify(frame);

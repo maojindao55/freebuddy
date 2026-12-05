@@ -1,4 +1,4 @@
-import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, protocol, screen, shell } from "electron";
+import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, screen, shell } from "electron";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
@@ -2354,6 +2354,9 @@ async function bootstrap(): Promise<void> {
     applyOwnerBackfill(user.id);
   }
   if (!devDesktopRemoteEnabled) cloudRemoteControl.restore();
+  // A suspend leaves the relay socket dead and freezes its backoff timer, so a resume
+  // reconnects the paired host at once instead of waiting out a heartbeat deadline.
+  powerMonitor.on("resume", () => cloudRemoteControl.handleSystemResume());
   registerTaskNotificationIpc();
   registerButlerBuddyWindowIpc();
   bindConversationNotifier((conversationId) => {

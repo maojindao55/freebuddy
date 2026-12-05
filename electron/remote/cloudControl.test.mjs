@@ -40,7 +40,8 @@ function createControl(options = {}) {
     createService: () => ({
       enabled: false,
       enablePaired() {},
-      disable() {}
+      disable() {},
+      reconnectNow() {}
     }),
     // No platform blocker by default; tests that care pass a recording port.
     sleepBlocker: { acquire: () => null },
@@ -73,7 +74,7 @@ function recordPairingConnections(options = {}) {
   const fixture = createControl({
     ...options,
     createService: () => {
-      const entry = { enabled: false };
+      const entry = { enabled: false, resumes: 0 };
       connections.push(entry);
       return {
         get enabled() { return entry.enabled; },
@@ -82,7 +83,8 @@ function recordPairingConnections(options = {}) {
           entry.relay = relay;
           entry.enabled = true;
         },
-        disable() { entry.enabled = false; }
+        disable() { entry.enabled = false; },
+        reconnectNow() { entry.resumes += 1; }
       };
     }
   });
@@ -731,4 +733,25 @@ test("a failed settings read never overrides a preference the user explicitly tu
     store.failReads = false;
     assert.equal(fixture.control.status().sleepBlockerActive, true);
   }
+});
+
+test("a system resume reconnects only the live paired connection", async () => {
+  const { fixture, connections } = recordPairingConnections();
+  fixture.control.handleSystemResume();
+  assert.equal(connections.length, 0, "an unpaired desktop has nothing to reconnect");
+
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  const pairing = connections[0];
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 0, "a pairing attempt keeps its own service");
+
+  pairing.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().enabled, true);
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 1, "the promoted connection reconnects at once");
+
+  fixture.control.disconnect();
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 1, "a disconnected desktop stays disconnected");
 });

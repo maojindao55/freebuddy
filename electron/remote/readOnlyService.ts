@@ -85,6 +85,8 @@ export class ReadOnlyRemoteService {
     }, { writeDispatcher: resolvedWriteDispatcher, runtimeState });
   }
   disable(): void { this.detachEvents?.(); this.detachEvents = undefined; this.relay?.stop(); this.relay = undefined; }
+  /** Replaces a socket that did not survive a system suspend instead of waiting for the heartbeat. */
+  reconnectNow(): void { this.relay?.reconnectNow(); }
 
   private start(
     options: Omit<RelayClientOptions, "enabled" | "onFrame">,

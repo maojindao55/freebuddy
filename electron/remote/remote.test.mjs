@@ -748,6 +748,67 @@ test("unexpected disconnect enters backoff and stop clears the retry path", () =
   assert.deepEqual(statuses.slice(-2), ["backoff", "stopped"]);
 });
 
+test("a system resume replaces a stale online socket and reconnects immediately", (t) => {
+  const statuses = [];
+  const sockets = [];
+  const client = new RelayClient({
+    endpoint: "ws://127.0.0.1:8080/v1/ws/host",
+    enabled: true,
+    development: { enabled: true, hostToken: "not-logged", hostId: "host_dev" },
+    onStatus: status => statuses.push(status.state),
+    webSocketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; }
+  });
+  t.after(() => client.stop());
+  client.start();
+  const stale = sockets[0];
+  stale.emit("open");
+  stale.emit("message", Buffer.from(JSON.stringify({ v: 1, type: "auth.ok", id: "msg_ok", sentAt: "2026-09-01T10:00:00.000Z", payload: { connectionId: "conn_1", role: "host", hostId: "host_dev", serverTime: "2026-09-01T10:00:00.000Z", limits: { maxFrameBytes: 262144, maxChunkBytes: 32768, maxConcurrentRpcs: 8, rpcReadTimeoutMs: 15000, rpcWriteTimeoutMs: 30000, heartbeatIntervalMs: 30000, challengeTtlMs: 60000 } } })));
+  assert.equal(client.getStatus().state, "online");
+
+  client.reconnectNow();
+  assert.equal(sockets.length, 2, "resume opens a new socket instead of waiting out a heartbeat deadline");
+  assert.equal(client.getStatus().state, "connecting");
+  assert.equal(client.send({ v: 1, type: "ping", id: "msg_ping", sentAt: "2026-09-01T10:00:00.000Z", payload: { nonce: "n" } }), false);
+  stale.emit("close", 1006, Buffer.from("late"));
+  assert.equal(client.getStatus().state, "connecting", "the retired socket cannot schedule a second backoff");
+});
+
+test("a system resume skips a frozen backoff but never revives a stopped or fail-closed client", (t) => {
+  const sockets = [];
+  const client = new RelayClient({
+    endpoint: "ws://127.0.0.1:8080/v1/ws/host",
+    enabled: true,
+    development: { enabled: true, hostToken: "not-logged", hostId: "host_dev" },
+    webSocketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    random: () => 0
+  });
+  t.after(() => client.stop());
+  client.start();
+  sockets[0].close();
+  assert.equal(client.getStatus().state, "backoff");
+  client.reconnectNow();
+  assert.equal(sockets.length, 2, "a pending backoff timer is cleared and replaced by an immediate attempt");
+  assert.equal(client.getStatus().state, "connecting");
+
+  client.stop();
+  client.reconnectNow();
+  assert.equal(sockets.length, 2, "a stopped client stays stopped");
+
+  const failed = [];
+  const failing = new RelayClient({
+    endpoint: "ws://127.0.0.1:8080/v1/ws/host",
+    enabled: true,
+    development: { enabled: true, hostToken: "not-logged", hostId: "host_dev" },
+    webSocketFactory: () => { const socket = new FakeSocket(); failed.push(socket); return socket; }
+  });
+  failing.start();
+  failed[0].emit("open");
+  failed[0].emit("message", Buffer.from(JSON.stringify({ v: 1, type: "error", id: "msg_error", sentAt: "2026-09-01T10:00:00.000Z", payload: { code: "unauthorized", message: "bad token", retryable: false } })));
+  assert.equal(failing.getStatus().state, "auth_failed");
+  failing.reconnectNow();
+  assert.equal(failed.length, 1, "a fail-closed client never reconnects on resume");
+});
+
 test("retired socket callbacks cannot affect a newer authenticated connection", (t) => {
   const previous = new FakeSocket();
   const current = new FakeSocket();

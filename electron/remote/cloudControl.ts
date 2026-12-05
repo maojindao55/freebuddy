@@ -49,7 +49,7 @@ const TERMINAL_STATES: ReadonlySet<RelayClientState> = new Set<RelayClientState>
 ]);
 
 type ClearableCredentialStore = HostCredentialStore & { clear(): void };
-type RemoteServicePort = Pick<ReadOnlyRemoteService, "enabled" | "enablePaired" | "disable">;
+type RemoteServicePort = Pick<ReadOnlyRemoteService, "enabled" | "enablePaired" | "disable" | "reconnectNow">;
 type CloudRecoveryAction = RelayRecoveryAction | "connect_paired";
 
 interface PairingWait {
@@ -497,6 +497,17 @@ export class CloudRemoteControl {
     } catch {
       this.disconnect();
     }
+  }
+
+  /**
+   * A system resume invalidates sockets that outlived the suspend, and a backoff timer
+   * may have been frozen with the process, so the paired connection reconnects at once
+   * instead of waiting out a heartbeat deadline. Pairing attempts keep their own service
+   * and are left alone: the local user is at the desk for those.
+   */
+  handleSystemResume(): void {
+    if (this.service?.enabled !== true) return;
+    this.service.reconnectNow();
   }
 
   shutdown(): void {

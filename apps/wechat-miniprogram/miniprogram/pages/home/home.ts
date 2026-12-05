@@ -10,6 +10,7 @@ import { getAppSession } from "../../services/appSession";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createHomeController, type HomeController, type HomePageData } from "./controller";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
+import { EMPTY_USAGE_CARD } from "../../services/usageView";
 
 type PageData = HomePageData & ThemePageData & {
   readonly showComputers: boolean;
@@ -37,7 +38,8 @@ Page({
       detail: "",
       canReconnect: false,
       needsCredential: true,
-      terminal: true
+      terminal: true,
+      floating: false
     },
     environment: "",
     hasHost: false,
@@ -62,7 +64,8 @@ Page({
     hostStatusError: null,
     revokeInFlight: false,
     revokeNotice: "",
-    revokeError: ""
+    revokeError: "",
+    usage: EMPTY_USAGE_CARD
   } as PageData,
 
   controller: null as HomeController | null,
@@ -81,6 +84,7 @@ Page({
       environment: session.environment,
       listComputers: () => listWeChatComputers(session.auth, pairingClient),
       preloadConversations: true,
+      loadUsage: true,
       setData: (data) => this.setData(data)
     });
   },
@@ -165,6 +169,14 @@ Page({
 
   onAgentAvatarError(event: DatasetEventLike) {
     this.controller?.onAgentAvatarError(event?.currentTarget?.dataset?.key);
+  },
+
+  onToggleUsage(event: DatasetEventLike) {
+    this.controller?.toggleUsageProvider(event?.currentTarget?.dataset?.provider);
+  },
+
+  onRefreshUsage() {
+    this.controller?.refreshUsage();
   },
 
   onExitDemo(_event: DatasetEventLike) {

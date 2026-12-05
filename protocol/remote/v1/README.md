@@ -80,6 +80,8 @@ Read methods may omit `idempotencyKey`. Write methods must send `idempotencyKey`
 
 `conversation.models` returns the current model and available choices for the host owner's conversation. `conversation.setModel` accepts a choice ID from that list and saves it for the next turn. The host checks current availability and rejects changes during active runs.
 
+`usage.summary` returns the host's Codex and Antigravity plan usage windows as left percentages and reset times. The host reads its local CLI credentials, calls the upstream quota APIs, and caches the result briefly. It never forwards tokens, account emails, or raw upstream errors. `agentIds` lists the host agents that draw from each provider's quota.
+
 `conversation.markRead` clears the unread state for the host owner's conversation on the desktop client and returns the host timestamp (`readAt`) at which it was acknowledged.
 
 `terminal.snapshot` is a **write** method. Envelope schema requires `idempotencyKey` and `expiresAt` on `rpc.request` frames whose `payload.method` is in `WriteMethodName`, including `terminal.snapshot`.

@@ -94,9 +94,18 @@ export interface ConnectionBanner {
   readonly needsCredential: boolean;
   /** Terminal states stop automatic retrying, so the UI must say so. */
   readonly terminal: boolean;
+  /** Transient states float over the page so a flapping connection never shifts the layout. */
+  readonly floating: boolean;
 }
 
+const CONNECTING_LABEL = "正在连接…";
+
 export function buildConnectionBanner(state: ConnectionState): ConnectionBanner {
+  const banner = connectionBannerFor(state);
+  return { ...banner, floating: !banner.terminal };
+}
+
+function connectionBannerFor(state: ConnectionState): Omit<ConnectionBanner, "floating"> {
   const base = { status: state.status, detail: state.reasonMessage } as const;
   switch (state.status) {
     case "online":
@@ -109,15 +118,16 @@ export function buildConnectionBanner(state: ConnectionState): ConnectionBanner 
         needsCredential: false,
         terminal: false
       };
+    // A weak network cycles backoff → connecting → authenticating within seconds; one label and
+    // tone for all three keeps the banner from flickering between wordings and colours.
     case "connecting":
-      return { ...base, tone: "neutral", label: "连接中", detail: "正在建立连接", canReconnect: false, needsCredential: false, terminal: false };
     case "authenticating":
-      return { ...base, tone: "neutral", label: "认证中", detail: "等待 Relay 校验凭证", canReconnect: false, needsCredential: false, terminal: false };
+      return { ...base, tone: "neutral", label: CONNECTING_LABEL, detail: "", canReconnect: false, needsCredential: false, terminal: false };
     case "backoff":
       return {
         ...base,
-        tone: "warn",
-        label: "重连中",
+        tone: "neutral",
+        label: CONNECTING_LABEL,
         detail:
           state.nextRetryInMs === null
             ? state.reasonMessage
@@ -904,7 +914,7 @@ export interface ChatView {
   readonly sendHint: string;
   /** False while a run is active, a send is in flight, or the send outcome is unknown. */
   readonly canSubmit: boolean;
-  /** Header pill: 只读 / 本地 DEV / 管理员控制. */
+  /** Header pill for non-production sessions (演示模式 / 本地 DEV); empty otherwise. */
   readonly modeLabel: string;
   /** The conversation's latest tracked run (live or just ended), or null. */
   readonly activeRun: ChatRunView | null;
@@ -1291,7 +1301,7 @@ export function buildChatView(
       (send.state?.phase === undefined ||
         (send.state.phase !== "sending" && send.state.phase !== "unknown")) &&
       (send.draft ?? "").trim().length > 0,
-    modeLabel: send?.enabled === true ? (isDemo ? "演示模式" : isAdmin ? "管理员控制" : "本地 DEV") : "只读",
+    modeLabel: send?.enabled === true && !isAdmin ? (isDemo ? "演示模式" : "本地 DEV") : "",
     activeRun,
     decisions: runtime === undefined ? [] : buildDecisionViews(runtime, writable)
   };

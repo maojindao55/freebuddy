@@ -4,6 +4,7 @@ import { runAsCaller } from "../cli/callerContext.js";
 import { REMOTE_PROTOCOL_VERSION, READ_REMOTE_METHODS, isRemoteMethod, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame, type RemoteMethod, type RemoteMethodResultMap } from "@freebuddy/protocol/remote";
 import { SnapshotService } from "./snapshotService.js";
 import { listConversationModels } from "./conversationModels.js";
+import { readUsageSummary } from "./usageSummary.js";
 
 type ErrorCode = "invalid_request" | "method_not_allowed" | "not_found" | "internal_error";
 const allowed = new Set<string>(READ_REMOTE_METHODS);
@@ -18,7 +19,10 @@ export class AdminDispatcher {
     private readonly hostId: string,
     private readonly snapshots: SnapshotService,
     private readonly now: () => number = Date.now,
-    private readonly options: { allowEmptyDatabaseReadOnly?: boolean } = {}
+    private readonly options: {
+      allowEmptyDatabaseReadOnly?: boolean;
+      readUsageSummary?: () => Promise<RemoteMethodResultMap["usage.summary"]>;
+    } = {}
   ) {}
   async dispatch(frame: RemoteFrame): Promise<RpcResponseFrame | undefined> {
     if (frame.type !== "rpc.request") return undefined;
@@ -46,7 +50,7 @@ export class AdminDispatcher {
   }
   private validParams(method: RemoteMethod, params: unknown): boolean {
     if (!object(params)) return false;
-    if (["host.status"].includes(method)) return only(params, []);
+    if (method === "host.status" || method === "usage.summary") return only(params, []);
     if (method === "sync.snapshot") return only(params, ["conversationLimit"]) && (params.conversationLimit === undefined || typeof params.conversationLimit === "number" && Number.isInteger(params.conversationLimit) && params.conversationLimit >= 1 && params.conversationLimit <= 100);
     if (["project.list", "workflow.list", "delegation.list"].includes(method)) return page(params) && only(params, ["cursor", "limit"]);
     if (method === "agent.list" || method === "conversation.list" || method === "task.list") return page(params) && only(params, method === "task.list" ? ["cursor", "limit", "projectId", "conversationId"] : ["cursor", "limit", "projectId"]) && Object.values(params).every(v => v === undefined || typeof v === "string" || Number.isInteger(v));
@@ -102,6 +106,7 @@ export class AdminDispatcher {
       case "workflow.get": { const result = this.snapshots.workflows().find(w => w.workflowId === params.workflowId); if (!result) throw new NotFound(); return result; }
       case "delegation.list": return this.snapshots.paged(this.snapshots.delegations(), params.cursor as string | undefined, params.limit as number | undefined);
       case "delegation.get": { const result = this.snapshots.delegation(params.delegationId as string); if (!result) throw new NotFound(); return result; }
+      case "usage.summary": return (this.options.readUsageSummary ?? readUsageSummary)();
       default: throw new NotFound();
     }
   }

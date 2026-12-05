@@ -31,7 +31,10 @@ import {
   type RemoteTimestamp,
   type RunSummary,
   type SnapshotPayload,
-  type TaskSummary
+  type TaskSummary,
+  type UsageProvider,
+  type UsageSummary,
+  type UsageWindow
 } from "../protocol/remote.generated";
 import { isAgentIconKey } from "../utils/agentAvatar";
 
@@ -88,6 +91,53 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | nul
 
 function list(value: unknown): readonly unknown[] | null {
   return Array.isArray(value) ? (value as readonly unknown[]) : null;
+}
+
+function pickUsageWindow(value: unknown): UsageWindow | null {
+  if (!isRecord(value)) return null;
+  const windowSeconds = count(value.windowSeconds);
+  const leftPercent = typeof value.leftPercent === "number" && Number.isFinite(value.leftPercent)
+    ? Math.max(0, Math.min(100, value.leftPercent))
+    : null;
+  if (windowSeconds === null || leftPercent === null) return null;
+  const group = text(value.group)?.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+  const resetAt = optionalTimestamp(value.resetAt);
+  return {
+    ...(group ? { group: Array.from(group).slice(0, 120).join("") } : {}),
+    windowSeconds,
+    leftPercent,
+    ...(resetAt ? { resetAt } : {})
+  };
+}
+
+function pickUsageProvider(value: unknown): UsageProvider | null {
+  if (!isRecord(value)) return null;
+  const provider = oneOf(value.provider, ["codex", "antigravity"] as const);
+  const status = oneOf(value.status, ["ok", "not_signed_in", "expired", "unavailable"] as const);
+  if (provider === null || status === null) return null;
+  const planType = text(value.planType)?.trim();
+  const credits = isRecord(value.resetCredits) ? value.resetCredits : null;
+  const available = credits ? count(credits.available) : null;
+  const total = credits ? count(credits.total) : null;
+  const nextExpiresAt = credits ? optionalTimestamp(credits.nextExpiresAt) : undefined;
+  return {
+    provider,
+    status,
+    ...(planType && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/.test(planType) ? { planType } : {}),
+    agentIds: pickArray(value.agentIds, id).slice(0, 100) as RemoteId[],
+    windows: pickArray(value.windows, pickUsageWindow).slice(0, 32) as UsageWindow[],
+    ...(available !== null && total !== null
+      ? { resetCredits: { available, total, ...(nextExpiresAt ? { nextExpiresAt } : {}) } }
+      : {})
+  };
+}
+
+/** Drops unknown providers and fields; a summary without a timestamp is not usable. */
+export function pickUsageSummary(value: unknown): UsageSummary | null {
+  if (!isRecord(value)) return null;
+  const fetchedAt = timestamp(value.fetchedAt);
+  if (fetchedAt === null) return null;
+  return { fetchedAt, providers: pickArray(value.providers, pickUsageProvider).slice(0, 8) as UsageProvider[] };
 }
 
 function pickArray<T>(value: unknown, pick: (item: unknown) => T | null): readonly T[] {

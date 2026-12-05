@@ -102,6 +102,7 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 	"delegation.get": {
 		"delegationId": remoteIDParam(true),
 	},
+	"usage.summary": {},
 	"conversation.create": {
 		"projectId": remoteIDParam(true),
 		"title":     stringParam(false, 1, 200),

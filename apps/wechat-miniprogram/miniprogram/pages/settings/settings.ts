@@ -8,6 +8,7 @@ import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntim
 import { getAppSession } from "../../services/appSession";
 import { attachPageTheme, getThemeStore, normalizeThemePreference, type ThemePageData } from "../../services/theme";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
+import { EMPTY_USAGE_CARD } from "../../services/usageView";
 import { createSettingsController, type SettingsController, type SettingsPageData } from "./controller";
 
 type PageData = SettingsPageData & ThemePageData;
@@ -40,7 +41,8 @@ Page({
       detail: "",
       canReconnect: false,
       needsCredential: true,
-      terminal: true
+      terminal: true,
+      floating: false
     },
     environment: "",
     hasHost: false,
@@ -65,7 +67,8 @@ Page({
     hostStatusError: null,
     revokeInFlight: false,
     revokeNotice: "",
-    revokeError: ""
+    revokeError: "",
+    usage: EMPTY_USAGE_CARD
   } as PageData,
 
   controller: null as SettingsController | null,

@@ -289,6 +289,25 @@
           "if": {
             "properties": {
               "method": {
+                "const": "usage.summary"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/usage.schema.json#/$defs/usage.summary.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "conversation.create"
               }
             },

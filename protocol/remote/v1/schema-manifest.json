@@ -14,7 +14,8 @@
     "methods/task.schema.json",
     "methods/workflow.schema.json",
     "methods/delegation.schema.json",
-    "methods/terminal.schema.json"
+    "methods/terminal.schema.json",
+    "methods/usage.schema.json"
   ],
   "envelopeId": "https://freebuddy.dev/protocol/remote/v1/envelope.schema.json",
   "forbiddenMethods": [

@@ -19,6 +19,7 @@ import { buildChatView, type ChatView } from "../../services/pageViews";
 import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
 import type { ConversationModel, RemoteId } from "../../protocol/remote.generated";
 import type { DecisionKind } from "../../services/actionFlow";
+import { buildUsagePillView, type UsagePillView } from "../../services/usageView";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
 export interface ChatModelPicker {
@@ -37,6 +38,9 @@ export const EMPTY_MODEL_PICKER: ChatModelPicker = {
 export interface ChatPageData extends ChatView {
   readonly modelPicker: ChatModelPicker;
   readonly canPickModel: boolean;
+  /** Plan usage of the provider behind this conversation's agent (Codex / Antigravity only). */
+  readonly usagePill: UsagePillView | null;
+  readonly usageSheetOpen: boolean;
 }
 
 export interface ChatControllerOptions {
@@ -67,6 +71,9 @@ export interface ChatController {
   onDenyDecision(decisionId: unknown, kind: unknown): void;
   onConfirmDecision(decisionId: unknown): void;
   onAgentAvatarError(iconKey: unknown): void;
+  onOpenUsage(): void;
+  onRefreshUsage(): void;
+  onCloseUsage(): void;
 }
 
 function asDecisionKind(value: unknown): DecisionKind | null {
@@ -103,6 +110,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeRuns: (() => void) | null = null;
   let unsubscribeActions: (() => void) | null = null;
   let unsubscribeEvents: (() => void) | null = null;
+  let unsubscribeUsage: (() => void) | null = null;
+  let usageSheetOpen = false;
   const failedAgentIcons = new Set<string>();
   let modelPicker = EMPTY_MODEL_PICKER;
   let modelHostId = connection.getHostId();
@@ -141,12 +150,23 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       }
     );
     const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;
+    const agentId = connection.stores.messages.thread(conversationId).conversationAgent?.agentId ??
+      connection.stores.conversations.getState().conversationAgents?.[conversationId]?.agentId;
+    const usagePill = buildUsagePillView(
+      connection.usage.getState(),
+      agentId,
+      undefined,
+      picker.current?.name,
+      failedAgentIcons
+    );
     return {
       ...view,
       modelPicker: picker,
       canSubmit: view.canSubmit && !picker.saving,
       canPickModel: view.canSend && !view.activeRun?.isRunning &&
-        view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving
+        view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving,
+      usagePill,
+      usageSheetOpen: usageSheetOpen && usagePill !== null
     };
   }
 
@@ -273,6 +293,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       connection.markConversationRead(conversationId);
       void load(true);
       refreshModels();
+      void connection.usage.refresh();
     }
     render();
   }
@@ -348,12 +369,13 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const runStatus = run?.status ?? null;
     const previous = lastRunStatus;
     lastRunStatus = runStatus;
-    if (
-      (previous !== "running" && runStatus === "running") ||
-      (previous === "running" &&
-        (runStatus === "finished" || runStatus === "failed" || runStatus === "stopped"))
-    ) {
+    const runEnded = previous === "running" &&
+      (runStatus === "finished" || runStatus === "failed" || runStatus === "stopped");
+    if ((previous !== "running" && runStatus === "running") || runEnded) {
       void load(true);
+    }
+    if (runEnded) {
+      void connection.usage.refresh({ force: true });
     }
     if (run === lastRunRef && sameRefList(decisions, lastDecisionRefs)) {
       return;
@@ -415,9 +437,11 @@ export function createChatController(options: ChatControllerOptions): ChatContro
           connection.markConversationRead(conversationId, { force: true });
         }
       });
+      unsubscribeUsage = connection.usage.subscribe(render);
       refreshModels();
       render();
       void load(true);
+      void connection.usage.refresh();
     },
 
     stop() {
@@ -460,11 +484,15 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeActions = null;
       unsubscribeEvents?.();
       unsubscribeEvents = null;
+      unsubscribeUsage?.();
+      unsubscribeUsage = null;
+      usageSheetOpen = false;
     },
 
     render,
 
     refresh() {
+      void connection.usage.refresh({ force: true });
       // Refresh is the operator's explicit confirmation step after an unknown outcome; it reads
       // the existing message list and keeps the idempotency key instead of resending.
       void connection.sends
@@ -580,6 +608,24 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     onAgentAvatarError(iconKey) {
       if (!started || !isAgentIconKey(iconKey) || failedAgentIcons.has(iconKey)) return;
       failedAgentIcons.add(iconKey);
+      render();
+    },
+
+    onOpenUsage() {
+      if (!started || build().usagePill === null) return;
+      usageSheetOpen = true;
+      render();
+      void connection.usage.refresh({ force: true });
+    },
+
+    onRefreshUsage() {
+      if (!started) return;
+      void connection.usage.refresh({ force: true });
+    },
+
+    onCloseUsage() {
+      if (!usageSheetOpen) return;
+      usageSheetOpen = false;
       render();
     }
   };

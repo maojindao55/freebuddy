@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +26,7 @@ const maxPendingRPCs = 10000
 // PendingRPC tracks an in-flight RPC request awaiting host response.
 type PendingRPC struct {
 	RequestID    string
+	Method       string
 	AdminConn    *wsconn.WSConn
 	HostID       string
 	HostConn     *wsconn.WSConn
@@ -203,6 +207,20 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeNotFound, "host not found", false, nil))
 	}
 
+	var req protocol.RpcRequestPayload
+	if err := json.Unmarshal(env.Payload, &req); err != nil {
+		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInvalidRequest, "invalid RPC request", false, nil))
+	}
+	if req.Method == "usage.summary" {
+		version := hostConn.HostAppVersion()
+		if version == "" {
+			return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeConflict, "host status has not been received yet", true, nil))
+		}
+		if !supportsUsageSummary(version) {
+			return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeMethodNotAllowed, "this host does not support usage summaries", false, nil))
+		}
+	}
+
 	// 4. Calculate RPC deadline
 	deadline := time.Now().Add(r.cfg.RPCTimeout)
 	if env.ExpiresAt != "" {
@@ -239,6 +257,7 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 
 	pRPC := &PendingRPC{
 		RequestID:    reqID,
+		Method:       req.Method,
 		AdminConn:    conn,
 		HostID:       env.HostID,
 		HostConn:     hostConn,
@@ -518,6 +537,15 @@ func (r *Router) handleHostRpcResponse(conn *wsconn.WSConn, env *protocol.Envelo
 	// a host response: if RevokeHost committed in SQLite before this check, fail
 	// once as rpc.response not_found (retryable: false) instead of forwarding.
 	r.completeClaimedPending(pRPC, func(p *PendingRPC) {
+		if resp.Ok {
+			switch p.Method {
+			case "host.status":
+				recordHostAppVersion(conn, resp.Result)
+			case "sync.snapshot":
+				recordSnapshotHostAppVersion(conn, resp.Result)
+			}
+		}
+
 		duration := time.Since(p.CreatedAt)
 		if err := p.AdminConn.SendEnvelope(env); err != nil {
 			r.logger.Debug("failed to send rpc response to admin",
@@ -551,6 +579,10 @@ func (r *Router) handleHostEvent(conn *wsconn.WSConn, env *protocol.Envelope) er
 		return nil
 	}
 
+	var event protocol.EventPayload
+	if json.Unmarshal(env.Payload, &event) == nil && event.Name == "host.status.changed" {
+		recordHostAppVersion(conn, event.Data)
+	}
 	r.sendToHostAccount(conn, env)
 	return nil
 }
@@ -565,8 +597,44 @@ func (r *Router) handleHostSnapshot(conn *wsconn.WSConn, env *protocol.Envelope)
 		return nil
 	}
 
+	recordSnapshotHostAppVersion(conn, env.Payload)
 	r.sendToHostAccount(conn, env)
 	return nil
+}
+
+func recordSnapshotHostAppVersion(conn *wsconn.WSConn, raw json.RawMessage) {
+	var snapshot struct {
+		Host json.RawMessage `json:"host"`
+	}
+	if json.Unmarshal(raw, &snapshot) == nil {
+		recordHostAppVersion(conn, snapshot.Host)
+	}
+}
+
+func recordHostAppVersion(conn *wsconn.WSConn, raw json.RawMessage) {
+	var status protocol.HostStatus
+	if json.Unmarshal(raw, &status) == nil && status.HostID == conn.HostID() && protocol.ValidateHostStatus(status) == nil {
+		conn.SetHostAppVersion(status.AppVersion)
+	}
+}
+
+func supportsUsageSummary(appVersion string) bool {
+	// Older desktop parsers close the connection on unknown RPCs. The shipped
+	// host.auth clientVersion is hard-coded and cannot identify these builds.
+	core, _, _ := strings.Cut(strings.TrimPrefix(appVersion, "v"), "+")
+	parts := strings.Split(core, ".")
+	var version [3]uint64
+	if len(parts) != len(version) {
+		return false
+	}
+	for i, part := range parts {
+		number, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return false
+		}
+		version[i] = number
+	}
+	return slices.Compare(version[:], []uint64{0, 11, 5}) >= 0
 }
 
 func (r *Router) sendToHostAccount(host *wsconn.WSConn, env *protocol.Envelope) {

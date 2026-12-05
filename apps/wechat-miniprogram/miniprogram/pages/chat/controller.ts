@@ -72,6 +72,7 @@ export interface ChatController {
   onConfirmDecision(decisionId: unknown): void;
   onAgentAvatarError(iconKey: unknown): void;
   onOpenUsage(): void;
+  onRefreshUsage(): void;
   onCloseUsage(): void;
 }
 
@@ -151,7 +152,13 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;
     const agentId = connection.stores.messages.thread(conversationId).conversationAgent?.agentId ??
       connection.stores.conversations.getState().conversationAgents?.[conversationId]?.agentId;
-    const usagePill = buildUsagePillView(connection.usage.getState(), agentId);
+    const usagePill = buildUsagePillView(
+      connection.usage.getState(),
+      agentId,
+      undefined,
+      picker.current?.name,
+      failedAgentIcons
+    );
     return {
       ...view,
       modelPicker: picker,
@@ -368,7 +375,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       void load(true);
     }
     if (runEnded) {
-      void connection.usage.refresh();
+      void connection.usage.refresh({ force: true });
     }
     if (run === lastRunRef && sameRefList(decisions, lastDecisionRefs)) {
       return;
@@ -485,6 +492,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     render,
 
     refresh() {
+      void connection.usage.refresh({ force: true });
       // Refresh is the operator's explicit confirmation step after an unknown outcome; it reads
       // the existing message list and keeps the idempotency key instead of resending.
       void connection.sends
@@ -607,7 +615,12 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       if (!started || build().usagePill === null) return;
       usageSheetOpen = true;
       render();
-      void connection.usage.refresh();
+      void connection.usage.refresh({ force: true });
+    },
+
+    onRefreshUsage() {
+      if (!started) return;
+      void connection.usage.refresh({ force: true });
     },
 
     onCloseUsage() {

@@ -88,19 +88,116 @@ describe("usage view", () => {
       NOW
     );
     assert.equal(view.visible, true);
+    assert.equal(view.loading, false);
     assert.equal(view.updatedText, "2 分钟前更新");
     assert.equal(view.providers.length, 2);
     const [codex, agy] = view.providers;
+    assert.equal(codex?.iconKey, "openai");
+    assert.equal(codex?.iconSrc, "/assets/agents/openai.png");
     assert.equal(codex?.planLabel, "Plus");
     assert.equal(codex?.expanded, false);
-    assert.equal(codex?.summary?.label, "每周额度");
-    assert.equal(codex?.summary?.leftText, "剩余 12.5%");
-    assert.equal(codex?.summary?.tone, "warn");
+    assert.equal(codex?.expandable, true);
+    assert.equal(codex?.expandHint, "共 2 项");
+    assert.equal(codex?.summary?.label, "5 小时额度");
+    assert.equal(codex?.summary?.leftText, "剩余 64%");
+    assert.equal(codex?.summary?.tone, "ok");
     assert.equal(codex?.creditsText, "重置次数 1 可用 / 2 总计");
+    assert.equal(agy?.iconKey, "gemini");
+    assert.equal(agy?.iconSrc, "/assets/agents/gemini.png");
     assert.equal(agy?.expanded, true);
+
+    const failedIconsView = buildUsageCardView(state(SUMMARY), new Set(), NOW, new Set(["openai"]));
+    assert.equal(failedIconsView.providers[0]?.iconKey, "openai");
+    assert.equal(failedIconsView.providers[0]?.iconSrc, "");
+    assert.equal(failedIconsView.providers[1]?.iconSrc, "/assets/agents/gemini.png");
+    assert.equal(agy?.expandable, true);
     assert.equal(agy?.summary?.label, "Claude 与第三方模型 · 5 小时额度");
     assert.equal(agy?.summary?.tone, "error");
     assert.deepEqual(agy?.groups.map((group) => group.label), ["Gemini 官方模型", "Claude 与第三方模型"]);
+  });
+
+  test("expandability hides chevrons for notices and single-window providers without credits", () => {
+    const view = buildUsageCardView(
+      state({
+        ...SUMMARY,
+        providers: [
+          {
+            provider: "codex",
+            status: "ok",
+            agentIds: ["cli-codex-acp"],
+            windows: [{ windowSeconds: 18_000, leftPercent: 80 }]
+          },
+          {
+            provider: "antigravity",
+            status: "ok",
+            agentIds: ["cli-agy-acp"],
+            windows: [{ windowSeconds: 18_000, leftPercent: 90 }],
+            resetCredits: { available: 1, total: 2 }
+          }
+        ]
+      }),
+      new Set(["codex", "antigravity"]),
+      NOW
+    );
+    const [singleNoCredits, singleWithCredits] = view.providers;
+    assert.equal(singleNoCredits?.expandable, false);
+    assert.equal(singleNoCredits?.expanded, false);
+    assert.equal(singleNoCredits?.expandHint, "");
+    assert.equal(singleWithCredits?.expandable, true);
+    assert.equal(singleWithCredits?.expanded, true);
+    assert.equal(singleWithCredits?.expandHint, "含重置次数");
+  });
+
+  test("reset and credit expiry timestamps keep hours and minutes across day and year boundaries", () => {
+    const base = new Date(2026, 11, 31, 10, 15, 0, 0);
+    const sameDay = new Date(2026, 11, 31, 15, 5, 0, 0);
+    const tomorrow = new Date(2027, 0, 1, 8, 30, 0, 0);
+    const crossYear = new Date(2027, 0, 7, 19, 45, 0, 0);
+    const sameYearFuture = new Date(2026, 11, 20, 9, 0, 0, 0);
+    const sameYearLater = new Date(2026, 11, 25, 21, 5, 0, 0);
+
+    const crossYearView = buildUsageCardView(
+      state({
+        fetchedAt: base.toISOString(),
+        providers: [
+          {
+            provider: "codex",
+            status: "ok",
+            agentIds: ["cli-codex-acp"],
+            windows: [
+              { windowSeconds: 18_000, leftPercent: 80, resetAt: sameDay.toISOString() },
+              { windowSeconds: 86_400, leftPercent: 70, resetAt: tomorrow.toISOString() },
+              { windowSeconds: 604_800, leftPercent: 50, resetAt: crossYear.toISOString() }
+            ],
+            resetCredits: { available: 1, total: 2, nextExpiresAt: crossYear.toISOString() }
+          }
+        ]
+      }),
+      new Set(["codex"]),
+      base.getTime()
+    );
+    assert.deepEqual(
+      crossYearView.providers[0]?.groups[0]?.rows.map((r) => r.resetText),
+      ["15:05 重置", "明天 08:30 重置", "2027-01-07 19:45 重置"]
+    );
+    assert.equal(crossYearView.providers[0]?.creditsText, "重置次数 1 可用 / 2 总计 · 下次 2027-01-07 19:45 过期");
+
+    const sameYearView = buildUsageCardView(
+      state({
+        fetchedAt: sameYearFuture.toISOString(),
+        providers: [
+          {
+            provider: "codex",
+            status: "ok",
+            agentIds: ["cli-codex-acp"],
+            windows: [{ windowSeconds: 604_800, leftPercent: 50, resetAt: sameYearLater.toISOString() }]
+          }
+        ]
+      }),
+      new Set(),
+      sameYearFuture.getTime()
+    );
+    assert.equal(sameYearView.providers[0]?.summary?.resetText, "12-25 21:05 重置");
   });
 
   test("card is hidden without data or when every provider is signed out", () => {
@@ -129,17 +226,87 @@ describe("usage view", () => {
       "登录已过期，请在电脑上重新登录",
       "暂时无法读取用量"
     ]);
+    assert.deepEqual(view.providers.map((provider) => provider.expandable), [false, false]);
   });
 
-  test("pill matches the conversation agent to a signed-in provider", () => {
-    const pill = buildUsagePillView(state(SUMMARY), "cli-codex-acp", NOW);
-    assert.equal(pill?.text, "本周 剩 12.5%");
-    assert.equal(pill?.tone, "warn");
-    assert.equal(pill?.detail.name, "Codex");
+  test("pill matches the conversation agent to a signed-in or expired provider and formats group prefix", () => {
+    const codexPill = buildUsagePillView(state(SUMMARY), "cli-codex-acp", NOW);
+    assert.equal(codexPill?.text, "5h 剩 64%");
+    assert.equal(codexPill?.tone, "ok");
+    assert.equal(codexPill?.loading, false);
+    assert.equal(codexPill?.detail.name, "Codex");
+
+    const agyTightestPill = buildUsagePillView(state(SUMMARY), "cli-agy-acp", NOW);
+    assert.equal(agyTightestPill?.text, "Claude/GPT 5h 剩 0%");
+    assert.equal(agyTightestPill?.tone, "error");
+
+    const agyGeminiPill = buildUsagePillView(state(SUMMARY), "cli-agy-acp", NOW, "Gemini 3.1 Pro");
+    assert.equal(agyGeminiPill?.text, "Gemini 5h 剩 90%");
+    assert.equal(agyGeminiPill?.tone, "ok");
+
+    const agyWithWeeklyLower: UsageSummary = {
+      fetchedAt: SUMMARY.fetchedAt,
+      providers: [
+        {
+          provider: "antigravity",
+          status: "ok",
+          agentIds: ["cli-agy-acp"],
+          windows: [
+            { group: "Gemini Models", windowSeconds: 18_000, leftPercent: 90 },
+            { group: "Gemini Models", windowSeconds: 604_800, leftPercent: 5 },
+            { group: "Claude and GPT models", windowSeconds: 18_000, leftPercent: 80 },
+            { group: "Claude and GPT models", windowSeconds: 604_800, leftPercent: 2 }
+          ]
+        }
+      ]
+    };
+    const agyCard = buildUsageCardView(state(agyWithWeeklyLower), new Set(), NOW);
+    assert.equal(agyCard.providers[0]?.summary?.label, "Claude 与第三方模型 · 5 小时额度");
+    assert.equal(agyCard.providers[0]?.summary?.leftText, "剩余 80%");
+    assert.equal(buildUsagePillView(state(agyWithWeeklyLower), "cli-agy-acp", NOW)?.text, "Claude/GPT 5h 剩 80%");
+    assert.equal(
+      buildUsagePillView(state(agyWithWeeklyLower), "cli-agy-acp", NOW, "Gemini 3.1 Pro")?.text,
+      "Gemini 5h 剩 90%"
+    );
+
+    const noFiveHour: UsageSummary = {
+      fetchedAt: SUMMARY.fetchedAt,
+      providers: [
+        {
+          provider: "codex",
+          status: "ok",
+          agentIds: ["cli-codex-acp"],
+          windows: [
+            { windowSeconds: 86_400, leftPercent: 80 },
+            { windowSeconds: 604_800, leftPercent: 10 }
+          ]
+        },
+        {
+          provider: "antigravity",
+          status: "ok",
+          agentIds: ["cli-agy-acp"],
+          windows: [{ windowSeconds: 604_800, leftPercent: 15 }]
+        }
+      ]
+    };
+    const fallbackCard = buildUsageCardView(state(noFiveHour), new Set(), NOW);
+    assert.equal(fallbackCard.providers[0]?.summary?.label, "每日额度");
+    assert.equal(fallbackCard.providers[0]?.summary?.leftText, "剩余 80%");
+    assert.equal(fallbackCard.providers[1]?.summary?.label, "每周额度");
+    assert.equal(buildUsagePillView(state(noFiveHour), "cli-codex-acp", NOW)?.text, "24h 剩 80%");
+    assert.equal(buildUsagePillView(state(noFiveHour), "cli-agy-acp", NOW)?.text, "7天 剩 15%");
+
     assert.equal(buildUsagePillView(state(SUMMARY), "codebuddy-acp", NOW), null);
     assert.equal(buildUsagePillView(state(SUMMARY), undefined, NOW), null);
-    const expired = { ...SUMMARY, providers: [{ ...SUMMARY.providers[0]!, status: "expired" as const }] };
-    assert.equal(buildUsagePillView(state(expired), "cli-codex-acp", NOW), null);
+
+    const expired = { ...SUMMARY, providers: [{ ...SUMMARY.providers[0]!, status: "expired" as const, windows: [] }] };
+    const expiredPill = buildUsagePillView(state(expired), "cli-codex-acp", NOW);
+    assert.equal(expiredPill?.text, "Codex 登录已过期");
+    assert.equal(expiredPill?.tone, "error");
+    assert.equal(expiredPill?.detail.notice, "登录已过期，请在电脑上重新登录");
+
+    const unavailable = { ...SUMMARY, providers: [{ ...SUMMARY.providers[0]!, status: "unavailable" as const, windows: [] }] };
+    assert.equal(buildUsagePillView(state(unavailable), "cli-codex-acp", NOW), null);
   });
 });
 

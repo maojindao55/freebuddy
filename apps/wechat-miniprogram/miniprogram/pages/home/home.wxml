@@ -114,36 +114,6 @@
     </block>
   </view>
 
-  <view class="card usage-card" wx:if="{{usage.visible}}">
-    <view class="card-head">
-      <text class="section-title">Agent 用量</text>
-      <text class="usage-card__updated">{{usage.updatedText}}</text>
-    </view>
-    <view class="usage-provider" wx:for="{{usage.providers}}" wx:for-item="provider" wx:key="provider">
-      <view
-        class="usage-provider__head"
-        hover-class="row--hover"
-        data-provider="{{provider.provider}}"
-        bindtap="onToggleUsage"
-      >
-        <text class="usage-provider__name">{{provider.name}}</text>
-        <view class="badge badge--muted usage-provider__plan" wx:if="{{provider.planLabel}}">{{provider.planLabel}}</view>
-        <text
-          class="usage-provider__summary usage-row__left--{{provider.summary.tone}}"
-          wx:if="{{!provider.expanded && provider.summary}}"
-        >{{provider.summary.leftText}}</text>
-        <view class="icon-chevron usage-provider__chevron {{provider.expanded ? 'usage-provider__chevron--open' : ''}}" />
-      </view>
-      <block wx:if="{{provider.expanded}}">
-        <template is="usageDetail" data="{{provider}}" />
-      </block>
-      <block wx:else>
-        <text class="usage-notice" wx:if="{{provider.notice}}">{{provider.notice}}</text>
-        <template is="usageRow" wx:if="{{provider.summary}}" data="{{row: provider.summary}}" />
-      </block>
-    </view>
-  </view>
-
   <view class="card card--warn" wx:if="{{hasPendingDecisions}}">
     <view class="card-head">
       <text class="section-title">{{canWrite ? '待处理审批' : '待处理审批（只读）'}}</text>
@@ -331,6 +301,61 @@
     <view class="idle-card__title">一切就绪</view>
     <view class="idle-card__desc">当前没有运行中的 Agent 或待处理审批</view>
     <button class="btn btn--primary btn--sm idle-card__cta" bindtap="onOpenConversations">前往会话</button>
+  </view>
+
+  <view class="card usage-card" wx:if="{{usage.visible}}">
+    <view class="card-head">
+      <text class="section-title">Agent 用量</text>
+      <view class="usage-card__actions">
+        <text class="usage-card__updated" wx:if="{{usage.updatedText}}">{{usage.updatedText}}</text>
+        <button
+          class="btn btn--ghost btn--sm usage-card__refresh"
+          disabled="{{usage.loading}}"
+          bindtap="onRefreshUsage"
+        >{{usage.loading ? '刷新中…' : '刷新'}}</button>
+      </view>
+    </view>
+    <view class="usage-provider" wx:for="{{usage.providers}}" wx:for-item="provider" wx:key="provider">
+      <view
+        class="usage-provider__head {{provider.expandable ? 'usage-provider__head--tap' : ''}}"
+        hover-class="{{provider.expandable ? 'row--hover' : 'none'}}"
+        data-provider="{{provider.provider}}"
+        bindtap="onToggleUsage"
+      >
+        <image
+          wx:if="{{provider.iconSrc}}"
+          class="usage-avatar"
+          src="{{provider.iconSrc}}"
+          mode="aspectFit"
+          webp="{{true}}"
+          data-key="{{provider.iconKey}}"
+          binderror="onAgentAvatarError"
+        />
+        <image
+          wx:else
+          class="usage-avatar usage-avatar--fallback"
+          src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+          mode="aspectFit"
+        />
+        <text class="usage-provider__name">{{provider.name}}</text>
+        <view class="badge badge--muted usage-plan" wx:if="{{provider.planLabel}}">{{provider.planLabel}}</view>
+        <text
+          class="usage-provider__hint"
+          wx:if="{{provider.expandable && !provider.expanded && provider.expandHint}}"
+        >{{provider.expandHint}}</text>
+        <view
+          wx:if="{{provider.expandable}}"
+          class="icon-chevron usage-provider__chevron {{provider.expanded ? 'usage-provider__chevron--open' : ''}}"
+        />
+      </view>
+      <block wx:if="{{provider.expanded}}">
+        <template is="usageDetail" data="{{provider}}" />
+      </block>
+      <block wx:else>
+        <text class="usage-notice" wx:if="{{provider.notice}}">{{provider.notice}}</text>
+        <template is="usageRow" wx:if="{{provider.summary}}" data="{{row: provider.summary}}" />
+      </block>
+    </view>
   </view>
 </view>
 </view>

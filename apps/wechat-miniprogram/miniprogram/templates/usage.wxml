@@ -4,7 +4,7 @@
       <text class="usage-row__label">{{row.label}}</text>
       <text class="usage-row__left usage-row__left--{{row.tone}}">{{row.leftText}}</text>
     </view>
-    <view class="usage-track">
+    <view class="usage-track usage-track--{{row.tone}}">
       <view class="usage-track__fill usage-track__fill--{{row.tone}}" style="width: {{row.leftPercent}}%;" />
     </view>
     <text class="usage-row__reset" wx:if="{{row.resetText}}">{{row.resetText}}</text>

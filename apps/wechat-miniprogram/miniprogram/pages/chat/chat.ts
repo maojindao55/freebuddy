@@ -248,6 +248,10 @@ Page({
     this.controller?.onOpenUsage();
   },
 
+  onRefreshUsage() {
+    this.controller?.onRefreshUsage();
+  },
+
   onCloseUsage() {
     this.controller?.onCloseUsage();
   }

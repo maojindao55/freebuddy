@@ -695,7 +695,7 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
               provider: "codex",
               status: "ok",
               planType: "plus",
-              agentIds: [],
+              agentIds: ["codebuddy-acp"],
               windows: [
                 { windowSeconds: 18_000, leftPercent: 64, resetAt: isoOffset(nowMs, 95) },
                 { windowSeconds: 604_800, leftPercent: 18, resetAt: isoOffset(nowMs, 3 * 24 * 60) }
@@ -705,7 +705,7 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
             {
               provider: "antigravity",
               status: "ok",
-              agentIds: [],
+              agentIds: ["qoder-acp"],
               windows: [
                 { group: "Gemini Models", windowSeconds: 18_000, leftPercent: 92.5, resetAt: isoOffset(nowMs, 140) },
                 { group: "Claude and GPT models", windowSeconds: 18_000, leftPercent: 40, resetAt: isoOffset(nowMs, 140) }

@@ -69,7 +69,18 @@
 
 .chat-page {
   padding-top: 12rpx;
-  padding-bottom: calc(184rpx + env(safe-area-inset-bottom));
+}
+
+.chat-dock-spacer--composer {
+  height: 136rpx;
+}
+
+.chat-dock-spacer--with-usage {
+  height: 88rpx;
+}
+
+.chat-dock-spacer--composer.chat-dock-spacer--with-usage {
+  height: 200rpx;
 }
 
 .chat-bar {
@@ -542,19 +553,64 @@
   color: var(--text-secondary);
 }
 
-.composer {
+.chat-dock {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
   z-index: 20;
+  background: var(--bg-composer);
+  padding-bottom: calc(20rpx + env(safe-area-inset-bottom));
+}
+
+.chat-dock__usage {
+  display: flex;
+  align-items: center;
+  padding: 12rpx 24rpx 0;
+}
+
+.usage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10rpx;
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  font-size: 22rpx;
+  font-weight: 500;
+  background: var(--neutral-bg);
+  color: var(--text-secondary);
+}
+
+.usage-pill--warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.usage-pill--error {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}
+
+.usage-pill__text {
+  white-space: nowrap;
+}
+
+.usage-pill__arrow {
+  width: 9rpx;
+  height: 9rpx;
+  opacity: 0.7;
+}
+
+.composer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 14rpx;
-  padding: 16rpx 24rpx calc(24rpx + env(safe-area-inset-bottom));
-  background: var(--bg-composer);
-  border-top: 1rpx solid var(--border);
+  padding: 16rpx 24rpx 4rpx;
+}
+
+.chat-dock__usage + .composer {
+  padding-top: 10rpx;
 }
 
 .composer__input {
@@ -596,25 +652,28 @@
   border-radius: 5rpx;
 }
 
-.composer__usage {
+.usage-sheet__panel {
+  max-height: 75vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.usage-sheet__title {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  min-width: 0;
+}
+
+.usage-sheet__actions {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
   flex-shrink: 0;
-  padding: 10rpx 18rpx;
-  border-radius: 999rpx;
-  font-size: 22rpx;
-  font-weight: 500;
-  white-space: nowrap;
-  background: var(--neutral-bg);
-  color: var(--text-secondary);
 }
 
-.composer__usage--warn {
-  background: var(--warn-bg);
-  color: var(--warn-text);
-}
-
-.composer__usage--error {
-  background: var(--danger-bg);
-  color: var(--danger-text);
+.usage-sheet__body {
+  max-height: 52vh;
 }
 
 .usage-sheet__updated {

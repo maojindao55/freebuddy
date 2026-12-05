@@ -7,6 +7,7 @@
  */
 
 import type { RemoteId, UsageProvider, UsageProviderId, UsageWindow } from "../protocol/remote.generated";
+import { agentAvatarSrc, inferAgentIconKey } from "../utils/agentAvatar";
 import { formatConversationClock } from "../utils/view";
 import type { UsageState } from "./usageFlow";
 
@@ -30,11 +31,15 @@ export interface UsageGroupView {
 export interface UsageProviderView {
   readonly provider: UsageProviderId;
   readonly name: string;
+  readonly iconKey: string;
+  readonly iconSrc: string;
   readonly planLabel: string;
   readonly expanded: boolean;
+  readonly expandable: boolean;
+  readonly expandHint: string;
   /** Non-empty when the provider has no usable windows (expired login, read failure). */
   readonly notice: string;
-  /** The most constrained window, shown while collapsed and in the chat pill. */
+  /** The primary summary window (prefers 5h, falling back to shortest window, ties broken by lowest remaining percent), shown while collapsed. */
   readonly summary: UsageRowView | null;
   readonly groups: readonly UsageGroupView[];
   readonly creditsText: string;
@@ -42,6 +47,7 @@ export interface UsageProviderView {
 
 export interface UsageCardView {
   readonly visible: boolean;
+  readonly loading: boolean;
   readonly providers: readonly UsageProviderView[];
   readonly updatedText: string;
 }
@@ -49,17 +55,26 @@ export interface UsageCardView {
 export interface UsagePillView {
   readonly text: string;
   readonly tone: UsageTone;
+  readonly loading: boolean;
   readonly detail: UsageProviderView;
   readonly updatedText: string;
 }
 
-export const EMPTY_USAGE_CARD: UsageCardView = { visible: false, providers: [], updatedText: "" };
+export const EMPTY_USAGE_CARD: UsageCardView = { visible: false, loading: false, providers: [], updatedText: "" };
 
 const PROVIDER_NAMES: Record<UsageProviderId, string> = { codex: "Codex", antigravity: "Antigravity" };
 const GROUP_LABELS: Record<string, string> = {
   "Gemini Models": "Gemini 官方模型",
   "Claude and GPT models": "Claude 与第三方模型"
 };
+const COMPACT_GROUP_LABELS: Record<string, string> = {
+  "Gemini Models": "Gemini",
+  "Claude and GPT models": "Claude/GPT"
+};
+
+function compactGroupLabel(group: string): string {
+  return COMPACT_GROUP_LABELS[group] ?? (group.split(/\s+/)[0] || group);
+}
 
 function windowLabel(seconds: number): string {
   if (seconds === 604_800) return "每周额度";
@@ -69,8 +84,8 @@ function windowLabel(seconds: number): string {
 }
 
 function windowShortLabel(seconds: number): string {
-  if (seconds === 604_800) return "本周";
-  if (seconds === 86_400) return "今日";
+  if (seconds === 604_800) return "7天";
+  if (seconds === 86_400) return "24h";
   if (seconds > 0 && seconds % 3_600 === 0) return `${seconds / 3_600}h`;
   return "额度";
 }
@@ -88,18 +103,64 @@ function planLabel(planType: string | undefined): string {
   return planType ? planType.charAt(0).toUpperCase() + planType.slice(1) : "";
 }
 
+function formatResetClock(value: string | undefined, nowMs: number): string {
+  if (!value) return "";
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) return "";
+  const date = new Date(parsed);
+  const now = new Date(nowMs);
+  const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  const hhmm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const targetStart = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const todayStart = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const dayDiff = Math.round((targetStart - todayStart) / 86_400_000);
+  if (dayDiff === 0) return hhmm;
+  if (dayDiff === 1) return `明天 ${hhmm}`;
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hhmm}`;
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hhmm}`;
+}
+
 function rowOf(window: UsageWindow, index: number, nowMs: number): UsageRowView {
+  const resetClock = formatResetClock(window.resetAt, nowMs);
   return {
     key: `${window.group ?? ""}:${window.windowSeconds}:${index}`,
     label: windowLabel(window.windowSeconds),
     leftText: `剩余 ${percentText(window.leftPercent)}%`,
     leftPercent: window.leftPercent,
     tone: toneOf(window.leftPercent),
-    resetText: window.resetAt ? `${formatConversationClock(window.resetAt, nowMs)} 重置` : ""
+    resetText: resetClock ? `${resetClock} 重置` : ""
   };
 }
 
-function providerView(provider: UsageProvider, expanded: boolean, nowMs: number): UsageProviderView {
+const FIVE_HOUR_SECONDS = 18_000;
+
+function pickPrimaryWindow<T>(items: readonly T[], windowOf: (item: T) => UsageWindow): T | null {
+  if (items.length === 0) return null;
+  const fiveHour = items.filter((item) => windowOf(item).windowSeconds === FIVE_HOUR_SECONDS);
+  let pool: readonly T[] = fiveHour;
+  if (pool.length === 0) {
+    const positiveSeconds = items.map((item) => windowOf(item).windowSeconds).filter((seconds) => seconds > 0);
+    if (positiveSeconds.length > 0) {
+      const shortestSeconds = Math.min(...positiveSeconds);
+      pool = items.filter((item) => windowOf(item).windowSeconds === shortestSeconds);
+    } else {
+      pool = items;
+    }
+  }
+  return pool.reduce<T | null>(
+    (best, item) => (best === null || windowOf(item).leftPercent < windowOf(best).leftPercent ? item : best),
+    null
+  );
+}
+
+function providerView(
+  provider: UsageProvider,
+  requestedExpanded: boolean,
+  nowMs: number,
+  failedAgentIcons?: ReadonlySet<string>
+): UsageProviderView {
   const rows = provider.windows.map((window, index) => ({ window, row: rowOf(window, index, nowMs) }));
   const groups: { key: string; label: string; rows: UsageRowView[] }[] = [];
   for (const { window, row } of rows) {
@@ -111,28 +172,36 @@ function providerView(provider: UsageProvider, expanded: boolean, nowMs: number)
     }
     group.rows.push(row);
   }
-  const tightest = rows.reduce<{ window: UsageWindow; row: UsageRowView } | null>(
-    (best, item) => (best === null || item.window.leftPercent < best.window.leftPercent ? item : best),
-    null
-  );
-  const summary = tightest && groups.length > 1 && tightest.window.group
-    ? { ...tightest.row, label: `${GROUP_LABELS[tightest.window.group] ?? tightest.window.group} · ${tightest.row.label}` }
-    : tightest?.row ?? null;
+  const primary = pickPrimaryWindow(rows, (item) => item.window);
+  const summary = primary && groups.length > 1 && primary.window.group
+    ? { ...primary.row, label: `${GROUP_LABELS[primary.window.group] ?? primary.window.group} · ${primary.row.label}` }
+    : primary?.row ?? null;
   const credits = provider.resetCredits;
-  const creditsExpiry = credits?.nextExpiresAt ? ` · 下次 ${formatConversationClock(credits.nextExpiresAt, nowMs)} 过期` : "";
+  const expiryClock = formatResetClock(credits?.nextExpiresAt, nowMs);
+  const creditsExpiry = expiryClock ? ` · 下次 ${expiryClock} 过期` : "";
+  const creditsText = credits ? `重置次数 ${credits.available} 可用 / ${credits.total} 总计${creditsExpiry}` : "";
   let notice = "";
   if (provider.status === "expired") notice = "登录已过期，请在电脑上重新登录";
   else if (provider.status !== "ok") notice = "暂时无法读取用量";
   else if (rows.length === 0) notice = "暂无用量数据";
+  const expandable = notice === "" && (rows.length > 1 || creditsText.length > 0);
+  const expanded = expandable && requestedExpanded;
+  const expandHint = !expandable ? "" : rows.length > 1 ? `共 ${rows.length} 项` : "含重置次数";
+  const iconKey = inferAgentIconKey(provider.provider) ?? "";
+  const iconSrc = iconKey && !failedAgentIcons?.has(iconKey) ? agentAvatarSrc(iconKey) : "";
   return {
     provider: provider.provider,
     name: PROVIDER_NAMES[provider.provider],
+    iconKey,
+    iconSrc,
     planLabel: planLabel(provider.planType),
     expanded,
+    expandable,
+    expandHint,
     notice,
     summary,
     groups,
-    creditsText: credits ? `重置次数 ${credits.available} 可用 / ${credits.total} 总计${creditsExpiry}` : ""
+    creditsText
   };
 }
 
@@ -145,41 +214,79 @@ function updatedText(fetchedAt: string, nowMs: number): string {
   return `${formatConversationClock(fetchedAt, nowMs)} 更新`;
 }
 
+function matchGroupName(groupNames: readonly string[], modelName: string): string | undefined {
+  const lower = modelName.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (/gemini/.test(lower) && groupNames.includes("Gemini Models")) return "Gemini Models";
+  if (/(claude|gpt|\bo[134]\b)/.test(lower) && groupNames.includes("Claude and GPT models")) {
+    return "Claude and GPT models";
+  }
+  return groupNames.find((name) => {
+    const normalized = name.toLowerCase();
+    if (lower.includes(normalized)) return true;
+    return normalized
+      .split(/\s+/)
+      .some((word) => word.length >= 3 && word !== "models" && word !== "and" && word !== "the" && lower.includes(word));
+  });
+}
+
 export function buildUsageCardView(
   state: UsageState,
   expanded: ReadonlySet<UsageProviderId>,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  failedAgentIcons?: ReadonlySet<string>
 ): UsageCardView {
   const summary = state.summary;
   if (!summary) return EMPTY_USAGE_CARD;
   const providers = summary.providers
     .filter((provider) => provider.status !== "not_signed_in")
-    .map((provider) => providerView(provider, expanded.has(provider.provider), nowMs));
+    .map((provider) => providerView(provider, expanded.has(provider.provider), nowMs, failedAgentIcons));
   return providers.length === 0
     ? EMPTY_USAGE_CARD
-    : { visible: true, providers, updatedText: updatedText(summary.fetchedAt, nowMs) };
+    : { visible: true, loading: state.loading, providers, updatedText: updatedText(summary.fetchedAt, nowMs) };
 }
 
-/** The pill only appears for a conversation whose agent draws from a signed-in provider. */
+/** The pill appears for a conversation whose agent draws from a signed-in or expired provider. */
 export function buildUsagePillView(
   state: UsageState,
   agentId: RemoteId | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  modelName?: string,
+  failedAgentIcons?: ReadonlySet<string>
 ): UsagePillView | null {
   const summary = state.summary;
   if (!summary || !agentId) return null;
-  const provider = summary.providers.find((item) => item.status === "ok" && item.agentIds.includes(agentId));
-  if (!provider) return null;
-  const detail = providerView(provider, true, nowMs);
-  const tightest = provider.windows.reduce<UsageWindow | null>(
-    (best, window) => (best === null || window.leftPercent < best.leftPercent ? window : best),
-    null
+  const provider = summary.providers.find(
+    (item) => (item.status === "ok" || item.status === "expired") && item.agentIds.includes(agentId)
   );
-  if (!tightest || !detail.summary) return null;
+  if (!provider) return null;
+  const detail = providerView(provider, true, nowMs, failedAgentIcons);
+  const updated = updatedText(summary.fetchedAt, nowMs);
+  if (provider.status === "expired") {
+    return {
+      text: `${detail.name} 登录已过期`,
+      tone: "error",
+      loading: state.loading,
+      detail,
+      updatedText: updated
+    };
+  }
+  const groupNames = detail.groups.map((group) => group.key).filter(Boolean);
+  const matchedGroup = detail.groups.length > 1 && modelName ? matchGroupName(groupNames, modelName) : undefined;
+  const candidateWindows = matchedGroup
+    ? provider.windows.filter((window) => window.group === matchedGroup)
+    : provider.windows;
+  const primary = pickPrimaryWindow(
+    candidateWindows.length > 0 ? candidateWindows : provider.windows,
+    (window) => window
+  );
+  if (!primary) return null;
+  const prefix = detail.groups.length > 1 && primary.group ? `${compactGroupLabel(primary.group)} ` : "";
   return {
-    text: `${windowShortLabel(tightest.windowSeconds)} 剩 ${percentText(tightest.leftPercent)}%`,
-    tone: detail.summary.tone,
+    text: `${prefix}${windowShortLabel(primary.windowSeconds)} 剩 ${percentText(primary.leftPercent)}%`,
+    tone: toneOf(primary.leftPercent),
+    loading: state.loading,
     detail,
-    updatedText: updatedText(summary.fetchedAt, nowMs)
+    updatedText: updated
   };
 }

@@ -5,11 +5,13 @@ import type { MessageSummary } from "../miniprogram/protocol/remote.generated";
 import {
   createChatDataFlusher,
   diffChatPageData,
+  isPureStreamingUpdate,
   type ChatScrollRequest
 } from "../miniprogram/pages/chat/chatPatch";
 import { EMPTY_MODEL_PICKER, type ChatPageData } from "../miniprogram/pages/chat/controller";
 import { createWechatPageRuntime } from "../miniprogram/platform/pageRuntime";
 import { buildChatView } from "../miniprogram/services/pageViews";
+import type { UsagePillView } from "../miniprogram/services/usageView";
 import { createConnectionStore } from "../miniprogram/stores/connectionStore";
 import { createMessageStore } from "../miniprogram/stores/messageStore";
 import { createRunStore } from "../miniprogram/stores/runStore";
@@ -322,5 +324,61 @@ describe("chat incremental diffing and stream throttling", () => {
       calls.map((c) => c.duration),
       [0, 120, 120]
     );
+  });
+
+  test("diffChatPageData and isPureStreamingUpdate detect usagePill changes including loading", () => {
+    const pill = (loading: boolean, text = "5h 剩 80%"): UsagePillView => ({
+      text,
+      tone: "ok",
+      loading,
+      updatedText: "刚刚更新",
+      detail: {
+        provider: "codex",
+        name: "Codex",
+        iconKey: "openai",
+        iconSrc: "/assets/agents/openai.png",
+        planLabel: "Plus",
+        expanded: true,
+        expandable: true,
+        expandHint: "共 1 项",
+        notice: "",
+        summary: { key: ":18000:0", label: "5 小时额度", leftText: "剩余 80%", leftPercent: 80, tone: "ok", resetText: "" },
+        groups: [
+          {
+            key: "",
+            label: "",
+            rows: [{ key: ":18000:0", label: "5 小时额度", leftText: "剩余 80%", leftPercent: 80, tone: "ok", resetText: "" }]
+          }
+        ],
+        creditsText: ""
+      }
+    });
+    const runningRun = {
+      runId: "r1",
+      status: "running" as const,
+      statusLabel: "运行中",
+      isRunning: true,
+      waiting: false,
+      replyMessageId: "live/r1",
+      errorMessage: "",
+      canStop: true,
+      canConfirmStop: false,
+      stopping: false,
+      stopHint: ""
+    };
+
+    const prev = makePageData({ activeRun: runningRun, usagePill: pill(false) });
+    const same = makePageData({ activeRun: { ...runningRun }, usagePill: pill(false) });
+    assert.equal(diffChatPageData(prev, same), null);
+
+    const nextLoading = makePageData({ activeRun: { ...runningRun }, usagePill: pill(true) });
+    const loadingPatch = diffChatPageData(prev, nextLoading);
+    assert.ok(loadingPatch && Object.hasOwn(loadingPatch, "usagePill"));
+    assert.equal(isPureStreamingUpdate(prev, nextLoading), false);
+
+    const nextText = makePageData({ activeRun: { ...runningRun }, usagePill: pill(false, "5h 剩 75%") });
+    const textPatch = diffChatPageData(prev, nextText);
+    assert.ok(textPatch && Object.hasOwn(textPatch, "usagePill"));
+    assert.equal(isPureStreamingUpdate(prev, nextText), false);
   });
 });

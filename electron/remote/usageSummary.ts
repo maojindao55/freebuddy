@@ -24,10 +24,12 @@ export interface UsageSummaryReaderOptions {
   readonly now?: () => number;
   /** Upstream quota APIs are rate limited; phones reopening the page reuse this window. */
   readonly cacheMs?: number;
+  readonly failureCacheMs?: number;
   readonly upstreamTimeoutMs?: number;
 }
 
 const DEFAULT_CACHE_MS = 60_000;
+const DEFAULT_FAILURE_CACHE_MS = 10_000;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 20_000;
 const MAX_WINDOWS = 32;
 const MAX_AGENT_IDS = 100;
@@ -42,8 +44,9 @@ const PROVIDER_ADAPTERS: Record<UsageProviderId, { adapters: readonly string[]; 
 export function createUsageSummaryReader(options: UsageSummaryReaderOptions = {}): () => Promise<UsageSummary> {
   const now = options.now ?? Date.now;
   const cacheMs = options.cacheMs ?? DEFAULT_CACHE_MS;
+  const failureCacheMs = options.failureCacheMs ?? DEFAULT_FAILURE_CACHE_MS;
   const timeoutMs = options.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
-  let cached: { at: number; value: UsageSummary } | null = null;
+  let cached: { at: number; ttlMs: number; value: UsageSummary } | null = null;
   let inFlight: Promise<UsageSummary> | null = null;
 
   async function load(): Promise<UsageSummary> {
@@ -62,11 +65,13 @@ export function createUsageSummaryReader(options: UsageSummaryReaderOptions = {}
   }
 
   return () => {
-    if (cached && now() - cached.at < cacheMs) return Promise.resolve(cached.value);
+    if (cached && now() - cached.at < cached.ttlMs) return Promise.resolve(cached.value);
     if (inFlight) return inFlight;
     inFlight = load()
       .then((value) => {
-        cached = { at: now(), value };
+        const hasUnavailable = value.providers.some((provider) => provider.status === "unavailable");
+        const ttlMs = hasUnavailable ? Math.min(cacheMs, failureCacheMs) : cacheMs;
+        cached = ttlMs > 0 ? { at: now(), ttlMs, value } : null;
         return value;
       })
       .finally(() => {

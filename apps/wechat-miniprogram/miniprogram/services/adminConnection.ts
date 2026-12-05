@@ -612,6 +612,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       sends.onHostChanged(previous, target.hostId);
       actions.onHostChanged(previous, target.hostId);
       creations.reset();
+      usage.reset();
       clearRemoteReadSyncState();
       // Establish the new host's baseline now, while the transport is still usable.
       if (target.hostId !== null) {
@@ -661,6 +662,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       sends.onSessionEnded();
       actions.onSessionEnded();
       creations.reset();
+      usage.reset();
       clearRemoteReadSyncState();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
       state.clearAll();

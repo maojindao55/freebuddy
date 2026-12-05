@@ -196,45 +196,55 @@
     </view>
   </view>
 
-  <view class="composer" wx:if="{{canSend}}">
-    <text
-      class="composer__usage composer__usage--{{usagePill.tone}}"
-      wx:if="{{usagePill}}"
-      aria-label="查看 {{usagePill.detail.name}} 用量"
-      bindtap="onOpenUsage"
-    >{{usagePill.text}}</text>
-    <input
-      class="composer__input"
-      type="text"
-      value="{{draft}}"
-      placeholder="输入消息…"
-      placeholder-class="input-placeholder"
-      placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
-      maxlength="32768"
-      confirm-type="send"
-      disabled="{{sendPhase === 'sending' || sendPhase === 'unknown'}}"
-      bindinput="onDraftInput"
-      bindconfirm="onSend"
-    />
-    <button
-      wx:if="{{activeRun.isRunning}}"
-      class="btn btn--danger composer__action"
-      disabled="{{!activeRun.canStop}}"
-      aria-label="{{activeRun.stopping ? '停止中' : '停止回复'}}"
-      bindtap="onStopRun"
-    >
-      <view class="composer__stop-icon" aria-hidden="true" />
-    </button>
-    <button
-      wx:else
-      class="btn btn--primary composer__action"
-      disabled="{{!canSubmit}}"
-      aria-label="{{sendPhase === 'sending' ? '发送中' : '发送消息'}}"
-      bindtap="onSend"
-    >
-      <text aria-hidden="true">{{sendPhase === 'sending' ? '…' : '↑'}}</text>
-    </button>
-    <text class="composer__hint" wx:if="{{sendHint}}">{{sendHint}}</text>
+  <view class="chat-dock" wx:if="{{canSend || usagePill}}">
+    <view class="chat-dock__usage" wx:if="{{usagePill}}">
+      <view
+        class="usage-pill usage-pill--{{usagePill.tone}}"
+        hover-class="row--hover"
+        role="button"
+        aria-label="查看 {{usagePill.detail.name}} 用量"
+        bindtap="onOpenUsage"
+      >
+        <view class="dot dot--{{usagePill.tone}}" />
+        <text class="usage-pill__text">{{usagePill.text}}</text>
+        <view class="icon-chevron icon-chevron--right usage-pill__arrow" />
+      </view>
+    </view>
+
+    <view class="composer" wx:if="{{canSend}}">
+      <input
+        class="composer__input"
+        type="text"
+        value="{{draft}}"
+        placeholder="输入消息…"
+        placeholder-class="input-placeholder"
+        placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+        maxlength="32768"
+        confirm-type="send"
+        disabled="{{sendPhase === 'sending' || sendPhase === 'unknown'}}"
+        bindinput="onDraftInput"
+        bindconfirm="onSend"
+      />
+      <button
+        wx:if="{{activeRun.isRunning}}"
+        class="btn btn--danger composer__action"
+        disabled="{{!activeRun.canStop}}"
+        aria-label="{{activeRun.stopping ? '停止中' : '停止回复'}}"
+        bindtap="onStopRun"
+      >
+        <view class="composer__stop-icon" aria-hidden="true" />
+      </button>
+      <button
+        wx:else
+        class="btn btn--primary composer__action"
+        disabled="{{!canSubmit}}"
+        aria-label="{{sendPhase === 'sending' ? '发送中' : '发送消息'}}"
+        bindtap="onSend"
+      >
+        <text aria-hidden="true">{{sendPhase === 'sending' ? '…' : '↑'}}</text>
+      </button>
+      <text class="composer__hint" wx:if="{{sendHint}}">{{sendHint}}</text>
+    </view>
   </view>
 
   <view class="model-picker" wx:if="{{canSend && modelPicker.open}}">
@@ -263,12 +273,35 @@
 
   <view class="model-picker" wx:if="{{usageSheetOpen && usagePill}}">
     <view class="model-picker__backdrop" bindtap="onCloseUsage" />
-    <view class="model-picker__panel">
+    <view class="model-picker__panel usage-sheet__panel">
       <view class="model-picker__header">
-        <text>{{usagePill.detail.name}} 用量{{usagePill.detail.planLabel ? ' · ' + usagePill.detail.planLabel : ''}}</text>
-        <button class="btn btn--ghost btn--sm" bindtap="onCloseUsage">关闭</button>
+        <view class="usage-sheet__title">
+          <image
+            wx:if="{{usagePill.detail.iconSrc}}"
+            class="usage-avatar"
+            src="{{usagePill.detail.iconSrc}}"
+            mode="aspectFit"
+            webp="{{true}}"
+            data-key="{{usagePill.detail.iconKey}}"
+            binderror="onAgentAvatarError"
+          />
+          <image
+            wx:else
+            class="usage-avatar usage-avatar--fallback"
+            src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+            mode="aspectFit"
+          />
+          <text>{{usagePill.detail.name}} 用量</text>
+          <view class="badge badge--muted usage-plan" wx:if="{{usagePill.detail.planLabel}}">{{usagePill.detail.planLabel}}</view>
+        </view>
+        <view class="usage-sheet__actions">
+          <button class="btn btn--ghost btn--sm" disabled="{{usagePill.loading}}" bindtap="onRefreshUsage">{{usagePill.loading ? '刷新中…' : '刷新'}}</button>
+          <button class="btn btn--ghost btn--sm" bindtap="onCloseUsage">关闭</button>
+        </view>
       </view>
-      <template is="usageDetail" data="{{provider: usagePill.detail}}" />
+      <scroll-view class="usage-sheet__body" scroll-y="{{true}}">
+        <template is="usageDetail" data="{{provider: usagePill.detail}}" />
+      </scroll-view>
       <text class="usage-sheet__updated" wx:if="{{usagePill.updatedText}}">{{usagePill.updatedText}}</text>
     </view>
   </view>
@@ -276,5 +309,10 @@
   <view class="readonly-footer" wx:if="{{!canSend && readonlyNotice}}">
     <text class="muted">{{readonlyNotice}}</text>
   </view>
+
+  <view
+    class="chat-dock-spacer {{usagePill ? 'chat-dock-spacer--with-usage' : ''}} {{canSend ? 'chat-dock-spacer--composer' : ''}}"
+    wx:if="{{canSend || usagePill}}"
+  />
 </view>
 </view>

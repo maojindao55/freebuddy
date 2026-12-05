@@ -175,6 +175,10 @@ Page({
     this.controller?.toggleUsageProvider(event?.currentTarget?.dataset?.provider);
   },
 
+  onRefreshUsage() {
+    this.controller?.refreshUsage();
+  },
+
   onExitDemo(_event: DatasetEventLike) {
     this.controller?.exitDemo();
   }

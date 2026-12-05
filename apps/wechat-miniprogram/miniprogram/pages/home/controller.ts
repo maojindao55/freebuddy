@@ -99,6 +99,7 @@ export interface HomeController {
   confirmDecision(decisionId: unknown): void;
   onAgentAvatarError(iconKey: unknown): void;
   toggleUsageProvider(provider: unknown): void;
+  refreshUsage(): void;
 }
 
 const NOT_ADMIN_REVOKE_MESSAGE = "请先使用微信登录，再删除电脑。";
@@ -229,12 +230,12 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       revokeNotice,
       revokeError,
       usage: options.loadUsage && view.hasHost
-        ? buildUsageCardView(connection.usage.getState(), expandedUsageProviders)
+        ? buildUsageCardView(connection.usage.getState(), expandedUsageProviders, undefined, failedAgentIcons)
         : EMPTY_USAGE_CARD
     };
   }
 
-  function refreshUsage(force = false): Promise<void> {
+  function loadUsage(force = false): Promise<void> {
     return options.loadUsage ? connection.usage.refresh({ force }) : Promise.resolve();
   }
 
@@ -449,7 +450,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       // A count that was stale while the host was disconnected must not be shown as current.
       void loadStatus();
       void syncConversationsIfEnabled();
-      void refreshUsage();
+      void loadUsage();
     }
     render();
   }
@@ -488,7 +489,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       void loadStatus();
       void loadComputers();
       void syncConversationsIfEnabled();
-      void refreshUsage();
+      void loadUsage();
     },
 
     stop() {
@@ -521,7 +522,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
 
     refresh() {
       const hostId = connection.getHostId();
-      const tasks: Promise<unknown>[] = [loadStatus(), syncConversationsIfEnabled(), refreshUsage(true)];
+      const tasks: Promise<unknown>[] = [loadStatus(), syncConversationsIfEnabled(), loadUsage(true)];
       if (
         hostId !== null &&
         connection.stores.connection.getState().status === "online" &&
@@ -543,6 +544,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
         void loadStatus();
         void loadComputers();
         void syncConversationsIfEnabled();
+        void loadUsage(true);
       }
       render();
     },
@@ -567,6 +569,8 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
         connection.setHostId(computer.hostId);
         connection.connect("切换电脑");
         void loadStatus();
+        void syncConversationsIfEnabled();
+        void loadUsage(true);
       }
       return true;
     },
@@ -733,9 +737,19 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
 
     toggleUsageProvider(provider) {
       if (provider !== "codex" && provider !== "antigravity") return;
-      if (expandedUsageProviders.has(provider)) expandedUsageProviders.delete(provider);
-      else expandedUsageProviders.add(provider);
+      if (expandedUsageProviders.has(provider)) {
+        expandedUsageProviders.delete(provider);
+        render();
+        return;
+      }
+      const target = build().usage.providers.find((item) => item.provider === provider);
+      if (!target?.expandable) return;
+      expandedUsageProviders.add(provider);
       render();
+    },
+
+    refreshUsage() {
+      void loadUsage(true);
     },
 
     exitDemo() {

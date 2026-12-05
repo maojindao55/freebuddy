@@ -1132,6 +1132,27 @@ button::after {
   background: var(--danger);
 }
 
+.usage-track--error {
+  background: var(--danger-bg);
+  border: 1rpx solid var(--danger-border);
+}
+
+.usage-plan {
+  padding: 2rpx 12rpx;
+  font-size: 20rpx;
+}
+
+.usage-avatar {
+  flex-shrink: 0;
+  width: 36rpx;
+  height: 36rpx;
+  border-radius: 10rpx;
+}
+
+.usage-avatar--fallback {
+  opacity: 0.92;
+}
+
 .usage-row__reset {
   display: block;
   margin-top: 8rpx;

@@ -251,6 +251,37 @@ describe("credential lifecycle", () => {
     assert.equal(h.connection.getSnapshot().status, "signedOut");
   });
 
+  test("sign-out clears cached usage summary", async () => {
+    const h = harness();
+    assert.equal(h.connection.setToken(TOKEN).accepted, true);
+    h.connection.setHostId(HOST_ID);
+    goOnline(h);
+
+    const refresh = h.connection.usage.refresh();
+    const requestId = framesOfMethod(h.hub.last(), "usage.summary").at(-1)?.id as string;
+    assert.ok(requestId);
+    h.hub.deliver(
+      rpcResponseFrame(HOST_ID, requestId, {
+        fetchedAt: ISOTIME,
+        providers: [
+          {
+            provider: "codex",
+            status: "ok",
+            agentIds: ["cli-codex-acp"],
+            windows: [{ windowSeconds: 18_000, leftPercent: 80 }]
+          }
+        ]
+      })
+    );
+    await refresh;
+    assert.ok(h.connection.usage.getState().summary !== null);
+
+    h.connection.signOut("operator signed out");
+    assert.equal(h.connection.usage.getState().hostId, null);
+    assert.equal(h.connection.usage.getState().summary, null);
+    assert.equal(h.connection.usage.getState().unsupported, false);
+  });
+
   test("replacing a DEV token clears sticky forbidden so reconnect can dial", () => {
     const h = harness();
     h.connection.setToken(TOKEN);

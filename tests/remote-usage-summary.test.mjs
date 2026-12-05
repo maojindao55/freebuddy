@@ -134,3 +134,32 @@ test("usage.summary treats a hung upstream as unavailable", async () => {
   assert.equal(summary.providers[0].status, "ok");
   assert.equal(summary.providers[1].status, "unavailable");
 });
+
+test("usage.summary caches unavailable results only for failureCacheMs", async () => {
+  let clock = NOW;
+  let calls = 0;
+  const read = reader({
+    now: () => clock,
+    cacheMs: 60_000,
+    failureCacheMs: 10_000,
+    readCodex: async () => {
+      calls += 1;
+      return calls === 1
+        ? { ok: false, reason: "request_failed", error: "network down", fetchedAt: "x" }
+        : codexOk;
+    }
+  });
+  const first = await read();
+  assert.equal(first.providers[0].status, "unavailable");
+  assert.equal(calls, 1);
+
+  clock += 9_000;
+  const stillCached = await read();
+  assert.equal(stillCached.providers[0].status, "unavailable");
+  assert.equal(calls, 1);
+
+  clock += 2_000;
+  const recovered = await read();
+  assert.equal(recovered.providers[0].status, "ok");
+  assert.equal(calls, 2);
+});

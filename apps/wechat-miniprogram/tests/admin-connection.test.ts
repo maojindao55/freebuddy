@@ -282,6 +282,32 @@ describe("credential lifecycle", () => {
     assert.equal(h.connection.usage.getState().unsupported, false);
   });
 
+  test("usage refresh reads host status and retries once when required by the Relay", async () => {
+    const h = harness();
+    h.connection.setToken(TOKEN);
+    h.connection.setHostId(HOST_ID);
+    goOnline(h);
+
+    const refresh = h.connection.usage.refresh();
+    const [initial] = framesOfMethod(h.hub.last(), "usage.summary");
+    const retry = JSON.parse(requestErrorFrame(initial.id as string, "conflict", HOST_ID));
+    retry.payload.retryable = true;
+    h.hub.deliver(JSON.stringify(retry));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const [status] = framesOfMethod(h.hub.last(), "host.status");
+    assert.ok(status);
+    h.hub.deliver(rpcResponseFrame(HOST_ID, status.id as string, snapshotPayload(HOST_ID, 0).host));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const requests = framesOfMethod(h.hub.last(), "usage.summary");
+    assert.equal(requests.length, 2);
+    h.hub.deliver(requestErrorFrame(requests[1].id as string, "method_not_allowed", HOST_ID));
+    await refresh;
+    assert.equal(h.connection.usage.getState().unsupported, true);
+    assert.equal(h.connection.getSnapshot().status, "online");
+  });
+
   test("replacing a DEV token clears sticky forbidden so reconnect can dial", () => {
     const h = harness();
     h.connection.setToken(TOKEN);

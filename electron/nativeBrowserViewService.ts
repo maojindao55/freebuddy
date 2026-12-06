@@ -58,10 +58,17 @@ const EMPTY_VIEW_STATE: NativeBrowserViewState = {
   visible: false
 };
 
+// A view whose web contents was closed (the page called window.close(), or an
+// explicit close) reports `webContents` as undefined, so guard before use.
+function isEntryAlive(entry: BrowserViewEntry): boolean {
+  const contents = entry.view.webContents;
+  return Boolean(contents && !contents.isDestroyed()) && !entry.ownerWindow.isDestroyed();
+}
+
 function entryFor(win: BrowserWindow): BrowserViewEntry | null {
   const entry = views.get(win.id);
   if (!entry) return null;
-  if (entry.view.webContents.isDestroyed() || entry.ownerWindow.isDestroyed()) {
+  if (!isEntryAlive(entry)) {
     destroyBrowserViewFor(win);
     return null;
   }
@@ -90,7 +97,7 @@ function normalizeBounds(bounds: NativeBrowserViewBounds): Rectangle {
 function currentState(entry: BrowserViewEntry | null): NativeBrowserViewState {
   if (!entry) return { ...EMPTY_VIEW_STATE };
   const contents = entry.view.webContents;
-  if (contents.isDestroyed()) return { ...EMPTY_VIEW_STATE };
+  if (!contents || contents.isDestroyed()) return { ...EMPTY_VIEW_STATE };
   const currentUrl = contents.getURL();
   const isLoading = contents.isLoading();
   const effectiveUrl = isLoading && entry.pendingNavigationUrl ? entry.pendingNavigationUrl : currentUrl;
@@ -170,13 +177,12 @@ function destroyBrowserViewFor(win: BrowserWindow): void {
   const entry = views.get(win.id);
   if (!entry) return;
   views.delete(win.id);
-  const view = entry.view;
-  const owner = entry.ownerWindow;
-  if (!owner.isDestroyed()) {
-    owner.contentView.removeChildView(view);
+  const contents = entry.view.webContents;
+  if (!entry.ownerWindow.isDestroyed()) {
+    entry.ownerWindow.contentView.removeChildView(entry.view);
   }
-  if (!view.webContents.isDestroyed()) {
-    view.webContents.close();
+  if (contents && !contents.isDestroyed()) {
+    contents.close();
   }
 }
 

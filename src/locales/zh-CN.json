@@ -140,6 +140,8 @@
     "cloudCopyHostId": "复制主机 ID",
     "cloudShowQrAgain": "重新配对",
     "cloudQrSteps": "打开 FreeBuddy 微信小程序，扫描左侧二维码即可绑定这台电脑并同步会话。",
+    "cloudQrConfigChanged": "电脑名称或中转地址已修改，当前二维码仍使用「{{name}}」。请刷新二维码后再扫码。",
+    "cloudQrApplyAndRefresh": "使用新配置刷新二维码",
     "cloudManualToggle": "无法扫码？手动输入连接信息",
     "cloudExpiresIn": "{{time}} 后过期",
     "cloudDangerTitle": "本机配对密钥",

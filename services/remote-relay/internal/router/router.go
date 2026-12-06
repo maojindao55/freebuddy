@@ -540,9 +540,9 @@ func (r *Router) handleHostRpcResponse(conn *wsconn.WSConn, env *protocol.Envelo
 		if resp.Ok {
 			switch p.Method {
 			case "host.status":
-				recordHostAppVersion(conn, resp.Result)
+				r.recordHostStatus(conn, resp.Result)
 			case "sync.snapshot":
-				recordSnapshotHostAppVersion(conn, resp.Result)
+				r.recordSnapshotHostStatus(conn, resp.Result)
 			}
 		}
 
@@ -581,7 +581,7 @@ func (r *Router) handleHostEvent(conn *wsconn.WSConn, env *protocol.Envelope) er
 
 	var event protocol.EventPayload
 	if json.Unmarshal(env.Payload, &event) == nil && event.Name == "host.status.changed" {
-		recordHostAppVersion(conn, event.Data)
+		r.recordHostStatus(conn, event.Data)
 	}
 	r.sendToHostAccount(conn, env)
 	return nil
@@ -597,24 +597,41 @@ func (r *Router) handleHostSnapshot(conn *wsconn.WSConn, env *protocol.Envelope)
 		return nil
 	}
 
-	recordSnapshotHostAppVersion(conn, env.Payload)
+	r.recordSnapshotHostStatus(conn, env.Payload)
 	r.sendToHostAccount(conn, env)
 	return nil
 }
 
-func recordSnapshotHostAppVersion(conn *wsconn.WSConn, raw json.RawMessage) {
+func (r *Router) recordSnapshotHostStatus(conn *wsconn.WSConn, raw json.RawMessage) {
 	var snapshot struct {
 		Host json.RawMessage `json:"host"`
 	}
 	if json.Unmarshal(raw, &snapshot) == nil {
-		recordHostAppVersion(conn, snapshot.Host)
+		r.recordHostStatus(conn, snapshot.Host)
 	}
 }
 
-func recordHostAppVersion(conn *wsconn.WSConn, raw json.RawMessage) {
+func (r *Router) recordHostStatus(conn *wsconn.WSConn, raw json.RawMessage) {
 	var status protocol.HostStatus
 	if json.Unmarshal(raw, &status) == nil && status.HostID == conn.HostID() && protocol.ValidateHostStatus(status) == nil {
 		conn.SetHostAppVersion(status.AppVersion)
+		name := strings.TrimSpace(status.DisplayName)
+		if name == "" || conn.HostDisplayName() == name {
+			return
+		}
+		if r.hostStore != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			err := r.hostStore.UpdateHostDisplayName(ctx, conn.HostID(), name, conn.BindingEpoch())
+			cancel()
+			if err != nil {
+				r.logger.Warn("failed to update host display name",
+					slog.String("host_id", conn.HostID()),
+					slog.String("error", err.Error()),
+				)
+				return
+			}
+		}
+		conn.SetHostDisplayName(name)
 	}
 }
 

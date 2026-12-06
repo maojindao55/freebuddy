@@ -164,7 +164,7 @@ export function createConversationsController(
     const hostId = connection.getHostId();
     const host = hostState.host?.hostId === hostId ? hostState.host : null;
     const computer = computers.find((item) => item.hostId === hostId);
-    const hostName = [computer?.displayName, host?.displayName]
+    const hostName = [host?.displayName, computer?.displayName]
       .map((name) => previewText(name ?? ""))
       .find((name) => name !== "" && name !== hostId);
     const editable = connection.canWrite() && creation.phase === "idle";

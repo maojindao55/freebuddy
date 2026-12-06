@@ -259,6 +259,11 @@ export function createAdminState(options: AdminStateOptions): AdminState {
       }
       case "duplicate":
         // Idempotent by definition: the host may resend after a resume.
+        // A reconnected host restarts its ring at seq 0, so allow newer host.status.changed
+        // updates through; hostStore.setHostStatus still guards against stale serverTime.
+        if (frame.payload?.name === "host.status.changed") {
+          applier.applyEvent(frame);
+        }
         break;
       case "gap":
         diagnostic(

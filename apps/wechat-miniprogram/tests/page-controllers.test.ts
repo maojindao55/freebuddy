@@ -1034,6 +1034,95 @@ describe("home page controller", () => {
     controller.stop();
   });
 
+  test("live host.status.changed event updates currentComputerName and computers list on reconnect", async () => {
+    const devSession = createOperatorTokenSession();
+    const authApi = createFakeAuthApi();
+    const env = resolveEnvironment({ envVersion: "develop", override: "local" });
+    const auth = createAuthSession({
+      api: authApi,
+      environment: env,
+      clientVersion: "0.0.0",
+      tokenStore: createWechatAuthTokenStore(authApi),
+      devSession
+    });
+    const wechatH = createPageHarness({ credential: auth.credential, devSession });
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("home-rename", 600, 3_600) });
+    await auth.loginWithWeChat();
+    wechatH.connection.setHostId("host_1");
+
+    const renders = recorder<HomePageData>();
+    const runtime = createRecordingPageRuntime();
+    const controller = createHomeController({
+      connection: wechatH.connection,
+      dev: devFor(wechatH),
+      auth,
+      runtime,
+      environmentName: "local",
+      api: authApi,
+      environment: env,
+      listComputers: async () => ({
+        ok: true,
+        value: {
+          hosts: [
+            { hostId: "host_1", displayName: "Primary Mac", online: true },
+            { hostId: "host_2", displayName: "Studio Mac", online: false }
+          ]
+        }
+      }),
+      setData: (data) => renders.all.push(data)
+    });
+
+    controller.start();
+    wechatH.connection.connect("test");
+    wechatH.open();
+    await settle();
+
+    const snap1 = wechatH.unanswered("sync.snapshot").find((req) => req.hostId === "host_1");
+    assert.ok(snap1);
+    wechatH.hub.deliver(
+      rpcResponseFrame("host_1", snap1.id as string, {
+        ...snapshotPayload("host_1", 0),
+        host: {
+          hostId: "host_1",
+          displayName: "Primary Mac",
+          online: true,
+          appVersion: "0.11.5",
+          protocolVersion: 1,
+          remoteEnabled: true,
+          activeRunCount: 0,
+          pendingDecisionCount: 0,
+          activeTerminalCount: 0,
+          serverTime: "2026-09-14T10:00:00.000Z"
+        }
+      })
+    );
+    await settle();
+    assert.equal(renders.last().currentComputerName, "Primary Mac");
+    assert.equal(renders.last().computers[0]?.displayName, "Primary Mac");
+
+    // Reconnected desktop sends seq: 0 host.status.changed (duplicate seq vs baseSeq=0) with newer serverTime.
+    wechatH.hub.deliver(
+      eventFrame("host_1", "host.status.changed", 0, {
+        hostId: "host_1",
+        displayName: "mac-book-dev",
+        online: true,
+        appVersion: "0.11.5",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: 0,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0,
+        serverTime: "2026-09-14T10:01:00.000Z"
+      })
+    );
+    await settle();
+
+    assert.equal(renders.last().currentComputerName, "mac-book-dev");
+    assert.equal(renders.last().computers[0]?.displayName, "mac-book-dev");
+    assert.equal(renders.last().computers[1]?.displayName, "Studio Mac");
+    controller.stop();
+  });
+
   test("openTaskConversation navigates only when an active task carries a conversationId", async () => {
     const { h, controller, runtime, renders } = await homeFixture();
     controller.start();
@@ -1482,7 +1571,7 @@ describe("conversations page controller", () => {
     assert.equal(renders.last().createForm, null);
   });
 
-  test("uses the selected computer's name with a snapshot fallback and opens the home tab", async () => {
+  test("prefers live host status displayName over cached computers list and opens the home tab", async () => {
     const h = await connectedConversations();
     const { controller, runtime, renders } = conversationsFixture(h, async () => ({
       ok: true,
@@ -1495,6 +1584,10 @@ describe("conversations page controller", () => {
     }));
     controller.start();
     assert.equal(renders.last().hostName, "当前电脑");
+    await h.pump();
+    assert.equal(renders.last().hostName, "Office Mac");
+    assert.equal(renders.last().hostOnline, true);
+
     const host = h.stores.host.getState().host;
     assert.ok(host);
     h.stores.host.setHostStatus({
@@ -1503,10 +1596,7 @@ describe("conversations page controller", () => {
       serverTime: "2026-09-14T10:00:05.000Z"
     }, Date.now());
     assert.equal(renders.last().hostName, "Office MacBook");
-    await h.pump();
 
-    assert.equal(renders.last().hostName, "Office Mac");
-    assert.equal(renders.last().hostOnline, true);
     h.connection.setHostId(PAGE_HOST_2);
     assert.equal(renders.last().hostName, "Home Mini");
 

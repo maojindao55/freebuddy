@@ -1050,13 +1050,16 @@ describe("WeChat ordinary-link QR and optional pairing profile", () => {
     controller.dispose();
   });
 
-  test("dirty profile is saved with wechatCode before claim(), and moderation rejection preserves pairing secret", async () => {
+  function profileOnboardingFixture(options: {
+    readonly profileGetResponse?: () => Promise<RequestResult<unknown>>;
+    readonly shouldRejectSave?: () => boolean;
+  } = {}) {
     const requests: RequestOptions[] = [];
     const renders: PairingPageData[] = [];
     const runtime = createRecordingPageRuntime();
     const selectedHosts: Array<string | null> = [];
+    const connects: string[] = [];
     const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
-    let rejectModeration = true;
 
     const api = {
       async login() {
@@ -1065,13 +1068,16 @@ describe("WeChat ordinary-link QR and optional pairing profile", () => {
       request<T>(request: RequestOptions): Promise<RequestResult<T>> {
         requests.push(request);
         if (request.url.endsWith("/v1/profile") && request.method === "GET") {
+          if (options.profileGetResponse) {
+            return options.profileGetResponse() as Promise<RequestResult<T>>;
+          }
           return Promise.resolve({
             statusCode: 200,
             data: { profile: null }
           }) as Promise<RequestResult<T>>;
         }
         if (request.url.endsWith("/v1/profile") && request.method === "POST") {
-          if (rejectModeration) {
+          if (options.shouldRejectSave?.()) {
             return Promise.resolve({
               statusCode: 400,
               data: {
@@ -1111,45 +1117,152 @@ describe("WeChat ordinary-link QR and optional pairing profile", () => {
           return { hostId };
         },
         getHostId: () => selectedHosts.at(-1) ?? null,
-        connect: () => undefined
+        connect: (reason) => {
+          connects.push(reason);
+        }
       },
       runtime,
       profileClient: createProfileClient({ api, environment }),
       setData: (data) => renders.push(data)
     });
 
-    controller.start();
-    assert.equal(controller.submitPayload(buildWeChatPairingQrPayload(PAIRING_ID, SECRET)), true);
+    return { controller, requests, renders, runtime, selectedHosts, connects };
+  }
+
+  test("first-time user sees post-claim profile onboarding without blocking claim, validates empty/rejected input, then saves and enters", async () => {
+    let rejectModeration = true;
+    const f = profileOnboardingFixture({ shouldRejectSave: () => rejectModeration });
+
+    f.controller.start();
+    assert.equal(f.controller.submitPayload(buildWeChatPairingQrPayload(PAIRING_ID, SECRET)), true);
     await flush();
 
-    assert.equal(renders.at(-1)!.profileEnabled, true);
-    assert.equal(renders.at(-1)!.profileLoaded, true);
+    assert.equal(f.renders.at(-1)!.profileEnabled, true);
+    assert.equal(f.renders.at(-1)!.profileLoaded, true);
+    assert.equal(f.renders.at(-1)!.showProfileOnboarding, false);
 
-    controller.setProfileDraft({ nickname: "违规测试词" });
-    await controller.claim();
+    await f.controller.claim();
 
-    // Moderation failed before claim(): secret stays ready and /v1/pairings/claim was not called.
-    assert.equal(requests.filter((r) => r.url.endsWith("/v1/pairings/claim")).length, 0);
-    const rejectedState = renders.at(-1)!;
-    assert.equal(rejectedState.stage, "ready");
-    assert.equal(rejectedState.hasPendingScan, true);
-    assert.equal(rejectedState.hasCandidate, true);
+    // Claim succeeds first with no /v1/profile POST, and shows focused onboarding for first-time user.
+    assert.equal(f.requests.filter((r) => r.url.endsWith("/v1/pairings/claim")).length, 1);
+    assert.equal(f.requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").length, 0);
+    const onboardingState = f.renders.at(-1)!;
+    assert.equal(onboardingState.stage, "claimed");
+    assert.equal(onboardingState.hasClaimedHost, true);
+    assert.equal(onboardingState.hostId, HOST_ID);
+    assert.equal(onboardingState.hostDisplayName, "Fixture Mac");
+    assert.equal(onboardingState.showProfileOnboarding, true);
+    assert.deepEqual(f.selectedHosts, [HOST_ID]);
+    assert.deepEqual(f.connects, []);
+    assert.deepEqual(f.runtime.relaunches, []);
+
+    // Empty save asks user to enter nickname/avatar or skip.
+    await f.controller.saveProfileAndEnter("   ");
+    assert.equal(f.requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").length, 0);
+    assert.equal(f.renders.at(-1)!.showProfileOnboarding, true);
+    assert.equal(f.renders.at(-1)!.profileError, "请先选择头像或填写昵称，或点击下方跳过。");
+    assert.deepEqual(f.runtime.relaunches, []);
+
+    // Moderation rejection preserves claimed host on onboarding screen.
+    await f.controller.saveProfileAndEnter("违规测试词");
+    const rejectedState = f.renders.at(-1)!;
+    assert.equal(rejectedState.stage, "claimed");
+    assert.equal(rejectedState.hasClaimedHost, true);
+    assert.equal(rejectedState.hostId, HOST_ID);
+    assert.equal(rejectedState.showProfileOnboarding, true);
     assert.match(rejectedState.profileError, /未通过安全审核/);
+    assert.deepEqual(f.runtime.relaunches, []);
 
-    // Fix nickname and retry claim().
+    // Fix nickname and save+enter.
     rejectModeration = false;
-    controller.setProfileDraft({ nickname: "合规昵称" });
-    await controller.claim();
+    await f.controller.saveProfileAndEnter("合规昵称");
 
-    const profilePost = requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").at(-1);
+    const profilePost = f.requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").at(-1);
     assert.deepEqual(profilePost?.data, {
       nickname: "合规昵称",
       wechatCode: "fresh-wx-code-for-moderation"
     });
-    assert.equal(requests.filter((r) => r.url.endsWith("/v1/pairings/claim")).length, 1);
-    assert.equal(renders.at(-1)!.stage, "claimed");
-    assert.deepEqual(selectedHosts, [HOST_ID]);
+    assert.equal(f.renders.at(-1)!.showProfileOnboarding, false);
+    assert.equal(f.connects.length, 1);
+    assert.deepEqual(f.runtime.relaunches, [ROUTES.home]);
 
-    controller.dispose();
+    f.controller.dispose();
+  });
+
+  test("first-time user can skip post-claim profile onboarding and enter immediately", async () => {
+    const f = profileOnboardingFixture();
+
+    f.controller.start();
+    assert.equal(f.controller.submitPayload(buildWeChatPairingQrPayload(PAIRING_ID, SECRET)), true);
+    await flush();
+    await f.controller.claim();
+
+    assert.equal(f.renders.at(-1)!.showProfileOnboarding, true);
+    assert.deepEqual(f.runtime.relaunches, []);
+
+    f.controller.enterHost();
+    assert.equal(f.renders.at(-1)!.showProfileOnboarding, false);
+    assert.equal(f.requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").length, 0);
+    assert.equal(f.connects.length, 1);
+    assert.deepEqual(f.runtime.relaunches, [ROUTES.home]);
+
+    f.controller.dispose();
+  });
+
+  test("returning user with saved profile skips post-claim onboarding and enters host directly", async () => {
+    const f = profileOnboardingFixture({
+      profileGetResponse: () =>
+        Promise.resolve({
+          statusCode: 200,
+          data: {
+            profile: {
+              nickname: "老用户",
+              avatarStatus: "none",
+              updatedAt: "2026-12-06T00:00:00.000Z"
+            }
+          }
+        })
+    });
+
+    f.controller.start();
+    assert.equal(f.controller.submitPayload(buildWeChatPairingQrPayload(PAIRING_ID, SECRET)), true);
+    await flush();
+    await f.controller.claim();
+
+    const state = f.renders.at(-1)!;
+    assert.equal(state.stage, "claimed");
+    assert.equal(state.showProfileOnboarding, false);
+    assert.equal(f.connects.length, 1);
+    assert.deepEqual(f.runtime.relaunches, [ROUTES.home]);
+
+    f.controller.dispose();
+  });
+
+  test("transient GET /v1/profile failure does not block user in onboarding after claim", async () => {
+    const f = profileOnboardingFixture({
+      profileGetResponse: () =>
+        Promise.resolve({
+          statusCode: 500,
+          data: {
+            code: "internal_error",
+            message: "temporary failure",
+            retryable: true
+          }
+        })
+    });
+
+    f.controller.start();
+    assert.equal(f.controller.submitPayload(buildWeChatPairingQrPayload(PAIRING_ID, SECRET)), true);
+    await flush();
+    await f.controller.claim();
+
+    const state = f.renders.at(-1)!;
+    assert.equal(state.stage, "claimed");
+    assert.equal(state.showProfileOnboarding, false);
+    assert.equal(f.requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").length, 0);
+    assert.equal(f.connects.length, 1);
+    assert.deepEqual(f.runtime.relaunches, [ROUTES.home]);
+
+    f.controller.dispose();
   });
 });

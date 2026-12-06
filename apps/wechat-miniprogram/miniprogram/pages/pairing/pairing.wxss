@@ -18,9 +18,30 @@
   margin-bottom: 16rpx;
 }
 
+.pairing-connected-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 10rpx;
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  background: var(--brand-bg-subtle);
+  border: 1rpx solid var(--brand-border);
+  font-size: 24rpx;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.pairing-profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24rpx;
+  width: 100%;
+}
+
 .pairing-profile-box {
   width: 100%;
-  margin: 16rpx 0 20rpx;
+  margin: 0;
   padding: 20rpx;
   border-radius: 16rpx;
   background: var(--bg-surface);
@@ -28,12 +49,9 @@
   box-sizing: border-box;
 }
 
-.pairing-profile-heading {
-  display: block;
-  margin-bottom: 16rpx;
-  font-size: 23rpx;
-  font-weight: 500;
-  color: var(--text-secondary);
+.pairing-profile-error {
+  margin-top: 16rpx;
+  margin-bottom: 0;
 }
 
 .pairing-profile-row {

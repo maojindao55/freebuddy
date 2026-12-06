@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CloudRemoteControl } from "../../dist-electron/remote/cloudControl.js";
+import { CloudRemoteControl, resolveDefaultDisplayName } from "../../dist-electron/remote/cloudControl.js";
 import { RemotePairingError } from "../../dist-electron/remote/pairing.js";
 
 class MemoryStorage {
@@ -25,6 +25,7 @@ function createControl(options = {}) {
     credentialStore: store,
     getSetting: key => values.get(key) ?? null,
     setSetting: (key, value) => values.set(key, value),
+    defaultDisplayName: () => "FreeBuddy desktop",
     now: () => now,
     schedule: (callback, delay) => {
       const timer = { callback, due: now + delay };
@@ -837,4 +838,94 @@ test("authorized owner profile is fetched on online, cached across disconnect/re
   await Promise.resolve();
   assert.deepEqual(restarted.status().ownerProfile, currentProfile);
   assert.equal(restarted.clearLocalCredentials().status.ownerProfile, null);
+});
+
+test("cloud remote persists trimmed displayName across restarts and propagates it into host status", async () => {
+  const postedBodies = [];
+  const statusCallbacks = [];
+  const fixture = createControl({
+    postStart: async (_url, body) => {
+      postedBodies.push(body);
+      return {
+        pairingId: "pair_name_001",
+        displayCode: "AB12CD34",
+        expiresAt: new Date(fixture.now + 5 * 60_000).toISOString()
+      };
+    },
+    createService: (input) => {
+      statusCallbacks.push(input.status);
+      const state = { enabled: false };
+      return {
+        get enabled() { return state.enabled; },
+        enablePaired(_credentials, _storage, relay) {
+          state.enabled = true;
+          relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+        },
+        disable() { state.enabled = false; },
+        reconnectNow() {}
+      };
+    }
+  });
+
+  assert.equal(fixture.control.status().displayName, "FreeBuddy desktop");
+
+  await fixture.control.startPairing("wss://fb.okrd.cn/v1/ws/host", "  mac-book-dev  ");
+  assert.equal(postedBodies.length, 1);
+  assert.equal(postedBodies[0].displayName, "mac-book-dev");
+  assert.equal(fixture.control.status().displayName, "mac-book-dev");
+
+  // Wait for pairing connection attempt -> live status callback receives saved displayName.
+  fixture.advance(4_000);
+  assert.equal(statusCallbacks.length, 1);
+  assert.equal(statusCallbacks[0]().displayName, "mac-book-dev");
+
+  // Disconnect, restart, and clear credentials all keep the configured desktop displayName.
+  fixture.control.disconnect();
+  assert.equal(fixture.control.status().displayName, "mac-book-dev");
+  const restarted = fixture.restart();
+  assert.equal(restarted.status().displayName, "mac-book-dev");
+  assert.equal(restarted.clearLocalCredentials().status.displayName, "mac-book-dev");
+});
+
+test("resolveDefaultDisplayName strips .local and connect() persists updated displayName on reconnect", async () => {
+  assert.equal(resolveDefaultDisplayName("Hongbins-MacBook-Pro.local"), "Hongbins-MacBook-Pro");
+  assert.equal(resolveDefaultDisplayName("   my-linux-box  "), "my-linux-box");
+  assert.equal(resolveDefaultDisplayName("   "), "FreeBuddy desktop");
+  assert.equal(resolveDefaultDisplayName(undefined), "FreeBuddy desktop");
+
+  const statusCallbacks = [];
+  const fixture = createControl({
+    defaultDisplayName: () => "Hongbins-MacBook-Pro",
+    createService: (input) => {
+      statusCallbacks.push(input.status);
+      const state = { enabled: false };
+      return {
+        get enabled() { return state.enabled; },
+        enablePaired(_credentials, _storage, relay) {
+          state.enabled = true;
+          relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+        },
+        disable() { state.enabled = false; },
+        reconnectNow() {}
+      };
+    }
+  });
+
+  // Before any pairing/custom name, status() returns the cleaned hostname.
+  assert.equal(fixture.control.status().displayName, "Hongbins-MacBook-Pro");
+
+  await fixture.control.startPairing("wss://fb.okrd.cn/v1/ws/host", "Hongbins-MacBook-Pro");
+  fixture.advance(4_000);
+  assert.equal(statusCallbacks[0]().displayName, "Hongbins-MacBook-Pro");
+
+  // Disconnect, rename on connect({ displayName }), and verify persistence + live callback.
+  fixture.control.disconnect();
+  assert.throws(() => fixture.control.connect({ displayName: "   " }), /Invalid desktop display name/);
+  assert.throws(() => fixture.control.connect({ displayName: "x".repeat(121) }), /Invalid desktop display name/);
+
+  const connected = fixture.control.connect({ displayName: "  mac-book-dev  " });
+  assert.equal(connected.displayName, "mac-book-dev");
+  assert.equal(statusCallbacks.length, 2);
+  assert.equal(statusCallbacks[1]().displayName, "mac-book-dev");
+  assert.equal(fixture.restart().status().displayName, "mac-book-dev");
 });

@@ -105,6 +105,10 @@ func NewWSConn(ws *websocket.Conn, cfg Config) *WSConn {
 	}
 
 	if ws != nil {
+		// coder/websocket defaults to a 32 KiB read limit, which prematurely disconnects valid
+		// protocol v1 frames (32 KiB..256 KiB). Allow maxFrameBytes + 1 so ReadEnvelope's
+		// LimitReader observes and explicitly rejects oversized frames cleanly.
+		ws.SetReadLimit(c.maxFrameBytes + 1)
 		go c.writerLoop()
 	} else {
 		close(c.writerDone)

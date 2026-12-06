@@ -2877,3 +2877,100 @@ func TestE2E_UnsupportedVersion_ReturnsV1ErrorAndCloses(t *testing.T) {
 		}
 	})
 }
+
+func TestE2E_LargeRPCResponseBetween32KiBAnd256KiB(t *testing.T) {
+	ts, _, _ := setupE2ETLSServer(t, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	hostID := testDevHostID
+	hostWS := connectAndAuthHost(t, ctx, ts, hostID, testDevHostToken)
+	hostWS.SetReadLimit(protocol.MaxAllowedFrameBytes + 1)
+	defer hostWS.Close(websocket.StatusNormalClosure, "done")
+
+	adminWS := connectAndAuthAdmin(t, ctx, ts, testDevAdminToken)
+	adminWS.SetReadLimit(protocol.MaxAllowedFrameBytes + 1)
+	defer adminWS.Close(websocket.StatusNormalClosure, "done")
+
+	reqID := "req_large_msgs_001"
+	if err := sendJSONEnvelope(ctx, adminWS, &protocol.Envelope{
+		V:       1,
+		Type:    protocol.FrameTypeRpcRequest,
+		ID:      reqID,
+		HostID:  hostID,
+		SentAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		Payload: json.RawMessage(`{"method":"message.list","params":{"conversationId":"conv_large","limit":50}}`),
+	}); err != nil {
+		t.Fatalf("send rpc.request: %v", err)
+	}
+
+	receivedReq, err := readJSONEnvelope(ctx, hostWS)
+	if err != nil {
+		t.Fatalf("host failed to read rpc.request: %v", err)
+	}
+	if receivedReq.ID != reqID {
+		t.Fatalf("unexpected request id %q", receivedReq.ID)
+	}
+
+	chunk := strings.Repeat("中文回复内容测试", 1200) // ~28.8 KB UTF-8 (< 32 KiB MaxAllowedChunkBytes)
+	if len([]byte(chunk)) > int(protocol.MaxAllowedChunkBytes) {
+		t.Fatalf("chunk %d exceeds MaxAllowedChunkBytes", len([]byte(chunk)))
+	}
+	// 4 messages => ~115 KiB total frame (> 32 KiB, <= 256 KiB).
+	var items []string
+	for i := 0; i < 4; i++ {
+		items = append(items, fmt.Sprintf(
+			`{"messageId":"msg_large_%d","conversationId":"conv_large","role":"assistant","content":%q,"createdAt":"2026-12-06T00:00:00.000Z"}`,
+			i, chunk,
+		))
+	}
+	rpcResp := &protocol.Envelope{
+		V:      1,
+		Type:   protocol.FrameTypeRpcResponse,
+		ID:     protocol.GenerateMessageID(),
+		HostID: hostID,
+		SentAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Payload: json.RawMessage(fmt.Sprintf(
+			`{"requestId":%q,"ok":true,"result":{"items":[%s],"nextCursor":null}}`,
+			reqID, strings.Join(items, ","),
+		)),
+	}
+	encoded, err := protocol.EncodeEnvelope(rpcResp)
+	if err != nil {
+		t.Fatalf("EncodeEnvelope: %v", err)
+	}
+	if len(encoded) <= 32*1024 || len(encoded) > int(protocol.MaxAllowedFrameBytes) {
+		t.Fatalf("expected encoded frame in (32 KiB, 256 KiB], got %d", len(encoded))
+	}
+	if err := hostWS.Write(ctx, websocket.MessageText, encoded); err != nil {
+		t.Fatalf("host write large rpc.response: %v", err)
+	}
+
+	adminResp, err := readJSONEnvelope(ctx, adminWS)
+	if err != nil {
+		t.Fatalf("admin failed to read large rpc.response (len=%d): %v", len(encoded), err)
+	}
+	if adminResp.Type != protocol.FrameTypeRpcResponse {
+		t.Fatalf("expected rpc.response, got %s", adminResp.Type)
+	}
+	var respPayload protocol.RpcResponsePayload
+	if err := json.Unmarshal(adminResp.Payload, &respPayload); err != nil || !respPayload.Ok || respPayload.RequestID != reqID {
+		t.Fatalf("invalid rpc response payload: %+v err=%v", respPayload, err)
+	}
+
+	// Host must remain online and healthy for subsequent RPCs.
+	reqID2 := "req_after_large_002"
+	if err := sendJSONEnvelope(ctx, adminWS, &protocol.Envelope{
+		V:       1,
+		Type:    protocol.FrameTypeRpcRequest,
+		ID:      reqID2,
+		HostID:  hostID,
+		SentAt:  time.Now().UTC().Format(time.RFC3339Nano),
+		Payload: json.RawMessage(`{"method":"host.status","params":{}}`),
+	}); err != nil {
+		t.Fatalf("send follow-up rpc.request: %v", err)
+	}
+	if req2, err := readJSONEnvelope(ctx, hostWS); err != nil || req2.ID != reqID2 {
+		t.Fatalf("host failed to receive follow-up rpc.request: %v err=%v", req2, err)
+	}
+}

@@ -7,13 +7,14 @@ import { listProjects, projectKeyFromCwd, type Project } from "../cli/projects.j
 import { getTask, listTaskConversationIds, listTasks, readTaskLog, type CliTaskRow } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
-import { MAX_CHUNK_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary, type TaskSummary } from "@freebuddy/protocol/remote";
+import { MAX_CHUNK_BYTES, MAX_FRAME_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary, type TaskSummary } from "@freebuddy/protocol/remote";
 import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresentation.js";
 import { getMainWindowPresence } from "../uiPresence.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
 import { truncateUtf8Bytes } from "./streamProjection.js";
 
 const PAGE_MAX = 100;
+const MAX_MESSAGE_PAGE_BYTES = MAX_FRAME_BYTES - 8_192;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // Projection is deliberately a small lexical policy rather than a collection
 // of punctuation-specific boundaries.  First consume ordinary http(s) URLs so
@@ -341,20 +342,54 @@ export class SnapshotService {
   messagePage(conversationId: string, cursor?: string, limit?: number): RemoteMethodResultMap["message.list"] | undefined {
     const conversation = getConversation(conversationId);
     if (!conversation) return undefined;
-    const { items, nextCursor } = this.paged(listMessages(conversationId), cursor, limit);
+    const allMessages = listMessages(conversationId);
+    const parsedStart = cursor ? Number.parseInt(cursor, 10) : 0;
+    const start = Number.isSafeInteger(parsedStart) && parsedStart >= 0 ? parsedStart : 0;
+    const size = Math.max(1, Math.min(PAGE_MAX, limit ?? 50));
+    const candidates = allMessages.slice(start, start + size);
+
     const icons = new Map(listOverrides().map(override => [override.id, override.icon]));
     const members = listCliMembers();
     const conversationAgent = projectAgentPresentation(conversation, icons);
-    const messageAgents = Object.fromEntries(items.filter(message => message.role === "assistant" && ID.test(message.id)).map(message => {
-      const member = (message.agentId ? members.find(candidate => candidate.id === message.agentId) : undefined) ??
-        (message.agentName ? members.find(candidate => candidate.name === message.agentName) : undefined);
-      return [message.id, projectAgentPresentation({
-        agentId: message.agentId ?? member?.id ?? conversation.agentId,
-        agentName: message.agentName ?? member?.name ?? conversation.agentName,
-        adapter: message.adapter ?? member?.cli.adapter ?? conversation.adapter
-      }, icons)];
-    }));
-    return { items: items.map(projectRemoteMessage), nextCursor, conversationAgent, messageAgents };
+    const fittedItems: MessageSummary[] = [];
+    const messageAgents: Record<string, AgentPresentation> = {};
+    let usedBytes = Buffer.byteLength(
+      JSON.stringify({ items: [], nextCursor: "9999999999", conversationAgent, messageAgents: {} }),
+      "utf8"
+    );
+
+    for (const raw of candidates) {
+      const projected = projectRemoteMessage(raw);
+      let agentEntryBytes = 0;
+      let authorPresentation: AgentPresentation | undefined;
+      if (raw.role === "assistant" && ID.test(raw.id)) {
+        const member = (raw.agentId ? members.find(candidate => candidate.id === raw.agentId) : undefined) ??
+          (raw.agentName ? members.find(candidate => candidate.name === raw.agentName) : undefined);
+        authorPresentation = projectAgentPresentation({
+          agentId: raw.agentId ?? member?.id ?? conversation.agentId,
+          agentName: raw.agentName ?? member?.name ?? conversation.agentName,
+          adapter: raw.adapter ?? member?.cli.adapter ?? conversation.adapter
+        }, icons);
+        agentEntryBytes =
+          Buffer.byteLength(JSON.stringify(raw.id), "utf8") +
+          Buffer.byteLength(JSON.stringify(authorPresentation), "utf8") +
+          2;
+      }
+      const itemBytes = Buffer.byteLength(JSON.stringify(projected), "utf8") + 1 + agentEntryBytes;
+      if (fittedItems.length > 0 && usedBytes + itemBytes > MAX_MESSAGE_PAGE_BYTES) {
+        break;
+      }
+      usedBytes += itemBytes;
+      fittedItems.push(projected);
+      if (authorPresentation) {
+        messageAgents[raw.id] = authorPresentation;
+      }
+    }
+
+    const nextCursor = start + fittedItems.length < allMessages.length
+      ? String(start + fittedItems.length)
+      : null;
+    return { items: fittedItems, nextCursor, conversationAgent, messageAgents };
   }
   tasks() {
     const rows = listTasks({ limit: PAGE_MAX }).filter(row => ID.test(row.id));

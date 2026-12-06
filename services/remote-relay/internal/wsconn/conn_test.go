@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -739,5 +741,76 @@ func TestWSConn_SendRevocationAndClose_InFlightWriteTimeoutAbortsAndWaitsForWrit
 	}
 	if _, _, readErr := clientWS.Read(ctx); readErr == nil {
 		t.Fatal("expected clientWS to observe connection closed after timeout abort")
+	}
+}
+
+func TestWSConn_ReadEnvelope_AllowsFramesUpToMaxFrameBytes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	acceptedCh := make(chan *WSConn, 1)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		conn := NewWSConn(ws, Config{
+			MaxFrameBytes:    protocol.MaxAllowedFrameBytes,
+			MaxSendQueueSize: 16,
+			WriteTimeout:     2 * time.Second,
+			Logger:           slog.Default(),
+		})
+		acceptedCh <- conn
+		<-conn.Context().Done()
+	}))
+	defer srv.Close()
+
+	wsURL := "wss://" + srv.Listener.Addr().String()
+	clientWS, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer clientWS.Close(websocket.StatusNormalClosure, "done")
+
+	serverConn := <-acceptedCh
+	defer serverConn.Close(websocket.StatusNormalClosure, "done")
+
+	// Build a valid protocol rpc.response exceeding coder/websocket's 32 KiB default (~120 KiB < 256 KiB).
+	chunk := strings.Repeat("a", 24*1024)
+	var items []string
+	for i := 0; i < 5; i++ {
+		items = append(items, fmt.Sprintf(
+			`{"messageId":"msg_%d","conversationId":"conv_1","role":"assistant","content":%q,"createdAt":"2026-12-06T00:00:00.000Z"}`,
+			i, chunk,
+		))
+	}
+	largeFrame := fmt.Sprintf(
+		`{"v":1,"type":"rpc.response","id":"msg_large_ok","hostId":"host_1","sentAt":"2026-12-06T00:00:00.000Z","payload":{"requestId":"req_1","ok":true,"result":{"items":[%s],"nextCursor":null}}}`,
+		strings.Join(items, ","),
+	)
+	if len(largeFrame) <= 32*1024 || len(largeFrame) > int(protocol.MaxAllowedFrameBytes) {
+		t.Fatalf("unexpected fixture frame size %d", len(largeFrame))
+	}
+
+	if err := clientWS.Write(ctx, websocket.MessageText, []byte(largeFrame)); err != nil {
+		t.Fatalf("write large valid frame: %v", err)
+	}
+
+	env, err := serverConn.ReadEnvelope(ctx)
+	if err != nil {
+		t.Fatalf("expected ReadEnvelope to accept frame > 32 KiB (%d bytes), got %v", len(largeFrame), err)
+	}
+	if env.ID != "msg_large_ok" || env.Type != protocol.FrameTypeRpcResponse {
+		t.Fatalf("unexpected decoded envelope: %+v", env)
+	}
+
+	// Verify oversized frame (> 256 KiB) is still rejected by ReadEnvelope.
+	oversized := fmt.Sprintf(
+		`{"v":1,"type":"ping","id":"msg_too_big","sentAt":"2026-12-06T00:00:00.000Z","payload":{"nonce":%q}}`,
+		strings.Repeat("b", int(protocol.MaxAllowedFrameBytes)+8*1024),
+	)
+	_ = clientWS.Write(ctx, websocket.MessageText, []byte(oversized))
+	if _, err := serverConn.ReadEnvelope(ctx); err == nil {
+		t.Fatal("expected ReadEnvelope to reject frame exceeding MaxAllowedFrameBytes")
 	}
 }

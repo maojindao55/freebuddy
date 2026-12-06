@@ -5,6 +5,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import Ajv2020 from "ajv/dist/2020.js";
 
+import { MAX_FRAME_BYTES } from "@freebuddy/protocol/remote";
 import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
 import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
 import { projectMessageContent, SnapshotService } from "../../dist-electron/remote/snapshotService.js";
@@ -601,3 +602,74 @@ test("SnapshotService enforces UTF-8 byte limits and excludes legacy leading-und
     detach();
   }
 }));
+
+test("message.list dynamically splits oversized pages within MAX_FRAME_BYTES without dropping or duplicating messages", async () => {
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  try {
+    const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
+    const project = createProject({ name: "Projection", folders: [process.cwd()], primaryPath: process.cwd() });
+    createConversation({
+      id: "conv_projection",
+      title: "Projection",
+      agentId: "agent_projection",
+      agentName: "Agent",
+      adapter: "codex",
+      projectId: project.id,
+      ownerId: user.id
+    });
+
+    const expectedIds = [];
+    const longText = "超长对话消息测试内容".repeat(950); // ~28.5 KiB UTF-8 per message
+    for (let i = 0; i < 12; i += 1) {
+      const messageId = `m_budget_${String(i).padStart(2, "0")}`;
+      expectedIds.push(messageId);
+      appendMessage({
+        id: messageId,
+        conversationId: "conv_projection",
+        role: "assistant",
+        status: "done",
+        content: JSON.stringify([{ kind: "text", role: "assistant", content: longText }]),
+        agentId: "agent_projection",
+        agentName: "Agent",
+        adapter: "codex-acp"
+      });
+    }
+
+    const dispatcher = new AdminDispatcher(hostId, new SnapshotService(status, () => 0), () => Date.parse("2026-12-06T00:00:00.000Z"));
+    const collectedIds = [];
+    let cursor;
+    let pageCount = 0;
+
+    do {
+      const response = await dispatcher.dispatch({
+        v: 1,
+        type: "rpc.request",
+        id: `req_budget_${pageCount}`,
+        hostId,
+        sentAt: "2026-12-06T00:00:00.000Z",
+        payload: {
+          method: "message.list",
+          params: { conversationId: "conv_projection", limit: 50, ...(cursor ? { cursor } : {}) }
+        }
+      });
+      assert.ok(response);
+      assert.equal(response.payload.ok, true, JSON.stringify(response.payload));
+      const frameBytes = Buffer.byteLength(JSON.stringify(response), "utf8");
+      assert.ok(frameBytes <= MAX_FRAME_BYTES, `page ${pageCount} response frame exceeded MAX_FRAME_BYTES: ${frameBytes}`);
+      assert.equal(validateMessagePage(response.payload.result), true, JSON.stringify(validateMessagePage.errors));
+      for (const item of response.payload.result.items) {
+        collectedIds.push(item.messageId);
+      }
+      cursor = response.payload.result.nextCursor ?? undefined;
+      pageCount += 1;
+    } while (cursor);
+
+    assert.ok(pageCount >= 2, `expected multi-page split for >340 KiB conversation, got ${pageCount} page(s)`);
+    assert.deepEqual(collectedIds, expectedIds);
+  } finally {
+    database.close();
+    setDbForTest(null);
+  }
+});

@@ -7,7 +7,13 @@
  */
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
-import { activateDemoSession, getAppSession } from "../../services/appSession";
+import {
+  activateDemoSession,
+  deactivateDemoSession,
+  getAppSession,
+  isDemoSessionActive
+} from "../../services/appSession";
+import { createProfileClient } from "../../services/profileClient";
 import { ROUTES } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createPairingController, type PairingController, type PairingPageData } from "./controller";
@@ -46,6 +52,16 @@ Page({
     secretHint: "",
     claimLabel: "",
     showReset: false,
+    hasPendingScan: false,
+    loginInFlight: false,
+    loginError: "",
+    profileEnabled: false,
+    profileLoaded: false,
+    profileNickname: "",
+    profileAvatarUrl: "",
+    profileAvatarStatus: "",
+    profileSaving: false,
+    profileError: "",
     pairingIdField: "",
     secretField: "",
     manualExpanded: false
@@ -54,7 +70,11 @@ Page({
   controller: null as PairingController | null,
   unsubscribeTheme: null as (() => void) | null,
 
-  onLoad() {
+  onLoad(query?: Record<string, unknown>) {
+    const rawQuery = typeof query?.q === "string" && query.q.length > 0 ? query.q : null;
+    if (rawQuery !== null && isDemoSessionActive()) {
+      deactivateDemoSession();
+    }
     const session = getAppSession();
     this.controller = createPairingController({
       api: session.api,
@@ -62,6 +82,7 @@ Page({
       auth: session.auth,
       connection: session.connection,
       runtime: getPageRuntime(),
+      profileClient: createProfileClient({ api: session.api, environment: session.environment }),
       setData: (data) => {
         if (data.stage === "error" && data.message.includes("手动输入")) {
           this.setData({ ...data, manualExpanded: true });
@@ -70,6 +91,15 @@ Page({
         this.setData(data);
       }
     });
+    if (rawQuery !== null) {
+      let decoded = rawQuery;
+      try {
+        decoded = decodeURIComponent(rawQuery);
+      } catch {
+        // Keep rawQuery if malformed percent encoding; submitPayload will reject cleanly.
+      }
+      this.controller.submitPayload(decoded);
+    }
   },
 
   onShow() {
@@ -127,7 +157,37 @@ Page({
   },
 
   onLogin() {
-    getPageRuntime().reLaunch(ROUTES.login);
+    void this.controller?.loginAndContinue();
+  },
+
+  async onChooseAvatar(event: { readonly detail?: { readonly avatarUrl?: unknown } }) {
+    const tempPath = typeof event?.detail?.avatarUrl === "string" ? event.detail.avatarUrl : "";
+    if (!tempPath) return;
+    const api = getAppSession().api;
+    if (typeof api.readAvatarDataUrl !== "function") {
+      this.controller?.setProfileDraft({ error: "当前微信版本暂不支持头像读取" });
+      return;
+    }
+    try {
+      const dataUrl = await api.readAvatarDataUrl(tempPath);
+      this.controller?.setProfileDraft({ avatarDataUrl: dataUrl });
+    } catch (error) {
+      this.controller?.setProfileDraft({
+        error: error instanceof Error ? error.message : "头像读取失败，请更换图片后重试"
+      });
+    }
+  },
+
+  onNicknameInput(event: InputEventLike) {
+    this.controller?.setProfileDraft({
+      nickname: typeof event.detail.value === "string" ? event.detail.value : ""
+    });
+  },
+
+  onNicknameBlur(event: InputEventLike) {
+    this.controller?.setProfileDraft({
+      nickname: typeof event.detail.value === "string" ? event.detail.value : ""
+    });
   },
 
   onStartDemo() {

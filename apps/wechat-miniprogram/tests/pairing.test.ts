@@ -20,7 +20,8 @@ import { describe, test } from "node:test";
 
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
 import type { RequestOptions, RequestResult } from "../miniprogram/platform/wechatApi";
-import { buildPairingQrPayload } from "../miniprogram/protocol/index";
+import { buildPairingQrPayload, buildWeChatPairingQrPayload } from "../miniprogram/protocol/index";
+import { createProfileClient } from "../miniprogram/services/profileClient";
 import { createAuthSession } from "../miniprogram/services/authSession";
 import { createDevConnectController } from "../miniprogram/services/devConnect";
 import { createOperatorTokenSession } from "../miniprogram/services/adminSession";
@@ -954,5 +955,201 @@ describe("snapshot recovery after host selection", () => {
 
     home.stop();
     pairing.dispose();
+  });
+});
+
+describe("WeChat ordinary-link QR and optional pairing profile", () => {
+  test("admits official https://fb.okrd.cn/pair/v1 QR payload without changing configured Relay", async () => {
+    const f = fixture();
+    f.controller.start();
+
+    const officialQr = buildWeChatPairingQrPayload(PAIRING_ID, SECRET);
+    assert.equal(f.controller.submitPayload(officialQr), true);
+    await flush();
+
+    const state = f.last();
+    assert.equal(state.stage, "ready");
+    assert.equal(state.pairingId, PAIRING_ID);
+    assert.equal(state.hasCandidate, true);
+    assert.equal(state.computerName, "Fixture Mac");
+    assert.equal(state.canClaim, true);
+    assert.equal(JSON.stringify(state).includes(SECRET), false, "the secret must not enter page data");
+
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].url, "http://127.0.0.1:8080/v1/pairings/preview");
+  });
+
+  test("unauthenticated external scan stays in-place and previews after loginAndContinue()", async () => {
+    let token: string | null = null;
+    let loggedIn = false;
+    const authListeners = new Set<() => void>();
+    const requests: RequestOptions[] = [];
+    const renders: PairingPageData[] = [];
+    const runtime = createRecordingPageRuntime();
+
+    const controller = createPairingController({
+      api: {
+        request<T>(request: RequestOptions): Promise<RequestResult<T>> {
+          requests.push(request);
+          return defaultResponder(request) as Promise<RequestResult<T>>;
+        },
+        scanCode: () => Promise.resolve({ result: "" })
+      },
+      environment: resolveEnvironment({ envVersion: "develop", override: "local" }),
+      auth: {
+        getAccessToken: () => token,
+        subscribe(listener) {
+          authListeners.add(listener);
+          return () => {
+            authListeners.delete(listener);
+          };
+        },
+        async loginWithWeChat() {
+          loggedIn = true;
+          token = TOKEN;
+          for (const listener of [...authListeners]) {
+            listener();
+          }
+          return { ok: true, message: "" };
+        }
+      },
+      connection: {
+        setHostId: (hostId) => ({ hostId }),
+        getHostId: () => null,
+        connect: () => undefined
+      },
+      runtime,
+      setData: (data) => renders.push(data)
+    });
+
+    controller.start();
+    const officialQr = buildWeChatPairingQrPayload(PAIRING_ID, SECRET);
+    assert.equal(controller.submitPayload(officialQr), true);
+
+    const beforeLogin = renders.at(-1)!;
+    assert.equal(beforeLogin.hasCredential, false);
+    assert.equal(beforeLogin.hasPendingScan, true);
+    assert.equal(beforeLogin.hasCandidate, false);
+    assert.equal(requests.length, 0);
+    assert.equal(JSON.stringify(beforeLogin).includes(SECRET), false);
+
+    await controller.loginAndContinue();
+    await flush();
+
+    assert.equal(loggedIn, true);
+    assert.deepEqual(runtime.relaunches, [], "loginAndContinue must stay on pairing page without reLaunch");
+    const afterLogin = renders.at(-1)!;
+    assert.equal(afterLogin.hasCredential, true);
+    assert.equal(afterLogin.hasPendingScan, true);
+    assert.equal(afterLogin.hasCandidate, true);
+    assert.equal(afterLogin.stage, "ready");
+    assert.equal(afterLogin.computerName, "Fixture Mac");
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "http://127.0.0.1:8080/v1/pairings/preview");
+
+    controller.dispose();
+  });
+
+  test("dirty profile is saved with wechatCode before claim(), and moderation rejection preserves pairing secret", async () => {
+    const requests: RequestOptions[] = [];
+    const renders: PairingPageData[] = [];
+    const runtime = createRecordingPageRuntime();
+    const selectedHosts: Array<string | null> = [];
+    const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
+    let rejectModeration = true;
+
+    const api = {
+      async login() {
+        return { code: "fresh-wx-code-for-moderation" };
+      },
+      request<T>(request: RequestOptions): Promise<RequestResult<T>> {
+        requests.push(request);
+        if (request.url.endsWith("/v1/profile") && request.method === "GET") {
+          return Promise.resolve({
+            statusCode: 200,
+            data: { profile: null }
+          }) as Promise<RequestResult<T>>;
+        }
+        if (request.url.endsWith("/v1/profile") && request.method === "POST") {
+          if (rejectModeration) {
+            return Promise.resolve({
+              statusCode: 400,
+              data: {
+                code: "invalid_request",
+                message: "nickname rejected",
+                retryable: false,
+                details: { field: "nickname", reason: "content_rejected" }
+              }
+            }) as Promise<RequestResult<T>>;
+          }
+          return Promise.resolve({
+            statusCode: 200,
+            data: {
+              profile: {
+                nickname: "合规昵称",
+                avatarStatus: "none",
+                updatedAt: "2026-12-06T00:00:00.000Z"
+              }
+            }
+          }) as Promise<RequestResult<T>>;
+        }
+        return defaultResponder(request) as Promise<RequestResult<T>>;
+      },
+      scanCode: () => Promise.resolve({ result: "" })
+    };
+
+    const controller = createPairingController({
+      api,
+      environment,
+      auth: {
+        getAccessToken: () => TOKEN,
+        subscribe: () => () => undefined
+      },
+      connection: {
+        setHostId: (hostId) => {
+          selectedHosts.push(hostId);
+          return { hostId };
+        },
+        getHostId: () => selectedHosts.at(-1) ?? null,
+        connect: () => undefined
+      },
+      runtime,
+      profileClient: createProfileClient({ api, environment }),
+      setData: (data) => renders.push(data)
+    });
+
+    controller.start();
+    assert.equal(controller.submitPayload(buildWeChatPairingQrPayload(PAIRING_ID, SECRET)), true);
+    await flush();
+
+    assert.equal(renders.at(-1)!.profileEnabled, true);
+    assert.equal(renders.at(-1)!.profileLoaded, true);
+
+    controller.setProfileDraft({ nickname: "违规测试词" });
+    await controller.claim();
+
+    // Moderation failed before claim(): secret stays ready and /v1/pairings/claim was not called.
+    assert.equal(requests.filter((r) => r.url.endsWith("/v1/pairings/claim")).length, 0);
+    const rejectedState = renders.at(-1)!;
+    assert.equal(rejectedState.stage, "ready");
+    assert.equal(rejectedState.hasPendingScan, true);
+    assert.equal(rejectedState.hasCandidate, true);
+    assert.match(rejectedState.profileError, /未通过安全审核/);
+
+    // Fix nickname and retry claim().
+    rejectModeration = false;
+    controller.setProfileDraft({ nickname: "合规昵称" });
+    await controller.claim();
+
+    const profilePost = requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").at(-1);
+    assert.deepEqual(profilePost?.data, {
+      nickname: "合规昵称",
+      wechatCode: "fresh-wx-code-for-moderation"
+    });
+    assert.equal(requests.filter((r) => r.url.endsWith("/v1/pairings/claim")).length, 1);
+    assert.equal(renders.at(-1)!.stage, "claimed");
+    assert.deepEqual(selectedHosts, [HOST_ID]);
+
+    controller.dispose();
   });
 });

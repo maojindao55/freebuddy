@@ -29,6 +29,7 @@ import type { WechatApi } from "../../platform/wechatApi";
 import {
   parsePairingClaimRequest,
   parsePairingQrPayload,
+  type AvatarModerationStatus,
   type PairingClaimResponse,
   type PairingPreviewResponse,
   type RemoteId
@@ -39,6 +40,11 @@ import {
   type PairingFailure,
   type PairingFailureKind
 } from "../../services/pairingClient";
+import {
+  fetchProfileWithAuth,
+  saveProfileWithAuth,
+  type ProfileClient
+} from "../../services/profileClient";
 import { ROUTES } from "../../services/pageViews";
 import type { Tone } from "../../utils/view";
 
@@ -74,6 +80,17 @@ export interface PairingPageData {
   readonly claimLabel: string;
   /** True once there is something to clear (candidate, result or error). */
   readonly showReset: boolean;
+  /** True when a scanned QR candidate is waiting in memory for login confirmation. */
+  readonly hasPendingScan: boolean;
+  readonly loginInFlight: boolean;
+  readonly loginError: string;
+  readonly profileEnabled: boolean;
+  readonly profileLoaded: boolean;
+  readonly profileNickname: string;
+  readonly profileAvatarUrl: string;
+  readonly profileAvatarStatus: AvatarModerationStatus | "";
+  readonly profileSaving: boolean;
+  readonly profileError: string;
 }
 
 /** The minimum credential surface this page needs. `AuthSession` satisfies it. */
@@ -84,6 +101,7 @@ export interface PairingAuthSource {
   needsRefresh?(): boolean;
   refreshNow?(): Promise<boolean>;
   handleAuthRejected?(code: "unauthorized" | "forbidden"): Promise<boolean>;
+  loginWithWeChat?(): Promise<{ readonly ok: boolean; readonly message: string }>;
 }
 
 /** The minimum host-selection surface. `AdminConnection` satisfies it. */
@@ -95,7 +113,7 @@ export interface PairingHostTarget {
 }
 
 export interface PairingControllerOptions {
-  readonly api: Pick<WechatApi, "request" | "scanCode">;
+  readonly api: Pick<WechatApi, "request" | "scanCode"> & Partial<Pick<WechatApi, "login">>;
   readonly environment: ResolvedEnvironment;
   readonly auth: PairingAuthSource;
   readonly connection: PairingHostTarget;
@@ -103,6 +121,15 @@ export interface PairingControllerOptions {
   readonly setData: (data: PairingPageData) => void;
   /** Test seam; production always builds the client from the environment table. */
   readonly client?: PairingClient;
+  /** Optional profile client; omitted in isolated unit tests that assert pairing HTTP counts. */
+  readonly profileClient?: ProfileClient;
+}
+
+export interface PairingProfileDraft {
+  readonly nickname?: string;
+  readonly avatarDataUrl?: string;
+  readonly clearAvatar?: boolean;
+  readonly error?: string;
 }
 
 export interface PairingController {
@@ -115,6 +142,10 @@ export interface PairingController {
   submitPayload(raw: string): boolean;
   /** Manual path: pairing id + high-entropy secret. */
   submitManual(pairingId: string, secret: string): boolean;
+  /** Logs in with WeChat in place when possible, preserving a scanned QR candidate. */
+  loginAndContinue(): Promise<void>;
+  /** Updates optional avatar/nickname draft shown during pairing confirmation. */
+  setProfileDraft(draft: PairingProfileDraft): void;
   claim(): Promise<void>;
   retry(): Promise<void>;
   enterHost(): void;
@@ -165,6 +196,18 @@ export function createPairingController(options: PairingControllerOptions): Pair
   let transientMessage = "";
   let transientTone: Tone = "neutral";
   let unsubscribeAuth: (() => void) | null = null;
+  let loginInFlight = false;
+  let loginError = "";
+  let profileLoaded = false;
+  let profileNickname = "";
+  let profileAvatarUrl = "";
+  let profileAvatarStatus: AvatarModerationStatus | "" = "";
+  let savedNickname = "";
+  let savedAvatarUrl = "";
+  let profileDirty = false;
+  let profileSaving = false;
+  let profileError = "";
+  let profileLoadPromise: Promise<void> | null = null;
 
   function isWechatMode(): boolean {
     return auth.getState ? auth.getState().mode === "wechat" : true;
@@ -223,7 +266,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
       hasClaimedHost: claimedHost !== null,
       canScan: !disposed && credential && !scanning && !claimInFlight,
       canSubmit: !disposed && credential && !claimInFlight,
-      canClaim: !disposed && !claimInFlight && candidate !== null && preview !== null && credential,
+      canClaim: !disposed && !claimInFlight && !profileSaving && candidate !== null && preview !== null && credential,
       canRetry:
         !disposed &&
         !claimInFlight &&
@@ -234,13 +277,27 @@ export function createPairingController(options: PairingControllerOptions): Pair
       canEnterHost:
         !disposed && credential && stage === "claimed" && claimedHost !== null && connection.getHostId() === claimedHost.hostId,
       hasCredential: credential,
-      credentialMessage: credential ? "" : "微信登录后，就能连接你的电脑。",
+      credentialMessage: credential
+        ? ""
+        : candidate !== null
+          ? "已识别电脑配对二维码，微信登录后即可确认连接。"
+          : "微信登录后，就能连接你的电脑。",
       relayBaseUrl: client.httpBaseUrl,
       expiryHint:
         "配对默认 5 分钟内有效。客户端无法从扫码载荷读取确切到期时间；过期后请让桌面端重新生成二维码。",
       secretHint: "secret 只用于本次 claim，不写入页面数据、存储或日志，提交后立即从内存清除。",
-      claimLabel: claimInFlight ? "正在连接…" : "连接这台电脑",
-      showReset: stage !== "idle"
+      claimLabel: profileSaving ? "正在保存资料…" : claimInFlight ? "正在连接…" : "连接这台电脑",
+      showReset: stage !== "idle",
+      hasPendingScan: candidate !== null,
+      loginInFlight,
+      loginError,
+      profileEnabled: options.profileClient !== undefined,
+      profileLoaded,
+      profileNickname,
+      profileAvatarUrl,
+      profileAvatarStatus,
+      profileSaving,
+      profileError
     };
   }
 
@@ -309,6 +366,29 @@ export function createPairingController(options: PairingControllerOptions): Pair
     return request;
   }
 
+  function loadProfile(): Promise<void> {
+    if (!options.profileClient || !hasCredential()) return Promise.resolve();
+    if (profileLoadPromise) return profileLoadPromise;
+    const profileClient = options.profileClient;
+    const req = (async () => {
+      const outcome = await fetchProfileWithAuth(auth, profileClient);
+      if (disposed) return;
+      if (outcome.ok && !profileDirty) {
+        savedNickname = outcome.value.profile?.nickname ?? "";
+        savedAvatarUrl = outcome.value.profile?.avatarDataUrl ?? "";
+        profileNickname = savedNickname;
+        profileAvatarUrl = savedAvatarUrl;
+        profileAvatarStatus = outcome.value.profile?.avatarStatus ?? "";
+      }
+      profileLoaded = true;
+    })().finally(() => {
+      if (profileLoadPromise === req) profileLoadPromise = null;
+      render();
+    });
+    profileLoadPromise = req;
+    return req;
+  }
+
   function acceptCandidate(pairingId: string, secret: string): void {
     candidate = { pairingId, secret };
     preview = null;
@@ -317,8 +397,14 @@ export function createPairingController(options: PairingControllerOptions): Pair
     failure = null;
     transientMessage = "";
     transientTone = "neutral";
+    profileError = "";
     stage = "ready";
-    if (hasCredential()) void checkComputer();
+    if (hasCredential()) {
+      void checkComputer();
+      if (options.profileClient) {
+        void loadProfile();
+      }
+    }
   }
 
   function clearAll(): void {
@@ -330,6 +416,10 @@ export function createPairingController(options: PairingControllerOptions): Pair
     failure = null;
     transientMessage = "";
     transientTone = "neutral";
+    loginError = "";
+    profileError = "";
+    profileDirty = false;
+    profileSaving = false;
     stage = "idle";
   }
 
@@ -429,8 +519,61 @@ export function createPairingController(options: PairingControllerOptions): Pair
       }
     },
 
+    async loginAndContinue() {
+      if (disposed || loginInFlight) {
+        return;
+      }
+      if (!auth.loginWithWeChat) {
+        runtime.reLaunch(ROUTES.login);
+        return;
+      }
+      loginInFlight = true;
+      loginError = "";
+      render();
+      try {
+        const outcome = await auth.loginWithWeChat();
+        if (disposed) return;
+        if (!outcome.ok) {
+          loginError = outcome.message || "微信登录失败，请稍后重试。";
+          return;
+        }
+        loginError = "";
+        if (candidate !== null && hasCredential()) {
+          void checkComputer();
+          if (options.profileClient) {
+            void loadProfile();
+          }
+        }
+      } finally {
+        loginInFlight = false;
+        render();
+      }
+    },
+
+    setProfileDraft(draft) {
+      if (disposed || claimInFlight || profileSaving) {
+        return;
+      }
+      profileError = draft.error ?? "";
+      if (draft.nickname !== undefined) {
+        profileNickname = draft.nickname;
+        profileDirty = true;
+      }
+      if (draft.avatarDataUrl !== undefined) {
+        profileAvatarUrl = draft.avatarDataUrl;
+        profileAvatarStatus = "";
+        profileDirty = true;
+      } else if (draft.clearAvatar) {
+        profileAvatarUrl = "";
+        profileAvatarStatus = "none";
+        profileDirty = true;
+      }
+      profileLoaded = true;
+      render();
+    },
+
     async claim() {
-      if (disposed || claimInFlight || candidate === null) {
+      if (disposed || claimInFlight || profileSaving || candidate === null) {
         return;
       }
       if (!isWechatMode()) {
@@ -461,6 +604,45 @@ export function createPairingController(options: PairingControllerOptions): Pair
       await previewRequest;
       const confirmedComputer = preview;
       if (disposed || claimInFlight || pending !== candidate || confirmedComputer === null) return;
+
+      const trimmedDraftNick = profileNickname.trim();
+      const nickChanged = trimmedDraftNick !== savedNickname;
+      const avatarChanged = profileAvatarUrl !== savedAvatarUrl;
+      if (options.profileClient && profileDirty && (nickChanged || avatarChanged)) {
+        profileSaving = true;
+        profileError = "";
+        render();
+        const saveOutcome = await saveProfileWithAuth(
+          auth,
+          typeof options.api.login === "function" ? { login: options.api.login.bind(options.api) } : undefined,
+          options.profileClient,
+          {
+            ...(nickChanged ? { nickname: trimmedDraftNick } : {}),
+            ...(avatarChanged
+              ? profileAvatarUrl
+                ? { avatarDataUrl: profileAvatarUrl }
+                : { clearAvatar: true }
+              : {})
+          }
+        );
+        profileSaving = false;
+        if (disposed || pending !== candidate) {
+          render();
+          return;
+        }
+        if (!saveOutcome.ok) {
+          profileError = saveOutcome.failure.message;
+          stage = "ready";
+          render();
+          return;
+        }
+        savedNickname = saveOutcome.value.profile?.nickname ?? "";
+        savedAvatarUrl = saveOutcome.value.profile?.avatarDataUrl ?? "";
+        profileNickname = savedNickname;
+        profileAvatarUrl = savedAvatarUrl;
+        profileAvatarStatus = saveOutcome.value.profile?.avatarStatus ?? "";
+        profileDirty = false;
+      }
 
       claimInFlight = true;
       stage = "claiming";

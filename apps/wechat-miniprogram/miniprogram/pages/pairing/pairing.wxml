@@ -2,9 +2,14 @@
 <view class="page onboarding-page">
   <view class="card onboarding-card">
     <block wx:if="{{!hasCredential}}">
-      <text class="title">连接电脑</text>
+      <text class="title">{{hasPendingScan ? '登录后确认连接' : '连接电脑'}}</text>
       <text class="muted onboarding-copy">{{credentialMessage}}</text>
-      <button class="btn btn--primary" bindtap="onLogin">微信登录</button>
+      <view wx:if="{{loginError}}" class="callout callout--error pairing-callout">
+        <text>{{loginError}}</text>
+      </view>
+      <button class="btn btn--primary" disabled="{{loginInFlight}}" bindtap="onLogin">
+        {{loginInFlight ? '正在微信登录…' : (hasPendingScan ? '微信登录并连接' : '微信登录')}}
+      </button>
     </block>
     <block wx:elif="{{hasClaimedHost}}">
       <text class="title">{{title}}</text>
@@ -28,6 +33,38 @@
       <text class="title">{{title}}</text>
       <text class="pairing-computer">{{computerName}}</text>
       <text class="muted onboarding-copy">{{message}}</text>
+      <view wx:if="{{profileEnabled && profileLoaded}}" class="pairing-profile-box">
+        <text class="pairing-profile-heading">在电脑端展示你的头像和昵称（可选）</text>
+        <view class="pairing-profile-row">
+          <button
+            class="pairing-avatar-btn"
+            open-type="chooseAvatar"
+            bindchooseavatar="onChooseAvatar"
+          >
+            <image
+              wx:if="{{profileAvatarUrl}}"
+              class="pairing-avatar-img"
+              mode="aspectFill"
+              src="{{profileAvatarUrl}}"
+            />
+            <text wx:else class="pairing-avatar-placeholder">选头像</text>
+          </button>
+          <input
+            class="input pairing-nickname-input"
+            type="nickname"
+            maxlength="64"
+            placeholder-class="input-placeholder"
+            placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+            placeholder="点击输入昵称（可选）"
+            value="{{profileNickname}}"
+            bindinput="onNicknameInput"
+            bindblur="onNicknameBlur"
+          />
+        </view>
+        <view wx:if="{{profileError}}" class="callout callout--error pairing-callout">
+          <text>{{profileError}}</text>
+        </view>
+      </view>
       <button class="btn btn--primary" disabled="{{!canClaim}}" bindtap="onClaim">{{claimLabel}}</button>
       <button class="btn btn--ghost" bindtap="onReset">取消</button>
     </block>

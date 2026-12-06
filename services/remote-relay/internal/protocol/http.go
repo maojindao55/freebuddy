@@ -1,19 +1,35 @@
 package protocol
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
+)
+
+const (
+	MaxProfileAvatarBytes        = 49152
+	MaxProfileAvatarDataURLChars = 65536
+	MaxProfileAvatarDimension    = 512
 )
 
 var (
 	pairingSecretRegex      = regexp.MustCompile(`^[A-Za-z0-9_-]{43,86}$`)
 	pairingSecretHashRegex  = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	pairingDisplayCodeRegex = regexp.MustCompile(`^[A-Z0-9]{8,12}$`)
+	avatarDataURLRegex      = regexp.MustCompile(`^data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$`)
+	requestNonceRegex       = regexp.MustCompile(`^[A-Za-z0-9_-]{16,64}$`)
 )
 
 // WeChatAuthRequest represents the companion HTTP request body for POST /v1/auth/wechat.
@@ -282,6 +298,221 @@ func (r *PairingClaimResponse) Validate() error {
 		return fmt.Errorf("displayName length %d out of bounds [1, 120]", len(r.DisplayName))
 	}
 	return nil
+}
+
+// OwnerProfile represents the authorized owner's display profile.
+// Corresponds to common.schema.json#/$defs/OwnerProfile.
+type OwnerProfile struct {
+	Nickname      string `json:"nickname,omitempty"`
+	AvatarDataURL string `json:"avatarDataUrl,omitempty"`
+	AvatarStatus  string `json:"avatarStatus,omitempty"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+// OwnerProfileResponse represents the companion HTTP response body for GET/POST /v1/profile and POST /v1/hosts/owner-profile.
+type OwnerProfileResponse struct {
+	Profile *OwnerProfile `json:"profile"`
+}
+
+// OwnerProfileUpdateRequest represents the companion HTTP request body for POST /v1/profile.
+type OwnerProfileUpdateRequest struct {
+	Nickname      *string `json:"nickname,omitempty"`
+	AvatarDataURL *string `json:"avatarDataUrl,omitempty"`
+	ClearAvatar   bool    `json:"clearAvatar,omitempty"`
+	WeChatCode    string  `json:"wechatCode,omitempty"`
+}
+
+// HostOwnerProfileRequest represents the host-signed companion HTTP request body for POST /v1/hosts/owner-profile.
+type HostOwnerProfileRequest struct {
+	HostID    string `json:"hostId"`
+	KeyID     string `json:"keyId"`
+	Timestamp string `json:"timestamp"`
+	Nonce     string `json:"nonce"`
+	Proof     string `json:"proof"`
+}
+
+func validateProfileNickname(nickname string, allowEmpty bool) error {
+	if !utf8.ValidString(nickname) {
+		return fmt.Errorf("nickname must be valid UTF-8")
+	}
+	runes := utf8.RuneCountInString(nickname)
+	if !allowEmpty && runes < 1 {
+		return fmt.Errorf("nickname must not be empty")
+	}
+	if runes > 64 {
+		return fmt.Errorf("nickname length %d out of bounds (max 64)", runes)
+	}
+	for _, ch := range nickname {
+		if ch < 0x20 || ch == 0x7f {
+			return fmt.Errorf("nickname contains invalid control characters")
+		}
+	}
+	return nil
+}
+
+// Validate validates OwnerProfile against common.schema.json constraints.
+func (p *OwnerProfile) Validate() error {
+	if p.Nickname != "" {
+		if err := validateProfileNickname(p.Nickname, false); err != nil {
+			return err
+		}
+	}
+	if p.AvatarDataURL != "" {
+		if len(p.AvatarDataURL) > MaxProfileAvatarDataURLChars || !avatarDataURLRegex.MatchString(p.AvatarDataURL) {
+			return fmt.Errorf("invalid avatarDataUrl")
+		}
+	}
+	if p.AvatarStatus != "" {
+		switch p.AvatarStatus {
+		case "none", "pending", "approved", "rejected":
+		default:
+			return fmt.Errorf("invalid avatarStatus %q", p.AvatarStatus)
+		}
+	}
+	if !timestampRegex.MatchString(p.UpdatedAt) {
+		return fmt.Errorf("invalid updatedAt %q: must match Timestamp pattern", p.UpdatedAt)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, p.UpdatedAt); err != nil {
+		return fmt.Errorf("invalid updatedAt %q: %w", p.UpdatedAt, err)
+	}
+	return nil
+}
+
+// Validate validates OwnerProfileResponse against http.schema.json constraints.
+func (r *OwnerProfileResponse) Validate() error {
+	if r.Profile != nil {
+		return r.Profile.Validate()
+	}
+	return nil
+}
+
+// Validate validates OwnerProfileUpdateRequest against http.schema.json constraints.
+func (r *OwnerProfileUpdateRequest) Validate() error {
+	if r.Nickname != nil {
+		if err := validateProfileNickname(*r.Nickname, true); err != nil {
+			return err
+		}
+	}
+	if r.AvatarDataURL != nil {
+		if _, _, err := DecodeAndValidateAvatarDataURL(*r.AvatarDataURL); err != nil {
+			return err
+		}
+	}
+	if len(r.WeChatCode) > 256 {
+		return fmt.Errorf("wechatCode length %d out of bounds (max 256)", len(r.WeChatCode))
+	}
+	return nil
+}
+
+// Validate validates HostOwnerProfileRequest against http.schema.json constraints.
+func (r *HostOwnerProfileRequest) Validate() error {
+	if !remoteIDRegex.MatchString(r.HostID) {
+		return fmt.Errorf("invalid hostId %q: must match RemoteId pattern", r.HostID)
+	}
+	if !remoteIDRegex.MatchString(r.KeyID) {
+		return fmt.Errorf("invalid keyId %q: must match RemoteId pattern", r.KeyID)
+	}
+	if !timestampRegex.MatchString(r.Timestamp) {
+		return fmt.Errorf("invalid timestamp %q: must match Timestamp pattern", r.Timestamp)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.Timestamp); err != nil {
+		return fmt.Errorf("invalid timestamp %q: %w", r.Timestamp, err)
+	}
+	if !requestNonceRegex.MatchString(r.Nonce) {
+		return fmt.Errorf("invalid nonce")
+	}
+	if !ed25519SignatureRegex.MatchString(r.Proof) {
+		return fmt.Errorf("invalid proof")
+	}
+	return nil
+}
+
+// DecodeAndValidateAvatarDataURL parses a bounded JPEG/PNG/WebP base64 data URL,
+// verifies its decoded binary image signature and dimensions (<= 512x512), and checks
+// that the declared MIME type matches the actual image format.
+func DecodeAndValidateAvatarDataURL(dataURL string) (string, []byte, error) {
+	if len(dataURL) == 0 || len(dataURL) > MaxProfileAvatarDataURLChars {
+		return "", nil, fmt.Errorf("avatarDataUrl length %d out of bounds", len(dataURL))
+	}
+	matches := avatarDataURLRegex.FindStringSubmatch(dataURL)
+	if len(matches) != 3 {
+		return "", nil, fmt.Errorf("avatarDataUrl must be a base64 JPEG, PNG, or WebP data URL")
+	}
+	declaredSubtype := matches[1]
+	raw, err := base64.StdEncoding.DecodeString(matches[2])
+	if err != nil {
+		return "", nil, fmt.Errorf("avatarDataUrl contains invalid base64: %w", err)
+	}
+	if len(raw) == 0 || len(raw) > MaxProfileAvatarBytes {
+		return "", nil, fmt.Errorf("avatar image byte size %d out of bounds [1, %d]", len(raw), MaxProfileAvatarBytes)
+	}
+
+	var width, height int
+	var detectedSubtype string
+	if isWebPHeader(raw) {
+		w, h, err := decodeWebPDimensions(raw)
+		if err != nil {
+			return "", nil, err
+		}
+		width, height = w, h
+		detectedSubtype = "webp"
+	} else {
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
+		if err != nil {
+			return "", nil, fmt.Errorf("avatar image is invalid or unsupported: %w", err)
+		}
+		width, height = cfg.Width, cfg.Height
+		detectedSubtype = strings.ToLower(format)
+	}
+
+	if detectedSubtype != declaredSubtype {
+		return "", nil, fmt.Errorf("avatar image format %q does not match declared subtype %q", detectedSubtype, declaredSubtype)
+	}
+	if width <= 0 || height <= 0 || width > MaxProfileAvatarDimension || height > MaxProfileAvatarDimension {
+		return "", nil, fmt.Errorf("avatar dimensions %dx%d exceed %dx%d", width, height, MaxProfileAvatarDimension, MaxProfileAvatarDimension)
+	}
+	return "image/" + declaredSubtype, raw, nil
+}
+
+func isWebPHeader(raw []byte) bool {
+	return len(raw) >= 12 && string(raw[0:4]) == "RIFF" && string(raw[8:12]) == "WEBP"
+}
+
+func decodeWebPDimensions(raw []byte) (int, int, error) {
+	if !isWebPHeader(raw) || len(raw) < 20 {
+		return 0, 0, fmt.Errorf("invalid WebP header")
+	}
+	riffSize := binary.LittleEndian.Uint32(raw[4:8])
+	if uint64(riffSize)+8 > uint64(len(raw)) {
+		return 0, 0, fmt.Errorf("truncated WebP container")
+	}
+	chunk := string(raw[12:16])
+	switch chunk {
+	case "VP8 ":
+		if len(raw) < 30 || raw[23] != 0x9d || raw[24] != 0x01 || raw[25] != 0x2a {
+			return 0, 0, fmt.Errorf("invalid WebP VP8 frame")
+		}
+		w := int(binary.LittleEndian.Uint16(raw[26:28]) & 0x3fff)
+		h := int(binary.LittleEndian.Uint16(raw[28:30]) & 0x3fff)
+		return w, h, nil
+	case "VP8L":
+		if len(raw) < 25 || raw[20] != 0x2f {
+			return 0, 0, fmt.Errorf("invalid WebP VP8L frame")
+		}
+		bits := binary.LittleEndian.Uint32(raw[21:25])
+		w := int(bits&0x3fff) + 1
+		h := int((bits>>14)&0x3fff) + 1
+		return w, h, nil
+	case "VP8X":
+		if len(raw) < 30 {
+			return 0, 0, fmt.Errorf("invalid WebP VP8X chunk")
+		}
+		w := (int(raw[24]) | int(raw[25])<<8 | int(raw[26])<<16) + 1
+		h := (int(raw[27]) | int(raw[28])<<8 | int(raw[29])<<16) + 1
+		return w, h, nil
+	default:
+		return 0, 0, fmt.Errorf("unsupported WebP chunk %q", chunk)
+	}
 }
 
 // GeneratePairingID generates a random pairing ID matching RemoteId.

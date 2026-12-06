@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import test from "node:test";
 
+import { createPrivateKey, createPublicKey, verify } from "node:crypto";
 import {
   RemoteCredentialsUnavailableError,
   RelayClient,
@@ -11,15 +12,18 @@ import {
   buildHostStatusChangedFrame,
   cancelPairing,
   calculateReconnectDelay,
+  createFetchHostOwnerProfilePoster,
   createFetchPairingCancelPoster,
   createFetchPairingStartPoster,
   createPairingStartSession,
+  hostOwnerProfileUrl,
   PairingOperationGuard,
   RemotePairingError,
   pairingSecretHash,
   pairingCancelUrl,
   pairingStartUrl,
   refreshPairing,
+  signHostOwnerProfileRequest,
   signPairingCancel,
   signHostChallenge,
   startPairing,
@@ -1004,4 +1008,54 @@ test("host status publisher enforces v1 ID, text, count, timestamp, and allowlis
   assert.throws(() => buildHostStatusChangedFrame({ ...valid, activeTerminalCount: 1_001 }, 0));
   assert.throws(() => buildHostStatusChangedFrame({ ...valid, serverTime: "2026-09-01T10:00:00Z", token: "must-not-leak" }, 0));
   assert.throws(() => buildHostStatusChangedFrame({ ...valid, serverTime: "not-a-timestamp" }, 0));
+});
+
+test("official relay generates WeChat link QR and host owner-profile request signs canonical payload", async () => {
+  const keys = JSON.parse(fs.readFileSync("protocol/remote/v1/fixtures/signing/keys.json", "utf8"));
+  const signing = JSON.parse(fs.readFileSync("protocol/remote/v1/fixtures/signing/pairing-start-canonical.json", "utf8"));
+  const httpResponse = JSON.parse(fs.readFileSync("protocol/remote/v1/fixtures/http/valid/pairing.start.response.json", "utf8"));
+  const credentials = {
+    hostId: signing.hostId,
+    keyId: signing.keyId,
+    publicKey: keys.publicKeyRawBase64url,
+    encryptedPrivateKey: Buffer.from(keys.privateKeyPkcs8DerBase64).toString("base64")
+  };
+
+  const session = createPairingStartSession(new MemoryStorage(), credentials, "Official Mac", {
+    randomBytes: () => Buffer.from(signing.secret, "base64url")
+  });
+  const material = await startPairing(
+    "wss://fb.okrd.cn/v1/ws/host",
+    session,
+    async () => httpResponse.body,
+    () => Date.parse("2026-09-01T10:00:00.000Z")
+  );
+  assert.equal(
+    material.qrPayload,
+    `https://fb.okrd.cn/pair/v1?pairingId=pair_fixture_001&secret=${signing.secret}`
+  );
+  assert.equal(hostOwnerProfileUrl("wss://fb.okrd.cn/v1/ws/host").toString(), "https://fb.okrd.cn/v1/hosts/owner-profile");
+
+  const req = signHostOwnerProfileRequest(new MemoryStorage(), credentials, {
+    now: Date.parse("2026-09-01T10:00:00.000Z"),
+    nonce: "nonce_0123456789abcdef"
+  });
+  const canonical = `freebuddy-remote-host-owner-profile-v1\nhostId:${req.hostId}\nkeyId:${req.keyId}\ntimestamp:${req.timestamp}\nnonce:${req.nonce}\n`;
+  const publicKey = createPublicKey({
+    key: Buffer.from(keys.publicKeySpkiDerBase64, "base64"),
+    format: "der",
+    type: "spki"
+  });
+  assert.equal(verify(null, Buffer.from(canonical, "utf8"), publicKey, Buffer.from(req.proof, "base64url")), true);
+
+  const poster = createFetchHostOwnerProfilePoster(async (url, init) => {
+    assert.equal(url.toString(), "https://fb.okrd.cn/v1/hosts/owner-profile");
+    assert.equal(init.method, "POST");
+    return new Response(JSON.stringify({ profile: { nickname: "Alice", updatedAt: "2026-09-01T10:00:00.000Z" } }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    });
+  });
+  const res = await poster(hostOwnerProfileUrl("wss://fb.okrd.cn/v1/ws/host"), req);
+  assert.equal(res.profile.nickname, "Alice");
 });

@@ -9,6 +9,7 @@
  * with redacted messages, and does not interpret payloads, status codes or business errors.
  */
 
+import { MAX_PROFILE_AVATAR_BYTES, MAX_PROFILE_AVATAR_DATA_URL_CHARS } from "../protocol/index";
 import { safeMessage } from "../utils/redact";
 
 export type HttpMethod = "GET" | "POST";
@@ -135,6 +136,8 @@ export interface WechatApi {
     | Promise<RandomValuesResult>
     | RandomValuesResult
     | undefined;
+  /** Compresses and reads a chosen avatar temp file into a bounded JPEG/PNG/WebP data URL. */
+  readAvatarDataUrl?(tempFilePath: string): Promise<string>;
 }
 
 function isArrayBufferLike(value: unknown): value is ArrayBuffer {
@@ -282,6 +285,33 @@ export interface WechatLike {
   getAccountInfoSync(): { miniProgram?: { envVersion?: string } };
   /** Optional on old base libraries; typed from the WeChat SDK. */
   getRandomValues?(option: { length: number }): unknown;
+  compressImage?(option: {
+    src: string;
+    quality?: number;
+    compressedWidth?: number;
+    compressedHeight?: number;
+    success?: (result: { tempFilePath: string }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  getFileSystemManager?(): {
+    readFile(option: {
+      filePath: string;
+      encoding?: string;
+      success?: (result: { data: string | ArrayBuffer }) => void;
+      fail?: (error: { errMsg: string }) => void;
+    }): void;
+  };
+}
+
+function base64ByteLength(base64: string): number {
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  return Math.floor((base64.length * 3) / 4) - padding;
+}
+
+function detectAvatarMime(base64: string): "image/jpeg" | "image/png" | "image/webp" {
+  if (base64.startsWith("iVBORw0KGgo")) return "image/png";
+  if (base64.startsWith("UklGR")) return "image/webp";
+  return "image/jpeg";
 }
 
 function toError(cause: unknown): Error {
@@ -468,6 +498,62 @@ export function createWechatApi(host: WechatLike): WechatApi {
       return envVersion === "develop" || envVersion === "trial" ? envVersion : "release";
     },
 
-    getRandomValues: getWechatRandomValues(host)
+    getRandomValues: getWechatRandomValues(host),
+
+    readAvatarDataUrl:
+      typeof host.getFileSystemManager === "function"
+        ? async (tempFilePath: string): Promise<string> => {
+            if (typeof tempFilePath !== "string" || tempFilePath.trim().length === 0) {
+              throw new Error("未选择有效的头像文件");
+            }
+            const compressOnce = (src: string, quality: number, size: number): Promise<string> => {
+              if (typeof host.compressImage !== "function") {
+                return Promise.resolve(src);
+              }
+              return new Promise<string>((resolve) => {
+                host.compressImage!({
+                  src,
+                  quality,
+                  compressedWidth: size,
+                  compressedHeight: size,
+                  success: (res) => resolve(typeof res?.tempFilePath === "string" && res.tempFilePath ? res.tempFilePath : src),
+                  fail: () => resolve(src)
+                });
+              });
+            };
+            const readBase64 = (filePath: string): Promise<string> =>
+              new Promise<string>((resolve, reject) => {
+                host.getFileSystemManager!().readFile({
+                  filePath,
+                  encoding: "base64",
+                  success: (res) => {
+                    if (typeof res?.data !== "string" || res.data.length === 0) {
+                      reject(new Error("无法读取头像图片数据"));
+                      return;
+                    }
+                    resolve(res.data.replace(/\s+/g, ""));
+                  },
+                  fail: (err) => reject(toError(err))
+                });
+              });
+
+            const firstPath = await compressOnce(tempFilePath, 72, 160);
+            let b64 = await readBase64(firstPath);
+            if (base64ByteLength(b64) > MAX_PROFILE_AVATAR_BYTES) {
+              const secondPath = await compressOnce(tempFilePath, 40, 128);
+              b64 = await readBase64(secondPath);
+            }
+            if (
+              base64ByteLength(b64) > MAX_PROFILE_AVATAR_BYTES ||
+              b64.length + 24 > MAX_PROFILE_AVATAR_DATA_URL_CHARS
+            ) {
+              throw new Error("头像图片过大，请选择较小的图片");
+            }
+            if (!/^[A-Za-z0-9+/=]+$/.test(b64)) {
+              throw new Error("头像图片格式无效");
+            }
+            return `data:${detectAvatarMime(b64)};base64,${b64}`;
+          }
+        : undefined
   };
 }

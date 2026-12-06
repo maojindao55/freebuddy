@@ -128,6 +128,13 @@
     <view class="account-hero">
       <view class="account-shield-box account-shield-box--{{identityTone}}">
         <image
+          wx:if="{{profileAvatarUrl}}"
+          class="account-avatar-img"
+          mode="aspectFill"
+          src="{{profileAvatarUrl}}"
+        />
+        <image
+          wx:else
           class="account-shield-icon"
           mode="aspectFit"
           src="/assets/icons/shield-{{identityTone}}-{{theme}}.png"
@@ -141,6 +148,59 @@
         <view class="account-hero__detail" wx:if="{{identityDetail}}">{{identityDetail}}</view>
       </view>
     </view>
+
+    <block wx:if="{{canEditProfile}}">
+      <view class="account-divider" />
+      <view class="account-row" hover-class="account-row--hover" bindtap="onToggleProfileEditor">
+        <view class="row-main">
+          <view class="account-row__title">展示头像与昵称</view>
+          <view class="account-row__desc">
+            {{profileAvatarStatus === 'pending' ? '头像正在审核中，审核通过后同步至电脑端' : profileAvatarStatus === 'rejected' ? '上次上传的头像未通过审核，请更换后重新保存' : '设置在电脑端「设置 → 手机」显示的头像和昵称'}}
+          </view>
+        </view>
+        <text class="settings-action-hint">{{profileEditorExpanded ? '收起' : '编辑'}}</text>
+      </view>
+
+      <view wx:if="{{profileEditorExpanded}}" class="account-profile-editor">
+        <view class="account-profile-row">
+          <button
+            class="account-avatar-picker"
+            open-type="chooseAvatar"
+            bindchooseavatar="onChooseAvatar"
+          >
+            <image
+              wx:if="{{profileAvatarUrl}}"
+              class="account-avatar-picker__img"
+              mode="aspectFill"
+              src="{{profileAvatarUrl}}"
+            />
+            <text wx:else class="account-avatar-picker__placeholder">选头像</text>
+          </button>
+          <input
+            class="input account-nickname-input"
+            type="nickname"
+            maxlength="64"
+            placeholder-class="input-placeholder"
+            placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+            placeholder="输入昵称"
+            value="{{profileNickname}}"
+            bindinput="onNicknameInput"
+            bindblur="onNicknameBlur"
+          />
+        </view>
+        <view class="callout callout--error account-profile-feedback" wx:if="{{profileError}}">
+          <text>{{profileError}}</text>
+        </view>
+        <view class="callout callout--ok account-profile-feedback" wx:elif="{{profileNotice}}">
+          <text>{{profileNotice}}</text>
+        </view>
+        <button
+          class="btn btn--primary btn--sm"
+          disabled="{{profileSaving || !profileDirty}}"
+          bindtap="onSaveProfile"
+        >{{profileSaving ? '正在保存…' : '保存资料'}}</button>
+      </view>
+    </block>
 
     <block wx:if="{{needsRelogin}}">
       <view class="account-divider" />

@@ -27,12 +27,15 @@ type Config struct {
 	SQLitePath string
 
 	// Authentication (Production)
-	WeChatAPIBaseURL   string
-	WeChatAppID        string
-	WeChatAppSecret    string
-	AdminOpenID        string
-	WeChatPublicSignIn bool
-	TokenHashPepper    string
+	WeChatAPIBaseURL     string
+	WeChatAppID          string
+	WeChatAppSecret      string
+	AdminOpenID          string
+	WeChatPublicSignIn   bool
+	WeChatMsgPushToken   string
+	WeChatQRVerifyFilename string
+	WeChatQRVerifyContent  string
+	TokenHashPepper      string
 
 	// Development / POC Mode
 	DevAuthMode       bool
@@ -152,6 +155,15 @@ func LoadFromEnv() (Config, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("invalid WECHAT_PUBLIC_SIGNIN: expected a boolean")
 		}
+	}
+	if v := os.Getenv("WECHAT_MSG_PUSH_TOKEN"); v != "" {
+		cfg.WeChatMsgPushToken = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("WECHAT_QR_VERIFY_FILENAME"); v != "" {
+		cfg.WeChatQRVerifyFilename = strings.TrimSpace(v)
+	}
+	if v := os.Getenv("WECHAT_QR_VERIFY_CONTENT"); v != "" {
+		cfg.WeChatQRVerifyContent = v
 	}
 	if v := os.Getenv("TOKEN_HASH_PEPPER"); v != "" {
 		cfg.TokenHashPepper = v
@@ -504,6 +516,14 @@ func (c *Config) Validate() error {
 	if c.PairingRetention < 0 {
 		errs = append(errs, "PAIRING_RETENTION must be non-negative")
 	}
+	if c.WeChatQRVerifyFilename != "" {
+		if !qrVerifyFilenameRegex.MatchString(c.WeChatQRVerifyFilename) {
+			errs = append(errs, "WECHAT_QR_VERIFY_FILENAME must match ^[A-Za-z0-9_-]{1,64}\\.txt$")
+		}
+		if len(c.WeChatQRVerifyContent) == 0 || len(c.WeChatQRVerifyContent) > 1024 {
+			errs = append(errs, "WECHAT_QR_VERIFY_CONTENT must be 1..1024 bytes when WECHAT_QR_VERIFY_FILENAME is set")
+		}
+	}
 
 	if len(errs) > 0 {
 		return errors.New(strings.Join(errs, "; "))
@@ -569,7 +589,10 @@ func parseBool(val string, defaultVal bool) bool {
 	}
 }
 
-var opaqueTokenRegex = regexp.MustCompile(`^[A-Za-z0-9._~-]{32,512}$`)
+var (
+	opaqueTokenRegex      = regexp.MustCompile(`^[A-Za-z0-9._~-]{32,512}$`)
+	qrVerifyFilenameRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}\.txt$`)
+)
 
 func isWeakToken(token string) bool {
 	// 1. Check distinct characters (at least 8 distinct characters)

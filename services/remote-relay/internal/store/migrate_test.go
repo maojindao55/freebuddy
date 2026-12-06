@@ -60,8 +60,8 @@ func TestRunMigrations_Idempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get applied migrations: %v", err)
 	}
-	if len(records) != 6 {
-		t.Fatalf("expected exactly 6 migration records, got %d", len(records))
+	if len(records) != 7 {
+		t.Fatalf("expected exactly 7 migration records, got %d", len(records))
 	}
 }
 
@@ -133,8 +133,8 @@ func TestRunMigrations_003To004_PreservesActiveAndRevokedHostsWithEpoch1(t *test
 	if err != nil {
 		t.Fatalf("GetAppliedMigrations failed: %v", err)
 	}
-	if len(records) != 6 || records[3].Version != 4 || records[4].Version != 5 || records[5].Version != 6 {
-		t.Fatalf("expected migrations 1..6 applied, got %+v", records)
+	if len(records) != 7 || records[3].Version != 4 || records[4].Version != 5 || records[5].Version != 6 || records[6].Version != 7 {
+		t.Fatalf("expected migrations 1..7 applied, got %+v", records)
 	}
 
 	pStore := NewPairingStore(db.DB)
@@ -270,8 +270,8 @@ func TestRunMigrations_004To005_PreservesLegacyEmptyAdminSubjectWithoutBackfill(
 	if err != nil {
 		t.Fatalf("GetAppliedMigrations failed: %v", err)
 	}
-	if len(records) != 6 || records[4].Version != 5 || records[5].Version != 6 {
-		t.Fatalf("expected migrations 1..6 applied, got %+v", records)
+	if len(records) != 7 || records[4].Version != 5 || records[5].Version != 6 || records[6].Version != 7 {
+		t.Fatalf("expected migrations 1..7 applied, got %+v", records)
 	}
 
 	sStore := NewSessionStore(db.DB)
@@ -349,8 +349,8 @@ func TestRunMigrations_005To006_PreservesLegacyHostsWithEmptyOwner(t *testing.T)
 	if err != nil {
 		t.Fatalf("GetAppliedMigrations failed: %v", err)
 	}
-	if len(records) != 6 || records[5].Version != 6 {
-		t.Fatalf("expected migrations 1..6 applied, got %+v", records)
+	if len(records) != 7 || records[5].Version != 6 || records[6].Version != 7 {
+		t.Fatalf("expected migrations 1..7 applied, got %+v", records)
 	}
 
 	pStore := NewPairingStore(db.DB)
@@ -444,6 +444,11 @@ func TestSchema_TablesAndColumns_StrictDataBoundary(t *testing.T) {
 			"id", "occurred_at", "actor_type", "actor_id",
 			"action", "target_type", "target_id", "outcome",
 			"request_id", "remote_ip_hash",
+		},
+		"owner_profiles": {
+			"owner_subject", "nickname", "avatar_mime", "avatar_data", "avatar_status",
+			"pending_avatar_mime", "pending_avatar_data", "pending_media_token",
+			"pending_media_expires_at", "pending_trace_id", "updated_at",
 		},
 		"schema_migrations": {
 			"version", "name", "applied_at",

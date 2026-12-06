@@ -296,6 +296,37 @@
       "pattern": "^[A-Z0-9]{8,12}$",
       "description": "Human-facing locator for host UI captions. Not a claim credential. Guessing it must not bind a host; claim requires pairingId plus PairingSecret."
     },
+    "ProfileNickname": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "ProfileAvatarDataUrl": {
+      "type": "string",
+      "maxLength": 65536,
+      "pattern": "^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
+    },
+    "AvatarModerationStatus": {
+      "type": "string",
+      "enum": ["none", "pending", "approved", "rejected"]
+    },
+    "OwnerProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["updatedAt"],
+      "properties": {
+        "nickname": { "$ref": "#/$defs/ProfileNickname" },
+        "avatarDataUrl": { "$ref": "#/$defs/ProfileAvatarDataUrl" },
+        "avatarStatus": { "$ref": "#/$defs/AvatarModerationStatus" },
+        "updatedAt": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
+    "RequestNonce": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]{16,64}$"
+    },
     "ProjectSummary": {
       "type": "object",
       "additionalProperties": false,

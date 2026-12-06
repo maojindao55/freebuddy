@@ -158,7 +158,11 @@
     "cloudWorking": "Working…",
     "cloudPreventSleep": "Keep the computer awake while connected",
     "cloudPreventSleepHint": "Requests that the system stay awake while this computer is connected, so it can remain reachable when you step away. Closing the lid or sleeping manually still takes it offline, some Linux desktops may ignore the request, and laptops use more battery.",
-    "cloudPreventSleepActive": "Sleep prevention requested"
+    "cloudPreventSleepActive": "Sleep prevention requested",
+    "cloudOwnerLabel": "Authorized user",
+    "cloudOwnerUnset": "Authorized WeChat user (no nickname)",
+    "cloudOwnerAvatarPending": "Avatar under review",
+    "cloudQrStepsWeChatDirect": "Scan this QR code directly with WeChat to open the FreeBuddy mini program and link this computer."
   },
   "general": {
     "languageLabel": "Language",

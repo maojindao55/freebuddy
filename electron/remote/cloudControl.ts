@@ -1,15 +1,26 @@
 import { getSetting, setSetting } from "../cli/settings.js";
 import { electronModule } from "../shared/electronModule.js";
 import { APP_VERSION } from "../app-meta.js";
-import { createHostCredentials, decryptPrivateKey, SettingsCredentialStore, type HostCredentialRecord, type HostCredentialStore, type SafeStoragePort } from "./credentials.js";
+import {
+  createHostCredentials,
+  decryptPrivateKey,
+  SettingsCredentialStore,
+  signHostOwnerProfileRequest,
+  type HostCredentialRecord,
+  type HostCredentialStore,
+  type SafeStoragePort
+} from "./credentials.js";
 import {
   cancelPairing,
+  createFetchHostOwnerProfilePoster,
   createFetchPairingCancelPoster,
   createFetchPairingStartPoster,
   createPairingStartSession,
+  hostOwnerProfileUrl,
   PairingOperationGuard,
   RemotePairingError,
   refreshPairing,
+  type HostOwnerProfilePoster,
   type LocalUnclaimedPairing,
   type PairingCancelPoster,
   type PairingQrMaterial,
@@ -26,13 +37,15 @@ import {
   type RelayClientStatus,
   type RelayRecoveryAction
 } from "./relayClient.js";
-import { PAIRING_TTL_MS, type RemoteErrorCode } from "@freebuddy/protocol/remote";
+import { PAIRING_TTL_MS, parseOwnerProfileResponse, type OwnerProfile, type RemoteErrorCode } from "@freebuddy/protocol/remote";
 import { createPowerSaveBlocker, SleepBlockerHolder, type SleepBlockerPort } from "./sleepBlocker.js";
 
 const ENDPOINT_SETTING = "cloudRemote.endpoint.v1";
 const ENABLED_SETTING = "cloudRemote.enabled.v1";
 /** Absent means enabled; only an explicit "0" opts out. */
 const PREVENT_SLEEP_SETTING = "cloudRemote.preventSleep.v1";
+const OWNER_PROFILE_SETTING = "cloudRemote.ownerProfile.v1";
+const OWNER_PROFILE_REFRESH_INTERVAL_MS = 15_000;
 const PAIRING_CONNECT_INTERVAL_MS = 4_000;
 const PAIRING_ATTEMPT_TIMEOUT_MS = 8_000;
 const credentialStore = new SettingsCredentialStore();
@@ -71,9 +84,12 @@ export interface CloudRemoteControlDependencies {
   schedule(callback: () => void, delayMs: number): () => void;
   postStart: PairingStartPoster;
   postCancel: PairingCancelPoster;
+  postOwnerProfile: HostOwnerProfilePoster;
   createService(input: { hostId: string; status: () => HostStatusSource }): RemoteServicePort;
   sleepBlocker: SleepBlockerPort;
 }
+
+export type CloudRemoteOwnerProfile = OwnerProfile;
 
 export interface CloudRemoteStatus {
   enabled: boolean;
@@ -93,6 +109,8 @@ export interface CloudRemoteStatus {
    * "requested", not "effective".
    */
   sleepBlockerActive: boolean;
+  /** Cached authorized WeChat owner profile fetched from Relay (nickname + approved avatar). */
+  ownerProfile: CloudRemoteOwnerProfile | null;
 }
 
 /**
@@ -120,6 +138,9 @@ export class CloudRemoteControl {
   private readonly sleepBlocker: SleepBlockerHolder;
   /** Last preference obtained from a successful settings read or write; undefined until the first one. */
   private preventSleepPreference: boolean | undefined;
+  private ownerProfileCache: CloudRemoteOwnerProfile | null | undefined;
+  private ownerProfileFetchToken: symbol | undefined;
+  private ownerProfileLastFetchAt = 0;
 
   constructor(dependencies: Partial<CloudRemoteControlDependencies> = {}) {
     this.dependencies = {
@@ -135,6 +156,7 @@ export class CloudRemoteControl {
       },
       postStart: createFetchPairingStartPoster(),
       postCancel: createFetchPairingCancelPoster(),
+      postOwnerProfile: createFetchHostOwnerProfilePoster(),
       createService: input => new ReadOnlyRemoteService(input),
       sleepBlocker: createPowerSaveBlocker(),
       ...dependencies
@@ -148,6 +170,10 @@ export class CloudRemoteControl {
     const expiredPairing = this.state === "pairing" && this.pendingPairing !== undefined &&
       pendingPairingId === null && !this.pairingOperations.busy;
     const unpaired = expiredPairing || (!credentials && this.state === "disabled");
+    const preventSleep = this.preventSleepEnabled();
+    if (!unpaired && this.service?.enabled === true && this.state === "online") {
+      this.refreshOwnerProfile(false);
+    }
     return {
       enabled: this.service?.enabled === true,
       endpoint: this.dependencies.getSetting(ENDPOINT_SETTING) ?? "",
@@ -157,8 +183,9 @@ export class CloudRemoteControl {
       ...(!expiredPairing && this.detail ? { detail: this.detail } : {}),
       ...(!expiredPairing && this.errorCode ? { errorCode: this.errorCode } : {}),
       recovery: unpaired ? "start_pairing" : this.recovery,
-      preventSleep: this.preventSleepEnabled(),
-      sleepBlockerActive: this.sleepBlocker.active
+      preventSleep,
+      sleepBlockerActive: this.sleepBlocker.active,
+      ownerProfile: credentials && !unpaired ? this.readCachedOwnerProfile() : null
     };
   }
 
@@ -314,6 +341,9 @@ export class CloudRemoteControl {
           this.pendingPairing = undefined;
         }
         this.setLocalStatus(next.state, next.detail, next.errorCode, next.recovery);
+        if (next.state === "online") {
+          this.refreshOwnerProfile(true);
+        }
       });
     } catch (error) {
       this.stopConnection();
@@ -421,6 +451,7 @@ export class CloudRemoteControl {
       wait.service = undefined;
       this.stopPairingWait();
       this.setLocalStatus(next.state, next.detail, next.errorCode, next.recovery);
+      this.refreshOwnerProfile(true);
     } else if (next.state === "backoff" || (next.state === "unpaired" && next.errorCode === "unauthorized")) {
       this.retryPairingAttempt(wait, service);
     } else if (next.state === "revoked" || next.state === "protocol_incompatible" || next.state === "auth_failed" || next.state === "unpaired") {
@@ -482,6 +513,7 @@ export class CloudRemoteControl {
     this.disconnect();
     this.pendingPairing = undefined;
     this.dependencies.credentialStore.clear();
+    this.clearCachedOwnerProfile();
     this.setLocalStatus("disabled");
     return {
       localCredentialsCleared: true,
@@ -558,6 +590,92 @@ export class CloudRemoteControl {
     }
   }
 
+  private readCachedOwnerProfile(): CloudRemoteOwnerProfile | null {
+    try {
+      const raw = this.dependencies.getSetting(OWNER_PROFILE_SETTING);
+      if (!raw) {
+        this.ownerProfileCache = null;
+        return null;
+      }
+      const parsed = parseOwnerProfileResponse({ profile: JSON.parse(raw) as unknown });
+      if (!parsed.ok) {
+        this.ownerProfileCache = null;
+        return null;
+      }
+      this.ownerProfileCache = parsed.value.profile;
+      return this.ownerProfileCache;
+    } catch {
+      return this.ownerProfileCache ?? null;
+    }
+  }
+
+  private writeCachedOwnerProfile(profile: CloudRemoteOwnerProfile | null): void {
+    this.ownerProfileCache = profile;
+    try {
+      this.dependencies.setSetting(OWNER_PROFILE_SETTING, profile ? JSON.stringify(profile) : "");
+    } catch {
+      /* best-effort local cache */
+    }
+  }
+
+  private clearCachedOwnerProfile(): void {
+    this.ownerProfileCache = null;
+    this.ownerProfileLastFetchAt = 0;
+    try {
+      this.dependencies.setSetting(OWNER_PROFILE_SETTING, "");
+    } catch {
+      /* best-effort local cache */
+    }
+  }
+
+  private refreshOwnerProfile(force: boolean): void {
+    if (this.service?.enabled !== true || this.state !== "online") return;
+    if (this.ownerProfileFetchToken !== undefined) return;
+    const now = this.dependencies.now();
+    if (!force && this.ownerProfileLastFetchAt > 0 && now - this.ownerProfileLastFetchAt < OWNER_PROFILE_REFRESH_INTERVAL_MS) {
+      return;
+    }
+    const credentials = this.dependencies.credentialStore.load();
+    let endpoint: string | null = null;
+    try {
+      endpoint = this.dependencies.getSetting(ENDPOINT_SETTING);
+    } catch {
+      return;
+    }
+    if (!credentials || !endpoint) return;
+
+    let url: URL;
+    let body: ReturnType<typeof signHostOwnerProfileRequest>;
+    try {
+      url = hostOwnerProfileUrl(endpoint);
+      body = signHostOwnerProfileRequest(this.dependencies.storage, credentials, { now });
+    } catch {
+      return;
+    }
+
+    this.ownerProfileLastFetchAt = now;
+    const fetchToken = Symbol("ownerProfileFetch");
+    this.ownerProfileFetchToken = fetchToken;
+    void (async () => {
+      try {
+        const raw = await this.dependencies.postOwnerProfile(url, body);
+        const parsed = parseOwnerProfileResponse(raw);
+        if (!parsed.ok) return;
+        const currentCreds = this.dependencies.credentialStore.load();
+        if (!currentCreds || currentCreds.hostId !== credentials.hostId || this.state === "revoked" || this.state === "unpaired") {
+          return;
+        }
+        this.writeCachedOwnerProfile(parsed.value.profile);
+      } catch {
+        /* transient owner-profile fetch failures never disturb the active relay connection */
+      } finally {
+        if (this.ownerProfileFetchToken === fetchToken) {
+          this.ownerProfileFetchToken = undefined;
+        }
+      }
+    })();
+  }
+
   private setLocalStatus(
     state: RelayClientState,
     detail?: string,
@@ -568,6 +686,9 @@ export class CloudRemoteControl {
     this.detail = detail;
     this.errorCode = errorCode;
     this.recovery = recovery;
+    if (state === "revoked" || state === "unpaired") {
+      this.clearCachedOwnerProfile();
+    }
     this.syncSleepBlocker();
   }
 }

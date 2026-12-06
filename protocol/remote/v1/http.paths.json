@@ -63,6 +63,26 @@
       "auth": "adminBearer",
       "request": "HostRevokeRequest",
       "response": "HostRevokeResponse"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/profile",
+      "auth": "adminBearer",
+      "response": "OwnerProfileResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/profile",
+      "auth": "adminBearer",
+      "request": "OwnerProfileUpdateRequest",
+      "response": "OwnerProfileResponse"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/hosts/owner-profile",
+      "auth": "hostKeyProof",
+      "request": "HostOwnerProfileRequest",
+      "response": "OwnerProfileResponse"
     }
   ]
 }

@@ -21,17 +21,24 @@ import {
   PAIRING_TTL_MS,
   PAIRING_SECRET_MIN_BYTES,
   PAIRING_CANCEL_CANONICAL_PREFIX,
+  HOST_OWNER_PROFILE_CANONICAL_PREFIX,
   REMOTE_HTTP_ENDPOINTS,
   buildHostAuthCanonicalPayload,
   buildPairingStartCanonicalPayload,
   buildPairingCancelCanonicalPayload,
+  buildHostOwnerProfileCanonicalPayload,
   buildPairingQrPayload,
+  buildWeChatPairingQrPayload,
+  isOfficialCloudRelayEndpoint,
   parsePairingQrPayload,
   parseHttpBody,
   parsePairingStartRequest,
   parsePairingClaimRequest,
   parsePairingCancelRequest,
   parseHostRevokeRequest,
+  parseOwnerProfileResponse,
+  parseOwnerProfileUpdateRequest,
+  parseHostOwnerProfileRequest,
   getMethodSpec,
   isForbiddenMethod,
   isRemoteMethod,
@@ -459,12 +466,14 @@ test("HTTP companion paths match the frozen catalog and are not a generic API", 
   for (const entry of REMOTE_HTTP_ENDPOINTS) {
     assert.ok(entry.method === "POST" || entry.method === "GET", entry.method);
     if (entry.method === "GET") {
-      assert.equal(entry.path, "/v1/hosts");
+      assert.ok(entry.path === "/v1/hosts" || entry.path === "/v1/profile", entry.path);
       assert.equal("request" in entry, false);
       assert.ok(HTTP_BODY_KINDS.includes(entry.response), String(entry.response));
     } else {
-      assert.match(entry.path, /^\/v1\/(auth|sessions|pairings|hosts)\//);
-      assert.ok(HTTP_BODY_KINDS.includes(entry.request), entry.request);
+      assert.match(entry.path, /^\/v1\/((auth|sessions|pairings|hosts)\/|profile$)/);
+      if ("request" in entry && entry.request !== undefined) {
+        assert.ok(HTTP_BODY_KINDS.includes(entry.request), entry.request);
+      }
       if ("response" in entry && entry.response !== undefined) {
         assert.ok(HTTP_BODY_KINDS.includes(entry.response), String(entry.response));
       }
@@ -474,6 +483,9 @@ test("HTTP companion paths match the frozen catalog and are not a generic API", 
   assert.equal(paths.has("POST /v1/pairings/cancel"), true);
   assert.equal(paths.has("GET /v1/hosts"), true);
   assert.equal(paths.has("POST /v1/hosts/revoke"), true);
+  assert.equal(paths.has("GET /v1/profile"), true);
+  assert.equal(paths.has("POST /v1/profile"), true);
+  assert.equal(paths.has("POST /v1/hosts/owner-profile"), true);
   assert.equal(paths.has("POST /v1/hosts"), false);
   assert.equal(
     REMOTE_HTTP_ENDPOINTS.some((entry) => /ipc|shell|cwd|env|exec/i.test(entry.path)),
@@ -841,6 +853,94 @@ test("pairing QR payload is host-local pairingId plus secret", () => {
     assert.equal(parsed.value.pairingId, "pair_fixture_001");
     assert.equal(parsed.value.secret, "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE");
   }
+
+  const wechatQr = buildWeChatPairingQrPayload("pair_fixture_001", "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE");
+  assert.equal(
+    wechatQr,
+    "https://fb.okrd.cn/pair/v1?pairingId=pair_fixture_001&secret=cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE"
+  );
+  const parsedWeChat = parsePairingQrPayload(wechatQr);
+  assert.equal(parsedWeChat.ok, true);
+  if (parsedWeChat.ok) {
+    assert.equal(parsedWeChat.value.pairingId, "pair_fixture_001");
+    assert.equal(parsedWeChat.value.secret, "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE");
+  }
+
+  assert.equal(isOfficialCloudRelayEndpoint("wss://fb.okrd.cn/v1/ws/host"), true);
+  assert.equal(isOfficialCloudRelayEndpoint("wss://fb.okrd.cn:443/v1/ws/host"), true);
+  assert.equal(isOfficialCloudRelayEndpoint("wss://relay.example/v1/ws/host"), false);
+
   assert.equal(parsePairingQrPayload("freebuddy-remote://pair/v1?pairingId=pair_fixture_001").ok, false);
+  assert.equal(parsePairingQrPayload("http://fb.okrd.cn/pair/v1?pairingId=pair_fixture_001&secret=cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE").ok, false);
+  assert.equal(parsePairingQrPayload(`${wechatQr}&relay=https://evil.example`).ok, false);
   assert.equal(parsePairingQrPayload("https://evil.example/pair?pairingId=pair_fixture_001&secret=cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE").ok, false);
+});
+
+test("owner profile HTTP bodies and canonical payload validate against schema and parser", () => {
+  const validNull = { profile: null };
+  assert.equal(validateHttpDef("OwnerProfileResponse", validNull), true);
+  assert.equal(parseOwnerProfileResponse(validNull).ok, true);
+
+  const validProfile = {
+    profile: {
+      nickname: "Alice",
+      avatarDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      avatarStatus: "approved",
+      updatedAt: "2026-12-03T15:00:00.000Z"
+    }
+  };
+  assert.equal(validateHttpDef("OwnerProfileResponse", validProfile), true);
+  assert.equal(parseOwnerProfileResponse(validProfile).ok, true);
+
+  for (const badProfile of [
+    { profile: { updatedAt: "bad" } },
+    { profile: { nickname: "", updatedAt: "2026-12-03T15:00:00.000Z" } },
+    { profile: { avatarDataUrl: "https://evil.example/a.png", updatedAt: "2026-12-03T15:00:00.000Z" } },
+    { profile: { avatarStatus: "unknown", updatedAt: "2026-12-03T15:00:00.000Z" } },
+    { profile: { updatedAt: "2026-12-03T15:00:00.000Z", extra: 1 } }
+  ]) {
+    assert.equal(validateHttpDef("OwnerProfileResponse", badProfile), false);
+    assert.equal(parseOwnerProfileResponse(badProfile).ok, false);
+  }
+
+  const validUpdate = {
+    nickname: "Alice",
+    avatarDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
+    clearAvatar: false,
+    wechatCode: "wx_code_001"
+  };
+  assert.equal(validateHttpDef("OwnerProfileUpdateRequest", validUpdate), true);
+  assert.equal(parseOwnerProfileUpdateRequest(validUpdate).ok, true);
+  assert.equal(parseOwnerProfileUpdateRequest({ nickname: "" }).ok, true);
+  assert.equal(parseOwnerProfileUpdateRequest({ nickname: "bad\nline" }).ok, false);
+  assert.equal(parseOwnerProfileUpdateRequest({ avatarDataUrl: "data:image/svg+xml;base64,PHN2Zz4=" }).ok, false);
+
+  const canonical = buildHostOwnerProfileCanonicalPayload({
+    hostId: "host_fixture_001",
+    keyId: "key_fixture_001",
+    timestamp: "2026-12-03T15:00:00.000Z",
+    nonce: "nonce_0123456789abcdef"
+  });
+  assert.equal(
+    canonical,
+    `${HOST_OWNER_PROFILE_CANONICAL_PREFIX}\nhostId:host_fixture_001\nkeyId:key_fixture_001\ntimestamp:2026-12-03T15:00:00.000Z\nnonce:nonce_0123456789abcdef\n`
+  );
+
+  const keys = loadV1Json("fixtures/signing/keys.json");
+  const privateKey = createPrivateKey({
+    key: Buffer.from(keys.privateKeyPkcs8DerBase64, "base64"),
+    format: "der",
+    type: "pkcs8"
+  });
+  const proof = sign(null, utf8(canonical), privateKey).toString("base64url");
+  const validHostReq = {
+    hostId: "host_fixture_001",
+    keyId: "key_fixture_001",
+    timestamp: "2026-12-03T15:00:00.000Z",
+    nonce: "nonce_0123456789abcdef",
+    proof
+  };
+  assert.equal(validateHttpDef("HostOwnerProfileRequest", validHostReq), true);
+  assert.equal(parseHostOwnerProfileRequest(validHostReq).ok, true);
+  assert.equal(parseHostOwnerProfileRequest({ ...validHostReq, nonce: "short" }).ok, false);
 });

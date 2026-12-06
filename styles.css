@@ -26519,12 +26519,14 @@ button.ghost:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding-top: 4px;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 14px 18px;
 }
 
 .cloud-remote-toggle-copy {
   display: flex;
+  flex: 1 1 240px;
   flex-direction: column;
   gap: 4px;
   min-width: 0;

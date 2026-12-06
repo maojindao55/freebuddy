@@ -751,6 +751,11 @@ test("a system resume reconnects only the live paired connection", async () => {
   fixture.control.handleSystemResume();
   assert.equal(pairing.resumes, 1, "the promoted connection reconnects at once");
 
+  pairing.relay.onStatus({ state: "revoked", errorCode: "forbidden", attempt: 0, recovery: "re_pair" });
+  assert.equal(fixture.control.status().enabled, true);
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 1, "a fail-closed terminal state does not reconnect on resume");
+
   fixture.control.disconnect();
   fixture.control.handleSystemResume();
   assert.equal(pairing.resumes, 1, "a disconnected desktop stays disconnected");

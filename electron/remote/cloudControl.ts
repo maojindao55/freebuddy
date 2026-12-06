@@ -506,7 +506,7 @@ export class CloudRemoteControl {
    * and are left alone: the local user is at the desk for those.
    */
   handleSystemResume(): void {
-    if (this.service?.enabled !== true) return;
+    if (this.service?.enabled !== true || TERMINAL_STATES.has(this.state)) return;
     this.service.reconnectNow();
   }
 

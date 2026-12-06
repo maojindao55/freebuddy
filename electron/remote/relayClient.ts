@@ -184,8 +184,9 @@ export class RelayClient {
   /**
    * The machine just resumed from sleep. A socket that outlived the suspend usually
    * still reports OPEN while being dead, and a pending backoff timer may have been
-   * frozen with the process, so drop both and reconnect immediately instead of waiting
-   * for a heartbeat deadline. Stopped and fail-closed clients never reconnect here.
+   * frozen with the process, so drop both, reset the backoff attempt counter, and
+   * reconnect immediately instead of waiting for a heartbeat deadline or stale long
+   * backoff. Stopped and fail-closed clients never reconnect here.
    */
   reconnectNow(): void {
     if (this.stopped || this.state === "disabled" || this.isTerminalState()) return;
@@ -197,9 +198,13 @@ export class RelayClient {
     this.socket = undefined;
     this.authenticated = false;
     this.challengeConnectionId = undefined;
+    this.attempt = 0;
     this.clearHeartbeatTimers();
     this.clearAuthTimeout();
-    socket?.close();
+    if (socket) {
+      if (typeof socket.terminate === "function") socket.terminate();
+      else socket.close();
+    }
     this.connect();
   }
   send(frame: RemoteFrame): boolean {

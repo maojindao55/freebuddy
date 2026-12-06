@@ -150,6 +150,8 @@
     "cloudCopyHostId": "Copy host ID",
     "cloudShowQrAgain": "Pair again",
     "cloudQrSteps": "Open the FreeBuddy WeChat mini program and scan this QR code to link this computer.",
+    "cloudQrConfigChanged": "Desktop name or relay endpoint changed. This QR code still uses \"{{name}}\". Refresh the QR code before scanning.",
+    "cloudQrApplyAndRefresh": "Refresh QR with new settings",
     "cloudManualToggle": "Can't scan? Enter details manually",
     "cloudExpiresIn": "Expires in {{time}}",
     "cloudDangerTitle": "Local pairing key",

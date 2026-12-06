@@ -82,7 +82,7 @@ export class ReadOnlyRemoteService {
       ...options,
       trustedHostId: credentials.hostId,
       onChallenge: createHostChallengeResponder(storage, credentials)
-    }, { writeDispatcher: resolvedWriteDispatcher, runtimeState });
+    }, { writeDispatcher: resolvedWriteDispatcher, runtimeState, announceHostStatusOnOnline: true });
   }
   disable(): void { this.detachEvents?.(); this.detachEvents = undefined; this.relay?.stop(); this.relay = undefined; }
   /** Replaces a socket that did not survive a system suspend instead of waiting for the heartbeat. */
@@ -94,6 +94,7 @@ export class ReadOnlyRemoteService {
       devConversationSend?: DevConversationSendHandler;
       writeDispatcher?: TurnWriteDispatcher;
       runtimeState?: SnapshotRuntimeState;
+      announceHostStatusOnOnline?: boolean;
     }
   ): void {
     if (this.relay) return;
@@ -106,7 +107,24 @@ export class ReadOnlyRemoteService {
       runtimeState: handlers?.runtimeState ?? this.input.runtimeState
     });
     let relay: RelayClient;
-    relay = new RelayClient({ ...options, enabled: true, onFrame: frame => host.onFrame(frame, relay) });
+    relay = new RelayClient({
+      ...options,
+      enabled: true,
+      onStatus: next => {
+        options.onStatus?.(next);
+        if (handlers?.announceHostStatusOnOnline && next.state === "online") {
+          try {
+            const statusData = host.snapshots.hostStatus() as unknown as Record<string, unknown>;
+            for (const frame of host.ring.publish({ name: "host.status.changed", data: statusData })) {
+              relay.send(frame);
+            }
+          } catch {
+            /* best-effort host status sync on connect */
+          }
+        }
+      },
+      onFrame: frame => host.onFrame(frame, relay)
+    });
     this.relay = relay;
     this.detachEvents = host.attachEvents(relay);
     relay.start();

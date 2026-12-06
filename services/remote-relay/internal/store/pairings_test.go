@@ -1001,3 +1001,80 @@ func TestPairingStore_DeleteExpiredUnclaimedPairings(t *testing.T) {
 		}
 	}
 }
+
+func TestPairingStore_UpdateHostDisplayName(t *testing.T) {
+	_, pStore, cleanup := setupTestPairingStore(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	p := &Pairing{
+		ID:          "pair_rename_01",
+		HostID:      "host_rename_01",
+		KeyID:       "key_rename_01",
+		PublicKey:   "lOhSPcVH0HCbHmoHOAIYvjzEOt2BRSwiZcnwdrE8w3o",
+		DisplayName: "Original Mac",
+		SecretHash:  "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}
+	if err := pStore.CreatePairing(ctx, p); err != nil {
+		t.Fatalf("CreatePairing: %v", err)
+	}
+	claimed, err := pStore.ClaimPairingForOwner(ctx, p.ID, p.SecretHash, "owner_rename", now)
+	if err != nil {
+		t.Fatalf("ClaimPairingForOwner: %v", err)
+	}
+
+	// Reject empty and oversized display names.
+	if err := pStore.UpdateHostDisplayName(ctx, claimed.ID, "   ", claimed.BindingEpoch); err == nil {
+		t.Fatal("expected error for blank displayName")
+	}
+	if err := pStore.UpdateHostDisplayName(ctx, claimed.ID, "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", claimed.BindingEpoch); err == nil {
+		t.Fatal("expected error for oversized displayName")
+	}
+
+	// Stale bindingEpoch must not update the stored name.
+	if err := pStore.UpdateHostDisplayName(ctx, claimed.ID, "Stale Epoch Mac", claimed.BindingEpoch+1); err != nil {
+		t.Fatalf("stale epoch UpdateHostDisplayName: %v", err)
+	}
+	got, err := pStore.GetHost(ctx, claimed.ID)
+	if err != nil {
+		t.Fatalf("GetHost: %v", err)
+	}
+	if got.DisplayName != "Original Mac" {
+		t.Fatalf("stale epoch overwrote displayName to %q", got.DisplayName)
+	}
+
+	// Matching bindingEpoch updates both GetHost and ListOwnedHosts.
+	if err := pStore.UpdateHostDisplayName(ctx, claimed.ID, "  mac-book-dev  ", claimed.BindingEpoch); err != nil {
+		t.Fatalf("UpdateHostDisplayName: %v", err)
+	}
+	got, err = pStore.GetHost(ctx, claimed.ID)
+	if err != nil {
+		t.Fatalf("GetHost: %v", err)
+	}
+	if got.DisplayName != "mac-book-dev" {
+		t.Fatalf("expected updated displayName mac-book-dev, got %q", got.DisplayName)
+	}
+	owned, err := pStore.ListOwnedHosts(ctx, "owner_rename")
+	if err != nil || len(owned) != 1 || owned[0].DisplayName != "mac-book-dev" {
+		t.Fatalf("unexpected ListOwnedHosts after rename: err=%v, owned=%+v", err, owned)
+	}
+
+	// Revoked host must not update.
+	if err := pStore.RevokeHostForOwner(ctx, claimed.ID, "owner_rename", now.Add(time.Minute)); err != nil {
+		t.Fatalf("RevokeHostForOwner: %v", err)
+	}
+	if err := pStore.UpdateHostDisplayName(ctx, claimed.ID, "After Revoke", claimed.BindingEpoch); err != nil {
+		t.Fatalf("revoked UpdateHostDisplayName: %v", err)
+	}
+	got, err = pStore.GetHost(ctx, claimed.ID)
+	if err != nil {
+		t.Fatalf("GetHost: %v", err)
+	}
+	if got.DisplayName != "mac-book-dev" {
+		t.Fatalf("revoked host overwrote displayName to %q", got.DisplayName)
+	}
+}

@@ -1765,6 +1765,7 @@ const cloudRemoteControl = new CloudRemoteControl();
 const DEV_DESKTOP_CLOUD_REMOTE_STATUS: CloudRemoteStatus = {
   enabled: false,
   endpoint: "",
+  displayName: "",
   hostId: null,
   pendingPairingId: null,
   state: "disabled",
@@ -1815,12 +1816,25 @@ function registerCloudRemoteIpc(): void {
     assertCloudRemoteSettingsAvailable();
     return (await cloudRemoteControl.clearLocalCredentials()).status;
   });
-  registerHandler("cloudRemote:connect", event => {
+  registerHandler("cloudRemote:connect", (event, input?: unknown) => {
     requireDesktopWindow(event);
     assertCloudRemoteSettingsAvailable();
+    let displayName: string | undefined;
+    if (input !== undefined) {
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        throw new Error("Invalid connect input");
+      }
+      const rawName = (input as Record<string, unknown>).displayName;
+      if (rawName !== undefined) {
+        if (typeof rawName !== "string") {
+          throw new Error("Invalid desktop display name");
+        }
+        displayName = rawName;
+      }
+    }
     const { user } = ensureOwnerUser();
     applyOwnerBackfill(user.id);
-    return cloudRemoteControl.connect();
+    return cloudRemoteControl.connect(displayName !== undefined ? { displayName } : undefined);
   });
   registerHandler("cloudRemote:disconnect", event => {
     requireDesktopWindow(event);

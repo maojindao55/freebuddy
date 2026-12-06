@@ -2,9 +2,12 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   MAX_FRAME_BYTES,
   buildPairingQrPayload,
+  buildWeChatPairingQrPayload,
+  isOfficialCloudRelayEndpoint,
   parsePairingCancelResponse,
   parsePairingStartResponse,
   parseHttpBody,
+  type HostOwnerProfileRequest,
   type RemoteErrorCode,
   type PairingCancelRequest,
   type PairingStartRequest,
@@ -18,6 +21,7 @@ import {
 
 export const PAIRING_START_PATH = "/v1/pairings/start";
 export const PAIRING_CANCEL_PATH = "/v1/pairings/cancel";
+export const HOST_OWNER_PROFILE_PATH = "/v1/hosts/owner-profile";
 export const PAIRING_HTTP_TIMEOUT_MS = 15_000;
 
 export class RemotePairingError extends Error {
@@ -25,7 +29,7 @@ export class RemotePairingError extends Error {
     message: string,
     readonly code?: RemoteErrorCode,
     readonly httpStatus?: number,
-    readonly operation?: "start" | "cancel"
+    readonly operation?: "start" | "cancel" | "owner_profile"
   ) {
     super(message);
     this.name = "RemotePairingError";
@@ -124,7 +128,11 @@ export class PairingStartSession {
     this.started = true;
   }
 
-  complete(response: unknown, now = Date.now()): PairingQrMaterial {
+  complete(
+    response: unknown,
+    now = Date.now(),
+    options?: { relayEndpoint?: string }
+  ): PairingQrMaterial {
     const secret = this.secret;
     if (!secret || !this.started) {
       this.cancel();
@@ -136,11 +144,14 @@ export class PairingStartSession {
       if (Date.parse(parsed.value.expiresAt) <= now) {
         throw new RemotePairingError("Relay returned an expired pairing response");
       }
+      const qrPayload = options?.relayEndpoint && isOfficialCloudRelayEndpoint(options.relayEndpoint)
+        ? buildWeChatPairingQrPayload(parsed.value.pairingId, secret)
+        : buildPairingQrPayload(parsed.value.pairingId, secret);
       const result: PairingQrMaterial = {
         pairingId: parsed.value.pairingId,
         displayCode: parsed.value.displayCode,
         expiresAt: parsed.value.expiresAt,
-        qrPayload: buildPairingQrPayload(parsed.value.pairingId, secret)
+        qrPayload
       };
       // Retain only the commitment needed for a later authenticated cancel.
       // The raw secret is no longer held by the desktop pairing session.
@@ -222,7 +233,12 @@ export function pairingCancelUrl(relayEndpoint: string): URL {
   return pairingHttpUrl(relayEndpoint, PAIRING_CANCEL_PATH);
 }
 
+export function hostOwnerProfileUrl(relayEndpoint: string): URL {
+  return pairingHttpUrl(relayEndpoint, HOST_OWNER_PROFILE_PATH);
+}
+
 export type PairingStartPoster = (url: URL, body: PairingStartRequest) => Promise<unknown>;
+export type HostOwnerProfilePoster = (url: URL, body: HostOwnerProfileRequest) => Promise<unknown>;
 
 /** Posts only the v1 PairingStartRequest; callers must not add auth or secret fields. */
 export async function startPairing(
@@ -234,7 +250,7 @@ export async function startPairing(
   session.begin();
   try {
     const response = await post(pairingStartUrl(relayEndpoint), session.request);
-    return session.complete(response, now());
+    return session.complete(response, now(), { relayEndpoint });
   } catch (error) {
     // A transport failure is ambiguous: Relay may have accepted the request.
     // Never retry or reuse this secret; begin a new pairing session instead.
@@ -324,9 +340,9 @@ export type FetchLike = (input: URL | string, init: RequestInit) => Promise<Resp
  * authorization header and exposes neither the pairing secret nor response
  * text in errors. UI/main-process wiring supplies the actual fetch call.
  */
-function createFetchPairingPoster<T extends PairingStartRequest | PairingCancelRequest>(
+function createFetchPairingPoster<T extends PairingStartRequest | PairingCancelRequest | HostOwnerProfileRequest>(
   fetchImpl: FetchLike,
-  operation: "start" | "cancel",
+  operation: "start" | "cancel" | "owner_profile",
   timeoutMs: number
 ): (url: URL, body: T) => Promise<unknown> {
   return async (url, body) => {
@@ -393,7 +409,12 @@ export function createFetchPairingCancelPoster(fetchImpl: FetchLike = fetch, tim
   return createFetchPairingPoster<PairingCancelRequest>(fetchImpl, "cancel", timeoutMs);
 }
 
-async function readPairingResponse(response: Response, signal: AbortSignal, operation: "start" | "cancel"): Promise<string> {
+/** Uses only the host-Ed25519-signed request body to read the authorized owner's profile. */
+export function createFetchHostOwnerProfilePoster(fetchImpl: FetchLike = fetch, timeoutMs = PAIRING_HTTP_TIMEOUT_MS): HostOwnerProfilePoster {
+  return createFetchPairingPoster<HostOwnerProfileRequest>(fetchImpl, "owner_profile", timeoutMs);
+}
+
+async function readPairingResponse(response: Response, signal: AbortSignal, operation: "start" | "cancel" | "owner_profile"): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) {
     const text = await raceWithAbort(signal, response.text(), operation);
@@ -424,7 +445,7 @@ async function readPairingResponse(response: Response, signal: AbortSignal, oper
   }
 }
 
-function raceWithAbort<T>(signal: AbortSignal, operationPromise: Promise<T>, operation: "start" | "cancel"): Promise<T> {
+function raceWithAbort<T>(signal: AbortSignal, operationPromise: Promise<T>, operation: "start" | "cancel" | "owner_profile"): Promise<T> {
   if (signal.aborted) return Promise.reject(new RemotePairingError(`Relay pairing ${operation} timed out`, undefined, undefined, operation));
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {

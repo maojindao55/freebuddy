@@ -20,6 +20,7 @@ import {
   Smartphone,
   Trash2,
   Unplug,
+  User,
   Wifi,
   X
 } from "lucide-react";
@@ -422,6 +423,48 @@ export function CloudRemotePanel() {
           </div>
         </div>
 
+        {status?.hostId &&
+          currentState !== "unpaired" &&
+          currentState !== "pairing" &&
+          currentState !== "revoked" && (
+            <>
+              <div className="cloud-remote-divider" />
+              <div className="cloud-remote-owner-row">
+                <span className="cloud-remote-meta-label">
+                  {t("remote.cloudOwnerLabel")}
+                </span>
+                <div className="cloud-remote-owner-info">
+                  {status.ownerProfile?.avatarDataUrl ? (
+                    <img
+                      className="cloud-remote-owner-avatar"
+                      src={status.ownerProfile.avatarDataUrl}
+                      alt=""
+                    />
+                  ) : (
+                    <span
+                      className="cloud-remote-owner-avatar-fallback"
+                      aria-hidden="true"
+                    >
+                      <User size={14} strokeWidth={1.9} />
+                    </span>
+                  )}
+                  <span
+                    className={`cloud-remote-owner-name${
+                      status.ownerProfile?.nickname ? "" : " is-muted"
+                    }`}
+                  >
+                    {status.ownerProfile?.nickname || t("remote.cloudOwnerUnset")}
+                  </span>
+                  {status.ownerProfile?.avatarStatus === "pending" && (
+                    <span className="cloud-remote-owner-pill">
+                      {t("remote.cloudOwnerAvatarPending")}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
         {status?.hostId && (
           <>
             <div className="cloud-remote-divider" />
@@ -469,7 +512,13 @@ export function CloudRemotePanel() {
             </div>
 
             <div className="cloud-remote-qr-info">
-              <p className="cloud-remote-qr-desc">{t("remote.cloudQrSteps")}</p>
+              <p className="cloud-remote-qr-desc">
+                {t(
+                  pairing.qrPayload.startsWith("https://fb.okrd.cn/pair/v1?")
+                    ? "remote.cloudQrStepsWeChatDirect"
+                    : "remote.cloudQrSteps"
+                )}
+              </p>
 
               <div className="cloud-remote-code-grid">
                 <div className="cloud-remote-code-box">

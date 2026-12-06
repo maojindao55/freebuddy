@@ -37,6 +37,7 @@ function createControl(options = {}) {
       expiresAt: new Date(now + 5 * 60_000).toISOString()
     }),
     postCancel: async (_url, body) => ({ pairingId: body.pairingId, cancelled: true }),
+    postOwnerProfile: async () => ({ profile: null }),
     createService: () => ({
       enabled: false,
       enablePaired() {},
@@ -759,4 +760,81 @@ test("a system resume reconnects only the live paired connection", async () => {
   fixture.control.disconnect();
   fixture.control.handleSystemResume();
   assert.equal(pairing.resumes, 1, "a disconnected desktop stays disconnected");
+});
+
+test("official relay uses WeChat universal link QR while custom relay keeps freebuddy-remote QR", async () => {
+  const official = createControl();
+  const officialPairing = await official.control.startPairing("wss://fb.okrd.cn/v1/ws/host", "Official Mac");
+  assert.match(officialPairing.qrPayload, /^https:\/\/fb\.okrd\.cn\/pair\/v1\?pairingId=pair_test_001&secret=[A-Za-z0-9_-]+$/);
+
+  const custom = createControl();
+  const customPairing = await custom.control.startPairing("wss://relay.example/v1/ws/host", "Custom Mac");
+  assert.match(customPairing.qrPayload, /^freebuddy-remote:\/\/pair\/v1\?pairingId=pair_test_001&secret=[A-Za-z0-9_-]+$/);
+});
+
+test("authorized owner profile is fetched on online, cached across disconnect/restart, throttled on status poll, and cleared on credential wipe/revocation", async () => {
+  let profileCalls = 0;
+  let currentProfile = {
+    nickname: "Alice",
+    avatarDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    avatarStatus: "approved",
+    updatedAt: "2026-09-01T10:00:05.000Z"
+  };
+
+  const { fixture, connections } = recordPairingConnections({
+    postOwnerProfile: async (url, body) => {
+      profileCalls += 1;
+      assert.equal(url.toString(), "https://fb.okrd.cn/v1/hosts/owner-profile");
+      assert.ok(body.hostId && body.keyId && body.proof && body.nonce && body.timestamp);
+      return { profile: currentProfile };
+    }
+  });
+
+  await fixture.control.startPairing("wss://fb.okrd.cn/v1/ws/host", "Test desktop");
+  assert.equal(fixture.control.status().ownerProfile, null);
+  fixture.advance(4_000);
+  connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(profileCalls, 1);
+  assert.deepEqual(fixture.control.status().ownerProfile, currentProfile);
+
+  // Throttled status polling within 15s does not re-fetch; advancing >=15s triggers refresh
+  fixture.advance(5_000);
+  fixture.control.status();
+  assert.equal(profileCalls, 1);
+
+  currentProfile = {
+    nickname: "Alice Updated",
+    avatarStatus: "pending",
+    updatedAt: "2026-09-01T10:00:20.000Z"
+  };
+  fixture.advance(11_000);
+  fixture.control.status();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(profileCalls, 2);
+  assert.deepEqual(fixture.control.status().ownerProfile, currentProfile);
+
+  // Disconnect & restart retains cached profile locally while host credentials stay paired
+  fixture.control.disconnect();
+  assert.deepEqual(fixture.control.status().ownerProfile, currentProfile);
+  const restarted = fixture.restart();
+  assert.deepEqual(restarted.status().ownerProfile, currentProfile);
+
+  // Revoked status clears cached profile
+  restarted.connect();
+  connections[1].relay.onStatus({ state: "revoked", errorCode: "forbidden", attempt: 0, recovery: "re_pair" });
+  assert.equal(restarted.status().ownerProfile, null);
+
+  // Clear local credentials also clears cached profile
+  restarted.disconnect();
+  await restarted.startPairing("wss://fb.okrd.cn/v1/ws/host", "Test desktop 2");
+  fixture.advance(4_000);
+  connections[2].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(restarted.status().ownerProfile, currentProfile);
+  assert.equal(restarted.clearLocalCredentials().status.ownerProfile, null);
 });

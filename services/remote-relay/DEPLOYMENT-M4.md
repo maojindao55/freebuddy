@@ -44,10 +44,14 @@
    - 真机微信小程序仅信任由受信任 CA 签发的 HTTPS/WSS 证书，不接受自签名证书或裸 IP。
 2. **微信小程序后台「服务器域名」配置**：
    - 在微信公众平台「开发管理 -> 开发设置 -> 服务器域名」中，必须同时配置以下两类合法域名：
-     - **`request` 合法域名**：`https://<domain>`（用于 `/v1/auth/wechat`、`/v1/auth/refresh`、`/v1/sessions/logout`、`/v1/pairings/claim`、`/v1/hosts/revoke`）。
+     - **`request` 合法域名**：`https://<domain>`（用于 `/v1/auth/wechat`、`/v1/auth/refresh`、`/v1/sessions/logout`、`/v1/pairings/claim`、`/v1/hosts/revoke`、`/v1/profile`）。
      - **`socket` 合法域名**：`wss://<domain>`（用于 `/v1/ws/admin`）。
 3. **桌面端连接域名**：
-   - Electron Host 主动出站连接 `wss://<domain>/v1/ws/host` 以及 `https://<domain>/v1/pairings/start`、`https://<domain>/v1/pairings/cancel`。
+   - Electron Host 主动出站连接 `wss://<domain>/v1/ws/host` 以及 `https://<domain>/v1/pairings/start`、`https://<domain>/v1/pairings/cancel`、`https://<domain>/v1/hosts/owner-profile`。
+4. **普通链接二维码与头像昵称审核（如启用）**：
+   - **扫普通链接二维码打开小程序**：在微信公众平台「开发设置 -> 扫普通链接二维码打开小程序」添加规则前缀 `https://<domain>/pair/v1` → 小程序页面 `pages/pairing/pairing`，并在 Relay 环境文件中配置 `WECHAT_QR_VERIFY_FILENAME` 与 `WECHAT_QR_VERIFY_CONTENT`（Relay 自动在 `/pair/v1/<filename>` 与 `/<filename>` 提供校验文件内容）。
+   - **消息推送回调（头像异步内容安全审核）**：在微信公众平台「开发设置 -> 消息推送」配置 URL `https://<domain>/v1/wechat/callback`（明文模式，JSON 或 XML 均可），Token 与 Relay 环境变量 `WECHAT_MSG_PUSH_TOKEN` 一致。
+   - **用户隐私保护指引**：在微信公众平台补充声明收集「选中的照片（头像）、昵称」。
 
 ## 如何与运行中的 M2 分离
 

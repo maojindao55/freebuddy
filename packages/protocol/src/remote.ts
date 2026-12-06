@@ -7,6 +7,11 @@ export const CHALLENGE_TTL_MS = 60_000;
 export const HOST_AUTH_CANONICAL_PREFIX = "freebuddy-remote-host-auth-v1";
 export const PAIRING_START_CANONICAL_PREFIX = "freebuddy-remote-pairing-start-v1";
 export const PAIRING_CANCEL_CANONICAL_PREFIX = "freebuddy-remote-pairing-cancel-v1";
+export const HOST_OWNER_PROFILE_CANONICAL_PREFIX = "freebuddy-remote-host-owner-profile-v1";
+export const OFFICIAL_PAIRING_QR_ORIGIN = "https://fb.okrd.cn";
+export const OFFICIAL_PAIRING_QR_PREFIX = "https://fb.okrd.cn/pair/v1";
+export const MAX_PROFILE_AVATAR_BYTES = 49_152;
+export const MAX_PROFILE_AVATAR_DATA_URL_CHARS = 65_536;
 export const PAIRING_TTL_MS = 300_000;
 export const PAIRING_SECRET_MIN_BYTES = 32;
 export const HTTP_SCHEMA_ID = "https://freebuddy.dev/protocol/remote/v1/http.schema.json";
@@ -993,6 +998,9 @@ export const HTTP_BODY_KINDS = [
   "PairingCancelResponse",
   "HostRevokeRequest",
   "HostRevokeResponse",
+  "OwnerProfileResponse",
+  "OwnerProfileUpdateRequest",
+  "HostOwnerProfileRequest",
   "HttpError"
 ] as const;
 
@@ -1000,7 +1008,8 @@ export const REMOTE_HTTP_AUTH_KINDS = [
   "wechatLoginCode",
   "refreshToken",
   "adminBearer",
-  "hostPairingProof"
+  "hostPairingProof",
+  "hostKeyProof"
 ] as const;
 
 export type RemoteHttpAuthKind = (typeof REMOTE_HTTP_AUTH_KINDS)[number];
@@ -1066,6 +1075,26 @@ export const REMOTE_HTTP_ENDPOINTS = [
     auth: "adminBearer",
     request: "HostRevokeRequest",
     response: "HostRevokeResponse"
+  },
+  {
+    method: "GET",
+    path: "/v1/profile",
+    auth: "adminBearer",
+    response: "OwnerProfileResponse"
+  },
+  {
+    method: "POST",
+    path: "/v1/profile",
+    auth: "adminBearer",
+    request: "OwnerProfileUpdateRequest",
+    response: "OwnerProfileResponse"
+  },
+  {
+    method: "POST",
+    path: "/v1/hosts/owner-profile",
+    auth: "hostKeyProof",
+    request: "HostOwnerProfileRequest",
+    response: "OwnerProfileResponse"
   }
 ] as const;
 
@@ -1154,6 +1183,34 @@ export interface OwnedHostsResponse {
   hosts: OwnedHost[];
 }
 
+export type AvatarModerationStatus = "none" | "pending" | "approved" | "rejected";
+
+export interface OwnerProfile {
+  nickname?: string;
+  avatarDataUrl?: string;
+  avatarStatus?: AvatarModerationStatus;
+  updatedAt: RemoteTimestamp;
+}
+
+export interface OwnerProfileResponse {
+  profile: OwnerProfile | null;
+}
+
+export interface OwnerProfileUpdateRequest {
+  nickname?: string;
+  avatarDataUrl?: string;
+  clearAvatar?: boolean;
+  wechatCode?: string;
+}
+
+export interface HostOwnerProfileRequest {
+  hostId: RemoteId;
+  keyId: RemoteId;
+  timestamp: RemoteTimestamp;
+  nonce: string;
+  proof: string;
+}
+
 export interface HttpBodyMap {
   WeChatAuthRequest: WeChatAuthRequest;
   WeChatAuthResponse: WeChatAuthResponse;
@@ -1170,6 +1227,9 @@ export interface HttpBodyMap {
   PairingCancelResponse: PairingCancelResponse;
   HostRevokeRequest: HostRevokeRequest;
   HostRevokeResponse: HostRevokeResponse;
+  OwnerProfileResponse: OwnerProfileResponse;
+  OwnerProfileUpdateRequest: OwnerProfileUpdateRequest;
+  HostOwnerProfileRequest: HostOwnerProfileRequest;
   HttpError: HttpError;
 }
 
@@ -1186,6 +1246,13 @@ export interface PairingCancelCanonicalInput {
   secretHash: string;
 }
 
+export interface HostOwnerProfileCanonicalInput {
+  hostId: string;
+  keyId: string;
+  timestamp: string;
+  nonce: string;
+}
+
 const PAIRING_SECRET_RE = /^[A-Za-z0-9_-]{43,86}$/;
 const PAIRING_SECRET_HASH_RE = /^[A-Za-z0-9_-]{43}$/;
 const ED25519_PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -1193,8 +1260,16 @@ const ED25519_SIGNATURE_RE = /^[A-Za-z0-9_-]{86}$/;
 const PAIRING_DISPLAY_CODE_RE = /^[A-Z0-9]{8,12}$/;
 const OPAQUE_TOKEN_RE = /^[A-Za-z0-9._~-]{32,512}$/;
 const DISPLAY_NAME_RE = /^.{1,120}$/;
+const OFFICIAL_RELAY_WS_RE = /^wss:\/\/fb\.okrd\.cn(?::443)?\/v1\/ws\/host$/;
 const PAIRING_QR_RE =
   /^freebuddy-remote:\/\/pair\/v1\?pairingId=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
+const WECHAT_PAIRING_QR_RE =
+  /^https:\/\/fb\.okrd\.cn\/pair\/v1\?pairingId=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
+const PROFILE_AVATAR_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const REQUEST_NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const OWNER_PROFILE_KEYS = new Set(["nickname", "avatarDataUrl", "avatarStatus", "updatedAt"]);
+const AVATAR_MODERATION_STATUSES = new Set<string>(["none", "pending", "approved", "rejected"]);
 
 const HTTP_ALLOWED_KEYS: { [K in HttpBodyKind]: ReadonlySet<string> } = {
   WeChatAuthRequest: new Set(["code", "clientVersion", "deviceLabel"]),
@@ -1212,6 +1287,9 @@ const HTTP_ALLOWED_KEYS: { [K in HttpBodyKind]: ReadonlySet<string> } = {
   PairingCancelResponse: new Set(["pairingId", "cancelled"]),
   HostRevokeRequest: new Set(["hostId"]),
   HostRevokeResponse: new Set(["hostId", "revoked"]),
+  OwnerProfileResponse: new Set(["profile"]),
+  OwnerProfileUpdateRequest: new Set(["nickname", "avatarDataUrl", "clearAvatar", "wechatCode"]),
+  HostOwnerProfileRequest: new Set(["hostId", "keyId", "timestamp", "nonce", "proof"]),
   HttpError: new Set(["code", "message", "retryable", "details"])
 };
 
@@ -1240,8 +1318,27 @@ export function buildPairingCancelCanonicalPayload(input: PairingCancelCanonical
   ].join("\n");
 }
 
+export function buildHostOwnerProfileCanonicalPayload(input: HostOwnerProfileCanonicalInput): string {
+  return [
+    HOST_OWNER_PROFILE_CANONICAL_PREFIX,
+    `hostId:${input.hostId}`,
+    `keyId:${input.keyId}`,
+    `timestamp:${input.timestamp}`,
+    `nonce:${input.nonce}`,
+    ""
+  ].join("\n");
+}
+
+export function isOfficialCloudRelayEndpoint(endpoint: string): boolean {
+  return typeof endpoint === "string" && OFFICIAL_RELAY_WS_RE.test(endpoint.trim());
+}
+
 export function buildPairingQrPayload(pairingId: string, secret: string): string {
   return `freebuddy-remote://pair/v1?pairingId=${pairingId}&secret=${secret}`;
+}
+
+export function buildWeChatPairingQrPayload(pairingId: string, secret: string): string {
+  return `${OFFICIAL_PAIRING_QR_PREFIX}?pairingId=${pairingId}&secret=${secret}`;
 }
 
 export function parsePairingQrPayload(
@@ -1250,7 +1347,7 @@ export function parsePairingQrPayload(
   if (typeof value !== "string") {
     return fail("invalid_request", "Pairing QR payload must be a string");
   }
-  const match = PAIRING_QR_RE.exec(value);
+  const match = PAIRING_QR_RE.exec(value) ?? WECHAT_PAIRING_QR_RE.exec(value);
   if (!match) {
     return fail("invalid_request", "Pairing QR payload is invalid");
   }
@@ -1287,6 +1384,20 @@ export function parseHostRevokeRequest(value: unknown): ParseResult<HostRevokeRe
 
 export function parseHostRevokeResponse(value: unknown): ParseResult<HostRevokeResponse> {
   return parseHttpBody("HostRevokeResponse", value);
+}
+
+export function parseOwnerProfileResponse(value: unknown): ParseResult<OwnerProfileResponse> {
+  return parseHttpBody("OwnerProfileResponse", value);
+}
+
+export function parseOwnerProfileUpdateRequest(
+  value: unknown
+): ParseResult<OwnerProfileUpdateRequest> {
+  return parseHttpBody("OwnerProfileUpdateRequest", value);
+}
+
+export function parseHostOwnerProfileRequest(value: unknown): ParseResult<HostOwnerProfileRequest> {
+  return parseHttpBody("HostOwnerProfileRequest", value);
 }
 
 export function parseHttpBody<K extends HttpBodyKind>(
@@ -1438,6 +1549,77 @@ export function parseHttpBody<K extends HttpBodyKind>(
   if (kind === "HostRevokeResponse") {
     if (!isRemoteId(value.hostId) || value.revoked !== true) {
       return fail("invalid_request", "HostRevokeResponse is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "OwnerProfileResponse") {
+    if (value.profile === null) {
+      return { ok: true, value: value as HttpBodyMap[K] };
+    }
+    if (!isRecord(value.profile) || hasUnknownKeys(value.profile, OWNER_PROFILE_KEYS)) {
+      return fail("invalid_request", "OwnerProfileResponse is invalid");
+    }
+    const profile = value.profile;
+    if (!isTimestamp(profile.updatedAt)) {
+      return fail("invalid_request", "OwnerProfile updatedAt is invalid");
+    }
+    if (
+      profile.nickname !== undefined &&
+      (!isBoundedHttpString(profile.nickname, 1, 64) || CONTROL_CHAR_RE.test(profile.nickname))
+    ) {
+      return fail("invalid_request", "OwnerProfile nickname is invalid");
+    }
+    if (
+      profile.avatarDataUrl !== undefined &&
+      (!isBoundedHttpString(profile.avatarDataUrl, 1, MAX_PROFILE_AVATAR_DATA_URL_CHARS) ||
+        !PROFILE_AVATAR_DATA_URL_RE.test(profile.avatarDataUrl))
+    ) {
+      return fail("invalid_request", "OwnerProfile avatarDataUrl is invalid");
+    }
+    if (
+      profile.avatarStatus !== undefined &&
+      (typeof profile.avatarStatus !== "string" || !AVATAR_MODERATION_STATUSES.has(profile.avatarStatus))
+    ) {
+      return fail("invalid_request", "OwnerProfile avatarStatus is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "OwnerProfileUpdateRequest") {
+    if (
+      value.nickname !== undefined &&
+      (!isBoundedHttpString(value.nickname, 0, 64) || CONTROL_CHAR_RE.test(value.nickname))
+    ) {
+      return fail("invalid_request", "OwnerProfileUpdateRequest nickname is invalid");
+    }
+    if (
+      value.avatarDataUrl !== undefined &&
+      (!isBoundedHttpString(value.avatarDataUrl, 1, MAX_PROFILE_AVATAR_DATA_URL_CHARS) ||
+        !PROFILE_AVATAR_DATA_URL_RE.test(value.avatarDataUrl))
+    ) {
+      return fail("invalid_request", "OwnerProfileUpdateRequest avatarDataUrl is invalid");
+    }
+    if (value.clearAvatar !== undefined && typeof value.clearAvatar !== "boolean") {
+      return fail("invalid_request", "OwnerProfileUpdateRequest clearAvatar is invalid");
+    }
+    if (value.wechatCode !== undefined && !isBoundedHttpString(value.wechatCode, 1, 256)) {
+      return fail("invalid_request", "OwnerProfileUpdateRequest wechatCode is invalid");
+    }
+    return { ok: true, value: value as HttpBodyMap[K] };
+  }
+
+  if (kind === "HostOwnerProfileRequest") {
+    if (
+      !isRemoteId(value.hostId) ||
+      !isRemoteId(value.keyId) ||
+      !isTimestamp(value.timestamp) ||
+      typeof value.nonce !== "string" ||
+      !REQUEST_NONCE_RE.test(value.nonce) ||
+      typeof value.proof !== "string" ||
+      !ED25519_SIGNATURE_RE.test(value.proof)
+    ) {
+      return fail("invalid_request", "HostOwnerProfileRequest is invalid");
     }
     return { ok: true, value: value as HttpBodyMap[K] };
   }

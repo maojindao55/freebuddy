@@ -10,11 +10,14 @@ import {
   HOST_AUTH_CANONICAL_PREFIX,
   REMOTE_PROTOCOL_VERSION,
   buildHostAuthCanonicalPayload,
+  buildHostOwnerProfileCanonicalPayload,
   buildPairingCancelCanonicalPayload,
   buildPairingStartCanonicalPayload,
+  parseHostOwnerProfileRequest,
   parsePairingCancelRequest,
   parsePairingStartRequest,
   type HostAuthFrame,
+  type HostOwnerProfileRequest,
   type PairingCancelRequest,
   type PairingStartRequest
 } from "@freebuddy/protocol/remote";
@@ -188,6 +191,33 @@ export function signPairingCancel(
   };
   const parsed = parsePairingCancelRequest(request);
   if (!parsed.ok) throw new RemoteCredentialsUnavailableError("Pairing cancellation material is invalid");
+  return parsed.value;
+}
+
+/** Builds a host-signed request to fetch the authorized owner's profile from Relay. */
+export function signHostOwnerProfileRequest(
+  storage: SafeStoragePort,
+  record: HostCredentialRecord,
+  options: { now?: number; nonce?: string } = {}
+): HostOwnerProfileRequest {
+  const now = options.now ?? Date.now();
+  const timestamp = new Date(now).toISOString();
+  const nonce = options.nonce ?? base64url(randomBytes(16));
+  const canonical = buildHostOwnerProfileCanonicalPayload({
+    hostId: record.hostId,
+    keyId: record.keyId,
+    timestamp,
+    nonce
+  });
+  const request: HostOwnerProfileRequest = {
+    hostId: record.hostId,
+    keyId: record.keyId,
+    timestamp,
+    nonce,
+    proof: base64url(sign(null, Buffer.from(canonical, "utf8"), decryptPrivateKey(storage, record)))
+  };
+  const parsed = parseHostOwnerProfileRequest(request);
+  if (!parsed.ok) throw new RemoteCredentialsUnavailableError("Host profile request material is invalid");
   return parsed.value;
 }
 

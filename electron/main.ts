@@ -1770,7 +1770,8 @@ const DEV_DESKTOP_CLOUD_REMOTE_STATUS: CloudRemoteStatus = {
   state: "disabled",
   recovery: "none",
   preventSleep: false,
-  sleepBlockerActive: false
+  sleepBlockerActive: false,
+  ownerProfile: null
 };
 
 function assertCloudRemoteSettingsAvailable(): void {

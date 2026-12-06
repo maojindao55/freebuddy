@@ -13,10 +13,12 @@ import {
   HTTP_BODY_KINDS,
   MAX_CHUNK_BYTES,
   MAX_FRAME_BYTES,
+  OFFICIAL_PAIRING_QR_PREFIX,
   PAIRING_SECRET_MIN_BYTES,
   READ_REMOTE_METHODS,
   assertProtocolBinding,
   buildPairingQrPayload,
+  buildWeChatPairingQrPayload,
   exceedsChunkLimit,
   exceedsFrameLimit,
   getMethodSpec,
@@ -300,11 +302,31 @@ describe("one-time pairing http bodies", () => {
       assert.deepEqual(parsed.value, { pairingId, secret });
     }
 
+    const wechatQr = buildWeChatPairingQrPayload(pairingId, secret);
+    assert.ok(wechatQr.startsWith(`${OFFICIAL_PAIRING_QR_PREFIX}?`));
+    const parsedWechat = parsePairingQrPayload(wechatQr);
+    assert.equal(parsedWechat.ok, true, parsedWechat.ok ? "" : parsedWechat.error.message);
+    if (parsedWechat.ok) {
+      assert.deepEqual(parsedWechat.value, { pairingId, secret });
+    }
+
     // W4 must only send pairingId/secret to the configured Relay: the QR payload is anchored,
     // so an appended endpoint, a foreign scheme or a bare code cannot reach the client.
     assert.equal(
       parsePairingQrPayload(`${buildPairingQrPayload(pairingId, secret)}&relay=https://evil.example`)
         .ok,
+      false
+    );
+    assert.equal(
+      parsePairingQrPayload(`${wechatQr}&relay=https://evil.example`).ok,
+      false
+    );
+    assert.equal(
+      parsePairingQrPayload(`http://fb.okrd.cn/pair/v1?pairingId=${pairingId}&secret=${secret}`).ok,
+      false
+    );
+    assert.equal(
+      parsePairingQrPayload(`https://evil.example/pair/v1?pairingId=${pairingId}&secret=${secret}`).ok,
       false
     );
     assert.equal(

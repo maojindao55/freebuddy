@@ -4,14 +4,17 @@
  * Computer management, pairing, appearance preferences and account settings.
  */
 
-import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
+import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
 import { attachPageTheme, getThemeStore, normalizeThemePreference, type ThemePageData } from "../../services/theme";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
+import { createProfileClient } from "../../services/profileClient";
 import { EMPTY_USAGE_CARD } from "../../services/usageView";
 import { createSettingsController, type SettingsController, type SettingsPageData } from "./controller";
 
-type PageData = SettingsPageData & ThemePageData;
+type PageData = SettingsPageData & ThemePageData & {
+  readonly profileEditorExpanded: boolean;
+};
 
 Page({
   data: {
@@ -68,7 +71,16 @@ Page({
     revokeInFlight: false,
     revokeNotice: "",
     revokeError: "",
-    usage: EMPTY_USAGE_CARD
+    usage: EMPTY_USAGE_CARD,
+    canEditProfile: false,
+    profileNickname: "",
+    profileAvatarUrl: "",
+    profileAvatarStatus: "",
+    profileSaving: false,
+    profileNotice: "",
+    profileError: "",
+    profileDirty: false,
+    profileEditorExpanded: false
   } as PageData,
 
   controller: null as SettingsController | null,
@@ -77,6 +89,7 @@ Page({
   onLoad() {
     const session = getAppSession();
     const pairingClient = createPairingClient({ api: session.api, environment: session.environment });
+    const profileClient = createProfileClient({ api: session.api, environment: session.environment });
     this.controller = createSettingsController({
       connection: session.connection,
       dev: session.dev,
@@ -87,6 +100,7 @@ Page({
       environment: session.environment,
       devDesktopVisible: session.api.getEnvVersion() === "develop",
       listComputers: () => listWeChatComputers(session.auth, pairingClient),
+      profileClient,
       setData: (data) => this.setData(data)
     });
   },
@@ -144,5 +158,37 @@ Page({
 
   onLogout(_event: DatasetEventLike) {
     this.controller?.logout();
+  },
+
+  onToggleProfileEditor(_event: DatasetEventLike) {
+    this.setData({ profileEditorExpanded: !this.data.profileEditorExpanded });
+  },
+
+  async onChooseAvatar(event: { readonly detail?: { readonly avatarUrl?: unknown } }) {
+    const tempPath = typeof event?.detail?.avatarUrl === "string" ? event.detail.avatarUrl : "";
+    if (!tempPath) return;
+    const api = getAppSession().api;
+    if (typeof api.readAvatarDataUrl !== "function") {
+      this.controller?.setProfileError("当前微信版本暂不支持头像读取");
+      return;
+    }
+    try {
+      const dataUrl = await api.readAvatarDataUrl(tempPath);
+      this.controller?.setAvatarDraft(dataUrl);
+    } catch (error) {
+      this.controller?.setProfileError(error instanceof Error ? error.message : "头像读取失败，请更换图片后重试");
+    }
+  },
+
+  onNicknameInput(event: InputEventLike) {
+    this.controller?.setNicknameDraft(typeof event.detail.value === "string" ? event.detail.value : "");
+  },
+
+  onNicknameBlur(event: InputEventLike) {
+    this.controller?.setNicknameDraft(typeof event.detail.value === "string" ? event.detail.value : "");
+  },
+
+  onSaveProfile(_event: DatasetEventLike) {
+    void this.controller?.saveProfile();
   }
 });

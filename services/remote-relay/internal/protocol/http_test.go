@@ -1,6 +1,12 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/base64"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"strings"
 	"testing"
 )
@@ -498,5 +504,104 @@ func TestGeneratePairingIDAndDisplayCode(t *testing.T) {
 	code := GenerateDisplayCode()
 	if !pairingDisplayCodeRegex.MatchString(code) {
 		t.Errorf("GenerateDisplayCode produced invalid PairingDisplayCode: %q", code)
+	}
+}
+
+func makeTestPNGDataURL(t *testing.T, w, h int) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 16, G: 185, B: 129, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func makeTestJPEGDataURL(t *testing.T, w, h int) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 16, G: 185, B: 129, A: 255})
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 75}); err != nil {
+		t.Fatalf("jpeg.Encode: %v", err)
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func TestOwnerProfileValidationAndAvatarDecode(t *testing.T) {
+	pngURL := makeTestPNGDataURL(t, 16, 16)
+	mime, raw, err := DecodeAndValidateAvatarDataURL(pngURL)
+	if err != nil {
+		t.Fatalf("expected valid PNG avatar, got %v", err)
+	}
+	if mime != "image/png" || len(raw) == 0 {
+		t.Fatalf("unexpected decode result mime=%q len=%d", mime, len(raw))
+	}
+
+	jpegURL := makeTestJPEGDataURL(t, 32, 32)
+	mime, _, err = DecodeAndValidateAvatarDataURL(jpegURL)
+	if err != nil || mime != "image/jpeg" {
+		t.Fatalf("expected valid JPEG avatar, got mime=%q err=%v", mime, err)
+	}
+
+	// Valid minimal VP8L WebP 16x16
+	vp8l := []byte{
+		'R', 'I', 'F', 'F', 17, 0, 0, 0, 'W', 'E', 'B', 'P',
+		'V', 'P', '8', 'L', 5, 0, 0, 0,
+		0x2f, 15, 15 << 2, 0, 0,
+	}
+	// Fix 14-bit packing: (w-1)=15, (h-1)=15 -> bits = 15 | (15 << 14) = 0x0003C00F
+	vp8l[21] = 0x0f
+	vp8l[22] = 0xc0
+	vp8l[23] = 0x03
+	vp8l[24] = 0x00
+	webpURL := "data:image/webp;base64," + base64.StdEncoding.EncodeToString(vp8l)
+	mime, _, err = DecodeAndValidateAvatarDataURL(webpURL)
+	if err != nil || mime != "image/webp" {
+		t.Fatalf("expected valid WebP avatar, got mime=%q err=%v", mime, err)
+	}
+
+	// MIME mismatch (PNG bytes declared as JPEG)
+	mismatched := strings.Replace(pngURL, "data:image/png;", "data:image/jpeg;", 1)
+	if _, _, err := DecodeAndValidateAvatarDataURL(mismatched); err == nil {
+		t.Fatal("expected MIME mismatch error")
+	}
+
+	// Oversized dimensions (>512)
+	tooLargeDim := makeTestPNGDataURL(t, 513, 16)
+	if _, _, err := DecodeAndValidateAvatarDataURL(tooLargeDim); err == nil {
+		t.Fatal("expected dimension error")
+	}
+
+	// Oversized payload (>48 KiB)
+	huge := "data:image/png;base64," + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x00}, MaxProfileAvatarBytes+1))
+	if _, _, err := DecodeAndValidateAvatarDataURL(huge); err == nil {
+		t.Fatal("expected payload size error")
+	}
+
+	nick := "Alice"
+	badNick := "bad\nline"
+	updateReq := OwnerProfileUpdateRequest{Nickname: &nick, AvatarDataURL: &pngURL, WeChatCode: "code_1"}
+	if err := updateReq.Validate(); err != nil {
+		t.Fatalf("expected valid OwnerProfileUpdateRequest, got %v", err)
+	}
+	if err := (&OwnerProfileUpdateRequest{Nickname: &badNick}).Validate(); err == nil {
+		t.Fatal("expected control character error")
+	}
+
+	hostReq := HostOwnerProfileRequest{
+		HostID:    "host_fixture_001",
+		KeyID:     "key_fixture_001",
+		Timestamp: "2026-12-03T15:00:00.000Z",
+		Nonce:     "nonce_0123456789abcdef",
+		Proof:     strings.Repeat("a", 86),
+	}
+	if err := hostReq.Validate(); err != nil {
+		t.Fatalf("expected valid HostOwnerProfileRequest, got %v", err)
+	}
+	hostReq.Nonce = "short"
+	if err := hostReq.Validate(); err == nil {
+		t.Fatal("expected short nonce error")
 	}
 }

@@ -11,3 +11,69 @@
 .pairing-demo-btn {
   width: 100% !important;
 }
+
+.pairing-callout {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 16rpx;
+}
+
+.pairing-profile-box {
+  width: 100%;
+  margin: 16rpx 0 20rpx;
+  padding: 20rpx;
+  border-radius: 16rpx;
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border-subtle);
+  box-sizing: border-box;
+}
+
+.pairing-profile-heading {
+  display: block;
+  margin-bottom: 16rpx;
+  font-size: 23rpx;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.pairing-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+}
+
+.pairing-avatar-btn {
+  width: 88rpx !important;
+  height: 88rpx !important;
+  min-height: 88rpx !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 999rpx;
+  overflow: hidden;
+  border: 1rpx solid var(--border-strong);
+  background: var(--bg-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pairing-avatar-btn::after {
+  border: none;
+}
+
+.pairing-avatar-img {
+  width: 88rpx;
+  height: 88rpx;
+}
+
+.pairing-avatar-placeholder {
+  font-size: 21rpx;
+  color: var(--text-muted);
+}
+
+.pairing-nickname-input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+}

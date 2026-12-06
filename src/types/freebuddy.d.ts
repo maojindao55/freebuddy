@@ -1015,6 +1015,14 @@ declare global {
      * this as "requested", not as a guarantee.
      */
     sleepBlockerActive: boolean;
+    ownerProfile: CloudRemoteOwnerProfile | null;
+  }
+
+  interface CloudRemoteOwnerProfile {
+    nickname?: string;
+    avatarDataUrl?: string;
+    avatarStatus?: "none" | "pending" | "approved" | "rejected";
+    updatedAt: string;
   }
 
   interface CloudRemotePairing {

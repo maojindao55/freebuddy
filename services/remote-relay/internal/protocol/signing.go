@@ -29,6 +29,14 @@ func BuildPairingCancelCanonicalPayload(hostID, pairingID, secretHash string) st
 	return fmt.Sprintf("freebuddy-remote-pairing-cancel-v1\nhostId:%s\npairingId:%s\nsecretHash:%s\n", hostID, pairingID, secretHash)
 }
 
+// BuildHostOwnerProfileCanonicalPayload constructs the exact canonical signing bytes for POST /v1/hosts/owner-profile.
+func BuildHostOwnerProfileCanonicalPayload(hostID, keyID, timestamp, nonce string) string {
+	return fmt.Sprintf(
+		"freebuddy-remote-host-owner-profile-v1\nhostId:%s\nkeyId:%s\ntimestamp:%s\nnonce:%s\n",
+		hostID, keyID, timestamp, nonce,
+	)
+}
+
 // ComputePairingSecretHash computes SHA-256 over wire secret bytes and encodes as base64url unpadded.
 func ComputePairingSecretHash(secret string) string {
 	h := sha256.Sum256([]byte(secret))

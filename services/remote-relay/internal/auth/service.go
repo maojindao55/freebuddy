@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/audit"
@@ -15,6 +16,16 @@ import (
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/protocol"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/store"
 )
+
+const (
+	ephemeralOpenIDTTL        = 2 * time.Hour
+	ephemeralOpenIDMaxEntries = 10000
+)
+
+type cachedOpenID struct {
+	openID    string
+	expiresAt time.Time
+}
 
 var (
 	// ErrForbidden indicates access was denied because the user is not the sole admin.
@@ -29,11 +40,14 @@ var (
 
 // Service encapsulates the business logic for WeChat authentication, token rotation, and logout.
 type Service struct {
-	cfg          config.Config
-	sessionStore store.SessionStore
-	wechatClient *WeChatClient
-	logger       *slog.Logger
-	auditLogger  *audit.Logger
+	cfg            config.Config
+	sessionStore   store.SessionStore
+	wechatClient   *WeChatClient
+	logger         *slog.Logger
+	auditLogger    *audit.Logger
+	openIDMu       sync.Mutex
+	subjectOpenIDs map[string]cachedOpenID
+	now            func() time.Time
 }
 
 // NewService constructs an AuthService.
@@ -52,11 +66,13 @@ func NewService(cfg config.Config, sessionStore store.SessionStore, wechatClient
 		})
 	}
 	return &Service{
-		cfg:          cfg,
-		sessionStore: sessionStore,
-		wechatClient: wechatClient,
-		logger:       logger,
-		auditLogger:  auditLogger,
+		cfg:            cfg,
+		sessionStore:   sessionStore,
+		wechatClient:   wechatClient,
+		logger:         logger,
+		auditLogger:    auditLogger,
+		subjectOpenIDs: make(map[string]cachedOpenID),
+		now:            time.Now,
 	}
 }
 
@@ -65,9 +81,106 @@ func (s *Service) SetWeChatClient(client *WeChatClient) {
 	s.wechatClient = client
 }
 
+// WeChatClient returns the configured WeChatClient.
+func (s *Service) WeChatClient() *WeChatClient {
+	return s.wechatClient
+}
+
 // SessionStore returns the underlying session store.
 func (s *Service) SessionStore() store.SessionStore {
 	return s.sessionStore
+}
+
+func (s *Service) computeAdminSubjectForOpenID(openID string) (string, bool, error) {
+	isConfiguredAdmin := strings.TrimSpace(s.cfg.AdminOpenID) != "" && subtle.ConstantTimeCompare([]byte(openID), []byte(s.cfg.AdminOpenID)) == 1
+	if !s.cfg.WeChatPublicSignIn && !isConfiguredAdmin {
+		return "", false, ErrForbidden
+	}
+	adminSubject := ComputeAdminSubject(s.cfg.WeChatAppID, openID)
+	if adminSubject == "" {
+		return "", false, fmt.Errorf("%w: admin subject unavailable", ErrInternal)
+	}
+	if s.cfg.WeChatPublicSignIn && !isConfiguredAdmin {
+		adminSubject = publicSubjectPrefix(s.cfg) + adminSubject
+	}
+	return adminSubject, isConfiguredAdmin, nil
+}
+
+func (s *Service) rememberOpenID(subject, openID string) {
+	if subject == "" || openID == "" {
+		return
+	}
+	now := s.now()
+	s.openIDMu.Lock()
+	defer s.openIDMu.Unlock()
+	if s.subjectOpenIDs == nil {
+		s.subjectOpenIDs = make(map[string]cachedOpenID)
+	}
+	if len(s.subjectOpenIDs) >= ephemeralOpenIDMaxEntries {
+		for k, entry := range s.subjectOpenIDs {
+			if !now.Before(entry.expiresAt) {
+				delete(s.subjectOpenIDs, k)
+			}
+		}
+		if len(s.subjectOpenIDs) >= ephemeralOpenIDMaxEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, entry := range s.subjectOpenIDs {
+				if oldestKey == "" || entry.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = entry.expiresAt
+				}
+			}
+			if oldestKey != "" {
+				delete(s.subjectOpenIDs, oldestKey)
+			}
+		}
+	}
+	s.subjectOpenIDs[subject] = cachedOpenID{
+		openID:    openID,
+		expiresAt: now.Add(ephemeralOpenIDTTL),
+	}
+}
+
+// ResolveOpenIDForSubject resolves the ephemeral in-memory OpenID for expectedSubject,
+// either via a fresh wx.login code or the short-lived in-memory cache.
+// Invariant: Raw OpenID is never persisted in SQLite or emitted in logs.
+func (s *Service) ResolveOpenIDForSubject(ctx context.Context, expectedSubject, wechatCode string) (string, error) {
+	if expectedSubject == "" {
+		return "", ErrUnauthorized
+	}
+	trimmedCode := strings.TrimSpace(wechatCode)
+	if trimmedCode != "" {
+		res, err := s.wechatClient.Code2Session(ctx, trimmedCode)
+		if err != nil {
+			if errors.Is(err, ErrWeChatUpstream) {
+				return "", fmt.Errorf("%w: upstream error", ErrInternal)
+			}
+			return "", ErrUnauthorized
+		}
+		subject, _, err := s.computeAdminSubjectForOpenID(res.OpenID)
+		if err != nil {
+			return "", err
+		}
+		if subtle.ConstantTimeCompare([]byte(subject), []byte(expectedSubject)) != 1 {
+			return "", ErrForbidden
+		}
+		s.rememberOpenID(expectedSubject, res.OpenID)
+		return res.OpenID, nil
+	}
+
+	now := s.now()
+	s.openIDMu.Lock()
+	entry, ok := s.subjectOpenIDs[expectedSubject]
+	if ok && !now.Before(entry.expiresAt) {
+		delete(s.subjectOpenIDs, expectedSubject)
+		ok = false
+	}
+	s.openIDMu.Unlock()
+	if !ok || entry.openID == "" {
+		return "", ErrWeChatOpenIDUnavailable
+	}
+	return entry.openID, nil
 }
 
 // AuthenticateWeChat handles POST /v1/auth/wechat.
@@ -99,30 +212,25 @@ func (s *Service) AuthenticateWeChat(ctx context.Context, req *protocol.WeChatAu
 
 	// 2. Strict constant-time comparison with ADMIN_OPENID
 	// Invariant: Do NOT log the caller's openid or the configured ADMIN_OPENID.
-	isConfiguredAdmin := strings.TrimSpace(s.cfg.AdminOpenID) != "" && subtle.ConstantTimeCompare([]byte(result.OpenID), []byte(s.cfg.AdminOpenID)) == 1
-	if !s.cfg.WeChatPublicSignIn && !isConfiguredAdmin {
-		s.logger.Warn("wechat authentication forbidden: openid does not match admin",
-			slog.String("remote_addr", remoteAddr),
-		)
-		s.auditLogger.Log(audit.Event{
-			ActorType:  audit.ActorTypeAdmin,
-			ActorID:    "anonymous",
-			Action:     audit.ActionAuthFailure,
-			TargetType: "relay",
-			TargetID:   "admin_openid_check",
-			Outcome:    "error",
-			ErrorCode:  protocol.ErrCodeForbidden,
-		})
-		return nil, ErrForbidden
+	adminSubject, _, err := s.computeAdminSubjectForOpenID(result.OpenID)
+	if err != nil {
+		if errors.Is(err, ErrForbidden) {
+			s.logger.Warn("wechat authentication forbidden: openid does not match admin",
+				slog.String("remote_addr", remoteAddr),
+			)
+			s.auditLogger.Log(audit.Event{
+				ActorType:  audit.ActorTypeAdmin,
+				ActorID:    "anonymous",
+				Action:     audit.ActionAuthFailure,
+				TargetType: "relay",
+				TargetID:   "admin_openid_check",
+				Outcome:    "error",
+				ErrorCode:  protocol.ErrCodeForbidden,
+			})
+		}
+		return nil, err
 	}
-
-	adminSubject := ComputeAdminSubject(s.cfg.WeChatAppID, result.OpenID)
-	if adminSubject == "" {
-		return nil, fmt.Errorf("%w: admin subject unavailable", ErrInternal)
-	}
-	if s.cfg.WeChatPublicSignIn && !isConfiguredAdmin {
-		adminSubject = publicSubjectPrefix(s.cfg) + adminSubject
-	}
+	s.rememberOpenID(adminSubject, result.OpenID)
 
 	// 3. Generate high-entropy opaque tokens
 	accessToken, err := GenerateOpaqueToken()

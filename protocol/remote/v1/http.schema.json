@@ -168,6 +168,41 @@
         "revoked": { "type": "boolean", "const": true }
       }
     },
+    "OwnerProfileResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile"],
+      "properties": {
+        "profile": {
+          "oneOf": [
+            { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/OwnerProfile" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "OwnerProfileUpdateRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "nickname": { "type": "string", "maxLength": 64 },
+        "avatarDataUrl": { "type": "string", "maxLength": 65536 },
+        "clearAvatar": { "type": "boolean" },
+        "wechatCode": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "HostOwnerProfileRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hostId", "keyId", "timestamp", "nonce", "proof"],
+      "properties": {
+        "hostId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "keyId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "timestamp": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "nonce": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RequestNonce" },
+        "proof": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Ed25519Signature" }
+      }
+    },
     "HttpError": {
       "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/StructuredError"
     }

@@ -13,6 +13,10 @@
 				request>headers>X-Dev-Admin-Token delete
 				request>headers>X-Dev-Host-Token delete
 				request>headers>Cookie delete
+				request>uri query {
+					delete secret
+					delete pairingId
+				}
 			}
 		}
 	}

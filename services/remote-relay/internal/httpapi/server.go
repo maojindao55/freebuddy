@@ -28,6 +28,7 @@ type Server struct {
 	router       *router.Router
 	sessionStore store.SessionStore
 	pairingStore store.PairingStore
+	profileStore store.ProfileStore
 	authService  *auth.Service
 	httpServer   *http.Server
 	mux          *http.ServeMux
@@ -51,6 +52,7 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 
 	var sessionStore store.SessionStore
 	var pairingStore store.PairingStore
+	var profileStore store.ProfileStore
 	if db != nil && db.DB != nil {
 		sessionStore = store.NewSessionStore(db.DB)
 		hostStore := store.NewPairingStore(db.DB)
@@ -60,6 +62,7 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 			}
 		}
 		pairingStore = hostStore
+		profileStore = store.NewProfileStore(db.DB)
 	}
 	rtr.SetHostStore(pairingStore)
 	authService := auth.NewService(cfg, sessionStore, nil, logger, auditLogger)
@@ -75,13 +78,25 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	mux.HandleFunc("/v1/auth/refresh", RefreshAuthHandlerWithLifecycle(authService, reg, rtr, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/sessions/logout", LogoutHandlerWithRouter(authService, reg, rtr, cfg, logger, auditLogger))
 
-	// Register Pairing endpoints (protocol/remote/v1/http.schema.json)
+	// Register Pairing & Profile endpoints (protocol/remote/v1/http.schema.json)
 	mux.HandleFunc("/v1/pairings/start", PairingStartHandler(pairingStore, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/pairings/claim", PairingClaimHandlerWithRegistry(pairingStore, sessionStore, reg, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/pairings/preview", PairingPreviewHandler(pairingStore, sessionStore, cfg))
 	mux.HandleFunc("/v1/pairings/cancel", PairingCancelHandler(pairingStore, logger, auditLogger))
 	mux.HandleFunc("/v1/hosts", ListHostsHandler(pairingStore, sessionStore, reg, cfg))
 	mux.HandleFunc("/v1/hosts/revoke", HostRevokeHandler(pairingStore, sessionStore, reg, rtr, cfg, auditLogger))
+	mux.HandleFunc("/v1/profile", ProfileHandler(profileStore, sessionStore, authService, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/hosts/owner-profile", HostOwnerProfileHandler(pairingStore, profileStore, cfg, logger))
+	mux.HandleFunc("/v1/wechat/media/", WeChatPendingMediaHandler(profileStore))
+	mux.HandleFunc("/v1/wechat/callback", WeChatCallbackHandler(profileStore, cfg, logger, auditLogger))
+	mux.HandleFunc("/pair/v1", PairLandingHandler())
+	mux.HandleFunc("/pair/", PairLandingHandler())
+	if cfg.WeChatQRVerifyFilename != "" && cfg.WeChatQRVerifyContent != "" {
+		verifyHandler := WeChatVerifyFileHandler(cfg.WeChatQRVerifyContent)
+		mux.HandleFunc("/pair/"+cfg.WeChatQRVerifyFilename, verifyHandler)
+		mux.HandleFunc("/pair/v1/"+cfg.WeChatQRVerifyFilename, verifyHandler)
+		mux.HandleFunc("/"+cfg.WeChatQRVerifyFilename, verifyHandler)
+	}
 
 	rateLimiter := NewRouteRateLimiter(cfg)
 	wsLimiter := NewWSConnLimiter(cfg.MaxWSConnsPerIP, cfg.MaxTotalWSConns)
@@ -116,6 +131,7 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 		router:       rtr,
 		sessionStore: sessionStore,
 		pairingStore: pairingStore,
+		profileStore: profileStore,
 		authService:  authService,
 		httpServer:   httpServer,
 		mux:          mux,
@@ -128,6 +144,11 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 // PairingStore returns the pairing store.
 func (s *Server) PairingStore() store.PairingStore {
 	return s.pairingStore
+}
+
+// ProfileStore returns the owner profile store.
+func (s *Server) ProfileStore() store.ProfileStore {
+	return s.profileStore
 }
 
 // AuthService returns the authentication service.

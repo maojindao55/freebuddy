@@ -726,6 +726,71 @@ func TestE2E_HostOffline(t *testing.T) {
 	}
 }
 
+func TestE2E_UsageSummaryRequiresCompatibleHostStatus(t *testing.T) {
+	for _, version := range []string{"0.11.4", "0.11.5"} {
+		t.Run(version, func(t *testing.T) {
+			ts, _, _ := setupE2ETLSServer(t, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			host := connectAndAuthHost(t, ctx, ts, testDevHostID, testDevHostToken)
+			defer host.CloseNow()
+			admin := connectAndAuthAdmin(t, ctx, ts, testDevAdminToken)
+			defer admin.CloseNow()
+
+			request := func(id, method string) {
+				t.Helper()
+				err := sendJSONEnvelope(ctx, admin, &protocol.Envelope{
+					V: protocol.ProtocolVersion, Type: protocol.FrameTypeRpcRequest, ID: id,
+					HostID: testDevHostID, SentAt: time.Now().UTC().Format(time.RFC3339Nano),
+					Payload: json.RawMessage(fmt.Sprintf(`{"method":%q,"params":{}}`, method)),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(ws *websocket.Conn, id, frameType string) *protocol.Envelope {
+				t.Helper()
+				frame, err := readJSONEnvelope(ctx, ws)
+				if err != nil || frame.ID != id || frame.Type != frameType {
+					t.Fatalf("expected %s %s, got %v (%v)", frameType, id, frame, err)
+				}
+				return frame
+			}
+			reject := func(id, code string, retryable bool) {
+				t.Helper()
+				var failure protocol.StructuredError
+				frame := read(admin, id, protocol.FrameTypeError)
+				if err := json.Unmarshal(frame.Payload, &failure); err != nil || failure.Code != code || failure.Retryable != retryable {
+					t.Fatalf("expected %s (retryable=%v), got %+v (%v)", code, retryable, failure, err)
+				}
+			}
+
+			request("req_usage_unknown", "usage.summary")
+			reject("req_usage_unknown", protocol.ErrCodeConflict, true)
+			request("req_status", "host.status")
+			read(host, "req_status", protocol.FrameTypeRpcRequest)
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			if err := sendJSONEnvelope(ctx, host, &protocol.Envelope{
+				V: protocol.ProtocolVersion, Type: protocol.FrameTypeRpcResponse, ID: "msg_status",
+				HostID: testDevHostID, SentAt: now,
+				Payload: json.RawMessage(fmt.Sprintf(`{"requestId":"req_status","ok":true,"result":{"hostId":%q,"online":true,"appVersion":%q,"protocolVersion":1,"serverTime":%q}}`, testDevHostID, version, now)),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read(admin, "msg_status", protocol.FrameTypeRpcResponse)
+
+			request("req_usage_known", "usage.summary")
+			if version == "0.11.5" {
+				read(host, "req_usage_known", protocol.FrameTypeRpcRequest)
+				return
+			}
+			reject("req_usage_known", protocol.ErrCodeMethodNotAllowed, false)
+			request("req_status_again", "host.status")
+			read(host, "req_status_again", protocol.FrameTypeRpcRequest)
+		})
+	}
+}
+
 func TestE2E_InvalidRPCParams_NotForwarded(t *testing.T) {
 	ts, _, _ := setupE2ETLSServer(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

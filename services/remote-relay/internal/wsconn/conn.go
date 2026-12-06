@@ -45,6 +45,7 @@ type WSConn struct {
 	revoked          atomic.Bool
 	suppressedTerm   atomic.Bool
 	bindingEpoch     atomic.Int64
+	hostAppVersion   atomic.Pointer[string]
 	sessionExpiresAt atomic.Pointer[time.Time]
 	onExpired        atomic.Pointer[func()]
 	expiredOnce      sync.Once
@@ -135,6 +136,18 @@ func (c *WSConn) HostID() string {
 // SetHostID binds a hostId permanently to this connection upon authentication.
 func (c *WSConn) SetHostID(hostID string) {
 	c.hostID = hostID
+}
+
+// HostAppVersion returns the app version observed on this host connection.
+func (c *WSConn) HostAppVersion() string {
+	if version := c.hostAppVersion.Load(); version != nil {
+		return *version
+	}
+	return ""
+}
+
+func (c *WSConn) SetHostAppVersion(version string) {
+	c.hostAppVersion.Store(&version)
 }
 
 // BindingEpoch returns the host binding epoch bound to this connection, or 0 if unset.

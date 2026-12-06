@@ -157,7 +157,14 @@ export function createReadRpcApi(client: RpcClient, getHostId: () => string | nu
     async getUsageSummary() {
       const hostId = getHostId();
       if (hostId === null) return NO_HOST_FAILURE;
-      const result = await client.request("usage.summary", hostId, {});
+      let result = await client.request("usage.summary", hostId, {});
+      if (!result.ok && result.error.code === "conflict" && result.error.retryable && getHostId() === hostId) {
+        // A fresh Relay connection needs a host status before it can safely forward this optional RPC.
+        const status = await client.request("host.status", hostId, {});
+        if (status.ok && status.value?.hostId === hostId && getHostId() === hostId) {
+          result = await client.request("usage.summary", hostId, {});
+        }
+      }
       if (!result.ok) return result;
       const summary = pickUsageSummary(result.value);
       return summary

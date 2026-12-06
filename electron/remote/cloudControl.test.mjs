@@ -40,8 +40,11 @@ function createControl(options = {}) {
     createService: () => ({
       enabled: false,
       enablePaired() {},
-      disable() {}
+      disable() {},
+      reconnectNow() {}
     }),
+    // No platform blocker by default; tests that care pass a recording port.
+    sleepBlocker: { acquire: () => null },
     ...options
   };
   const control = new CloudRemoteControl(dependencies);
@@ -71,7 +74,7 @@ function recordPairingConnections(options = {}) {
   const fixture = createControl({
     ...options,
     createService: () => {
-      const entry = { enabled: false };
+      const entry = { enabled: false, resumes: 0 };
       connections.push(entry);
       return {
         get enabled() { return entry.enabled; },
@@ -80,11 +83,32 @@ function recordPairingConnections(options = {}) {
           entry.relay = relay;
           entry.enabled = true;
         },
-        disable() { entry.enabled = false; }
+        disable() { entry.enabled = false; },
+        reconnectNow() { entry.resumes += 1; }
       };
     }
   });
   return { fixture, connections };
+}
+
+function recordSleepBlocker() {
+  const blocker = { acquired: 0, released: 0, active: false };
+  return {
+    blocker,
+    port: {
+      acquire() {
+        blocker.acquired += 1;
+        blocker.active = true;
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          blocker.released += 1;
+          blocker.active = false;
+        };
+      }
+    }
+  };
 }
 
 const PAIRING_RELAY = "wss://relay.example/v1/ws/host";
@@ -481,4 +505,258 @@ test("a cancellation timeout cannot overwrite an established online state", asyn
   assert.equal(fixture.control.status().enabled, true);
   assert.equal(fixture.control.status().state, "online");
   assert.equal(fixture.control.status().pendingPairingId, null);
+});
+
+test("the sleep blocker follows the live connection, not the pairing flow or reconnect churn", async () => {
+  const sleep = recordSleepBlocker();
+  const { fixture, connections } = recordPairingConnections({ sleepBlocker: sleep.port });
+  fixture.control.restore();
+  assert.equal(sleep.blocker.acquired, 0, "nothing is held before pairing");
+
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  connections[0].relay.onStatus({ state: "authenticating", attempt: 0, recovery: "none" });
+  assert.equal(sleep.blocker.acquired, 0, "pairing attempts never hold: the user is at the desk");
+  connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(sleep.blocker.acquired, 1, "the promoted connection holds exactly one assertion");
+  assert.equal(fixture.control.status().sleepBlockerActive, true);
+
+  const live = connections[0];
+  live.relay.onStatus({ state: "backoff", attempt: 1, recovery: "retry_backoff" });
+  live.relay.onStatus({ state: "connecting", attempt: 1, recovery: "retry_backoff" });
+  live.relay.onStatus({ state: "authenticating", attempt: 1, recovery: "none" });
+  live.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(sleep.blocker.acquired, 1, "reconnect churn must not stack assertions");
+  assert.equal(sleep.blocker.released, 0, "a network blip must not let the machine sleep");
+
+  fixture.control.disconnect();
+  assert.equal(sleep.blocker.released, 1);
+  assert.equal(fixture.control.status().sleepBlockerActive, false);
+  fixture.control.disconnect();
+  assert.equal(sleep.blocker.released, 1, "releasing is edge-triggered");
+});
+
+test("the prevent-sleep preference defaults on, opts out explicitly and applies live", async () => {
+  const sleep = recordSleepBlocker();
+  const { fixture, connections } = recordPairingConnections({ sleepBlocker: sleep.port });
+  assert.equal(fixture.control.status().preventSleep, true, "an absent setting means enabled");
+
+  fixture.control.setPreventSleep(false);
+  assert.equal(fixture.control.status().preventSleep, false);
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().state, "online");
+  assert.equal(sleep.blocker.acquired, 0, "an explicit opt-out never holds while online");
+  assert.equal(fixture.control.status().sleepBlockerActive, false);
+
+  fixture.control.setPreventSleep(true);
+  assert.equal(sleep.blocker.acquired, 1, "enabling while connected takes effect without a reconnect");
+  assert.equal(fixture.control.status().sleepBlockerActive, true);
+  fixture.control.setPreventSleep(false);
+  assert.equal(sleep.blocker.released, 1, "disabling while connected releases immediately");
+  assert.throws(() => fixture.control.setPreventSleep("yes"), /Invalid prevent-sleep preference/);
+});
+
+test("fail-closed states release the blocker although the service still reports enabled", async () => {
+  const terminal = [
+    ["revoked", "forbidden"],
+    ["protocol_incompatible", "unsupported_version"],
+    ["auth_failed", undefined],
+    ["unpaired", "unauthorized"]
+  ];
+  for (const [state, errorCode] of terminal) {
+    const sleep = recordSleepBlocker();
+    const { fixture, connections } = recordPairingConnections({ sleepBlocker: sleep.port });
+    await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+    fixture.advance(4_000);
+    connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(sleep.blocker.acquired, 1, state);
+    connections[0].relay.onStatus({ state, errorCode, attempt: 0, recovery: "none" });
+    assert.equal(fixture.control.status().state, state);
+    assert.equal(fixture.control.status().enabled, true, `${state}: the service stays enabled until the user disconnects`);
+    assert.equal(sleep.blocker.released, 1, `${state}: nothing reconnects without a local user action`);
+    assert.equal(fixture.control.status().sleepBlockerActive, false, state);
+  }
+
+  const sleep = recordSleepBlocker();
+  const { fixture, connections } = recordPairingConnections({ sleepBlocker: sleep.port });
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  fixture.control.shutdown();
+  assert.equal(sleep.blocker.released, 1, "shutdown releases before the process exits");
+  assert.equal(fixture.control.status().sleepBlockerActive, false);
+});
+
+test("a platform without powerSaveBlocker still connects and reports no active assertion", async () => {
+  const { fixture, connections } = recordPairingConnections({ sleepBlocker: { acquire: () => null } });
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().state, "online");
+  assert.equal(fixture.control.status().preventSleep, true);
+  assert.equal(fixture.control.status().sleepBlockerActive, false);
+  fixture.control.disconnect();
+});
+
+/** A control whose settings reads and writes can be made to fail mid-test. */
+function createWithFlakyStore(sleepBlocker) {
+  const values = new Map();
+  const store = { failReads: false, failWrites: false, values };
+  const recorded = recordPairingConnections({
+    sleepBlocker,
+    getSetting: key => {
+      if (store.failReads) throw new Error("settings store unavailable");
+      return values.get(key) ?? null;
+    },
+    setSetting: (key, value) => {
+      if (store.failWrites) throw new Error("settings store unavailable");
+      values.set(key, value);
+    }
+  });
+  return { fixture: { ...recorded.fixture, connections: recorded.connections }, store };
+}
+
+async function bringOnline(fixture) {
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().sleepBlockerActive, true);
+}
+
+test("releasing the sleep blocker never depends on the settings store", async () => {
+  // Relay fails closed while the store cannot be read.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    assert.doesNotThrow(() =>
+      fixture.connections[0].relay.onStatus({ state: "revoked", errorCode: "forbidden", attempt: 0, recovery: "re_pair" })
+    );
+    assert.equal(sleep.blocker.released, 1, "a fail-closed state must release without reading settings");
+  }
+
+  // The user disconnects while the store cannot be read. The connection is torn down
+  // and the assertion released first; only the returned status snapshot still fails
+  // loudly, exactly as it did before this feature.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    assert.throws(() => fixture.control.disconnect(), /settings store unavailable/);
+    assert.equal(sleep.blocker.released, 1, "disconnect must release before reading settings for its status snapshot");
+  }
+
+  // The user disconnects while the store cannot be read or written: the enablement
+  // write also fails loudly, but only after the assertion is already gone.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    store.failWrites = true;
+    assert.throws(() => fixture.control.disconnect(), /settings store unavailable/);
+    assert.equal(sleep.blocker.released, 1, "the assertion must be released before the enablement write");
+  }
+
+  // Shutdown while the store cannot be read.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    assert.doesNotThrow(() => fixture.control.shutdown());
+    assert.equal(sleep.blocker.released, 1, "shutdown must release without reading settings");
+  }
+
+  // While the connection is still active, an unreadable store keeps the last known
+  // preference (here the untouched default) instead of dropping the assertion mid-reconnect.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    store.failReads = true;
+    fixture.connections[0].relay.onStatus({ state: "backoff", attempt: 1, recovery: "retry_backoff" });
+    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(sleep.blocker.released, 0, "an active connection keeps its assertion across a store read failure");
+    assert.equal(sleep.blocker.acquired, 1, "and never stacks a second one");
+  }
+});
+
+test("a failed settings read never overrides a preference the user explicitly turned off", async () => {
+  // Opting out through the settings action is remembered even if later reads fail.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    await bringOnline(fixture);
+    fixture.control.setPreventSleep(false);
+    assert.equal(sleep.blocker.released, 1);
+
+    store.failReads = true;
+    fixture.connections[0].relay.onStatus({ state: "backoff", attempt: 1, recovery: "retry_backoff" });
+    fixture.connections[0].relay.onStatus({ state: "connecting", attempt: 1, recovery: "retry_backoff" });
+    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(sleep.blocker.acquired, 1, "a reconnect must not re-acquire against the remembered opt-out");
+
+    store.failReads = false;
+    const recovered = fixture.control.status();
+    assert.equal(recovered.preventSleep, false);
+    assert.equal(recovered.sleepBlockerActive, false, "the switch and the indicator agree once reads recover");
+  }
+
+  // A preference learned from an earlier successful read counts the same way.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    store.values.set("cloudRemote.preventSleep.v1", "0");
+    assert.equal(fixture.control.status().preventSleep, false, "the status read learns the stored opt-out");
+    store.failReads = true;
+    await bringOnline(fixture).catch(() => {});
+    store.failReads = false;
+    assert.equal(fixture.control.status().state, "online");
+    assert.equal(sleep.blocker.acquired, 0, "coming online with unreadable settings honours the remembered opt-out");
+    assert.equal(fixture.control.status().sleepBlockerActive, false);
+  }
+
+  // The default applies only while no preference has ever been obtained.
+  {
+    const sleep = recordSleepBlocker();
+    const { fixture, store } = createWithFlakyStore(sleep.port);
+    store.failReads = true;
+    await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+    fixture.advance(4_000);
+    fixture.connections[0].relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+    assert.equal(sleep.blocker.acquired, 1, "with nothing remembered, the default (enabled) is used");
+    store.failReads = false;
+    assert.equal(fixture.control.status().sleepBlockerActive, true);
+  }
+});
+
+test("a system resume reconnects only the live paired connection", async () => {
+  const { fixture, connections } = recordPairingConnections();
+  fixture.control.handleSystemResume();
+  assert.equal(connections.length, 0, "an unpaired desktop has nothing to reconnect");
+
+  await fixture.control.startPairing(PAIRING_RELAY, "Test desktop");
+  fixture.advance(4_000);
+  const pairing = connections[0];
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 0, "a pairing attempt keeps its own service");
+
+  pairing.relay.onStatus({ state: "online", attempt: 0, recovery: "none" });
+  assert.equal(fixture.control.status().enabled, true);
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 1, "the promoted connection reconnects at once");
+
+  pairing.relay.onStatus({ state: "revoked", errorCode: "forbidden", attempt: 0, recovery: "re_pair" });
+  assert.equal(fixture.control.status().enabled, true);
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 1, "a fail-closed terminal state does not reconnect on resume");
+
+  fixture.control.disconnect();
+  fixture.control.handleSystemResume();
+  assert.equal(pairing.resumes, 1, "a disconnected desktop stays disconnected");
 });

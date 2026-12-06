@@ -1030,7 +1030,9 @@ const cloudRemote = {
   cancelPairing: () => ipcRenderer.invoke("cloudRemote:cancelPairing"),
   clearLocalCredentials: () => ipcRenderer.invoke("cloudRemote:clearLocalCredentials"),
   connect: () => ipcRenderer.invoke("cloudRemote:connect"),
-  disconnect: () => ipcRenderer.invoke("cloudRemote:disconnect")
+  disconnect: () => ipcRenderer.invoke("cloudRemote:disconnect"),
+  setPreventSleep: (enabled: boolean) =>
+    ipcRenderer.invoke("cloudRemote:setPreventSleep", enabled)
 };
 
 const providers = {

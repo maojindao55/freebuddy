@@ -27,15 +27,29 @@ import {
   type RelayRecoveryAction
 } from "./relayClient.js";
 import { PAIRING_TTL_MS, type RemoteErrorCode } from "@freebuddy/protocol/remote";
+import { createPowerSaveBlocker, SleepBlockerHolder, type SleepBlockerPort } from "./sleepBlocker.js";
 
 const ENDPOINT_SETTING = "cloudRemote.endpoint.v1";
 const ENABLED_SETTING = "cloudRemote.enabled.v1";
+/** Absent means enabled; only an explicit "0" opts out. */
+const PREVENT_SLEEP_SETTING = "cloudRemote.preventSleep.v1";
 const PAIRING_CONNECT_INTERVAL_MS = 4_000;
 const PAIRING_ATTEMPT_TIMEOUT_MS = 8_000;
 const credentialStore = new SettingsCredentialStore();
 
+/**
+ * Fail-closed states where RelayClient stops reconnecting. `service.enabled` stays
+ * true there until the local user disconnects, so the sleep blocker must not follow it.
+ */
+const TERMINAL_STATES: ReadonlySet<RelayClientState> = new Set<RelayClientState>([
+  "unpaired",
+  "revoked",
+  "protocol_incompatible",
+  "auth_failed"
+]);
+
 type ClearableCredentialStore = HostCredentialStore & { clear(): void };
-type RemoteServicePort = Pick<ReadOnlyRemoteService, "enabled" | "enablePaired" | "disable">;
+type RemoteServicePort = Pick<ReadOnlyRemoteService, "enabled" | "enablePaired" | "disable" | "reconnectNow">;
 type CloudRecoveryAction = RelayRecoveryAction | "connect_paired";
 
 interface PairingWait {
@@ -58,6 +72,7 @@ export interface CloudRemoteControlDependencies {
   postStart: PairingStartPoster;
   postCancel: PairingCancelPoster;
   createService(input: { hostId: string; status: () => HostStatusSource }): RemoteServicePort;
+  sleepBlocker: SleepBlockerPort;
 }
 
 export interface CloudRemoteStatus {
@@ -69,6 +84,15 @@ export interface CloudRemoteStatus {
   detail?: string;
   errorCode?: RemoteErrorCode;
   recovery: CloudRecoveryAction;
+  /** Local preference only; the assertion itself is held while the paired connection is active. */
+  preventSleep: boolean;
+  /**
+   * True while this app holds a `prevent-app-suspension` assertion. Electron only reports
+   * that the request was registered, never that the OS honored it: Linux desktops without
+   * the D-Bus session services Chromium expects may still idle-sleep. UI copy must say
+   * "requested", not "effective".
+   */
+  sleepBlockerActive: boolean;
 }
 
 /**
@@ -93,6 +117,9 @@ export class CloudRemoteControl {
   private pairingWait: PairingWait | undefined;
   private pairingIntent: symbol | undefined;
   private readonly pairingOperations = new PairingOperationGuard();
+  private readonly sleepBlocker: SleepBlockerHolder;
+  /** Last preference obtained from a successful settings read or write; undefined until the first one. */
+  private preventSleepPreference: boolean | undefined;
 
   constructor(dependencies: Partial<CloudRemoteControlDependencies> = {}) {
     this.dependencies = {
@@ -109,8 +136,10 @@ export class CloudRemoteControl {
       postStart: createFetchPairingStartPoster(),
       postCancel: createFetchPairingCancelPoster(),
       createService: input => new ReadOnlyRemoteService(input),
+      sleepBlocker: createPowerSaveBlocker(),
       ...dependencies
     };
+    this.sleepBlocker = new SleepBlockerHolder(this.dependencies.sleepBlocker);
   }
 
   status(): CloudRemoteStatus {
@@ -127,8 +156,19 @@ export class CloudRemoteControl {
       state: unpaired ? "unpaired" : this.state,
       ...(!expiredPairing && this.detail ? { detail: this.detail } : {}),
       ...(!expiredPairing && this.errorCode ? { errorCode: this.errorCode } : {}),
-      recovery: unpaired ? "start_pairing" : this.recovery
+      recovery: unpaired ? "start_pairing" : this.recovery,
+      preventSleep: this.preventSleepEnabled(),
+      sleepBlockerActive: this.sleepBlocker.active
     };
+  }
+
+  /** Persists the local preference and applies it to the live connection immediately. */
+  setPreventSleep(enabled: boolean): CloudRemoteStatus {
+    if (typeof enabled !== "boolean") throw new Error("Invalid prevent-sleep preference");
+    this.dependencies.setSetting(PREVENT_SLEEP_SETTING, enabled ? "1" : "0");
+    this.preventSleepPreference = enabled;
+    this.syncSleepBlocker();
+    return this.status();
   }
 
   async startPairing(endpoint: string, displayName: string): Promise<PairingQrMaterial | null> {
@@ -421,6 +461,7 @@ export class CloudRemoteControl {
     const service = this.service;
     this.service = undefined;
     service?.disable();
+    this.syncSleepBlocker();
   }
 
   disconnect(): CloudRemoteStatus {
@@ -458,11 +499,63 @@ export class CloudRemoteControl {
     }
   }
 
+  /**
+   * A system resume invalidates sockets that outlived the suspend, and a backoff timer
+   * may have been frozen with the process, so the paired connection reconnects at once
+   * instead of waiting out a heartbeat deadline. Pairing attempts keep their own service
+   * and are left alone: the local user is at the desk for those.
+   */
+  handleSystemResume(): void {
+    if (this.service?.enabled !== true || TERMINAL_STATES.has(this.state)) return;
+    this.service.reconnectNow();
+  }
+
   shutdown(): void {
     this.pairingIntent = undefined;
     this.stopPairingWait();
     this.stopConnection();
     this.setLocalStatus("stopped");
+  }
+
+  /** Unguarded: `status()` must surface a broken store. Every successful read refreshes the remembered value. */
+  private preventSleepEnabled(): boolean {
+    const enabled = this.dependencies.getSetting(PREVENT_SLEEP_SETTING) !== "0";
+    this.preventSleepPreference = enabled;
+    return enabled;
+  }
+
+  /**
+   * Holds one `prevent-app-suspension` assertion exactly while the paired connection
+   * is enabled and has not failed closed, so the host stays reachable from the phone
+   * once the user walks away. `connecting`, `authenticating` and `backoff` all count
+   * as active: releasing during a network blip would let the machine sleep before the
+   * Relay connection returns. Terminal states release it because nothing will reconnect
+   * there without a local user action.
+   *
+   * Whether to release is decided from in-memory state only. The settings store is
+   * consulted after the connection is known to be active, so a failing read can never
+   * keep the desktop awake after a disconnect or a fail-closed state.
+   */
+  private syncSleepBlocker(): void {
+    if (this.service?.enabled !== true || TERMINAL_STATES.has(this.state)) {
+      this.sleepBlocker.releaseNow();
+      return;
+    }
+    this.sleepBlocker.sync(this.readPreventSleepPreference());
+  }
+
+  /**
+   * A failed read falls back to the last preference that was actually read or written,
+   * so a transient store failure during a reconnect can neither drop the assertion nor
+   * override an explicit opt-out. Only a process that has never obtained the preference
+   * uses the default (enabled).
+   */
+  private readPreventSleepPreference(): boolean {
+    try {
+      return this.preventSleepEnabled();
+    } catch {
+      return this.preventSleepPreference ?? true;
+    }
   }
 
   private setLocalStatus(
@@ -475,6 +568,7 @@ export class CloudRemoteControl {
     this.detail = detail;
     this.errorCode = errorCode;
     this.recovery = recovery;
+    this.syncSleepBlocker();
   }
 }
 

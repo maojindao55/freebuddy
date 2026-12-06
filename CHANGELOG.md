@@ -2,6 +2,23 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.6] - 2026-12-06
+
+### 新功能
+
+- polish post-claim profile onboarding and sync desktop displayName on reconnect
+- support WeChat universal-link QR pairing and owner profile display
+- reconnect the paired host as soon as the system resumes
+- keep the desktop awake while cloud remote is connected
+
+### 问题修复
+
+- honor 256 KiB WS read limit in Relay and bound message.list page size
+- reset resume backoff, guard terminal resume, and refine sleep toggle card
+- keep legacy hosts online during usage refresh
+- remember the prevent-sleep preference across failed settings reads
+- release the sleep blocker without reading settings, label it as requested
+
 ## [0.11.5] - 2026-12-05
 
 ### 新功能

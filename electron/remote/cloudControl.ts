@@ -1,3 +1,4 @@
+import os from "node:os";
 import { getSetting, setSetting } from "../cli/settings.js";
 import { electronModule } from "../shared/electronModule.js";
 import { APP_VERSION } from "../app-meta.js";
@@ -41,6 +42,7 @@ import { PAIRING_TTL_MS, parseOwnerProfileResponse, type OwnerProfile, type Remo
 import { createPowerSaveBlocker, SleepBlockerHolder, type SleepBlockerPort } from "./sleepBlocker.js";
 
 const ENDPOINT_SETTING = "cloudRemote.endpoint.v1";
+const DISPLAY_NAME_SETTING = "cloudRemote.displayName.v1";
 const ENABLED_SETTING = "cloudRemote.enabled.v1";
 /** Absent means enabled; only an explicit "0" opts out. */
 const PREVENT_SLEEP_SETTING = "cloudRemote.preventSleep.v1";
@@ -48,7 +50,19 @@ const OWNER_PROFILE_SETTING = "cloudRemote.ownerProfile.v1";
 const OWNER_PROFILE_REFRESH_INTERVAL_MS = 15_000;
 const PAIRING_CONNECT_INTERVAL_MS = 4_000;
 const PAIRING_ATTEMPT_TIMEOUT_MS = 8_000;
+const DEFAULT_DESKTOP_DISPLAY_NAME = "FreeBuddy desktop";
 const credentialStore = new SettingsCredentialStore();
+
+/** Resolves a clean default desktop display name from the OS hostname. */
+export function resolveDefaultDisplayName(rawHostname?: string): string {
+  const cleaned = (rawHostname ?? "")
+    .trim()
+    .replace(/\.local$/i, "")
+    .trim();
+  if (cleaned.length >= 1 && cleaned.length <= 120) return cleaned;
+  if (cleaned.length > 120) return cleaned.slice(0, 120).trim() || DEFAULT_DESKTOP_DISPLAY_NAME;
+  return DEFAULT_DESKTOP_DISPLAY_NAME;
+}
 
 /**
  * Fail-closed states where RelayClient stops reconnecting. `service.enabled` stays
@@ -80,6 +94,7 @@ export interface CloudRemoteControlDependencies {
   credentialStore: ClearableCredentialStore;
   getSetting(key: string): string | null;
   setSetting(key: string, value: string): void;
+  defaultDisplayName: () => string;
   now(): number;
   schedule(callback: () => void, delayMs: number): () => void;
   postStart: PairingStartPoster;
@@ -94,6 +109,7 @@ export type CloudRemoteOwnerProfile = OwnerProfile;
 export interface CloudRemoteStatus {
   enabled: boolean;
   endpoint: string;
+  displayName: string;
   hostId: string | null;
   pendingPairingId: string | null;
   state: RelayClientState;
@@ -148,6 +164,7 @@ export class CloudRemoteControl {
       credentialStore,
       getSetting,
       setSetting,
+      defaultDisplayName: () => resolveDefaultDisplayName(os.hostname()),
       now: Date.now,
       schedule(callback, delayMs) {
         const timer = setTimeout(callback, delayMs);
@@ -177,6 +194,7 @@ export class CloudRemoteControl {
     return {
       enabled: this.service?.enabled === true,
       endpoint: this.dependencies.getSetting(ENDPOINT_SETTING) ?? "",
+      displayName: this.readEffectiveDisplayName(),
       hostId: credentials?.hostId ?? null,
       pendingPairingId,
       state: unpaired ? "unpaired" : this.state,
@@ -207,6 +225,7 @@ export class CloudRemoteControl {
     if (url.pathname !== "/v1/ws/host" || url.search || url.hash) {
       throw new Error("Cloud relay endpoint must be the host WebSocket route");
     }
+    const trimmedDisplayName = displayName.trim();
     const release = this.pairingOperations.enter("start");
     this.stopPairingWait();
     const intent = Symbol();
@@ -220,7 +239,7 @@ export class CloudRemoteControl {
         this.pendingPairing,
         this.dependencies.storage,
         credentials,
-        () => createPairingStartSession(this.dependencies.storage, credentials, displayName.trim()),
+        () => createPairingStartSession(this.dependencies.storage, credentials, trimmedDisplayName),
         this.dependencies.postStart,
         this.dependencies.postCancel,
         this.dependencies.now,
@@ -235,6 +254,7 @@ export class CloudRemoteControl {
       if (this.pairingIntent !== intent) return null;
       this.pendingPairing = result.pending;
       this.dependencies.setSetting(ENDPOINT_SETTING, endpoint);
+      this.dependencies.setSetting(DISPLAY_NAME_SETTING, trimmedDisplayName);
       this.waitForPairing(endpoint, credentials, Date.parse(result.pending.pairing.expiresAt));
       return result.material;
     } catch (error) {
@@ -313,9 +333,19 @@ export class CloudRemoteControl {
     }
   }
 
-  connect(): CloudRemoteStatus {
+  connect(options?: { displayName?: string }): CloudRemoteStatus {
     if (this.pairingOperations.busy) throw new Error("Wait for the pairing operation to finish before connecting");
     if (this.pairingWait) throw new Error("Wait for WeChat pairing confirmation or cancel pairing");
+    let trimmedDisplayName: string | undefined;
+    if (options?.displayName !== undefined) {
+      if (typeof options.displayName !== "string") {
+        throw new Error("Invalid desktop display name");
+      }
+      trimmedDisplayName = options.displayName.trim();
+      if (trimmedDisplayName.length < 1 || trimmedDisplayName.length > 120) {
+        throw new Error("Invalid desktop display name");
+      }
+    }
     if (this.service?.enabled) return this.status();
     const endpoint = this.dependencies.getSetting(ENDPOINT_SETTING);
     const credentials = this.dependencies.credentialStore.load();
@@ -326,6 +356,9 @@ export class CloudRemoteControl {
     }
     if (!this.dependencies.storage.isEncryptionAvailable()) throw new Error("OS credential encryption is unavailable");
     decryptPrivateKey(this.dependencies.storage, credentials);
+    if (trimmedDisplayName !== undefined) {
+      this.dependencies.setSetting(DISPLAY_NAME_SETTING, trimmedDisplayName);
+    }
     const { service, enable } = this.createPairedConnection(credentials);
     this.service = service;
     let confirmed = false;
@@ -356,16 +389,20 @@ export class CloudRemoteControl {
     let online = false;
     const service = this.dependencies.createService({
       hostId: credentials.hostId,
-      status: () => ({
-        hostId: credentials.hostId,
-        online,
-        appVersion: APP_VERSION,
-        protocolVersion: 1,
-        remoteEnabled: true,
-        activeRunCount: (() => { try { return remoteTurnCoordinator.activeRuns().length; } catch { return 0; } })(),
-        pendingDecisionCount: (() => { try { return remoteTurnCoordinator.pendingDecisions().length; } catch { return 0; } })(),
-        activeTerminalCount: 0
-      })
+      status: () => {
+        const displayName = this.readEffectiveDisplayName();
+        return {
+          hostId: credentials.hostId,
+          ...(displayName ? { displayName } : {}),
+          online,
+          appVersion: APP_VERSION,
+          protocolVersion: 1,
+          remoteEnabled: true,
+          activeRunCount: (() => { try { return remoteTurnCoordinator.activeRuns().length; } catch { return 0; } })(),
+          pendingDecisionCount: (() => { try { return remoteTurnCoordinator.pendingDecisions().length; } catch { return 0; } })(),
+          activeTerminalCount: 0
+        };
+      }
     });
     return {
       service,
@@ -588,6 +625,27 @@ export class CloudRemoteControl {
     } catch {
       return this.preventSleepPreference ?? true;
     }
+  }
+
+  private readSavedDisplayName(): string {
+    try {
+      const value = this.dependencies.getSetting(DISPLAY_NAME_SETTING)?.trim() ?? "";
+      return value.length >= 1 && value.length <= 120 ? value : "";
+    } catch {
+      return "";
+    }
+  }
+
+  private readDefaultDisplayName(): string {
+    try {
+      return resolveDefaultDisplayName(this.dependencies.defaultDisplayName());
+    } catch {
+      return DEFAULT_DESKTOP_DISPLAY_NAME;
+    }
+  }
+
+  private readEffectiveDisplayName(): string {
+    return this.readSavedDisplayName() || this.readDefaultDisplayName();
   }
 
   private readCachedOwnerProfile(): CloudRemoteOwnerProfile | null {

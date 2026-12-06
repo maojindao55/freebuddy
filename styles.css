@@ -26369,6 +26369,41 @@ button.ghost:focus-visible,
   justify-content: center;
 }
 
+.cloud-remote-qr-frame.is-stale {
+  opacity: 0.38;
+  filter: grayscale(0.6);
+  transition: opacity 0.18s ease, filter 0.18s ease;
+}
+
+.cloud-remote-qr-stale-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #f59e0b 12%, var(--fb-panel-soft));
+  border: 1px solid color-mix(in srgb, #f59e0b 38%, var(--fb-border));
+  color: var(--fb-text-primary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.cloud-remote-qr-stale-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.cloud-remote-qr-stale-text svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: #d97706;
+}
+
+.cloud-remote-qr-stale-btn {
+  align-self: flex-start;
+}
+
 .cloud-remote-qr-info {
   flex: 1;
   min-width: 0;

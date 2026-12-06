@@ -2212,3 +2212,115 @@ func TestRouter_PendingHostNotRoutableUntilActivated(t *testing.T) {
 	readQueuedType(protocol.FrameTypeRpcRequest, "req_active_1")
 	readQueuedType(protocol.FrameTypeResume, "res_active_1")
 }
+
+func TestRouter_HostStatusChangedUpdatesStoredDisplayNameAndForwards(t *testing.T) {
+	const hostID = "host_rename_router_01"
+	db, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	if err := store.RunMigrations(ctx, db.DB); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	pStore := store.NewPairingStore(db.DB)
+	now := time.Now().UTC()
+	if err := pStore.CreatePairing(ctx, &store.Pairing{
+		ID:          "pair_" + hostID,
+		HostID:      hostID,
+		KeyID:       "key_" + hostID,
+		PublicKey:   "lOhSPcVH0HCbHmoHOAIYvjzEOt2BRSwiZcnwdrE8w3o",
+		DisplayName: "Old Desktop",
+		SecretHash:  "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("create pairing: %v", err)
+	}
+	claimed, err := pStore.ClaimPairingForOwner(ctx, "pair_"+hostID, "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g", "owner_router_rename", now)
+	if err != nil {
+		t.Fatalf("claim pairing: %v", err)
+	}
+
+	rtr, reg := setupTestRouter(t)
+	rtr.SetHostStore(pStore)
+
+	hostConn := wsconn.NewWSConn(nil, wsconn.Config{MaxSendQueueSize: 10})
+	hostConn.SetRole(protocol.RoleHost)
+	hostConn.SetHostID(hostID)
+	hostConn.SetAccountSubject("owner_router_rename")
+	hostConn.SetBindingEpoch(claimed.BindingEpoch)
+	reg.RegisterHost(hostID, hostConn)
+
+	adminConn := wsconn.NewWSConn(nil, wsconn.Config{MaxSendQueueSize: 10})
+	adminConn.SetRole(protocol.RoleAdmin)
+	adminConn.SetAccountSubject("owner_router_rename")
+	adminConn.SetHostID(hostID)
+	reg.RegisterAdmin(adminConn)
+
+	seq := int64(0)
+	sentAt := now.Add(time.Second).Format(time.RFC3339Nano)
+	statusData, err := json.Marshal(protocol.HostStatus{
+		HostID:               hostID,
+		DisplayName:          "mac-book-dev",
+		Online:               true,
+		AppVersion:           "0.11.5",
+		ProtocolVersion:      1,
+		RemoteEnabled:        true,
+		ActiveRunCount:       0,
+		PendingDecisionCount: 0,
+		ActiveTerminalCount:  0,
+		ServerTime:           sentAt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventPayload, err := json.Marshal(protocol.EventPayload{
+		Name: "host.status.changed",
+		Data: statusData,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := rtr.HandleHostFrame(hostConn, &protocol.Envelope{
+		V:       1,
+		Type:    protocol.FrameTypeEvent,
+		ID:      "msg_rename_evt_1",
+		HostID:  hostID,
+		SentAt:  sentAt,
+		Seq:     &seq,
+		Payload: eventPayload,
+	}); err != nil {
+		t.Fatalf("HandleHostFrame: %v", err)
+	}
+
+	got, err := pStore.GetHost(ctx, hostID)
+	if err != nil {
+		t.Fatalf("GetHost: %v", err)
+	}
+	if got.DisplayName != "mac-book-dev" {
+		t.Fatalf("expected updated host displayName mac-book-dev, got %q", got.DisplayName)
+	}
+	owned, err := pStore.ListOwnedHosts(ctx, "owner_router_rename")
+	if err != nil || len(owned) != 1 || owned[0].DisplayName != "mac-book-dev" {
+		t.Fatalf("unexpected ListOwnedHosts: err=%v, owned=%+v", err, owned)
+	}
+	if hostConn.HostDisplayName() != "mac-book-dev" {
+		t.Fatalf("expected cached HostDisplayName mac-book-dev, got %q", hostConn.HostDisplayName())
+	}
+
+	select {
+	case raw := <-adminConn.SendQueue():
+		env, err := protocol.DecodeEnvelope(raw)
+		if err != nil {
+			t.Fatalf("decode forwarded event: %v", err)
+		}
+		if env.Type != protocol.FrameTypeEvent || env.ID != "msg_rename_evt_1" {
+			t.Fatalf("unexpected forwarded frame: %+v", env)
+		}
+	default:
+		t.Fatal("expected host.status.changed event forwarded to adminConn")
+	}
+}

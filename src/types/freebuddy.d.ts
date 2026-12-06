@@ -1001,6 +1001,7 @@ declare global {
   interface CloudRemoteStatus {
     enabled: boolean;
     endpoint: string;
+    displayName: string;
     hostId: string | null;
     pendingPairingId: string | null;
     state: "disabled" | "unpaired" | "pairing" | "disconnected" | "connecting" | "authenticating" | "online" | "backoff" | "stopped" | "revoked" | "protocol_incompatible" | "auth_failed";
@@ -1037,7 +1038,7 @@ declare global {
     startPairing(input: { endpoint: string; displayName: string }): Promise<CloudRemotePairing | null>;
     cancelPairing(): Promise<CloudRemoteStatus>;
     clearLocalCredentials(): Promise<CloudRemoteStatus>;
-    connect(): Promise<CloudRemoteStatus>;
+    connect(input?: { displayName?: string }): Promise<CloudRemoteStatus>;
     disconnect(): Promise<CloudRemoteStatus>;
     setPreventSleep(enabled: boolean): Promise<CloudRemoteStatus>;
   }

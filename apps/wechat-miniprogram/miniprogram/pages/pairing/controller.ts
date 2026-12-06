@@ -91,6 +91,7 @@ export interface PairingPageData {
   readonly profileAvatarStatus: AvatarModerationStatus | "";
   readonly profileSaving: boolean;
   readonly profileError: string;
+  readonly showProfileOnboarding: boolean;
 }
 
 /** The minimum credential surface this page needs. `AuthSession` satisfies it. */
@@ -144,8 +145,10 @@ export interface PairingController {
   submitManual(pairingId: string, secret: string): boolean;
   /** Logs in with WeChat in place when possible, preserving a scanned QR candidate. */
   loginAndContinue(): Promise<void>;
-  /** Updates optional avatar/nickname draft shown during pairing confirmation. */
+  /** Updates optional avatar/nickname draft shown during post-claim profile onboarding. */
   setProfileDraft(draft: PairingProfileDraft): void;
+  /** Saves profile onboarding changes (if valid) and enters the claimed host. */
+  saveProfileAndEnter(submittedNickname?: string): Promise<void>;
   claim(): Promise<void>;
   retry(): Promise<void>;
   enterHost(): void;
@@ -199,6 +202,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
   let loginInFlight = false;
   let loginError = "";
   let profileLoaded = false;
+  let profileLoadOk = false;
   let profileNickname = "";
   let profileAvatarUrl = "";
   let profileAvatarStatus: AvatarModerationStatus | "" = "";
@@ -207,7 +211,16 @@ export function createPairingController(options: PairingControllerOptions): Pair
   let profileDirty = false;
   let profileSaving = false;
   let profileError = "";
+  let profileOnboardingActive = false;
   let profileLoadPromise: Promise<void> | null = null;
+
+  function hasSavedProfile(): boolean {
+    return (
+      savedNickname.trim().length > 0 ||
+      savedAvatarUrl.length > 0 ||
+      profileAvatarStatus === "pending"
+    );
+  }
 
   function isWechatMode(): boolean {
     return auth.getState ? auth.getState().mode === "wechat" : true;
@@ -266,7 +279,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
       hasClaimedHost: claimedHost !== null,
       canScan: !disposed && credential && !scanning && !claimInFlight,
       canSubmit: !disposed && credential && !claimInFlight,
-      canClaim: !disposed && !claimInFlight && !profileSaving && candidate !== null && preview !== null && credential,
+      canClaim: !disposed && !claimInFlight && candidate !== null && preview !== null && credential,
       canRetry:
         !disposed &&
         !claimInFlight &&
@@ -286,7 +299,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
       expiryHint:
         "配对默认 5 分钟内有效。客户端无法从扫码载荷读取确切到期时间；过期后请让桌面端重新生成二维码。",
       secretHint: "secret 只用于本次 claim，不写入页面数据、存储或日志，提交后立即从内存清除。",
-      claimLabel: profileSaving ? "正在保存资料…" : claimInFlight ? "正在连接…" : "连接这台电脑",
+      claimLabel: claimInFlight ? "正在连接…" : "连接这台电脑",
       showReset: stage !== "idle",
       hasPendingScan: candidate !== null,
       loginInFlight,
@@ -297,7 +310,8 @@ export function createPairingController(options: PairingControllerOptions): Pair
       profileAvatarUrl,
       profileAvatarStatus,
       profileSaving,
-      profileError
+      profileError,
+      showProfileOnboarding: stage === "claimed" && claimedHost !== null && profileOnboardingActive
     };
   }
 
@@ -373,12 +387,17 @@ export function createPairingController(options: PairingControllerOptions): Pair
     const req = (async () => {
       const outcome = await fetchProfileWithAuth(auth, profileClient);
       if (disposed) return;
-      if (outcome.ok && !profileDirty) {
-        savedNickname = outcome.value.profile?.nickname ?? "";
-        savedAvatarUrl = outcome.value.profile?.avatarDataUrl ?? "";
-        profileNickname = savedNickname;
-        profileAvatarUrl = savedAvatarUrl;
-        profileAvatarStatus = outcome.value.profile?.avatarStatus ?? "";
+      if (outcome.ok) {
+        profileLoadOk = true;
+        if (!profileDirty) {
+          savedNickname = outcome.value.profile?.nickname ?? "";
+          savedAvatarUrl = outcome.value.profile?.avatarDataUrl ?? "";
+          profileNickname = savedNickname;
+          profileAvatarUrl = savedAvatarUrl;
+          profileAvatarStatus = outcome.value.profile?.avatarStatus ?? "";
+        }
+      } else {
+        profileLoadOk = false;
       }
       profileLoaded = true;
     })().finally(() => {
@@ -398,6 +417,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     transientMessage = "";
     transientTone = "neutral";
     profileError = "";
+    profileOnboardingActive = false;
     stage = "ready";
     if (hasCredential()) {
       void checkComputer();
@@ -420,6 +440,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     profileError = "";
     profileDirty = false;
     profileSaving = false;
+    profileOnboardingActive = false;
     stage = "idle";
   }
 
@@ -572,8 +593,73 @@ export function createPairingController(options: PairingControllerOptions): Pair
       render();
     },
 
+    async saveProfileAndEnter(submittedNickname) {
+      if (disposed || profileSaving || stage !== "claimed" || claimedHost === null) {
+        return;
+      }
+      if (typeof submittedNickname === "string") {
+        profileNickname = submittedNickname;
+      }
+      const trimmedDraftNick = profileNickname.trim();
+      if (trimmedDraftNick.length === 0 && profileAvatarUrl.length === 0) {
+        profileError = "请先选择头像或填写昵称，或点击下方跳过。";
+        render();
+        return;
+      }
+      if (!options.profileClient) {
+        profileOnboardingActive = false;
+        this.enterHost();
+        return;
+      }
+      const nickChanged = trimmedDraftNick !== savedNickname;
+      const avatarChanged = profileAvatarUrl !== savedAvatarUrl;
+      if (!nickChanged && !avatarChanged) {
+        profileOnboardingActive = false;
+        this.enterHost();
+        return;
+      }
+      profileSaving = true;
+      profileError = "";
+      render();
+      try {
+        const saveOutcome = await saveProfileWithAuth(
+          auth,
+          typeof options.api.login === "function" ? { login: options.api.login.bind(options.api) } : undefined,
+          options.profileClient,
+          {
+            ...(nickChanged ? { nickname: trimmedDraftNick } : {}),
+            ...(avatarChanged
+              ? profileAvatarUrl
+                ? { avatarDataUrl: profileAvatarUrl }
+                : { clearAvatar: true }
+              : {})
+          }
+        );
+        if (disposed || stage !== "claimed" || claimedHost === null) {
+          return;
+        }
+        if (!saveOutcome.ok) {
+          profileError = saveOutcome.failure.message;
+          return;
+        }
+        savedNickname = saveOutcome.value.profile?.nickname ?? "";
+        savedAvatarUrl = saveOutcome.value.profile?.avatarDataUrl ?? "";
+        profileNickname = savedNickname;
+        profileAvatarUrl = savedAvatarUrl;
+        profileAvatarStatus = saveOutcome.value.profile?.avatarStatus ?? "";
+        profileDirty = false;
+        profileOnboardingActive = false;
+      } finally {
+        profileSaving = false;
+        render();
+      }
+      if (!disposed && !profileOnboardingActive) {
+        this.enterHost();
+      }
+    },
+
     async claim() {
-      if (disposed || claimInFlight || profileSaving || candidate === null) {
+      if (disposed || claimInFlight || candidate === null) {
         return;
       }
       if (!isWechatMode()) {
@@ -604,45 +690,6 @@ export function createPairingController(options: PairingControllerOptions): Pair
       await previewRequest;
       const confirmedComputer = preview;
       if (disposed || claimInFlight || pending !== candidate || confirmedComputer === null) return;
-
-      const trimmedDraftNick = profileNickname.trim();
-      const nickChanged = trimmedDraftNick !== savedNickname;
-      const avatarChanged = profileAvatarUrl !== savedAvatarUrl;
-      if (options.profileClient && profileDirty && (nickChanged || avatarChanged)) {
-        profileSaving = true;
-        profileError = "";
-        render();
-        const saveOutcome = await saveProfileWithAuth(
-          auth,
-          typeof options.api.login === "function" ? { login: options.api.login.bind(options.api) } : undefined,
-          options.profileClient,
-          {
-            ...(nickChanged ? { nickname: trimmedDraftNick } : {}),
-            ...(avatarChanged
-              ? profileAvatarUrl
-                ? { avatarDataUrl: profileAvatarUrl }
-                : { clearAvatar: true }
-              : {})
-          }
-        );
-        profileSaving = false;
-        if (disposed || pending !== candidate) {
-          render();
-          return;
-        }
-        if (!saveOutcome.ok) {
-          profileError = saveOutcome.failure.message;
-          stage = "ready";
-          render();
-          return;
-        }
-        savedNickname = saveOutcome.value.profile?.nickname ?? "";
-        savedAvatarUrl = saveOutcome.value.profile?.avatarDataUrl ?? "";
-        profileNickname = savedNickname;
-        profileAvatarUrl = savedAvatarUrl;
-        profileAvatarStatus = saveOutcome.value.profile?.avatarStatus ?? "";
-        profileDirty = false;
-      }
 
       claimInFlight = true;
       stage = "claiming";
@@ -704,8 +751,24 @@ export function createPairingController(options: PairingControllerOptions): Pair
           failure = null;
           transientMessage = "";
           transientTone = "neutral";
+          if (options.profileClient) {
+            if (profileLoadPromise) {
+              await profileLoadPromise;
+            } else if (!profileLoaded) {
+              await loadProfile();
+            }
+            if (disposed) {
+              return;
+            }
+          }
           stage = "claimed";
-          this.enterHost();
+          if (options.profileClient && profileLoadOk && !hasSavedProfile()) {
+            profileOnboardingActive = true;
+            profileError = "";
+          } else {
+            profileOnboardingActive = false;
+            this.enterHost();
+          }
         } else {
           setFailure(outcome.failure);
         }
@@ -716,16 +779,29 @@ export function createPairingController(options: PairingControllerOptions): Pair
     },
 
     enterHost() {
-      if (enteredHost || disposed || !hasCredential() || stage !== "claimed" || claimedHost === null || connection.getHostId() !== claimedHost.hostId) {
+      if (
+        enteredHost ||
+        disposed ||
+        profileSaving ||
+        !hasCredential() ||
+        stage !== "claimed" ||
+        claimedHost === null ||
+        connection.getHostId() !== claimedHost.hostId
+      ) {
         return;
       }
+      const wasOnboarding = profileOnboardingActive;
+      profileOnboardingActive = false;
       enteredHost = true;
+      if (wasOnboarding) {
+        render();
+      }
       connection.connect("连接已绑定的电脑");
       runtime.reLaunch(ROUTES.home);
     },
 
     reset() {
-      if (disposed || claimInFlight) {
+      if (disposed || claimInFlight || profileSaving) {
         return false;
       }
       clearAll();

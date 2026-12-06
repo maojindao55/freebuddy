@@ -230,6 +230,9 @@ export class SnapshotService {
       activeTerminals: []
     };
   }
+  hostStatus(): HostStatus {
+    return this.currentHostStatus();
+  }
   /**
    * `serverTime` is a host-generated protocol field, never a value copied
    * from a state callback. This keeps RPC snapshots and resume fallback

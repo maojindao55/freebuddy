@@ -62,6 +62,7 @@ Page({
     profileAvatarStatus: "",
     profileSaving: false,
     profileError: "",
+    showProfileOnboarding: false,
     pairingIdField: "",
     secretField: "",
     manualExpanded: false
@@ -188,6 +189,12 @@ Page({
     this.controller?.setProfileDraft({
       nickname: typeof event.detail.value === "string" ? event.detail.value : ""
     });
+  },
+
+  onSaveProfileAndEnter(event?: { readonly detail?: { readonly value?: { readonly nickname?: unknown } } }) {
+    const submittedNickname =
+      typeof event?.detail?.value?.nickname === "string" ? event.detail.value.nickname : undefined;
+    void this.controller?.saveProfileAndEnter(submittedNickname);
   },
 
   onStartDemo() {

@@ -207,10 +207,30 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     }
     const visibleHostStatusError =
       awaitingPairedHost && hostStatusErrorCode === "host_offline" ? null : hostStatusError;
+    const source = credentialSource();
+    const liveHostName =
+      source === "wechat_code" &&
+      status !== null &&
+      status.hostId === view.selectedHostId &&
+      typeof status.displayName === "string"
+        ? status.displayName.trim()
+        : "";
+    const visibleComputers =
+      source === "wechat_code"
+        ? liveHostName
+          ? computers.map((item) =>
+              item.hostId === view.selectedHostId ? { ...item, displayName: liveHostName } : item
+            )
+          : computers
+        : [];
+    const currentComputerName =
+      source === "wechat_code"
+        ? visibleComputers.find((item) => item.hostId === view.selectedHostId)?.displayName ?? liveHostName
+        : "";
     return {
       ...view,
-      computers: credentialSource() === "wechat_code" ? computers : [],
-      currentComputerName: computers.find((item) => item.hostId === view.selectedHostId)?.displayName ?? "",
+      computers: visibleComputers,
+      currentComputerName,
       activeRunCount: status?.activeRunCount ?? 0,
       pendingDecisionCount: status?.pendingDecisionCount ?? 0,
       projectCount: hostState.projects.length,

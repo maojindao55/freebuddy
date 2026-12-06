@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -75,6 +76,7 @@ type PairingStore interface {
 	GetHost(ctx context.Context, id string) (*Host, error)
 	IsHostActive(ctx context.Context, hostID string) (bool, error)
 	ListOwnedHosts(ctx context.Context, ownerSubject string) ([]OwnedHost, error)
+	UpdateHostDisplayName(ctx context.Context, hostID, displayName string, bindingEpoch int64) error
 }
 
 // SQLitePairingStore implements PairingStore backed by SQLite.
@@ -522,6 +524,32 @@ func (s *SQLitePairingStore) ListOwnedHosts(ctx context.Context, ownerSubject st
 		hosts = append(hosts, host)
 	}
 	return hosts, rows.Err()
+}
+
+// UpdateHostDisplayName persists a changed display name for an active paired host.
+func (s *SQLitePairingStore) UpdateHostDisplayName(ctx context.Context, hostID, displayName string, bindingEpoch int64) error {
+	trimmed := strings.TrimSpace(displayName)
+	if hostID == "" || len(trimmed) < 1 || len(trimmed) > 120 {
+		return errors.New("invalid host display name")
+	}
+	var err error
+	if bindingEpoch > 0 {
+		_, err = s.db.ExecContext(
+			ctx,
+			`UPDATE hosts SET display_name = ? WHERE id = ? AND binding_epoch = ? AND revoked_at IS NULL AND display_name != ?`,
+			trimmed, hostID, bindingEpoch, trimmed,
+		)
+	} else {
+		_, err = s.db.ExecContext(
+			ctx,
+			`UPDATE hosts SET display_name = ? WHERE id = ? AND revoked_at IS NULL AND display_name != ?`,
+			trimmed, hostID, trimmed,
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to update host display name: %w", err)
+	}
+	return nil
 }
 
 // IsHostActive checks whether a host exists and is not revoked.

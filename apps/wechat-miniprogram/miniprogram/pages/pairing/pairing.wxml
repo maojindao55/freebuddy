@@ -12,9 +12,55 @@
       </button>
     </block>
     <block wx:elif="{{hasClaimedHost}}">
-      <text class="title">{{title}}</text>
-      <text class="muted onboarding-copy">{{message}}</text>
-      <button class="btn btn--primary" bindtap="onEnterHost">进入控制台</button>
+      <block wx:if="{{showProfileOnboarding}}">
+        <view class="pairing-connected-badge">
+          <view class="dot dot--ok" />
+          <text>已连接「{{hostDisplayName}}」</text>
+        </view>
+        <text class="title">完善电脑端展示资料</text>
+        <text class="muted onboarding-copy">设置头像和昵称后，电脑端「设置 → 手机」会显示当前授权的微信身份，也可以先跳过。</text>
+        <form class="pairing-profile-form" bindsubmit="onSaveProfileAndEnter">
+          <view class="pairing-profile-box">
+            <view class="pairing-profile-row">
+              <button
+                class="pairing-avatar-btn"
+                open-type="chooseAvatar"
+                bindchooseavatar="onChooseAvatar"
+              >
+                <image
+                  wx:if="{{profileAvatarUrl}}"
+                  class="pairing-avatar-img"
+                  mode="aspectFill"
+                  src="{{profileAvatarUrl}}"
+                />
+                <text wx:else class="pairing-avatar-placeholder">选头像</text>
+              </button>
+              <input
+                class="input pairing-nickname-input"
+                name="nickname"
+                type="nickname"
+                maxlength="64"
+                placeholder-class="input-placeholder"
+                placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+                placeholder="点击使用微信昵称或输入"
+                value="{{profileNickname}}"
+                bindinput="onNicknameInput"
+                bindblur="onNicknameBlur"
+              />
+            </view>
+            <view wx:if="{{profileError}}" class="callout callout--error pairing-callout pairing-profile-error">
+              <text>{{profileError}}</text>
+            </view>
+          </view>
+          <button class="btn btn--primary" form-type="submit" disabled="{{profileSaving}}">{{profileSaving ? '正在保存…' : '保存并进入控制台'}}</button>
+        </form>
+        <button class="btn btn--ghost" disabled="{{profileSaving}}" bindtap="onEnterHost">跳过，直接进入控制台</button>
+      </block>
+      <block wx:else>
+        <text class="title">{{title}}</text>
+        <text class="muted onboarding-copy">{{message}}</text>
+        <button class="btn btn--primary" bindtap="onEnterHost">进入控制台</button>
+      </block>
     </block>
     <block wx:elif="{{checkingComputer}}">
       <text class="title">核对电脑</text>
@@ -33,38 +79,6 @@
       <text class="title">{{title}}</text>
       <text class="pairing-computer">{{computerName}}</text>
       <text class="muted onboarding-copy">{{message}}</text>
-      <view wx:if="{{profileEnabled && profileLoaded}}" class="pairing-profile-box">
-        <text class="pairing-profile-heading">在电脑端展示你的头像和昵称（可选）</text>
-        <view class="pairing-profile-row">
-          <button
-            class="pairing-avatar-btn"
-            open-type="chooseAvatar"
-            bindchooseavatar="onChooseAvatar"
-          >
-            <image
-              wx:if="{{profileAvatarUrl}}"
-              class="pairing-avatar-img"
-              mode="aspectFill"
-              src="{{profileAvatarUrl}}"
-            />
-            <text wx:else class="pairing-avatar-placeholder">选头像</text>
-          </button>
-          <input
-            class="input pairing-nickname-input"
-            type="nickname"
-            maxlength="64"
-            placeholder-class="input-placeholder"
-            placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
-            placeholder="点击输入昵称（可选）"
-            value="{{profileNickname}}"
-            bindinput="onNicknameInput"
-            bindblur="onNicknameBlur"
-          />
-        </view>
-        <view wx:if="{{profileError}}" class="callout callout--error pairing-callout">
-          <text>{{profileError}}</text>
-        </view>
-      </view>
       <button class="btn btn--primary" disabled="{{!canClaim}}" bindtap="onClaim">{{claimLabel}}</button>
       <button class="btn btn--ghost" bindtap="onReset">取消</button>
     </block>

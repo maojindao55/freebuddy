@@ -74,12 +74,17 @@ export function CloudRemotePanel() {
   const [endpoint, setEndpoint] = useState(DEFAULT_CLOUD_RELAY_ENDPOINT);
   const [displayName, setDisplayName] = useState("FreeBuddy desktop");
   const [pairing, setPairing] = useState<CloudRemotePairing | null>(null);
+  const [pairingConfig, setPairingConfig] = useState<{
+    displayName: string;
+    endpoint: string;
+  } | null>(null);
   const [remainingMs, setRemainingMs] = useState<number>(0);
   const [manualOpen, setManualOpen] = useState(false);
   const [confirmForget, setConfirmForget] = useState(false);
   const [copiedField, setCopiedField] = useState<CopyField | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const displayNameEditedRef = useRef(false);
   const endpointEditedRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
 
@@ -104,6 +109,9 @@ export function CloudRemotePanel() {
           if (!endpointEditedRef.current && next.endpoint) {
             setEndpoint(next.endpoint);
           }
+          if (!displayNameEditedRef.current && next.displayName) {
+            setDisplayName(next.displayName);
+          }
           setPairing((current) =>
             current?.pairingId === next.pendingPairingId ? current : null
           );
@@ -121,6 +129,7 @@ export function CloudRemotePanel() {
     if (!pairing) {
       setRemainingMs(0);
       setManualOpen(false);
+      setPairingConfig(null);
       return;
     }
     const updateRemaining = () => {
@@ -160,6 +169,12 @@ export function CloudRemotePanel() {
   if (!api) return null;
 
   const secret = pairing ? extractSecret(pairing.qrPayload) : null;
+  const qrConfigDirty = Boolean(
+    pairing &&
+      pairingConfig &&
+      (displayName.trim() !== pairingConfig.displayName ||
+        endpoint.trim() !== pairingConfig.endpoint)
+  );
   const waitingForPairing =
     status?.state === "pairing" && Boolean(status.pendingPairingId);
   const isConnected = Boolean(status?.enabled);
@@ -171,6 +186,7 @@ export function CloudRemotePanel() {
     !isConnected &&
     !waitingForPairing &&
     Boolean(status?.hostId) &&
+    Boolean(displayName.trim()) &&
     currentState !== "protocol_incompatible" &&
     currentState !== "revoked";
   const showConnectPrimary =
@@ -212,8 +228,27 @@ export function CloudRemotePanel() {
   const handleStartPairing = () =>
     void run(async () => {
       setConfirmForget(false);
+      const trimmedDisplayName = displayName.trim();
+      const trimmedEndpoint = endpoint.trim();
       try {
-        setPairing(await api.startPairing({ endpoint, displayName }));
+        const nextPairing = await api.startPairing({
+          endpoint: trimmedEndpoint,
+          displayName: trimmedDisplayName
+        });
+        if (nextPairing) {
+          displayNameEditedRef.current = false;
+          endpointEditedRef.current = false;
+          setDisplayName(trimmedDisplayName);
+          setEndpoint(trimmedEndpoint);
+          setPairing(nextPairing);
+          setPairingConfig({
+            displayName: trimmedDisplayName,
+            endpoint: trimmedEndpoint
+          });
+        } else {
+          setPairing(null);
+          setPairingConfig(null);
+        }
       } finally {
         const next = await api.status().catch(() => null);
         if (next) {
@@ -234,7 +269,15 @@ export function CloudRemotePanel() {
   const handleConnect = () =>
     void run(async () => {
       setConfirmForget(false);
-      setStatus(await api.connect());
+      const trimmedDisplayName = displayName.trim();
+      const next = await api.connect(
+        trimmedDisplayName ? { displayName: trimmedDisplayName } : undefined
+      );
+      displayNameEditedRef.current = false;
+      if (next.displayName) {
+        setDisplayName(next.displayName);
+      }
+      setStatus(next);
       setPairing(null);
     });
 
@@ -501,7 +544,7 @@ export function CloudRemotePanel() {
       {pairing && secret && (
         <section className="cloud-remote-card cloud-remote-qr-card">
           <div className="cloud-remote-qr-layout">
-            <div className="cloud-remote-qr-frame">
+            <div className={`cloud-remote-qr-frame${qrConfigDirty ? " is-stale" : ""}`}>
               <QRCode
                 value={pairing.qrPayload}
                 size={184}
@@ -512,6 +555,28 @@ export function CloudRemotePanel() {
             </div>
 
             <div className="cloud-remote-qr-info">
+              {qrConfigDirty && pairingConfig && (
+                <div className="cloud-remote-qr-stale-banner" role="status">
+                  <div className="cloud-remote-qr-stale-text">
+                    <AlertCircle size={14} aria-hidden="true" />
+                    <span>
+                      {t("remote.cloudQrConfigChanged", {
+                        name: pairingConfig.displayName
+                      })}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary-btn cloud-remote-btn cloud-remote-qr-stale-btn"
+                    disabled={!canStartPairing}
+                    onClick={handleStartPairing}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                    <span>{t("remote.cloudQrApplyAndRefresh")}</span>
+                  </button>
+                </div>
+              )}
+
               <p className="cloud-remote-qr-desc">
                 {t(
                   pairing.qrPayload.startsWith("https://fb.okrd.cn/pair/v1?")
@@ -649,7 +714,10 @@ export function CloudRemotePanel() {
               value={displayName}
               maxLength={120}
               disabled={busy || isConnected}
-              onChange={(event) => setDisplayName(event.target.value)}
+              onChange={(event) => {
+                displayNameEditedRef.current = true;
+                setDisplayName(event.target.value);
+              }}
               placeholder="FreeBuddy desktop"
             />
           </label>

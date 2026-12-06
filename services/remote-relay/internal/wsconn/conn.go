@@ -46,6 +46,7 @@ type WSConn struct {
 	suppressedTerm   atomic.Bool
 	bindingEpoch     atomic.Int64
 	hostAppVersion   atomic.Pointer[string]
+	hostDisplayName  atomic.Pointer[string]
 	sessionExpiresAt atomic.Pointer[time.Time]
 	onExpired        atomic.Pointer[func()]
 	expiredOnce      sync.Once
@@ -152,6 +153,19 @@ func (c *WSConn) HostAppVersion() string {
 
 func (c *WSConn) SetHostAppVersion(version string) {
 	c.hostAppVersion.Store(&version)
+}
+
+// HostDisplayName returns the display name observed on this host connection.
+func (c *WSConn) HostDisplayName() string {
+	if name := c.hostDisplayName.Load(); name != nil {
+		return *name
+	}
+	return ""
+}
+
+// SetHostDisplayName caches the latest display name observed on this host connection.
+func (c *WSConn) SetHostDisplayName(name string) {
+	c.hostDisplayName.Store(&name)
 }
 
 // BindingEpoch returns the host binding epoch bound to this connection, or 0 if unset.

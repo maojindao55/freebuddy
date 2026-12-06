@@ -701,6 +701,7 @@ test("paired read-only service binds safeStorage credentials to formal WSS chall
   const service = new ReadOnlyRemoteService({
     hostId: credentials.hostId,
     allowEmptyDatabaseReadOnly: true,
+    runtimeState: { activeRuns: () => [], pendingDecisions: () => [] },
     status: () => ({ hostId: credentials.hostId, online: false, appVersion: "test", protocolVersion: 1, remoteEnabled: true, activeRunCount: 0, pendingDecisionCount: 0, activeTerminalCount: 0 })
   });
   service.enablePaired(credentials, new MemoryStorage(), {
@@ -1058,4 +1059,78 @@ test("official relay generates WeChat link QR and host owner-profile request sig
   });
   const res = await poster(hostOwnerProfileUrl("wss://fb.okrd.cn/v1/ws/host"), req);
   assert.equal(res.profile.nickname, "Alice");
+});
+
+test("paired read-only service publishes host.status.changed with displayName once authenticated online", () => {
+  const keys = JSON.parse(fs.readFileSync("protocol/remote/v1/fixtures/signing/keys.json", "utf8"));
+  const credentials = {
+    hostId: "host_paired_001",
+    keyId: "key_paired_001",
+    publicKey: keys.publicKeyRawBase64url,
+    encryptedPrivateKey: Buffer.from(keys.privateKeyPkcs8DerBase64).toString("base64")
+  };
+  const socket = new FakeSocket();
+  const service = new ReadOnlyRemoteService({
+    hostId: credentials.hostId,
+    allowEmptyDatabaseReadOnly: true,
+    runtimeState: { activeRuns: () => [], pendingDecisions: () => [] },
+    status: () => ({
+      hostId: credentials.hostId,
+      displayName: "mac-book-dev",
+      online: true,
+      appVersion: "0.11.5",
+      protocolVersion: 1,
+      remoteEnabled: true,
+      activeRunCount: 0,
+      pendingDecisionCount: 0,
+      activeTerminalCount: 0
+    })
+  });
+  service.enablePaired(credentials, new MemoryStorage(), {
+    endpoint: "wss://relay.example/v1/ws/host",
+    webSocketFactory: () => socket
+  });
+  socket.emit("open");
+  const now = Date.now();
+  const sentAt = new Date(now).toISOString();
+  socket.emit("message", Buffer.from(JSON.stringify({
+    v: 1,
+    type: "challenge",
+    id: "msg_challenge",
+    sentAt,
+    payload: {
+      connectionId: "conn_paired_001",
+      challenge: "a".repeat(43),
+      issuedAt: sentAt,
+      expiresAt: new Date(now + 60_000).toISOString()
+    }
+  })));
+  socket.emit("message", Buffer.from(JSON.stringify({
+    v: 1,
+    type: "auth.ok",
+    id: "msg_ok",
+    sentAt,
+    payload: {
+      connectionId: "conn_paired_001",
+      role: "host",
+      hostId: credentials.hostId,
+      serverTime: sentAt,
+      limits: {
+        maxFrameBytes: 262144,
+        maxChunkBytes: 32768,
+        maxConcurrentRpcs: 8,
+        rpcReadTimeoutMs: 15000,
+        rpcWriteTimeoutMs: 30000,
+        heartbeatIntervalMs: 30000,
+        challengeTtlMs: 60000
+      }
+    }
+  })));
+
+  const statusEvent = socket.sent.find(frame => frame.type === "event" && frame.payload?.name === "host.status.changed");
+  assert.ok(statusEvent, "expected host.status.changed event immediately after online auth.ok");
+  assert.equal(statusEvent.seq, 0);
+  assert.equal(statusEvent.payload.data.hostId, credentials.hostId);
+  assert.equal(statusEvent.payload.data.displayName, "mac-book-dev");
+  service.disable();
 });

@@ -338,6 +338,12 @@ function senderWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
   return BrowserWindow.fromWebContents(event.sender);
 }
 
+function requireSenderWindow(event: IpcMainInvokeEvent): BrowserWindow {
+  const win = senderWindow(event);
+  if (!win) throw new Error("no sender window");
+  return win;
+}
+
 function nativePluginAgent(value: unknown): NativePluginAgent {
   if (value === "codex" || value === "claude") return value;
   throw new Error("Unsupported plugin agent");
@@ -1373,8 +1379,7 @@ export function registerCliIpc() {
   registerHandler(
     "cli:showNativeBrowser",
     (event, args: { url?: unknown; bounds?: NativeBrowserViewBounds } | undefined) => {
-      const win = senderWindow(event);
-      if (!win) throw new Error("no sender window");
+      const win = requireSenderWindow(event);
       if (typeof args?.url !== "string" || !args.bounds) {
         throw new Error("url and bounds are required");
       }
@@ -1382,28 +1387,36 @@ export function registerCliIpc() {
     }
   );
   registerHandler("cli:setNativeBrowserBounds", (event, bounds: NativeBrowserViewBounds) => {
-    const win = senderWindow(event);
-    if (!win) throw new Error("no sender window");
+    const win = requireSenderWindow(event);
     return setNativeBrowserViewBounds(win, bounds);
   });
-  registerHandler("cli:hideNativeBrowser", () => hideNativeBrowserView());
-  registerHandler("cli:navigateNativeBrowser", (_event, url: string) =>
-    navigateNativeBrowserView(url)
+  registerHandler("cli:hideNativeBrowser", (event) =>
+    hideNativeBrowserView(requireSenderWindow(event))
   );
-  registerHandler("cli:goBackNativeBrowser", () => goBackNativeBrowserView());
-  registerHandler("cli:goForwardNativeBrowser", () => goForwardNativeBrowserView());
-  registerHandler("cli:reloadNativeBrowser", () => reloadNativeBrowserView());
+  registerHandler("cli:navigateNativeBrowser", (event, url: string) =>
+    navigateNativeBrowserView(requireSenderWindow(event), url)
+  );
+  registerHandler("cli:goBackNativeBrowser", (event) =>
+    goBackNativeBrowserView(requireSenderWindow(event))
+  );
+  registerHandler("cli:goForwardNativeBrowser", (event) =>
+    goForwardNativeBrowserView(requireSenderWindow(event))
+  );
+  registerHandler("cli:reloadNativeBrowser", (event) =>
+    reloadNativeBrowserView(requireSenderWindow(event))
+  );
   registerHandler(
     "cli:runNativeBrowserTool",
     (
-      _event,
+      event,
       input: { action?: unknown; params?: Record<string, unknown> } | undefined
     ) => {
+      const win = requireSenderWindow(event);
       if (typeof input?.action !== "string") {
         throw new Error("native browser action is required");
       }
-      return runNativeBrowserTool({
-        action: input.action as Parameters<typeof runNativeBrowserTool>[0]["action"],
+      return runNativeBrowserTool(win, {
+        action: input.action as Parameters<typeof runNativeBrowserTool>[1]["action"],
         params:
           input.params && typeof input.params === "object" && !Array.isArray(input.params)
             ? input.params
@@ -1411,7 +1424,9 @@ export function registerCliIpc() {
       });
     }
   );
-  registerHandler("cli:getNativeBrowserState", () => getNativeBrowserViewState());
+  registerHandler("cli:getNativeBrowserState", (event) =>
+    getNativeBrowserViewState(requireSenderWindow(event))
+  );
 
   // ---- Projects ----------------------------------------------------------
 

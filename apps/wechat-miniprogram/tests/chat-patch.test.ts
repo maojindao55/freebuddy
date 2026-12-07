@@ -381,4 +381,40 @@ describe("chat incremental diffing and stream throttling", () => {
     assert.ok(textPatch && Object.hasOwn(textPatch, "usagePill"));
     assert.equal(isPureStreamingUpdate(prev, nextText), false);
   });
+
+  test("toggling message collapsed state patches only changed message fields and bypasses stream throttle", () => {
+    const collapsedMsg = makeMessage("m0", "m0", "短预览…", {
+      collapsed: true,
+      expandable: true,
+      expandLabel: "展开全文",
+      clippedByClient: false
+    });
+    const expandedMsg = makeMessage("m0", "m0", "完整正文内容", {
+      collapsed: false,
+      expandable: true,
+      expandLabel: "收起",
+      clippedByClient: false
+    });
+    const runningRun = {
+      runId: "r1",
+      status: "running" as const,
+      statusLabel: "运行中",
+      isRunning: true,
+      waiting: false,
+      replyMessageId: "live/r1",
+      errorMessage: "",
+      canStop: true,
+      canConfirmStop: false,
+      stopping: false,
+      stopHint: ""
+    };
+    const prev = makePageData({ messages: [collapsedMsg], activeRun: runningRun });
+    const next = makePageData({ messages: [expandedMsg], activeRun: { ...runningRun } });
+    const patch = diffChatPageData(prev, next);
+    assert.ok(patch);
+    assert.equal(Object.hasOwn(patch, "messages"), false);
+    assert.equal(patch["messages[0].collapsed"], false);
+    assert.equal(patch["messages[0].expandLabel"], "收起");
+    assert.equal(isPureStreamingUpdate(prev, next), false);
+  });
 });

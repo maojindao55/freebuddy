@@ -19,12 +19,13 @@ import { createDevConnectController } from "../miniprogram/services/devConnect";
 import { createWechatAuthTokenStore } from "../miniprogram/services/tokenStore";
 import { ROUTES, chatRoute } from "../miniprogram/services/pageViews";
 import { SECRET_MASK } from "../miniprogram/utils/view";
-import type { OwnedHostsResponse } from "../miniprogram/protocol/index";
+import type { MessageSummary, OwnedHostsResponse } from "../miniprogram/protocol/index";
 import type { PairingOutcome } from "../miniprogram/services/pairingClient";
 import { createLoginController, type LoginControllerOptions, type LoginPageData } from "../miniprogram/pages/index/controller";
 import { createHomeController, pickHomeRenderData, type HomePageData } from "../miniprogram/pages/home/controller";
 import { createSettingsController, type SettingsPageData } from "../miniprogram/pages/settings/controller";
 import { createComputersController, type ComputersPageData } from "../miniprogram/pages/computers/controller";
+import { createMessageStore, MAX_MESSAGES_PER_THREAD } from "../miniprogram/stores/messageStore";
 import {
   createConversationsController,
   type ConversationsControllerOptions,
@@ -2282,6 +2283,55 @@ describe("chat page controller", () => {
       renders.last().messages.map((message) => message.text),
       ["older", "newest"]
     );
+  });
+
+  test("onToggleMessageExpand toggles historical long messages and ignores unknown IDs", async () => {
+    const h = await connectedConversations();
+    const longHistory = "详情行\n".repeat(40);
+    h.responders["message.list"] = () => ({
+      items: [
+        messageSummary({ messageId: "m-long", role: "assistant", content: longHistory, createdAt: "2026-09-14T10:00:00.000Z" }),
+        messageSummary({ messageId: "m-tail", role: "user", content: "收到", createdAt: "2026-09-14T10:01:00.000Z" })
+      ],
+      nextCursor: null
+    });
+    const { controller, renders, runtime } = chatFixture(h);
+
+    controller.start();
+    await h.pump();
+    const initial = renders.last();
+    assert.equal(initial.messages[0].collapsed, true);
+    assert.equal(initial.messages[0].expandLabel, "展开全文");
+    const scrollsAfterLoad = runtime.scrollToBottomCount();
+
+    controller.onToggleMessageExpand("m-long");
+    const expanded = renders.last();
+    assert.equal(expanded.messages[0].collapsed, false);
+    assert.equal(expanded.messages[0].expandLabel, "收起");
+    assert.equal(expanded.messages[0].text, longHistory);
+    assert.equal(runtime.scrollToBottomCount(), scrollsAfterLoad);
+
+    controller.onToggleMessageExpand("unknown-id");
+    controller.onToggleMessageExpand("m-long");
+    assert.equal(renders.last().messages[0].collapsed, true);
+  });
+
+  test("messageStore clears cursor and hasMore once the 200-message local window truncates", () => {
+    const store = createMessageStore();
+    const items = Array.from({ length: MAX_MESSAGES_PER_THREAD + 5 }, (_, idx) =>
+      messageSummary({
+        messageId: `m-${idx}`,
+        conversationId: "c1",
+        createdAt: new Date(Date.parse("2026-09-14T10:00:00.000Z") + idx * 1000).toISOString()
+      }) as unknown as MessageSummary
+    );
+    const seq = store.beginFetch("c1", true);
+    store.applyPage("c1", seq, { items, nextCursor: "before:1:2026-09-14T09:00:00.000Z" }, true);
+    const thread = store.thread("c1");
+    assert.equal(thread.items.length, MAX_MESSAGES_PER_THREAD);
+    assert.equal(thread.truncated, true);
+    assert.equal(thread.cursor, null);
+    assert.equal(thread.hasMore, false);
   });
 
   test("refresh stops the pull-down spinner", async () => {

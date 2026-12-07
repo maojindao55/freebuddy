@@ -122,7 +122,7 @@
   </view>
 
   <view class="stream" wx:if="{{messages.length}}">
-    <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="renderKey">
+    <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="renderKey" id="msg-{{item.anchorId}}">
       <view class="msg msg--{{item.role}}">
         <view class="msg__meta">
           <template wx:if="{{item.agent}}" is="agentAvatar" data="{{agent: item.agent}}" />
@@ -135,7 +135,16 @@
         </view>
         <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:elif="{{item.blocks && item.blocks.length}}" />
         <text class="msg__text" user-select="{{true}}" wx:else>{{item.text}}</text>
-        <text class="msg__truncated" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
+        <view class="msg__footer" wx:if="{{item.expandable || item.clippedByClient || item.truncated}}">
+          <button
+            wx:if="{{item.expandable}}"
+            class="msg__expand"
+            data-id="{{item.id}}"
+            bindtap="onToggleMessageExpand"
+          >{{item.expandLabel}}</button>
+          <text class="msg__truncated" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
+          <text class="msg__truncated" wx:elif="{{item.clippedByClient}}">内容过长，仅展示前 20,000 字</text>
+        </view>
       </view>
     </view>
   </view>

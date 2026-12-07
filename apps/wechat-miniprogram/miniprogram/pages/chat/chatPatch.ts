@@ -271,6 +271,10 @@ function diffMessages(
       patch[`messages[${i}].id`] = nextMsg.id;
       changed = true;
     }
+    if ((prevMsg.anchorId ?? "") !== (nextMsg.anchorId ?? "")) {
+      patch[`messages[${i}].anchorId`] = nextMsg.anchorId ?? "";
+      changed = true;
+    }
     if (prevMsg.role !== nextMsg.role) {
       patch[`messages[${i}].role`] = nextMsg.role;
       changed = true;
@@ -289,6 +293,22 @@ function diffMessages(
     }
     if (prevMsg.truncated !== nextMsg.truncated) {
       patch[`messages[${i}].truncated`] = nextMsg.truncated;
+      changed = true;
+    }
+    if ((prevMsg.collapsed === true) !== (nextMsg.collapsed === true)) {
+      patch[`messages[${i}].collapsed`] = nextMsg.collapsed === true;
+      changed = true;
+    }
+    if ((prevMsg.expandable === true) !== (nextMsg.expandable === true)) {
+      patch[`messages[${i}].expandable`] = nextMsg.expandable === true;
+      changed = true;
+    }
+    if ((prevMsg.expandLabel ?? "") !== (nextMsg.expandLabel ?? "")) {
+      patch[`messages[${i}].expandLabel`] = nextMsg.expandLabel ?? "";
+      changed = true;
+    }
+    if ((prevMsg.clippedByClient === true) !== (nextMsg.clippedByClient === true)) {
+      patch[`messages[${i}].clippedByClient`] = nextMsg.clippedByClient === true;
       changed = true;
     }
     if (prevMsg.at !== nextMsg.at) {
@@ -407,6 +427,11 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     !sameUsagePill(prev.usagePill, next.usagePill)
   ) {
     return false;
+  }
+  for (let i = 0; i < prev.messages.length; i += 1) {
+    if ((prev.messages[i].collapsed === true) !== (next.messages[i].collapsed === true)) {
+      return false;
+    }
   }
   return true;
 }

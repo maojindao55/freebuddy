@@ -88,6 +88,62 @@ Page({
   lastAutoScrollAt: 0,
   lastBottomCheckAt: 0,
   viewportHeight: 667,
+  pendingOlderAnchor: null as { anchorId: string; beforeTop: number } | null,
+
+  captureOlderAnchor() {
+    if (!this.data.loadOlderEnabled || !this.data.messages.length) {
+      this.pendingOlderAnchor = null;
+      return;
+    }
+    const anchorId = this.data.messages[0]?.anchorId;
+    if (!anchorId || typeof wx === "undefined" || typeof wx.createSelectorQuery !== "function") {
+      this.pendingOlderAnchor = null;
+      return;
+    }
+    wx.createSelectorQuery()
+      .in(this)
+      .select(`#msg-${anchorId}`)
+      .boundingClientRect((rect) => {
+        if (rect && typeof rect.top === "number") {
+          this.pendingOlderAnchor = { anchorId, beforeTop: rect.top };
+        }
+      })
+      .exec();
+  },
+
+  restoreOlderAnchorIfNeeded() {
+    const anchor = this.pendingOlderAnchor;
+    if (!anchor) return;
+    const firstAnchorId = this.data.messages[0]?.anchorId;
+    if (firstAnchorId === anchor.anchorId) {
+      if (!this.data.loading) {
+        this.pendingOlderAnchor = null;
+      }
+      return;
+    }
+    this.pendingOlderAnchor = null;
+    if (typeof wx === "undefined" || typeof wx.createSelectorQuery !== "function") {
+      return;
+    }
+    const query = wx.createSelectorQuery().in(this);
+    query.select(`#msg-${anchor.anchorId}`).boundingClientRect();
+    query.selectViewport().scrollOffset();
+    query.exec((results) => {
+      const rect = Array.isArray(results) ? (results[0] as { top?: number } | null) : null;
+      const viewport = Array.isArray(results) ? (results[1] as { scrollTop?: number } | null) : null;
+      if (
+        rect &&
+        viewport &&
+        typeof rect.top === "number" &&
+        typeof viewport.scrollTop === "number"
+      ) {
+        const scrollTop = Math.max(0, Math.round(viewport.scrollTop + (rect.top - anchor.beforeTop)));
+        this.autoFollow = false;
+        this.lastAutoScrollAt = Date.now();
+        wx.pageScrollTo?.({ scrollTop, duration: 0, fail: () => undefined });
+      }
+    });
+  },
 
   onLoad(query: Record<string, unknown>) {
     this.viewportHeight = readViewportHeight();
@@ -103,7 +159,10 @@ Page({
     const baseRuntime = getPageRuntime();
     this.flusher = createChatDataFlusher({
       applyPatch: (patch, onCommitted) => {
-        this.setData(patch, onCommitted);
+        this.setData(patch, () => {
+          this.restoreOlderAnchorIfNeeded();
+          onCommitted?.();
+        });
       },
       onScrollRequested: (request) => {
         if (!request.force && !this.autoFollow) {
@@ -176,6 +235,7 @@ Page({
   },
 
   onHide() {
+    this.pendingOlderAnchor = null;
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
@@ -183,6 +243,7 @@ Page({
   },
 
   onUnload() {
+    this.pendingOlderAnchor = null;
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
@@ -191,11 +252,17 @@ Page({
   },
 
   onPullDownRefresh() {
+    this.pendingOlderAnchor = null;
     this.controller?.refresh();
   },
 
   onLoadOlder(_event: DatasetEventLike) {
+    this.captureOlderAnchor();
     this.controller?.loadOlder();
+  },
+
+  onToggleMessageExpand(event: DatasetEventLike) {
+    this.controller?.onToggleMessageExpand(event?.currentTarget?.dataset?.id);
   },
 
   onDraftInput(event: InputEventLike) {

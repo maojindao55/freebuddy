@@ -17,10 +17,13 @@ import { createMessageStore } from "../miniprogram/stores/messageStore";
 import { pickSnapshotPayload } from "../miniprogram/stores/entityFields";
 import type { ConversationSummary, MessageSummary, ProjectSummary } from "../miniprogram/protocol/remote.generated";
 import {
+  COLLAPSE_HISTORY_CHARS,
+  COLLAPSED_PREVIEW_CHARS,
   EMPTY_CONVERSATIONS_NONE,
   EMPTY_CONVERSATIONS_OFFLINE,
   EMPTY_MESSAGES_NONE,
   EMPTY_MESSAGES_OFFLINE,
+  MAX_EXPANDED_MESSAGE_CHARS,
   MAX_MESSAGE_RENDER_CHARS,
   PROJECT_LIST_LIMIT,
   PROJECT_PREVIEW_LIMIT,
@@ -658,6 +661,79 @@ describe("chat view", () => {
   test("a host-truncated message is flagged in the view", () => {
     const thread = threadState([messageSummary({ truncated: true })]);
     assert.equal(buildChatView("c1", "t", thread, connectionState("online")).messages[0].truncated, true);
+  });
+
+  test("collapses long historical messages with closed fences, keeps latest concise, and caps expanded output at 20k chars", () => {
+    const fencedHistory = "说明：\n```ts\n" + Array.from({ length: 30 }, (_, i) => `const line${i} = ${i};`).join("\n") + "\n```";
+    const latestMedium = "最新回复 ".repeat(400); // > 1,200 chars, <= 4,000 chars
+    assert.ok(fencedHistory.length > COLLAPSE_HISTORY_CHARS || fencedHistory.split("\n").length > 24);
+    assert.ok(latestMedium.length > COLLAPSE_HISTORY_CHARS && latestMedium.length <= MAX_MESSAGE_RENDER_CHARS);
+
+    const thread = threadState([
+      messageSummary({ messageId: "m-old", role: "assistant", content: fencedHistory, createdAt: "2026-09-14T10:00:00.000Z" }),
+      messageSummary({ messageId: "m-last", role: "assistant", content: latestMedium, createdAt: "2026-09-14T10:01:00.000Z" })
+    ]);
+
+    const collapsedView = buildChatView("c1", "t", thread, connectionState("online"));
+    const oldMsg = collapsedView.messages[0];
+    const lastMsg = collapsedView.messages[1];
+    assert.equal(oldMsg.collapsed, true);
+    assert.equal(oldMsg.expandable, true);
+    assert.equal(oldMsg.expandLabel, "展开全文");
+    assert.equal(oldMsg.anchorId, "m-old");
+    assert.ok(oldMsg.text.length <= COLLAPSED_PREVIEW_CHARS + 10);
+    assert.ok(oldMsg.blocks.some((block) => block.type === "code"), "unclosed preview fence must stay valid code block");
+    assert.equal(lastMsg.collapsed, false);
+    assert.equal(lastMsg.expandable, false);
+
+    // Expanding historical message restores full content; >20k chars is bounded with explicit notice.
+    const expandedOld = buildChatView("c1", "t", thread, connectionState("online"), undefined, {
+      run: null,
+      decisions: [],
+      stopState: null,
+      decisionState: () => null,
+      expandedMessageIds: new Set(["m-old"])
+    });
+    assert.equal(expandedOld.messages[0].collapsed, false);
+    assert.equal(expandedOld.messages[0].expandLabel, "收起");
+    assert.equal(expandedOld.messages[0].text, fencedHistory);
+
+    const huge = "字".repeat(MAX_EXPANDED_MESSAGE_CHARS + 500);
+    const hugeThread = threadState([messageSummary({ messageId: "m-huge", role: "assistant", content: huge })]);
+    const hugeCollapsed = buildChatView("c1", "t", hugeThread, connectionState("online"));
+    assert.equal(hugeCollapsed.messages[0].collapsed, true);
+    assert.equal(hugeCollapsed.messages[0].expandable, true);
+    assert.equal(hugeCollapsed.messages[0].expandLabel, "展开更多内容");
+    assert.equal(hugeCollapsed.messages[0].text.length, MAX_MESSAGE_RENDER_CHARS + 1);
+    assert.equal(hugeCollapsed.messages[0].clippedByClient, false);
+
+    const hugeExpanded = buildChatView("c1", "t", hugeThread, connectionState("online"), undefined, {
+      run: null,
+      decisions: [],
+      stopState: null,
+      decisionState: () => null,
+      expandedMessageIds: new Set(["m-huge"])
+    });
+    assert.equal(hugeExpanded.messages[0].collapsed, false);
+    assert.equal(hugeExpanded.messages[0].expandLabel, "收起");
+    assert.equal(hugeExpanded.messages[0].text.length, MAX_EXPANDED_MESSAGE_CHARS + 1);
+    assert.equal(hugeExpanded.messages[0].clippedByClient, true);
+
+    // Active streaming reply must never be collapsed.
+    const runs = createRunStore();
+    runs.onRunStarted({ runId: "r-live", conversationId: "c1" });
+    runs.onRunStream({ runId: "r-live", conversationId: "c1", index: 0, item: { kind: "text", role: "assistant", content: latestMedium } });
+    const streaming = buildChatView(
+      "c1",
+      "t",
+      threadState([messageSummary({ messageId: "m-stream", role: "assistant", runId: "r-live", content: "" })]),
+      connectionState("online"),
+      undefined,
+      { run: runs.latestRunForConversation("c1"), decisions: [], stopState: null, decisionState: () => null }
+    );
+    assert.equal(streaming.messages[0].running, true);
+    assert.equal(streaming.messages[0].collapsed, false);
+    assert.equal(streaming.messages[0].expandable, false);
   });
 });
 

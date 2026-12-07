@@ -162,17 +162,18 @@ export function createMessageStore(): MessageStore {
         if (agent) messageAgents.set(message.messageId, agent);
       }
 
+      const truncated = windowed.length < merged.length;
       writeThread(conversationId, {
         items: windowed,
         ...(page.conversationAgent ? { conversationAgent: page.conversationAgent } : {}),
         ...(messageAgents.size > 0 || current.messageAgents ? { messageAgents } : {}),
-        cursor: nextCursor,
-        hasMore: nextCursor !== null,
+        cursor: truncated ? null : nextCursor,
+        hasMore: nextCursor !== null && !truncated,
         loading: false,
         loaded: true,
         loadedOlder: !refresh,
         error: null,
-        truncated: windowed.length < merged.length
+        truncated
       });
     },
 

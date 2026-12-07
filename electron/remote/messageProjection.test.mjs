@@ -638,7 +638,7 @@ test("message.list dynamically splits oversized pages within MAX_FRAME_BYTES wit
     }
 
     const dispatcher = new AdminDispatcher(hostId, new SnapshotService(status, () => 0), () => Date.parse("2026-12-06T00:00:00.000Z"));
-    const collectedIds = [];
+    const pages = [];
     let cursor;
     let pageCount = 0;
 
@@ -659,15 +659,82 @@ test("message.list dynamically splits oversized pages within MAX_FRAME_BYTES wit
       const frameBytes = Buffer.byteLength(JSON.stringify(response), "utf8");
       assert.ok(frameBytes <= MAX_FRAME_BYTES, `page ${pageCount} response frame exceeded MAX_FRAME_BYTES: ${frameBytes}`);
       assert.equal(validateMessagePage(response.payload.result), true, JSON.stringify(validateMessagePage.errors));
-      for (const item of response.payload.result.items) {
-        collectedIds.push(item.messageId);
-      }
+      pages.push(response.payload.result.items.map((item) => item.messageId));
       cursor = response.payload.result.nextCursor ?? undefined;
       pageCount += 1;
     } while (cursor);
 
     assert.ok(pageCount >= 2, `expected multi-page split for >340 KiB conversation, got ${pageCount} page(s)`);
+    assert.equal(pages[0].at(-1), expectedIds.at(-1), "first page must contain the newest messages");
+    const collectedIds = [...pages].reverse().flat();
     assert.deepEqual(collectedIds, expectedIds);
+  } finally {
+    database.close();
+    setDbForTest(null);
+  }
+});
+
+test("message.list paginates newest-first with stable keyset cursors across concurrent inserts", async () => {
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  try {
+    const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
+    const project = createProject({ name: "Keyset", folders: [process.cwd()], primaryPath: process.cwd() });
+    createConversation({
+      id: "conv_keyset",
+      title: "Keyset",
+      agentId: "agent_keyset",
+      agentName: "Agent",
+      adapter: "codex",
+      projectId: project.id,
+      ownerId: user.id
+    });
+
+    for (let i = 0; i < 55; i += 1) {
+      appendMessage({
+        id: `m_ks_${String(i).padStart(2, "0")}`,
+        conversationId: "conv_keyset",
+        role: i % 2 === 0 ? "user" : "assistant",
+        status: "done",
+        content: i % 2 === 0 ? `prompt ${i}` : JSON.stringify([{ kind: "text", role: "assistant", content: `reply ${i}` }]),
+        agentId: "agent_keyset",
+        agentName: "Agent",
+        adapter: "codex-acp"
+      });
+    }
+
+    const snapshots = new SnapshotService(status, () => 0);
+    const page1 = snapshots.messagePage("conv_keyset", undefined, 20);
+    assert.ok(page1);
+    assert.equal(validateMessagePage(page1), true, JSON.stringify(validateMessagePage.errors));
+    assert.equal(page1.items.length, 20);
+    assert.equal(page1.items[0].messageId, "m_ks_35");
+    assert.equal(page1.items[19].messageId, "m_ks_54");
+    assert.ok(page1.nextCursor);
+
+    // Concurrent new message inserted after page 1 must not shift or duplicate older keyset pages.
+    appendMessage({
+      id: "m_ks_55",
+      conversationId: "conv_keyset",
+      role: "user",
+      status: "sent",
+      content: "new prompt 55"
+    });
+
+    const page2 = snapshots.messagePage("conv_keyset", page1.nextCursor, 20);
+    assert.ok(page2);
+    assert.equal(page2.items.length, 20);
+    assert.equal(page2.items[0].messageId, "m_ks_15");
+    assert.equal(page2.items[19].messageId, "m_ks_34");
+    assert.ok(page2.nextCursor);
+
+    const page3 = snapshots.messagePage("conv_keyset", page2.nextCursor, 20);
+    assert.ok(page3);
+    assert.equal(page3.items.length, 15);
+    assert.equal(page3.items[0].messageId, "m_ks_00");
+    assert.equal(page3.items[14].messageId, "m_ks_14");
+    assert.equal(page3.nextCursor, null);
   } finally {
     database.close();
     setDbForTest(null);

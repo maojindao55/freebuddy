@@ -1080,6 +1080,48 @@ export function listMessages(conversationId: string): ConversationMessage[] {
   return rows.map(rowToMessage);
 }
 
+export interface ListMessagesPageBeforeOptions {
+  limit: number;
+  beforeCreatedAt?: string;
+  beforeSequence?: number;
+}
+
+export interface ListMessagesPageBeforeResult {
+  /** Ordered newest-first (DESC by created_at, rowid) so callers can apply a byte budget from the newest edge. */
+  messages: ConversationMessage[];
+  hasMore: boolean;
+}
+
+export function listMessagesPageBefore(
+  conversationId: string,
+  options: ListMessagesPageBeforeOptions
+): ListMessagesPageBeforeResult {
+  const limit = Math.max(1, Math.min(100, Math.floor(options.limit)));
+  const params: unknown[] = [conversationId];
+  let where = "conversation_id = ?";
+  if (
+    options.beforeCreatedAt !== undefined &&
+    options.beforeSequence !== undefined &&
+    Number.isSafeInteger(options.beforeSequence)
+  ) {
+    where += " AND (created_at < ? OR (created_at = ? AND rowid < ?))";
+    params.push(options.beforeCreatedAt, options.beforeCreatedAt, options.beforeSequence);
+  }
+  const rows = getDb()
+    .prepare(
+      `SELECT *, rowid AS message_sequence FROM conversation_messages
+       WHERE ${where}
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT ?`
+    )
+    .all(...params, limit + 1) as any[];
+  const hasMore = rows.length > limit;
+  return {
+    messages: rows.slice(0, limit).map(rowToMessage),
+    hasMore
+  };
+}
+
 export interface ListMessagesIpcOptions {
   limit?: number;
   beforeCreatedAt?: string;

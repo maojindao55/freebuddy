@@ -53,7 +53,7 @@ import type {
 } from "../protocol/remote.generated";
 
 export const CONVERSATION_PAGE_SIZE = 50;
-export const MESSAGE_PAGE_SIZE = 50;
+export const MESSAGE_PAGE_SIZE = 20;
 const SNAPSHOT_CONVERSATION_LIMIT = 50;
 const NO_HOST_MESSAGE = "尚未显式配置 hostId";
 

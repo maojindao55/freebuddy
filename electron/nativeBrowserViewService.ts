@@ -4,7 +4,8 @@ import {
   WebContentsView,
   session,
   type Rectangle,
-  type Session
+  type Session,
+  type WebContents
 } from "electron";
 
 import { safeSendToWebContents } from "./cli/ipcSend.js";
@@ -33,14 +34,98 @@ export interface NativeBrowserViewState {
   visible: boolean;
 }
 
+// State broadcast to the owner window; tagged so a renderer that hosts several
+// conversations can ignore events that belong to a different conversation.
+export interface NativeBrowserViewStateEvent extends NativeBrowserViewState {
+  conversationId: string;
+}
+
 export interface NativeBrowserViewBounds extends Rectangle {}
 
-let browserView: WebContentsView | null = null;
-let ownerWindow: BrowserWindow | null = null;
-let isVisible = false;
+interface BrowserViewEntry {
+  view: WebContentsView;
+  ownerWindow: BrowserWindow;
+  conversationId: string;
+  visible: boolean;
+  pendingNavigationUrl: string | null;
+  consoleEntries: BrowserConsoleEntry[];
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+
+// How long a hidden view is kept alive (so switching back to its conversation
+// restores the page as it was) before it is torn down to free its renderer.
+export const NATIVE_BROWSER_VIEW_IDLE_MS = 10 * 60_000;
+const MAX_CONVERSATION_ID_CHARS = 200;
+
+// One WebContentsView per conversation per owner window, all sharing the same
+// persist session so cookies and login state stay common everywhere.
+const views = new Map<string, BrowserViewEntry>();
+// Windows that already have a "closed" handler registered, so (re)building a
+// window's views does not stack more handlers on the same window.
+const closedHandlerWindows = new Set<number>();
 let sessionConfigured = false;
-let consoleEntries: BrowserConsoleEntry[] = [];
-let pendingNavigationUrl: string | null = null;
+
+const EMPTY_VIEW_STATE: NativeBrowserViewState = {
+  url: "",
+  title: "",
+  canGoBack: false,
+  canGoForward: false,
+  isLoading: false,
+  visible: false
+};
+
+// A view whose web contents was closed (the page called window.close(), or an
+// explicit close) reports `webContents` as undefined, so guard before use.
+function isEntryAlive(entry: BrowserViewEntry): boolean {
+  const contents = entry.view.webContents;
+  return Boolean(contents && !contents.isDestroyed()) && !entry.ownerWindow.isDestroyed();
+}
+
+function viewKey(win: BrowserWindow, conversationId: string): string {
+  return `${win.id}:${conversationId}`;
+}
+
+export function requireConversationId(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("Missing conversationId.");
+  }
+  const conversationId = value.trim();
+  if (conversationId.length > MAX_CONVERSATION_ID_CHARS) {
+    throw new Error("conversationId is too long.");
+  }
+  return conversationId;
+}
+
+function cancelIdleDestroy(entry: BrowserViewEntry): void {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+}
+
+// Hidden views are torn down after the idle timeout. Any later access pushes
+// the deadline back, so a background agent working on a hidden page keeps it.
+function scheduleIdleDestroy(win: BrowserWindow, entry: BrowserViewEntry): void {
+  cancelIdleDestroy(entry);
+  if (entry.visible) return;
+  entry.idleTimer = setTimeout(() => {
+    entry.idleTimer = null;
+    if (views.get(viewKey(win, entry.conversationId)) === entry) {
+      destroyBrowserViewFor(win, entry.conversationId);
+    }
+  }, NATIVE_BROWSER_VIEW_IDLE_MS);
+}
+
+function entryFor(win: BrowserWindow, conversationId: string): BrowserViewEntry | null {
+  const entry = views.get(viewKey(win, conversationId));
+  if (!entry) return null;
+  if (!isEntryAlive(entry)) {
+    destroyBrowserViewFor(win, conversationId);
+    return null;
+  }
+  scheduleIdleDestroy(win, entry);
+  return entry;
+}
 
 function parseAllowedUrl(rawUrl: string): URL {
   const url = new URL(rawUrl.trim());
@@ -61,35 +146,35 @@ function normalizeBounds(bounds: NativeBrowserViewBounds): Rectangle {
   return { x, y, width, height };
 }
 
-function currentState(): NativeBrowserViewState {
-  const contents = browserView?.webContents;
-  const currentUrl = contents && !contents.isDestroyed() ? contents.getURL() : "";
-  const isLoading = Boolean(contents && !contents.isDestroyed() && contents.isLoading());
-  const effectiveUrl = isLoading && pendingNavigationUrl ? pendingNavigationUrl : currentUrl;
+function currentState(entry: BrowserViewEntry | null): NativeBrowserViewState {
+  if (!entry) return { ...EMPTY_VIEW_STATE };
+  const contents = entry.view.webContents;
+  if (!contents || contents.isDestroyed()) return { ...EMPTY_VIEW_STATE };
+  const currentUrl = contents.getURL();
+  const isLoading = contents.isLoading();
+  const effectiveUrl = isLoading && entry.pendingNavigationUrl ? entry.pendingNavigationUrl : currentUrl;
   return {
     url: effectiveUrl,
-    title: contents && !contents.isDestroyed() ? contents.getTitle() : "",
-    canGoBack:
-      Boolean(contents && !contents.isDestroyed()) &&
-      Boolean(contents?.navigationHistory.canGoBack()),
-    canGoForward:
-      Boolean(contents && !contents.isDestroyed()) &&
-      Boolean(contents?.navigationHistory.canGoForward()),
+    title: contents.getTitle(),
+    canGoBack: contents.navigationHistory.canGoBack(),
+    canGoForward: contents.navigationHistory.canGoForward(),
     isLoading,
-    visible: isVisible
+    visible: entry.visible
   };
 }
 
-function emitState(): NativeBrowserViewState {
-  const state = currentState();
-  if (ownerWindow && !ownerWindow.isDestroyed()) {
-    safeSendToWebContents(ownerWindow.webContents, STATE_CHANNEL, state);
+function emitState(entry: BrowserViewEntry | null): NativeBrowserViewState {
+  const state = currentState(entry);
+  const owner = entry?.ownerWindow;
+  if (owner && entry && !owner.isDestroyed()) {
+    const event: NativeBrowserViewStateEvent = { conversationId: entry.conversationId, ...state };
+    safeSendToWebContents(owner.webContents, STATE_CHANNEL, event);
   }
   return state;
 }
 
-function activeBrowserContents() {
-  const contents = browserView?.webContents;
+function activeBrowserContents(entry: BrowserViewEntry | null) {
+  const contents = entry?.view.webContents;
   if (!contents || contents.isDestroyed() || !contents.getURL()) {
     throw new Error("The isolated browser view is not open.");
   }
@@ -111,8 +196,7 @@ function requiredStringParam(
   return value.trim();
 }
 
-async function waitForSelector(selector: string, timeoutMs = 12_000): Promise<void> {
-  const contents = activeBrowserContents();
+async function waitForSelector(contents: WebContents, selector: string, timeoutMs = 12_000): Promise<void> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     const found = await contents.executeJavaScript(
@@ -142,26 +226,44 @@ function configureSession(ses: Session): void {
   ses.on("will-download", (event) => event.preventDefault());
 }
 
-function destroyBrowserView(): void {
-  const view = browserView;
-  const owner = ownerWindow;
-  browserView = null;
-  isVisible = false;
-  pendingNavigationUrl = null;
-  if (view && owner && !owner.isDestroyed()) {
-    owner.contentView.removeChildView(view);
+function destroyBrowserViewFor(win: BrowserWindow, conversationId: string): void {
+  const key = viewKey(win, conversationId);
+  const entry = views.get(key);
+  if (!entry) return;
+  views.delete(key);
+  cancelIdleDestroy(entry);
+  const contents = entry.view.webContents;
+  if (!entry.ownerWindow.isDestroyed()) {
+    entry.ownerWindow.contentView.removeChildView(entry.view);
   }
-  if (view && !view.webContents.isDestroyed()) {
-    view.webContents.close();
+  if (contents && !contents.isDestroyed()) {
+    contents.close();
   }
-  ownerWindow = null;
 }
 
-function ensureBrowserView(win: BrowserWindow): WebContentsView {
-  if (browserView && ownerWindow === win && !browserView.webContents.isDestroyed()) {
-    return browserView;
+function destroyBrowserViewsForWindow(win: BrowserWindow): void {
+  const prefix = `${win.id}:`;
+  for (const key of [...views.keys()]) {
+    if (key.startsWith(prefix)) {
+      destroyBrowserViewFor(win, key.slice(prefix.length));
+    }
   }
-  destroyBrowserView();
+}
+
+// Only the conversation the renderer is showing may keep a visible view; the
+// others stay alive but hidden so switching back restores their page.
+function hideOtherViewsInWindow(win: BrowserWindow, visibleEntry: BrowserViewEntry): void {
+  for (const entry of views.values()) {
+    if (entry === visibleEntry || entry.ownerWindow !== win || !entry.visible) continue;
+    entry.view.setVisible(false);
+    entry.visible = false;
+    scheduleIdleDestroy(win, entry);
+  }
+}
+
+function ensureBrowserView(win: BrowserWindow, conversationId: string): BrowserViewEntry {
+  const existing = entryFor(win, conversationId);
+  if (existing) return existing;
 
   const browserSession = session.fromPartition(BROWSER_PARTITION, { cache: true });
   configureSession(browserSession);
@@ -176,43 +278,50 @@ function ensureBrowserView(win: BrowserWindow): WebContentsView {
       allowRunningInsecureContent: false
     }
   });
-  browserView = view;
-  ownerWindow = win;
-  isVisible = false;
+  const entry: BrowserViewEntry = {
+    view,
+    ownerWindow: win,
+    conversationId,
+    visible: false,
+    pendingNavigationUrl: null,
+    consoleEntries: [],
+    idleTimer: null
+  };
+  views.set(viewKey(win, conversationId), entry);
   view.setVisible(false);
   view.setBackgroundColor("#ffffff");
   win.contentView.addChildView(view);
 
   const contents = view.webContents;
-  const updateState = () => emitState();
+  const updateState = () => emitState(entry);
   contents.on("console-message", (details) => {
-    consoleEntries.push({
+    entry.consoleEntries.push({
       level: details.level,
       message: details.message,
       source: details.sourceId || undefined,
       line: details.lineNumber || undefined,
       timestamp: new Date().toISOString()
     });
-    if (consoleEntries.length > 100) {
-      consoleEntries.splice(0, consoleEntries.length - 100);
+    if (entry.consoleEntries.length > 100) {
+      entry.consoleEntries.splice(0, entry.consoleEntries.length - 100);
     }
   });
   contents.on("did-start-loading", updateState);
   contents.on("did-stop-loading", () => {
-    pendingNavigationUrl = null;
+    entry.pendingNavigationUrl = null;
     updateState();
   });
   contents.on("did-navigate", () => {
-    pendingNavigationUrl = null;
+    entry.pendingNavigationUrl = null;
     updateState();
   });
   contents.on("did-navigate-in-page", () => {
-    pendingNavigationUrl = null;
+    entry.pendingNavigationUrl = null;
     updateState();
   });
   contents.on("page-title-updated", updateState);
   contents.on("render-process-gone", () => {
-    pendingNavigationUrl = null;
+    entry.pendingNavigationUrl = null;
     updateState();
   });
   contents.setWindowOpenHandler(({ url }) => {
@@ -239,93 +348,129 @@ function ensureBrowserView(win: BrowserWindow): WebContentsView {
     }
   });
 
-  win.once("closed", destroyBrowserView);
-  return view;
+  if (!closedHandlerWindows.has(win.id)) {
+    closedHandlerWindows.add(win.id);
+    win.once("closed", () => {
+      closedHandlerWindows.delete(win.id);
+      destroyBrowserViewsForWindow(win);
+    });
+  }
+  return entry;
 }
 
 export async function showNativeBrowserView(
   win: BrowserWindow,
+  conversationId: string,
   input: { url: string; bounds: NativeBrowserViewBounds }
 ): Promise<NativeBrowserViewState> {
   const url = parseAllowedUrl(input.url);
-  const view = ensureBrowserView(win);
-  view.setBounds(normalizeBounds(input.bounds));
-  view.setVisible(true);
-  isVisible = true;
+  const entry = ensureBrowserView(win, conversationId);
+  hideOtherViewsInWindow(win, entry);
+  cancelIdleDestroy(entry);
+  entry.view.setBounds(normalizeBounds(input.bounds));
+  entry.view.setVisible(true);
+  entry.visible = true;
 
-  if (view.webContents.getURL() !== url.toString()) {
-    consoleEntries = [];
-    pendingNavigationUrl = url.toString();
-    emitState();
+  if (entry.view.webContents.getURL() !== url.toString()) {
+    entry.consoleEntries = [];
+    entry.pendingNavigationUrl = url.toString();
+    emitState(entry);
     try {
-      await view.webContents.loadURL(url.toString());
+      await entry.view.webContents.loadURL(url.toString());
     } finally {
-      pendingNavigationUrl = null;
+      entry.pendingNavigationUrl = null;
     }
   }
-  return emitState();
+  return emitState(entry);
 }
 
 export function setNativeBrowserViewBounds(
   win: BrowserWindow,
+  conversationId: string,
   bounds: NativeBrowserViewBounds
 ): NativeBrowserViewState {
-  const view = ensureBrowserView(win);
-  view.setBounds(normalizeBounds(bounds));
-  return emitState();
+  const entry = ensureBrowserView(win, conversationId);
+  entry.view.setBounds(normalizeBounds(bounds));
+  return emitState(entry);
 }
 
-export function hideNativeBrowserView(): NativeBrowserViewState {
-  if (browserView && !browserView.webContents.isDestroyed()) {
-    browserView.setVisible(false);
-  }
-  isVisible = false;
-  return emitState();
+export function hideNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
+  if (!entry) return emitState(null);
+  entry.view.setVisible(false);
+  entry.visible = false;
+  scheduleIdleDestroy(win, entry);
+  return emitState(entry);
 }
 
-export async function navigateNativeBrowserView(url: string): Promise<NativeBrowserViewState> {
+export async function navigateNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string,
+  url: string
+): Promise<NativeBrowserViewState> {
   const target = parseAllowedUrl(url);
-  if (!browserView || browserView.webContents.isDestroyed()) {
+  const entry = entryFor(win, conversationId);
+  if (!entry) {
     throw new Error("The isolated browser view is not open.");
   }
-  consoleEntries = [];
-  pendingNavigationUrl = target.toString();
-  emitState();
+  entry.consoleEntries = [];
+  entry.pendingNavigationUrl = target.toString();
+  emitState(entry);
   try {
-    await browserView.webContents.loadURL(target.toString());
+    await entry.view.webContents.loadURL(target.toString());
   } finally {
-    pendingNavigationUrl = null;
+    entry.pendingNavigationUrl = null;
   }
-  return emitState();
+  return emitState(entry);
 }
 
-export function goBackNativeBrowserView(): NativeBrowserViewState {
-  const contents = browserView?.webContents;
+export function goBackNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
+  const contents = entry?.view.webContents;
   if (contents && !contents.isDestroyed() && contents.navigationHistory.canGoBack()) {
     contents.navigationHistory.goBack();
   }
-  return emitState();
+  return emitState(entry ?? null);
 }
 
-export function goForwardNativeBrowserView(): NativeBrowserViewState {
-  const contents = browserView?.webContents;
+export function goForwardNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
+  const contents = entry?.view.webContents;
   if (contents && !contents.isDestroyed() && contents.navigationHistory.canGoForward()) {
     contents.navigationHistory.goForward();
   }
-  return emitState();
+  return emitState(entry ?? null);
 }
 
-export function reloadNativeBrowserView(): NativeBrowserViewState {
-  const contents = browserView?.webContents;
+export function reloadNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
+  const contents = entry?.view.webContents;
   if (contents && !contents.isDestroyed()) contents.reload();
-  return emitState();
+  return emitState(entry ?? null);
 }
 
-export async function runNativeBrowserTool(input: {
-  action: BrowserToolAction;
-  params?: Record<string, unknown>;
-}): Promise<Partial<BrowserToolResult>> {
-  const contents = activeBrowserContents();
+export async function runNativeBrowserTool(
+  win: BrowserWindow,
+  conversationId: string,
+  input: {
+    action: BrowserToolAction;
+    params?: Record<string, unknown>;
+  }
+): Promise<Partial<BrowserToolResult>> {
+  const entry = entryFor(win, conversationId);
+  const contents = activeBrowserContents(entry);
   const params = input.params ?? {};
   const currentUrl = contents.getURL();
   let toolResult: Partial<BrowserToolResult>;
@@ -340,7 +485,7 @@ export async function runNativeBrowserTool(input: {
         width: size.width,
         height: size.height
       },
-      diagnostics: { console: consoleEntries.slice(-20) }
+      diagnostics: { console: entry?.consoleEntries.slice(-20) ?? [] }
     };
   } else if (input.action === "inspect") {
     const inspected = (await contents.executeJavaScript(
@@ -377,7 +522,7 @@ export async function runNativeBrowserTool(input: {
     )) as Record<string, unknown>;
     const result: Partial<BrowserToolResult> = {
       result: inspected,
-      diagnostics: { console: consoleEntries.slice(-20) }
+      diagnostics: { console: entry?.consoleEntries.slice(-20) ?? [] }
     };
     if (typeof inspected.html === "string") result.dom = inspected.html;
     if (params.screenshot === true) {
@@ -475,7 +620,7 @@ export async function runNativeBrowserTool(input: {
     const waitSelector = typeof params.waitForSelector === "string"
       ? params.waitForSelector.trim()
       : "";
-    if (waitSelector) await waitForSelector(waitSelector);
+    if (waitSelector) await waitForSelector(contents, waitSelector);
     const rowSelector = requiredStringParam(params, "rowSelector", 500);
     const rawFields = params.fields;
     if (!rawFields || typeof rawFields !== "object" || Array.isArray(rawFields)) {
@@ -525,6 +670,9 @@ export async function runNativeBrowserTool(input: {
   };
 }
 
-export function getNativeBrowserViewState(): NativeBrowserViewState {
-  return currentState();
+export function getNativeBrowserViewState(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  return currentState(entryFor(win, conversationId));
 }

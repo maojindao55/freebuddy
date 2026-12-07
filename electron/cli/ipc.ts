@@ -187,6 +187,7 @@ import {
   hideNativeBrowserView,
   navigateNativeBrowserView,
   reloadNativeBrowserView,
+  requireConversationId,
   runNativeBrowserTool,
   setNativeBrowserViewBounds,
   showNativeBrowserView,
@@ -336,6 +337,12 @@ import {
 
 function senderWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
   return BrowserWindow.fromWebContents(event.sender);
+}
+
+function requireSenderWindow(event: IpcMainInvokeEvent): BrowserWindow {
+  const win = senderWindow(event);
+  if (!win) throw new Error("no sender window");
+  return win;
 }
 
 function nativePluginAgent(value: unknown): NativePluginAgent {
@@ -1370,40 +1377,63 @@ export function registerCliIpc() {
         : ensureAgentGuides(input?.cwd ?? "", input?.options)
   );
 
+  // Every native browser call names its conversation first, so the service can
+  // keep one view per conversation and never touch another conversation's page.
   registerHandler(
     "cli:showNativeBrowser",
-    (event, args: { url?: unknown; bounds?: NativeBrowserViewBounds } | undefined) => {
-      const win = senderWindow(event);
-      if (!win) throw new Error("no sender window");
+    (
+      event,
+      conversationId: unknown,
+      args: { url?: unknown; bounds?: NativeBrowserViewBounds } | undefined
+    ) => {
+      const win = requireSenderWindow(event);
+      const conv = requireConversationId(conversationId);
       if (typeof args?.url !== "string" || !args.bounds) {
         throw new Error("url and bounds are required");
       }
-      return showNativeBrowserView(win, { url: args.url, bounds: args.bounds });
+      return showNativeBrowserView(win, conv, { url: args.url, bounds: args.bounds });
     }
   );
-  registerHandler("cli:setNativeBrowserBounds", (event, bounds: NativeBrowserViewBounds) => {
-    const win = senderWindow(event);
-    if (!win) throw new Error("no sender window");
-    return setNativeBrowserViewBounds(win, bounds);
-  });
-  registerHandler("cli:hideNativeBrowser", () => hideNativeBrowserView());
-  registerHandler("cli:navigateNativeBrowser", (_event, url: string) =>
-    navigateNativeBrowserView(url)
+  registerHandler(
+    "cli:setNativeBrowserBounds",
+    (event, conversationId: unknown, bounds: NativeBrowserViewBounds) => {
+      const win = requireSenderWindow(event);
+      return setNativeBrowserViewBounds(win, requireConversationId(conversationId), bounds);
+    }
   );
-  registerHandler("cli:goBackNativeBrowser", () => goBackNativeBrowserView());
-  registerHandler("cli:goForwardNativeBrowser", () => goForwardNativeBrowserView());
-  registerHandler("cli:reloadNativeBrowser", () => reloadNativeBrowserView());
+  registerHandler("cli:hideNativeBrowser", (event, conversationId: unknown) =>
+    hideNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  );
+  registerHandler("cli:navigateNativeBrowser", (event, conversationId: unknown, url: string) =>
+    navigateNativeBrowserView(
+      requireSenderWindow(event),
+      requireConversationId(conversationId),
+      url
+    )
+  );
+  registerHandler("cli:goBackNativeBrowser", (event, conversationId: unknown) =>
+    goBackNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  );
+  registerHandler("cli:goForwardNativeBrowser", (event, conversationId: unknown) =>
+    goForwardNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  );
+  registerHandler("cli:reloadNativeBrowser", (event, conversationId: unknown) =>
+    reloadNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  );
   registerHandler(
     "cli:runNativeBrowserTool",
     (
-      _event,
+      event,
+      conversationId: unknown,
       input: { action?: unknown; params?: Record<string, unknown> } | undefined
     ) => {
+      const win = requireSenderWindow(event);
+      const conv = requireConversationId(conversationId);
       if (typeof input?.action !== "string") {
         throw new Error("native browser action is required");
       }
-      return runNativeBrowserTool({
-        action: input.action as Parameters<typeof runNativeBrowserTool>[0]["action"],
+      return runNativeBrowserTool(win, conv, {
+        action: input.action as Parameters<typeof runNativeBrowserTool>[2]["action"],
         params:
           input.params && typeof input.params === "object" && !Array.isArray(input.params)
             ? input.params
@@ -1411,7 +1441,9 @@ export function registerCliIpc() {
       });
     }
   );
-  registerHandler("cli:getNativeBrowserState", () => getNativeBrowserViewState());
+  registerHandler("cli:getNativeBrowserState", (event, conversationId: unknown) =>
+    getNativeBrowserViewState(requireSenderWindow(event), requireConversationId(conversationId))
+  );
 
   // ---- Projects ----------------------------------------------------------
 

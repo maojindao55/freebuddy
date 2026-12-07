@@ -48,7 +48,8 @@ test("agent tools operate on the native browser contents instead of the renderer
   for (const action of ["inspect", "get_dom", "click", "fill", "scroll", "eval", "extract"]) {
     assert.ok(nativeService.includes(`input.action === "${action}"`));
   }
-  assert.match(listener, /cliClient\.runNativeBrowserTool\(action, params\)/);
+  // Tool calls are scoped to the requesting conversation's own view.
+  assert.match(listener, /cliClient\.runNativeBrowserTool\(conversationId, action, params\)/);
   assert.match(toolService, /if \(enriched\.screenshot\) return enriched/);
 });
 

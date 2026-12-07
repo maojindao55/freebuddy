@@ -258,6 +258,12 @@ export interface NativeBrowserState {
   visible: boolean;
 }
 
+// State pushed by the main process, tagged with the conversation whose view it
+// describes so a renderer hosting several conversations can ignore the others.
+export interface NativeBrowserStateEvent extends NativeBrowserState {
+  conversationId: string;
+}
+
 export interface BrowserCaptureRect {
   x: number;
   y: number;

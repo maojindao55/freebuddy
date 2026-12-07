@@ -67,7 +67,8 @@ import type {
   BrowserToolAction,
   BrowserToolResult,
   NativeBrowserBounds,
-  NativeBrowserState
+  NativeBrowserState,
+  NativeBrowserStateEvent
 } from "./types";
 import type { CLIAdapterDefinition, CLIAdapterId } from "@/config/cliAdapters";
 import { addPluginHostCompatibility } from "@/utils/pluginMentions";
@@ -605,37 +606,45 @@ export const cliClient = {
   openBrowserExternal(url: string): Promise<boolean> {
     return api().openBrowserExternal(url);
   },
-  showNativeBrowser(url: string, bounds: NativeBrowserBounds): Promise<NativeBrowserState> {
-    return api().showNativeBrowser({ url, bounds });
+  showNativeBrowser(
+    conversationId: string,
+    url: string,
+    bounds: NativeBrowserBounds
+  ): Promise<NativeBrowserState> {
+    return api().showNativeBrowser(conversationId, { url, bounds });
   },
-  setNativeBrowserBounds(bounds: NativeBrowserBounds): Promise<NativeBrowserState> {
-    return api().setNativeBrowserBounds(bounds);
+  setNativeBrowserBounds(
+    conversationId: string,
+    bounds: NativeBrowserBounds
+  ): Promise<NativeBrowserState> {
+    return api().setNativeBrowserBounds(conversationId, bounds);
   },
-  hideNativeBrowser(): Promise<NativeBrowserState> {
-    return api().hideNativeBrowser();
+  hideNativeBrowser(conversationId: string): Promise<NativeBrowserState> {
+    return api().hideNativeBrowser(conversationId);
   },
-  navigateNativeBrowser(url: string): Promise<NativeBrowserState> {
-    return api().navigateNativeBrowser(url);
+  navigateNativeBrowser(conversationId: string, url: string): Promise<NativeBrowserState> {
+    return api().navigateNativeBrowser(conversationId, url);
   },
-  goBackNativeBrowser(): Promise<NativeBrowserState> {
-    return api().goBackNativeBrowser();
+  goBackNativeBrowser(conversationId: string): Promise<NativeBrowserState> {
+    return api().goBackNativeBrowser(conversationId);
   },
-  goForwardNativeBrowser(): Promise<NativeBrowserState> {
-    return api().goForwardNativeBrowser();
+  goForwardNativeBrowser(conversationId: string): Promise<NativeBrowserState> {
+    return api().goForwardNativeBrowser(conversationId);
   },
-  reloadNativeBrowser(): Promise<NativeBrowserState> {
-    return api().reloadNativeBrowser();
+  reloadNativeBrowser(conversationId: string): Promise<NativeBrowserState> {
+    return api().reloadNativeBrowser(conversationId);
   },
   runNativeBrowserTool(
+    conversationId: string,
     action: BrowserToolAction,
     params: Record<string, unknown>
   ): Promise<Partial<BrowserToolResult>> {
-    return api().runNativeBrowserTool({ action, params });
+    return api().runNativeBrowserTool(conversationId, { action, params });
   },
-  getNativeBrowserState(): Promise<NativeBrowserState> {
-    return api().getNativeBrowserState();
+  getNativeBrowserState(conversationId: string): Promise<NativeBrowserState> {
+    return api().getNativeBrowserState(conversationId);
   },
-  onNativeBrowserState(cb: (state: NativeBrowserState) => void): () => void {
+  onNativeBrowserState(cb: (state: NativeBrowserStateEvent) => void): () => void {
     return api().onNativeBrowserState(cb);
   },
   ensureAgentGuides(

@@ -51,7 +51,7 @@
 | **多账号管理与用量洞察** | 支持 Codex、Antigravity 限额重置卡片与多账号一键切换；在消息行展示单轮 Token / 耗时指标，并提供全局 **用量（Usage）** 统计页 | ![用量卡](assets/FreeBuddy-limit-card.gif) |
 | **MCP 服务器与技能生态** | 支持本地 `stdio` 与远程 `HTTP` / `SSE` MCP 服务器（含浏览器 OAuth 授权与 `freebuddy://` 链接一键导入）、`/` 技能调用及技能市场 | — |
 | **内嵌审阅与交付工作区** | 内置本轮 **文件变更卡片与逐行 Diff 面板**、**分栏浏览器预览** 与 **文档工作台（DocStudio / Office & Markdown 预览协作）** | — |
-| **手机端远程控制（微信小程序）** | 在 **设置 → 手机** 扫码绑定电脑，在微信中查看运行进度、发消息、处理审批、切换多台电脑并查看 Codex / Antigravity 用量 | — |
+| **手机端远程控制（微信小程序）** | 在 **设置 → 手机** 扫码绑定电脑，在微信中查看运行进度、发消息、处理审批、切换多台电脑并查看 Codex / Antigravity 用量 | <img src="https://s3.bmp.ovh/2026/12/07/IZHynGxl.png" alt="手机端远程控制" width="140" /> |
 
 ### 🎬 多 Agent 团队编排
 
@@ -68,6 +68,16 @@ https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 - **随时掌控会话与额度**：在手机端浏览或新建会话、发送指令、查看实时流式输出、审批权限/认证、一键停止运行，并在首页与会话中查看 Codex / Antigravity 配额（本地凭据待刷新时保留上次缓存展示）。
 - **多电脑管理与防休眠**：在小程序「我的电脑」页管理、切换或解绑多台电脑；桌面端支持开启「连接期间防止电脑休眠」，并在系统休眠唤醒后自动重连。
 - **默认关闭与零数据留存**：云远程默认关闭，主机私钥仅通过系统钥匙串（`safeStorage`）加密保存；云端中转（Relay）不存储、不打印聊天正文、代码或原始密钥，同时支持自建中转服务，详见 [微信小程序说明](apps/wechat-miniprogram/README.md) 与 [远程中转服务说明](services/remote-relay/README.md)。
+
+<p align="center">
+  <img src="https://s3.bmp.ovh/2026/12/07/IZHynGxl.png" alt="小程序概览与 Agent 用量" width="200" />
+  &nbsp;
+  <img src="https://s3.bmp.ovh/2026/12/07/VHTiF3P3.png" alt="小程序项目与会话列表" width="200" />
+  &nbsp;
+  <img src="https://s3.bmp.ovh/2026/12/07/phlDopy4.png" alt="小程序会话详情与实时回复" width="200" />
+  &nbsp;
+  <img src="https://s3.bmp.ovh/2026/12/07/zxqvBHSt.png" alt="小程序电脑管理" width="200" />
+</p>
 
 ### 🔌 MCP 服务器与 Skills 扩展
 

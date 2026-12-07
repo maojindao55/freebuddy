@@ -51,7 +51,7 @@ Coordinate planning, implementation, review, and verification with structured wo
 | **Multi-Account & Usage Analytics** | View live rate-limit reset cards and switch saved accounts for Codex and Antigravity; inspect per-turn Token/latency metrics and global **Usage** analytics | ![Usage Card](assets/FreeBuddy-limit-card.gif) |
 | **MCP Servers & Skills Ecosystem** | Connect local `stdio` and remote `HTTP` / `SSE` MCP servers (with browser OAuth and `freebuddy://` one-click link import), attach `/` skills per turn, and browse the Skill Market | — |
 | **Integrated Review & Delivery Surfaces** | Built-in per-turn **File Changes & line-by-line Diff viewer**, split-pane **Browser preview**, and **DocStudio** document workspace (Office & Markdown preview + AI copilot) | — |
-| **Phone Remote Control (WeChat Mini Program)** | Pair desktops via QR code under **Settings → Phone** to monitor runs, send messages, approve requests, switch computers, and check Codex/Antigravity quotas from WeChat | — |
+| **Phone Remote Control (WeChat Mini Program)** | Pair desktops via QR code under **Settings → Phone** to monitor runs, send messages, approve requests, switch computers, and check Codex/Antigravity quotas from WeChat | <img src="https://s3.bmp.ovh/2026/12/07/IZHynGxl.png" alt="Phone Remote Control" width="140" /> |
 
 ### 🎬 Multi-Agent Team Orchestration
 
@@ -68,6 +68,16 @@ https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 - **Live Session Control & Quotas:** Browse or create conversations, send follow-up prompts, watch streaming output, approve permission/auth prompts, stop runs, and view Codex / Antigravity usage quotas (with cached fallback when local OAuth tokens await refresh).
 - **Multi-Computer Management & Stay-Awake:** Switch between or revoke paired desktops from the **My Computers** page; optionally enable **Keep the computer awake while connected** with automatic reconnect after system wake.
 - **Privacy-First Cloud Relay:** Cloud remote starts off by default, stores host keys exclusively via OS keychain encryption (`safeStorage`), and routes traffic through a zero-retention Relay (no chat messages, code, or raw secrets stored or logged). See [WeChat Mini Program](apps/wechat-miniprogram/README.md) and [Remote Relay Service](services/remote-relay/README.md) for architecture and self-hosting details.
+
+<p align="center">
+  <img src="https://s3.bmp.ovh/2026/12/07/IZHynGxl.png" alt="Mini Program Overview & Usage" width="200" />
+  &nbsp;
+  <img src="https://s3.bmp.ovh/2026/12/07/VHTiF3P3.png" alt="Mini Program Conversations" width="200" />
+  &nbsp;
+  <img src="https://s3.bmp.ovh/2026/12/07/phlDopy4.png" alt="Mini Program Live Chat" width="200" />
+  &nbsp;
+  <img src="https://s3.bmp.ovh/2026/12/07/zxqvBHSt.png" alt="Mini Program Computer Management" width="200" />
+</p>
 
 ### 🔌 MCP Servers & Skills
 

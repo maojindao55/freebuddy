@@ -1,5 +1,8 @@
 # Shared Access (Web UI)
 
+> [!NOTE]
+> **Deprecated / Removed in `v0.10.75`:** LAN Shared Access (Web UI) has been replaced by **Cloud Remote / WeChat Mini Program (`Settings → Phone`)**. See the [WeChat Mini Program guide](../apps/wechat-miniprogram/README.md) and [Remote Relay Service](../services/remote-relay/README.md). This document is kept for historical reference.
+
 Configure agents once on a host desktop, then let a small team use FreeBuddy
 from browsers on the same local network. The desktop app hosts a WebUI server;
 shared clients reuse the full UI and business logic with zero renderer changes.

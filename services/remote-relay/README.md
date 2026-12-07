@@ -5,12 +5,12 @@ Go-based cloud relay server for FreeBuddy remote administration.
 ## Current Scope
 
 - Protocol v1 validation and bounded Admin/Host WSS routing.
-- Native local Go startup & self-test entrypoints (`scripts/local-dev.sh` and `cmd/wss-smoke`).
-- Public M2 CVM deployment is deferred (no Docker/Caddy needed for local self-contained operation).
-- We remain strictly within Relay milestone boundaries and do not enter M3 desktop integration.
+- WeChat `code2Session` admin login, access/refresh session rotation, and logout (`/v1/auth/wechat`, `/v1/auth/refresh`, `/v1/sessions/logout`).
+- One-time host pairing & revocation (`/v1/pairings/start`, `/v1/pairings/claim`, `/v1/hosts/revoke`) with per-IP rate limiting (`RATE_LIMIT_*`) and host-per-owner caps (`MAX_HOSTS_PER_OWNER`).
+- Production Docker + Caddy deployment artifacts (`deploy/` and `DEPLOYMENT.md`) alongside native local Go startup & self-test entrypoints (`scripts/local-dev.sh` and `cmd/wss-smoke`).
 - Zero Business Data Retention: Chat messages, code, terminal input/output, workspace files, and raw secrets are **never** stored or logged.
 
-Real WeChat `code2Session`, production administrator sessions, and formal host pairing are deferred beyond M1. The remote terminal milestone has been canceled.
+The remote terminal milestone has been canceled.
 
 ## Directory Structure
 

@@ -50,7 +50,8 @@ Coordinate planning, implementation, review, and verification with structured wo
 | **Unified Providers & BYOK** | Centrally manage encrypted API keys, health checks, and enabled model lists under **Providers**; link once across Codex (with built-in Responses ↔ Chat protocol bridge), ClaudeCode, DeepSeek, and Pi, or one-click import from **Free tier** | ![BYOK](assets/FreeBuddy-BYOK.gif) |
 | **Multi-Account & Usage Analytics** | View live rate-limit reset cards and switch saved accounts for Codex and Antigravity; inspect per-turn Token/latency metrics and global **Usage** analytics | ![Usage Card](assets/FreeBuddy-limit-card.gif) |
 | **MCP Servers & Skills Ecosystem** | Connect local `stdio` and remote `HTTP` / `SSE` MCP servers (with browser OAuth and `freebuddy://` one-click link import), attach `/` skills per turn, and browse the Skill Market | — |
-| **Integrated Review & Delivery Surfaces** | Built-in per-turn **File Changes & line-by-line Diff viewer**, split-pane **Browser preview**, **DocStudio** document workspace (Office & Markdown preview + AI copilot), and LAN **Shared WebUI** | — |
+| **Integrated Review & Delivery Surfaces** | Built-in per-turn **File Changes & line-by-line Diff viewer**, split-pane **Browser preview**, and **DocStudio** document workspace (Office & Markdown preview + AI copilot) | — |
+| **Phone Remote Control (WeChat Mini Program)** | Pair desktops via QR code under **Settings → Phone** to monitor runs, send messages, approve requests, switch computers, and check Codex/Antigravity quotas from WeChat | — |
 
 ### 🎬 Multi-Agent Team Orchestration
 
@@ -61,6 +62,13 @@ For example, pair Codex for implementation, ClaudeCode for code review, and Kimi
 
 https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 
+### 📱 Phone Remote Control (WeChat Mini Program)
+
+- **QR Code Pairing:** Open **Settings → Phone** to generate a one-time pairing QR code and scan it directly with WeChat (or inside the FreeBuddy mini program), or enter the connection ID and key manually.
+- **Live Session Control & Quotas:** Browse or create conversations, send follow-up prompts, watch streaming output, approve permission/auth prompts, stop runs, and view Codex / Antigravity usage quotas (with cached fallback when local OAuth tokens await refresh).
+- **Multi-Computer Management & Stay-Awake:** Switch between or revoke paired desktops from the **My Computers** page; optionally enable **Keep the computer awake while connected** with automatic reconnect after system wake.
+- **Privacy-First Cloud Relay:** Cloud remote starts off by default, stores host keys exclusively via OS keychain encryption (`safeStorage`), and routes traffic through a zero-retention Relay (no chat messages, code, or raw secrets stored or logged). See [WeChat Mini Program](apps/wechat-miniprogram/README.md) and [Remote Relay Service](services/remote-relay/README.md) for architecture and self-hosting details.
+
 ### 🔌 MCP Servers & Skills
 
 - **Third-Party MCP Integration:** Register local `stdio` commands (with `${cwd}` workspace placeholders) or remote `HTTP` / `SSE` endpoints under **Settings → MCP Servers**, and enable them per conversation from the composer.
@@ -68,11 +76,10 @@ https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 - **One-Click Link Import:** Launch and prefill MCP server configurations via `freebuddy://mcp/install` links, or paste `cursor://` and `vscode:` install links directly in Settings (always reviewed and confirmed by the user before saving or running); see the [MCP Scheme Integration Guide](docs/mcp-scheme-import.md).
 - **Skills Workflow:** Type `/` in the composer to search and attach skills to individual turns, manage local skill folders, or install extensions from the Skill Market.
 
-### 🖥️ Integrated Workspaces & Shared Access
+### 🖥️ Integrated Workspaces & Review Surfaces
 
 - **Diff Review & Git Helpers:** Every turn summarizes modified files in an interactive card; click to inspect line-by-line diffs with syntax context, hunk folding, and one-click copy, plus one-click fast-forward pull on the current branch.
 - **Split-Pane Browser & DocStudio:** Preview local web servers, HTML, or Markdown side-by-side in the built-in browser, or open **DocStudio** to preview and co-edit Office / Markdown documents with an AI copilot. Supports **"Open with FreeBuddy"** directly from macOS Finder and the top-level Windows 11 Explorer context menu.
-- **LAN Shared Access (WebUI):** Enable **Settings → Shared** to host FreeBuddy for teammates over your local network. Each browser user gets isolated conversations, scheduled tasks, and a private managed workspace clone, with optional OS-level process sandboxing (macOS Seatbelt / Linux bubblewrap / Windows `srt-win`); see [Shared Access & Isolation](docs/remote-access.md).
 
 <details>
 <summary>☕ Wait-Time Extras (FeedRSS Card & Code Whip)</summary>
@@ -199,21 +206,6 @@ Codex sandbox, verify once with system permissions before starting a new login,
 because the sandbox may be unable to access the macOS keychain or network.
 
 > **Note:** `npm run start` builds before launching. `postinstall` patches and runs `electron-rebuild` for `better-sqlite3` and `node-pty` to ensure native bindings match your Electron version.
-
-### Remote host D3 local POC
-
-The remote host is disabled by default. Its private key requires Electron
-`safeStorage`; if OS credential encryption is unavailable, enabling remote host
-fails closed and never stores a plaintext fallback. To exercise the local
-development relay POC, run:
-
-```bash
-npm run build:electron
-node --test electron/remote/relay.integration.test.mjs
-```
-
-This uses a temporary loopback-only Relay, SQLite database, and in-memory test
-tokens; it does not connect to or modify any running Relay service.
 
 ---
 

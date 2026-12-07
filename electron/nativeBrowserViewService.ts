@@ -47,6 +47,9 @@ interface BrowserViewEntry {
 // One WebContentsView per owner window (keyed by BrowserWindow id), all sharing
 // the same persist session so cookies and login state stay common across windows.
 const views = new Map<number, BrowserViewEntry>();
+// Windows that already have a "closed" handler registered, so rebuilding a
+// window's view (after its page closes itself) does not stack more handlers.
+const closedHandlerWindows = new Set<number>();
 let sessionConfigured = false;
 
 const EMPTY_VIEW_STATE: NativeBrowserViewState = {
@@ -271,7 +274,13 @@ function ensureBrowserView(win: BrowserWindow): BrowserViewEntry {
     }
   });
 
-  win.once("closed", () => destroyBrowserViewFor(win));
+  if (!closedHandlerWindows.has(win.id)) {
+    closedHandlerWindows.add(win.id);
+    win.once("closed", () => {
+      closedHandlerWindows.delete(win.id);
+      destroyBrowserViewFor(win);
+    });
+  }
   return entry;
 }
 

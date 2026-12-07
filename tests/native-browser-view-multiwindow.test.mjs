@@ -349,3 +349,23 @@ test("a view whose web contents died is reported closed and rebuilt by show", as
   assert.equal(service.getNativeBrowserViewState(winA).url, "https://a.test/fresh");
   assert.equal(service.getNativeBrowserViewState(winA).visible, true);
 });
+
+test("rebuilding a view does not stack closed handlers on the window", async () => {
+  const { service } = createHarness();
+  const winA = new FakeBrowserWindow(1);
+  await service.showNativeBrowserView(winA, { url: "https://a.test/one", bounds: BOUNDS });
+  assert.equal(winA.closedHandlers.length, 1);
+
+  // Two page-initiated closes lead to two rebuilds on the same window.
+  for (const url of ["https://a.test/two", "https://a.test/three"]) {
+    winA.contentView.views[0].contents.close();
+    await service.showNativeBrowserView(winA, { url, bounds: BOUNDS });
+  }
+  assert.equal(winA.closedHandlers.length, 1, "one closed handler per window, not one per view");
+
+  // The single remaining handler must still tear the current view down.
+  const liveView = winA.contentView.views[0];
+  winA.close();
+  assert.equal(liveView.webContents, undefined, "current view contents were closed");
+  assert.deepEqual(plain(service.getNativeBrowserViewState(winA)), EMPTY_STATE);
+});

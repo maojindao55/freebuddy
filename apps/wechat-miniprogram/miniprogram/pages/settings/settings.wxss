@@ -7,20 +7,24 @@
   overflow: hidden;
 }
 
-.settings-rows {
-  padding: 8rpx 28rpx;
+.settings-computer-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 26rpx 28rpx;
 }
 
-.settings-row {
-  padding: 24rpx 0;
+.settings-computer-entry__right {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
 }
 
-.settings-row:first-child {
-  padding-top: 16rpx;
-}
-
-.settings-row:last-child {
-  padding-bottom: 16rpx;
+.settings-computer-entry__count {
+  font-size: 23rpx;
+  color: var(--text-muted);
 }
 
 .settings-action-hint {
@@ -30,45 +34,10 @@
   color: var(--brand-text);
 }
 
-.settings-computer-label {
-  display: flex;
-  align-items: baseline;
-  gap: 10rpx;
-}
-
-.settings-computer-hint {
-  flex-shrink: 0;
-  font-size: 22rpx;
-  font-weight: 400;
-}
-
 .settings-item-label {
   font-size: 28rpx;
   font-weight: 600;
   color: var(--text-primary);
-}
-
-.settings-callout-wrap {
-  padding: 4rpx 28rpx 20rpx;
-}
-
-.card-footer-action {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10rpx;
-  padding: 24rpx 28rpx;
-  border-top: 1rpx solid var(--border-subtle);
-}
-
-.card-footer-action__icon {
-  color: var(--brand-text);
-}
-
-.card-footer-action__text {
-  font-size: 27rpx;
-  font-weight: 600;
-  color: var(--brand-text);
 }
 
 .account-card {

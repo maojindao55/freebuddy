@@ -668,6 +668,7 @@ describe("routes", () => {
     assert.equal(ROUTES.home, "/pages/home/home");
     assert.equal(ROUTES.conversations, "/pages/conversations/conversations");
     assert.equal(ROUTES.settings, "/pages/settings/settings");
+    assert.equal(ROUTES.computers, "/pages/computers/computers");
     assert.equal(ROUTES.chat, "/pages/chat/chat");
   });
 

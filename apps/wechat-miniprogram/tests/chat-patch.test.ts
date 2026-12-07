@@ -303,7 +303,7 @@ describe("chat incremental diffing and stream throttling", () => {
   });
 
   test("scrollToBottom uses duration 0 for immediate streaming scrolls and 120ms for normal scrolls", () => {
-    const calls: Array<{ scrollTop: number; duration?: number }> = [];
+    const calls: Array<{ scrollTop?: number; duration?: number }> = [];
     const runtime = createWechatPageRuntime({
       navigateTo() {},
       navigateBack() {},

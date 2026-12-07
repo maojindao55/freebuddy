@@ -38,6 +38,7 @@ export const ROUTES = {
   home: "/pages/home/home",
   conversations: "/pages/conversations/conversations",
   settings: "/pages/settings/settings",
+  computers: "/pages/computers/computers",
   chat: "/pages/chat/chat"
 } as const;
 

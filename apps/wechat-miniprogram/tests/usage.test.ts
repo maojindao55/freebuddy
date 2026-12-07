@@ -200,7 +200,7 @@ describe("usage view", () => {
     assert.equal(sameYearView.providers[0]?.summary?.resetText, "12-25 21:05 重置");
   });
 
-  test("card is hidden without data or when every provider is signed out", () => {
+  test("card surfaces retryable failure without cache, preserves cached summary on refresh failure, and hides unsupported hosts", () => {
     assert.deepEqual(buildUsageCardView(state(null), new Set(), NOW), EMPTY_USAGE_CARD);
     const signedOut = buildUsageCardView(
       state({ ...SUMMARY, providers: [{ provider: "codex", status: "not_signed_in", agentIds: [], windows: [] }] }),
@@ -208,9 +208,34 @@ describe("usage view", () => {
       NOW
     );
     assert.deepEqual(signedOut, EMPTY_USAGE_CARD);
+
+    const unsupported = buildUsageCardView(
+      { hostId: "h1", summary: null, loading: false, unsupported: true, failed: true },
+      new Set(),
+      NOW
+    );
+    assert.deepEqual(unsupported, EMPTY_USAGE_CARD);
+
+    const initialFailed = buildUsageCardView(
+      { hostId: "h1", summary: null, loading: false, unsupported: false, failed: true },
+      new Set(),
+      NOW
+    );
+    assert.equal(initialFailed.visible, true);
+    assert.equal(initialFailed.providers.length, 0);
+    assert.equal(initialFailed.error, "暂时无法读取 Agent 用量，请点击刷新重试");
+
+    const cachedWithError = buildUsageCardView(
+      { hostId: "h1", summary: SUMMARY, loading: false, unsupported: false, failed: true },
+      new Set(),
+      NOW
+    );
+    assert.equal(cachedWithError.visible, true);
+    assert.equal(cachedWithError.providers.length, 2);
+    assert.equal(cachedWithError.error, "上次刷新失败，当前显示缓存数据");
   });
 
-  test("expired and unavailable providers show a notice instead of windows", () => {
+  test("expired without cache and unavailable providers show notices without expandable windows", () => {
     const view = buildUsageCardView(
       state({
         ...SUMMARY,
@@ -223,10 +248,52 @@ describe("usage view", () => {
       NOW
     );
     assert.deepEqual(view.providers.map((provider) => provider.notice), [
-      "登录已过期，请在电脑上重新登录",
+      "凭据待刷新，发起对话或在电脑重新登录后更新",
       "暂时无法读取用量"
     ]);
     assert.deepEqual(view.providers.map((provider) => provider.expandable), [false, false]);
+  });
+
+  test("expired providers with cached windows keep summary, groups, expandability, and refresh hint", () => {
+    const pastReset = new Date(NOW - 30 * 60_000).toISOString();
+    const nowDate = new Date(NOW);
+    const futureReset = new Date(
+      nowDate.getFullYear(),
+      nowDate.getMonth(),
+      nowDate.getDate() + 2,
+      17,
+      0,
+      0,
+      0
+    );
+    const pad = (n: number): string => (n < 10 ? `0${n}` : String(n));
+    const expectedFutureReset = `${pad(futureReset.getMonth() + 1)}-${pad(futureReset.getDate())} 17:00 重置`;
+    const cachedExpired: UsageSummary = {
+      fetchedAt: SUMMARY.fetchedAt,
+      providers: [
+        {
+          provider: "codex",
+          status: "expired",
+          planType: "plus",
+          agentIds: ["cli-codex-acp"],
+          windows: [
+            { windowSeconds: 18_000, leftPercent: 64, resetAt: pastReset },
+            { windowSeconds: 604_800, leftPercent: 12.5, resetAt: futureReset.toISOString() }
+          ],
+          resetCredits: { available: 1, total: 2 }
+        }
+      ]
+    };
+    const expandedView = buildUsageCardView(state(cachedExpired), new Set(["codex"]), NOW);
+    const codex = expandedView.providers[0];
+    assert.equal(codex?.notice, "凭据待刷新，发起对话后自动更新（以下为上次缓存）");
+    assert.equal(codex?.expandable, true);
+    assert.equal(codex?.expanded, true);
+    assert.equal(codex?.expandHint, "共 2 项");
+    assert.equal(codex?.summary?.leftText, "剩余 64%");
+    assert.equal(codex?.summary?.resetText, "上次周期已过，待刷新");
+    assert.equal(codex?.groups[0]?.rows[1]?.resetText, expectedFutureReset);
+    assert.equal(codex?.creditsText, "重置次数 1 可用 / 2 总计");
   });
 
   test("pill matches the conversation agent to a signed-in or expired provider and formats group prefix", () => {
@@ -299,11 +366,31 @@ describe("usage view", () => {
     assert.equal(buildUsagePillView(state(SUMMARY), "codebuddy-acp", NOW), null);
     assert.equal(buildUsagePillView(state(SUMMARY), undefined, NOW), null);
 
-    const expired = { ...SUMMARY, providers: [{ ...SUMMARY.providers[0]!, status: "expired" as const, windows: [] }] };
-    const expiredPill = buildUsagePillView(state(expired), "cli-codex-acp", NOW);
-    assert.equal(expiredPill?.text, "Codex 登录已过期");
-    assert.equal(expiredPill?.tone, "error");
-    assert.equal(expiredPill?.detail.notice, "登录已过期，请在电脑上重新登录");
+    const expiredNoCache = { ...SUMMARY, providers: [{ ...SUMMARY.providers[0]!, status: "expired" as const, windows: [] }] };
+    const expiredPill = buildUsagePillView(state(expiredNoCache), "cli-codex-acp", NOW);
+    assert.equal(expiredPill?.text, "Codex 凭据待刷新");
+    assert.equal(expiredPill?.tone, "warn");
+    assert.equal(expiredPill?.detail.notice, "凭据待刷新，发起对话或在电脑重新登录后更新");
+
+    const expiredCached: UsageSummary = {
+      fetchedAt: SUMMARY.fetchedAt,
+      providers: [
+        { ...SUMMARY.providers[0]!, status: "expired" },
+        { ...SUMMARY.providers[1]!, status: "expired" }
+      ]
+    };
+    const expiredCodexPill = buildUsagePillView(state(expiredCached), "cli-codex-acp", NOW);
+    assert.equal(expiredCodexPill?.text, "5h 剩 64% · 待刷新");
+    assert.equal(expiredCodexPill?.tone, "warn");
+    assert.equal(expiredCodexPill?.detail.notice, "凭据待刷新，发起对话后自动更新（以下为上次缓存）");
+
+    const expiredAgyGeminiPill = buildUsagePillView(state(expiredCached), "cli-agy-acp", NOW, "Gemini 3.1 Pro");
+    assert.equal(expiredAgyGeminiPill?.text, "Gemini 5h 剩 90% · 待刷新");
+    assert.equal(expiredAgyGeminiPill?.tone, "warn");
+
+    const expiredAgyZeroPill = buildUsagePillView(state(expiredCached), "cli-agy-acp", NOW);
+    assert.equal(expiredAgyZeroPill?.text, "Claude/GPT 5h 剩 0% · 待刷新");
+    assert.equal(expiredAgyZeroPill?.tone, "error");
 
     const unavailable = { ...SUMMARY, providers: [{ ...SUMMARY.providers[0]!, status: "unavailable" as const, windows: [] }] };
     assert.equal(buildUsagePillView(state(unavailable), "cli-codex-acp", NOW), null);
@@ -388,6 +475,50 @@ describe("usage flow", () => {
     await h.flow.refresh({ force: true });
     assert.equal(h.flow.getState().failed, true);
     assert.equal(h.flow.getState().summary, SUMMARY);
+  });
+
+  test("preserves previous windows on empty expired response, clears on not_signed_in, and uses 10s reuse window", async () => {
+    const emptyExpired: UsageSummary = {
+      fetchedAt: "2026-12-04T08:05:00.000Z",
+      providers: [
+        { provider: "codex", status: "expired", agentIds: ["cli-codex-acp"], windows: [] },
+        { provider: "antigravity", status: "ok", agentIds: ["cli-agy-acp"], windows: SUMMARY.providers[1]!.windows }
+      ]
+    };
+    const signedOut: UsageSummary = {
+      fetchedAt: "2026-12-04T08:10:00.000Z",
+      providers: [
+        { provider: "codex", status: "not_signed_in", agentIds: ["cli-codex-acp"], windows: [] },
+        { provider: "antigravity", status: "ok", agentIds: ["cli-agy-acp"], windows: SUMMARY.providers[1]!.windows }
+      ]
+    };
+    const h = harness([
+      { ok: true, value: SUMMARY },
+      { ok: true, value: emptyExpired },
+      { ok: true, value: SUMMARY },
+      { ok: true, value: signedOut }
+    ]);
+
+    await h.flow.refresh();
+    await h.flow.refresh({ force: true });
+    const mergedCodex = h.flow.getState().summary?.providers[0];
+    assert.equal(mergedCodex?.status, "expired");
+    assert.equal(mergedCodex?.planType, "plus");
+    assert.deepEqual(mergedCodex?.windows, SUMMARY.providers[0]!.windows);
+    assert.deepEqual(mergedCodex?.resetCredits, SUMMARY.providers[0]!.resetCredits);
+
+    // Within 10s transient reuse window -> cached; after 10s -> refetches without waiting 30s.
+    h.advance(9_000);
+    await h.flow.refresh();
+    assert.equal(h.calls.length, 2);
+    h.advance(1_000);
+    await h.flow.refresh();
+    assert.equal(h.calls.length, 3);
+    assert.equal(h.flow.getState().summary?.providers[0]?.status, "ok");
+
+    await h.flow.refresh({ force: true });
+    assert.equal(h.flow.getState().summary?.providers[0]?.status, "not_signed_in");
+    assert.equal(h.flow.getState().summary?.providers[0]?.windows.length, 0);
   });
 
   test("drops a result that arrives after the host changed", async () => {

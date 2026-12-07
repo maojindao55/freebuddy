@@ -64,7 +64,12 @@
       aria-label="返回"
       bindtap="onBack"
     >
-      <view class="chat-header__back-icon" aria-hidden="true" />
+      <image
+        class="chat-header__back-icon"
+        mode="aspectFit"
+        src="/assets/icons/nav-back-{{theme || 'light'}}.png"
+        aria-hidden="true"
+      />
       <text class="chat-header__title">{{title || '会话'}}</text>
     </view>
     <button class="btn btn--ghost btn--sm chat-header__model" wx:if="{{canSend}}" disabled="{{!canPickModel}}"

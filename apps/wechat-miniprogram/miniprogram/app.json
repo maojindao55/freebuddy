@@ -5,6 +5,7 @@
     "pages/home/home",
     "pages/conversations/conversations",
     "pages/settings/settings",
+    "pages/computers/computers",
     "pages/chat/chat"
   ],
   "darkmode": true,

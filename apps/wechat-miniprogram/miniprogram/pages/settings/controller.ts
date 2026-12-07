@@ -1,19 +1,22 @@
-import {
-  createHomeController,
-  type HomeControllerOptions,
-  type HomePageData
-} from "../home/controller";
+import type { ResolvedEnvironment } from "../../config/runtimeConfig";
+import type { PageRuntime } from "../../platform/pageRuntime";
 import type { WechatApi } from "../../platform/wechatApi";
+import type { AvatarModerationStatus, OwnedHostsResponse } from "../../protocol/index";
+import type { AdminConnection } from "../../services/adminConnection";
 import { markManualLoginReturn } from "../../services/appSession";
+import type { AuthSession } from "../../services/authSession";
+import type { DevConnectController } from "../../services/devConnect";
+import { createHostControl, type HostControlView } from "../../services/hostControl";
+import type { HostRevokeClient } from "../../services/hostRevokeClient";
 import { ROUTES } from "../../services/pageViews";
+import type { PairingOutcome } from "../../services/pairingClient";
 import {
   fetchProfileWithAuth,
   saveProfileWithAuth,
   type ProfileClient
 } from "../../services/profileClient";
-import type { AvatarModerationStatus } from "../../protocol/index";
 
-export interface SettingsPageData extends HomePageData {
+export interface SettingsPageData extends HostControlView {
   readonly identityLabel: string;
   readonly identityDetail: string;
   readonly identityTone: "neutral" | "ok" | "warn";
@@ -23,6 +26,7 @@ export interface SettingsPageData extends HomePageData {
   readonly needsRelogin: boolean;
   /** True only in develop builds where local dev-desktop or DEV Relay debugging is available. */
   readonly canOpenDevConnect: boolean;
+  readonly manageComputersMode: boolean;
   readonly canEditProfile: boolean;
   readonly profileNickname: string;
   readonly profileAvatarUrl: string;
@@ -33,8 +37,17 @@ export interface SettingsPageData extends HomePageData {
   readonly profileDirty: boolean;
 }
 
-export interface SettingsControllerOptions extends Omit<HomeControllerOptions, "setData" | "api"> {
-  readonly api: HomeControllerOptions["api"] & Partial<Pick<WechatApi, "login">>;
+export interface SettingsControllerOptions {
+  readonly connection: AdminConnection;
+  readonly dev: DevConnectController;
+  readonly auth: AuthSession;
+  readonly runtime: PageRuntime;
+  readonly environmentName: string;
+  readonly api: Pick<WechatApi, "request"> & Partial<Pick<WechatApi, "login">>;
+  readonly environment: ResolvedEnvironment;
+  /** Test seam; production always builds the client from the environment table. */
+  readonly revokeClient?: HostRevokeClient;
+  readonly listComputers?: () => Promise<PairingOutcome<OwnedHostsResponse>>;
   readonly devDesktopVisible?: boolean;
   readonly profileClient?: ProfileClient;
   readonly setData: (data: SettingsPageData) => void;
@@ -46,6 +59,9 @@ export interface SettingsController {
   render(): void;
   refresh(): void;
   reconnect(): void;
+  reloadComputers(): void;
+  toggleManageComputers(): void;
+  openComputers(): void;
   openPairing(): void;
   selectComputer(hostId: unknown): boolean;
   openLogin(): void;
@@ -72,8 +88,10 @@ function formatEnvironmentLabel(name: string): string {
 }
 
 export function createSettingsController(options: SettingsControllerOptions): SettingsController {
-  let latestHomeData: HomePageData | null = null;
+  let latestHostView: HostControlView | null = null;
   let started = false;
+  let manageComputersMode = false;
+
   let savedNickname = "";
   let savedAvatarUrl = "";
   let profileNickname = "";
@@ -86,12 +104,12 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   let profileLoaded = false;
   let profileLoadInFlight: Promise<void> | null = null;
 
-  function computeCanEditProfile(data: HomePageData): boolean {
+  function computeCanEditProfile(hostView: HostControlView): boolean {
     const auth = options.auth.getState();
     return Boolean(
       options.profileClient &&
-      !data.isDemoConnection &&
-      !data.isDevConnection &&
+      !hostView.isDemoConnection &&
+      !hostView.isDevConnection &&
       auth.mode === "wechat" &&
       auth.hasCredential
     );
@@ -111,48 +129,54 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
 
   function emit(): void {
-    if (!latestHomeData) return;
-    const data = latestHomeData;
+    if (!started || !latestHostView) return;
+    const hostView = latestHostView;
     const auth = options.auth.getState();
-    const canEditProfile = computeCanEditProfile(data);
-    if (!canEditProfile && !data.isDemoConnection && !data.isDevConnection && !auth.hasCredential) {
+    const canEditProfile = computeCanEditProfile(hostView);
+    if (!canEditProfile && !hostView.isDemoConnection && !hostView.isDevConnection && !auth.hasCredential) {
       resetProfileState();
     }
-    const identityLabel = data.isDemoConnection
+    const canManageComputers = hostView.computers.length > 0 || hostView.canRevokeHost;
+    if (manageComputersMode && !canManageComputers) {
+      manageComputersMode = false;
+    }
+
+    const identityLabel = hostView.isDemoConnection
       ? "体验演示模式"
-      : data.isDevConnection
+      : hostView.isDevConnection
         ? "本地开发连接"
         : auth.mode === "wechat"
           ? (auth.hasCredential ? (savedNickname || "微信已登录") : "微信登录已过期")
           : "未登录";
-    const identityDetail = data.isDemoConnection
+    const identityDetail = hostView.isDemoConnection
       ? "本地示例电脑数据 · 随时可退出并连接真实电脑"
-      : data.isDevConnection
+      : hostView.isDevConnection
         ? "开发直连模式 · 仅用于本机联调"
         : auth.mode === "wechat"
           ? (auth.hasCredential
               ? (savedNickname ? "微信已登录 · 已授权管理名下电脑" : "已授权管理名下电脑 · 仅本人可控制")
               : "登录凭证已过期，请前往重新登录")
           : "登录后可扫码绑定并管理电脑";
-    const needsRelogin = !data.isDemoConnection && !data.isDevConnection && (!auth.hasCredential || auth.accessExpired);
+    const needsRelogin = !hostView.isDemoConnection && !hostView.isDevConnection && (!auth.hasCredential || auth.accessExpired);
     const canOpenDevConnect =
       options.devDesktopVisible === true || options.dev.getState().visible;
 
     options.setData({
-      ...data,
+      ...hostView,
       identityLabel,
       identityDetail,
-      identityTone: data.isDemoConnection
+      identityTone: hostView.isDemoConnection
         ? "ok"
-        : data.isDevConnection || auth.accessExpired
+        : hostView.isDevConnection || auth.accessExpired
           ? "warn"
           : auth.hasCredential
             ? "ok"
             : "neutral",
-      environmentLabel: data.isDemoConnection ? "演示沙箱" : formatEnvironmentLabel(data.environment),
-      computerCount: data.computers.length,
+      environmentLabel: hostView.isDemoConnection ? "演示沙箱" : formatEnvironmentLabel(hostView.environment),
+      computerCount: hostView.computers.length,
       needsRelogin,
       canOpenDevConnect,
+      manageComputersMode,
       canEditProfile,
       profileNickname,
       profileAvatarUrl,
@@ -162,10 +186,11 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       profileError,
       profileDirty
     });
+    options.runtime.setTabBarBadge?.(0, options.connection.stores.host.getState().pendingDecisions.length);
   }
 
   async function loadProfile(force: boolean): Promise<void> {
-    if (!options.profileClient || !latestHomeData || !computeCanEditProfile(latestHomeData)) return;
+    if (!options.profileClient || !latestHostView || !computeCanEditProfile(latestHostView)) return;
     if (!force && (profileLoaded || profileLoadInFlight)) return;
     if (profileLoadInFlight) return profileLoadInFlight;
     const client = options.profileClient;
@@ -188,12 +213,20 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     return req;
   }
 
-  const home = createHomeController({
-    ...options,
-    setData(data) {
-      latestHomeData = data;
+  const hostControl = createHostControl({
+    connection: options.connection,
+    dev: options.dev,
+    auth: options.auth,
+    runtime: options.runtime,
+    environmentName: options.environmentName,
+    api: options.api,
+    environment: options.environment,
+    ...(options.revokeClient ? { revokeClient: options.revokeClient } : {}),
+    ...(options.listComputers ? { listComputers: options.listComputers } : {}),
+    onChange() {
+      latestHostView = hostControl.buildView();
       emit();
-      if (started && computeCanEditProfile(data) && !profileLoaded) {
+      if (started && computeCanEditProfile(latestHostView) && !profileLoaded) {
         void loadProfile(false);
       }
     }
@@ -201,37 +234,73 @@ export function createSettingsController(options: SettingsControllerOptions): Se
 
   return {
     start() {
-      started = true;
-      home.start();
-      if (latestHomeData && computeCanEditProfile(latestHomeData)) {
-        void loadProfile(false);
+      if (started) {
+        return;
       }
+      started = true;
+      manageComputersMode = false;
+      hostControl.start();
     },
+
     stop() {
       started = false;
-      home.stop();
+      manageComputersMode = false;
+      hostControl.stop();
     },
-    render: () => home.render(),
-    refresh() {
-      home.refresh();
-      if (latestHomeData && computeCanEditProfile(latestHomeData)) {
-        void loadProfile(true);
+
+    render() {
+      if (!started) {
+        return;
       }
+      latestHostView = hostControl.buildView();
+      emit();
     },
-    reconnect: () => home.reconnect(),
-    openPairing: () => home.openPairing(),
-    selectComputer: (hostId) => home.selectComputer(hostId),
-    openLogin: () => home.openLogin(),
+
+    refresh() {
+      const hostView = latestHostView ?? hostControl.buildView();
+      const extraTasks: Promise<unknown>[] = computeCanEditProfile(hostView) ? [loadProfile(true)] : [];
+      hostControl.refresh(extraTasks);
+    },
+
+    reconnect: () => hostControl.reconnect(),
+
+    reloadComputers: () => hostControl.reloadComputers(),
+
+    toggleManageComputers() {
+      const hostView = latestHostView ?? hostControl.buildView();
+      const canManage = hostView.computers.length > 0 || hostView.canRevokeHost;
+      const next = canManage ? !manageComputersMode : false;
+      if (next === manageComputersMode) return;
+      manageComputersMode = next;
+      emit();
+    },
+
+    openComputers() {
+      options.runtime.navigateTo(ROUTES.computers);
+    },
+
+    openPairing: () => hostControl.openPairing(),
+
+    selectComputer(hostId) {
+      if (manageComputersMode) return false;
+      return hostControl.selectComputer(hostId);
+    },
+
+    openLogin: () => hostControl.openLogin(),
+
     openDevConnect() {
       markManualLoginReturn();
       options.runtime.navigateTo(`${ROUTES.login}?dev=1`);
     },
-    logout: () => home.logout(),
+
+    logout: () => hostControl.logout(),
+
     async deleteComputer(hostId) {
       if (typeof hostId === "string" && hostId.length > 0) {
-        await home.revokeHost(hostId);
+        await hostControl.revokeHost(hostId);
       }
     },
+
     setNicknameDraft(value) {
       if (profileSaving) return;
       const next = typeof value === "string" ? value : "";
@@ -241,6 +310,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       profileDirty = profileNickname.trim() !== savedNickname || profileAvatarUrl !== savedAvatarUrl;
       emit();
     },
+
     setAvatarDraft(dataUrl) {
       if (profileSaving || typeof dataUrl !== "string" || dataUrl.length === 0) return;
       profileAvatarUrl = dataUrl;
@@ -250,13 +320,16 @@ export function createSettingsController(options: SettingsControllerOptions): Se
       profileDirty = profileNickname.trim() !== savedNickname || profileAvatarUrl !== savedAvatarUrl;
       emit();
     },
+
     setProfileError(message) {
       profileError = message;
       profileNotice = "";
       emit();
     },
+
     async saveProfile() {
-      if (profileSaving || !options.profileClient || !latestHomeData || !computeCanEditProfile(latestHomeData)) {
+      const hostView = latestHostView ?? hostControl.buildView();
+      if (profileSaving || !options.profileClient || !computeCanEditProfile(hostView)) {
         return;
       }
       const trimmedNick = profileNickname.trim();

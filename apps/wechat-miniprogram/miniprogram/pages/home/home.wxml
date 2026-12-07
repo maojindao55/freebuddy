@@ -31,7 +31,8 @@
       </view>
       <view class="hero-badges">
         <view class="switch-pill" wx:if="{{computers.length > 1}}" hover-class="row--hover" bindtap="onToggleComputers">
-          <text>切换 ({{computers.length}}) {{showComputers ? '▴' : '▾'}}</text>
+          <text>切换 ({{computers.length}})</text>
+          <view class="icon-chevron switch-pill__chevron {{showComputers ? 'switch-pill__chevron--open' : ''}}" />
         </view>
         <view class="badge badge--{{hostTone}}" wx:if="{{hasHost}}">
           <view class="dot dot--{{hostTone}}" />
@@ -42,54 +43,88 @@
 
     <view class="computer-picker" wx:if="{{computers.length > 1 && showComputers}}">
       <view
-        class="row row--tap computer-picker__row"
-        hover-class="row--hover"
+        class="row {{item.hostId === selectedHostId ? '' : 'row--tap'}} computer-picker__row"
+        hover-class="{{item.hostId === selectedHostId ? '' : 'row--hover'}}"
         wx:for="{{computers}}"
         wx:key="hostId"
         data-id="{{item.hostId}}"
         bindtap="onSelectComputer"
       >
-        <view class="dot {{item.online ? 'dot--ok' : 'dot--neutral'}}" />
+        <view class="dot {{item.hostId === selectedHostId && hasHost ? 'dot--' + hostTone : (item.online ? 'dot--ok' : 'dot--neutral')}}" />
         <view class="row-main">
           <view class="row-title">{{item.displayName}}</view>
         </view>
-        <view class="badge badge--ok" wx:if="{{item.hostId === selectedHostId}}">当前</view>
-        <text class="muted" wx:else>{{item.online ? '在线' : '离线'}}</text>
+        <view
+          class="computer-picker__icon computer-picker__icon--ok"
+          wx:if="{{item.hostId === selectedHostId}}"
+          aria-label="当前使用"
+        >
+          <image
+            class="computer-picker__icon-img"
+            mode="aspectFit"
+            src="/assets/icons/computer-current-{{theme}}.png"
+          />
+        </view>
+        <view
+          class="computer-picker__icon computer-picker__icon--switch"
+          wx:else
+          aria-label="切换到此电脑"
+        >
+          <image
+            class="computer-picker__icon-img"
+            mode="aspectFit"
+            src="/assets/icons/computer-switch-{{theme}}.png"
+          />
+        </view>
       </view>
     </view>
 
     <view class="kpi-strip" wx:if="{{hasHost}}">
-      <view class="kpi-col {{activeRunCount > 0 ? 'kpi-col--ok' : ''}}">
+      <view
+        class="kpi-col {{activeRunCount > 0 ? 'kpi-col--ok' : ''}} {{activeRuns.length > 0 ? 'kpi-col--tap' : ''}}"
+        hover-class="{{activeRuns.length > 0 ? 'row--hover' : 'none'}}"
+        bindtap="onTapRunningKpi"
+      >
         <text class="kpi-col__value mono">{{activeRunCount}}</text>
         <text class="kpi-col__label">运行中</text>
       </view>
-      <view class="kpi-col {{pendingDecisionCount > 0 ? 'kpi-col--warn' : ''}}">
+      <view
+        class="kpi-col {{pendingDecisionCount > 0 ? 'kpi-col--warn' : ''}} {{hasPendingDecisions ? 'kpi-col--tap' : ''}}"
+        hover-class="{{hasPendingDecisions ? 'row--hover' : 'none'}}"
+        bindtap="onTapDecisionsKpi"
+      >
         <text class="kpi-col__value mono">{{pendingDecisionCount}}</text>
         <text class="kpi-col__label">待审批</text>
       </view>
       <view class="kpi-col kpi-col--tap" hover-class="row--hover" bindtap="onOpenConversations">
         <text class="kpi-col__value mono">{{projectCount}}</text>
-        <text class="kpi-col__label">项目 ›</text>
+        <view class="kpi-col__label-row">
+          <text class="kpi-col__label">项目</text>
+          <view class="icon-chevron icon-chevron--right kpi-col__arrow" />
+        </view>
       </view>
     </view>
 
     <view class="hero-footer" wx:if="{{hasHost}}">
-      <text class="hero-footer__meta mono">{{agentCount}} 个 Agent · {{terminalCount}} 个终端</text>
-      <text class="hero-footer__link" hover-class="row--hover" bindtap="onOpenSettings">管理电脑 ›</text>
+      <text class="hero-footer__meta mono">{{agentCount}} 个 Agent</text>
+      <view class="hero-footer__link" hover-class="row--hover" bindtap="onOpenComputers">
+        <text>管理电脑</text>
+        <view class="icon-chevron icon-chevron--right hero-footer__arrow" />
+      </view>
     </view>
 
     <view class="callout callout--warn home-callout" wx:if="{{hasHost && !remoteEnabled}}">
       <text>主机当前关闭了远程控制开关，状态可能不是最新的。</text>
     </view>
 
-    <view class="callout callout--error home-callout" wx:if="{{hostStatusError}}">
+    <view class="callout callout--error home-callout" wx:if="{{hasHost && hostStatusError}}">
       <text>主机状态读取失败：{{hostStatusError}}</text>
     </view>
 
     <block wx:if="{{!hasHost}}">
       <view class="empty-box home-empty" wx:if="{{selectedHostId}}">
-        <view class="empty-title">{{awaitingPairedHost ? '配对成功，正在连接电脑' : '正在等待电脑连接'}}</view>
-        <view class="empty-desc">{{awaitingPairedHost ? '电脑上线后会自动刷新页面，通常只需几秒。' : '确认电脑已开机，且 FreeBuddy 正在运行。'}}</view>
+        <view class="empty-title">{{awaitingPairedHost ? '配对成功，正在连接电脑' : hostStatusError ? '电脑暂未在线' : '正在等待电脑连接'}}</view>
+        <view class="empty-desc">{{awaitingPairedHost ? '电脑上线后会自动刷新页面，通常只需几秒。' : hostStatusError ? '当前状态：' + hostStatusError + '。请确认电脑已开机，且 FreeBuddy 正在运行。' : '确认电脑已开机，且 FreeBuddy 正在运行。'}}</view>
       </view>
 
       <view class="empty-box home-empty" wx:else>
@@ -100,11 +135,16 @@
       </view>
 
       <view class="action-stack" wx:if="{{selectedHostId || canOpenPairing}}">
-        <button
-          class="btn btn--primary"
-          wx:if="{{selectedHostId}}"
-          bindtap="onReconnect"
-        >{{awaitingPairedHost ? '立即刷新' : '重连电脑'}}</button>
+        <view class="btn-row" wx:if="{{selectedHostId}}">
+          <button
+            class="btn btn--primary"
+            bindtap="onReconnect"
+          >{{awaitingPairedHost ? '立即刷新' : '重连电脑'}}</button>
+          <button
+            class="btn btn--secondary"
+            bindtap="onOpenComputers"
+          >管理电脑</button>
+        </view>
         <button
           class="btn btn--primary"
           wx:elif="{{canOpenPairing}}"
@@ -114,7 +154,7 @@
     </block>
   </view>
 
-  <view class="card card--warn" wx:if="{{hasPendingDecisions}}">
+  <view class="card card--warn" id="home-decisions" wx:if="{{hasPendingDecisions}}">
     <view class="card-head">
       <text class="section-title">{{canWrite ? '待处理审批' : '待处理审批（只读）'}}</text>
       <view class="badge badge--warn">{{pendingDecisions.length}}</view>
@@ -122,8 +162,18 @@
     <view class="row-list">
       <view class="row decision-row" wx:for="{{pendingDecisions}}" wx:key="id">
         <view class="row-main">
-          <view class="row-title">{{item.title}}</view>
-          <view class="row-subtitle mono">{{item.subtitle}}</view>
+          <view
+            class="decision-head"
+            hover-class="row--hover"
+            data-id="{{item.id}}"
+            bindtap="onOpenDecision"
+          >
+            <view class="decision-head__main">
+              <view class="row-title decision-row__title">{{item.title}}</view>
+              <view class="row-subtitle mono decision-row__subtitle">{{item.subtitle}}</view>
+            </view>
+            <view class="icon-chevron icon-chevron--right decision-head__arrow" />
+          </view>
           <view class="decision-actions" wx:if="{{canWrite}}">
             <button
               class="btn btn--primary btn--sm decision-actions__btn"
@@ -153,7 +203,7 @@
   </view>
 
   <block wx:if="{{activeRuns.length}}">
-    <view class="group-label home-section-label">
+    <view class="group-label home-section-label" id="home-runs">
       <text>运行中的会话</text>
       <view class="badge badge--ok">{{activeRuns.length}}</view>
     </view>
@@ -293,16 +343,6 @@
     </view>
   </view>
 
-  <view class="card card--subtle idle-card" wx:if="{{isIdleReady}}">
-    <view class="idle-card__badge">
-      <view class="dot dot--ok" />
-      <text>空闲待命</text>
-    </view>
-    <view class="idle-card__title">一切就绪</view>
-    <view class="idle-card__desc">当前没有运行中的 Agent 或待处理审批</view>
-    <button class="btn btn--primary btn--sm idle-card__cta" bindtap="onOpenConversations">前往会话</button>
-  </view>
-
   <view class="card usage-card" wx:if="{{usage.visible}}">
     <view class="card-head">
       <text class="section-title">Agent 用量</text>
@@ -314,6 +354,9 @@
           bindtap="onRefreshUsage"
         >{{usage.loading ? '刷新中…' : '刷新'}}</button>
       </view>
+    </view>
+    <view class="callout callout--warn usage-card__error" wx:if="{{usage.error}}">
+      <text>{{usage.error}}</text>
     </view>
     <view class="usage-provider" wx:for="{{usage.providers}}" wx:for-item="provider" wx:key="provider">
       <view
@@ -356,6 +399,17 @@
         <template is="usageRow" wx:if="{{provider.summary}}" data="{{row: provider.summary}}" />
       </block>
     </view>
+  </view>
+
+  <view class="card card--subtle idle-card" wx:if="{{isIdleReady}}">
+    <view class="idle-card__main">
+      <view class="idle-card__heading">
+        <view class="dot dot--ok" />
+        <text class="idle-card__title">一切就绪</text>
+      </view>
+      <view class="idle-card__desc">当前没有运行中的 Agent 或待处理审批</view>
+    </view>
+    <button class="btn btn--primary btn--sm idle-card__cta" bindtap="onOpenConversations">前往会话</button>
   </view>
 </view>
 </view>

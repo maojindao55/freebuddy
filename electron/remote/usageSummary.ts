@@ -5,9 +5,12 @@ import type {
   UsageProviderStatus,
   UsageWindow
 } from "@freebuddy/protocol/remote";
+import { getAccountRevision, getActiveAccountContext } from "../cli/accounts/accountContext.js";
+import { getActiveAccountRecord } from "../cli/accounts/accountStore.js";
 import { readAntigravityUsage, type AntigravityUsageResult } from "../cli/antigravityUsage.js";
 import { readCodexUsage, type CodexUsageResult } from "../cli/codexUsage.js";
 import { listCliMembers } from "../cli/members.js";
+import { getSetting, setSetting } from "../cli/settings.js";
 
 type UsageSummary = RemoteMethodResultMap["usage.summary"];
 type FailureReason = Extract<CodexUsageResult | AntigravityUsageResult, { ok: false }>["reason"];
@@ -15,6 +18,24 @@ type FailureReason = Extract<CodexUsageResult | AntigravityUsageResult, { ok: fa
 export interface UsageMember {
   readonly id: string;
   readonly adapter: string;
+}
+
+export interface CachedUsageProviderSnapshot {
+  readonly planType?: string;
+  readonly windows: readonly UsageWindow[];
+  readonly resetCredits?: UsageProvider["resetCredits"];
+  readonly cachedAt: string;
+  readonly accountKey?: string;
+}
+
+export interface UsageProviderCacheStore {
+  load(): Partial<Record<UsageProviderId, CachedUsageProviderSnapshot>>;
+  save(entries: Partial<Record<UsageProviderId, CachedUsageProviderSnapshot>>): void;
+}
+
+export interface UsageSummaryReader {
+  (): Promise<UsageSummary>;
+  invalidate(options?: { readonly clearProvider?: UsageProviderId }): void;
 }
 
 export interface UsageSummaryReaderOptions {
@@ -26,59 +47,213 @@ export interface UsageSummaryReaderOptions {
   readonly cacheMs?: number;
   readonly failureCacheMs?: number;
   readonly upstreamTimeoutMs?: number;
+  readonly cacheStore?: UsageProviderCacheStore;
+  readonly loadFallbackProvider?: (provider: UsageProviderId) => CachedUsageProviderSnapshot | undefined;
+  readonly getProviderAccountKey?: (provider: UsageProviderId) => string | undefined;
+  readonly getCacheRevision?: () => string | undefined;
+  readonly maxExpiredCacheAgeMs?: number;
 }
 
 const DEFAULT_CACHE_MS = 60_000;
 const DEFAULT_FAILURE_CACHE_MS = 10_000;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 20_000;
+const DEFAULT_MAX_EXPIRED_CACHE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_WINDOWS = 32;
 const MAX_AGENT_IDS = 100;
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const PLAN_TYPE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/;
+const SETTINGS_CACHE_KEY = "remote.usageSummary.lastOk.v1";
 
 const PROVIDER_ADAPTERS: Record<UsageProviderId, { adapters: readonly string[]; memberIds: readonly string[] }> = {
   codex: { adapters: ["codex-acp", "codex"], memberIds: ["cli-codex-acp"] },
   antigravity: { adapters: ["agy-acp", "antigravity"], memberIds: ["cli-agy-acp"] }
 };
 
-export function createUsageSummaryReader(options: UsageSummaryReaderOptions = {}): () => Promise<UsageSummary> {
+export function createUsageSummaryReader(options: UsageSummaryReaderOptions = {}): UsageSummaryReader {
   const now = options.now ?? Date.now;
   const cacheMs = options.cacheMs ?? DEFAULT_CACHE_MS;
   const failureCacheMs = options.failureCacheMs ?? DEFAULT_FAILURE_CACHE_MS;
   const timeoutMs = options.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
-  let cached: { at: number; ttlMs: number; value: UsageSummary } | null = null;
+  const maxExpiredCacheAgeMs = options.maxExpiredCacheAgeMs ?? DEFAULT_MAX_EXPIRED_CACHE_AGE_MS;
+  let cached: { at: number; ttlMs: number; revision: string | undefined; value: UsageSummary } | null = null;
   let inFlight: Promise<UsageSummary> | null = null;
+  const lastOk: Partial<Record<UsageProviderId, CachedUsageProviderSnapshot>> = {};
+  let hydrated = false;
+
+  function ensureHydrated(): void {
+    if (hydrated) return;
+    hydrated = true;
+    if (!options.cacheStore) return;
+    try {
+      const loaded = options.cacheStore.load();
+      if (!loaded || typeof loaded !== "object") return;
+      for (const providerId of ["codex", "antigravity"] as const) {
+        const sanitized = sanitizeCachedSnapshot(loaded[providerId]);
+        if (sanitized) lastOk[providerId] = sanitized;
+      }
+    } catch {
+      // Ignore corrupt or inaccessible cache store; live probes remain authoritative.
+    }
+  }
+
+  function persistLastOk(): void {
+    if (!options.cacheStore) return;
+    try {
+      options.cacheStore.save({ ...lastOk });
+    } catch {
+      // Best-effort persistence only.
+    }
+  }
+
+  function resolveProviderState(
+    id: UsageProviderId,
+    projected: UsageProvider,
+    fetchedAt: string,
+    nowMs: number
+  ): { provider: UsageProvider; dirty: boolean } {
+    const accountKey = options.getProviderAccountKey?.(id);
+    if (projected.status === "ok") {
+      if (projected.windows.length > 0) {
+        lastOk[id] = {
+          ...(projected.planType ? { planType: projected.planType } : {}),
+          windows: cloneWindows(projected.windows),
+          ...(projected.resetCredits ? { resetCredits: { ...projected.resetCredits } } : {}),
+          cachedAt: fetchedAt,
+          ...(accountKey ? { accountKey } : {})
+        };
+        return { provider: projected, dirty: true };
+      }
+      return { provider: projected, dirty: false };
+    }
+
+    if (projected.status === "not_signed_in") {
+      if (lastOk[id]) {
+        delete lastOk[id];
+        return { provider: projected, dirty: true };
+      }
+      return { provider: projected, dirty: false };
+    }
+
+    if (projected.status === "expired") {
+      let dirty = false;
+      let saved = lastOk[id];
+      if (saved && saved.accountKey !== accountKey) {
+        delete lastOk[id];
+        dirty = true;
+        saved = undefined;
+      }
+      if (!saved && options.loadFallbackProvider) {
+        try {
+          const fallback = sanitizeCachedSnapshot(options.loadFallbackProvider(id));
+          if (fallback && fallback.accountKey === accountKey) {
+            saved = fallback;
+            lastOk[id] = fallback;
+            dirty = true;
+          }
+        } catch {
+          // Ignore fallback errors; degrade cleanly to uncached expired status.
+        }
+      }
+      if (saved && saved.windows.length > 0) {
+        const cachedMs = Date.parse(saved.cachedAt);
+        const ageMs = nowMs - cachedMs;
+        const isFresh =
+          maxExpiredCacheAgeMs > 0 &&
+          Number.isFinite(cachedMs) &&
+          ageMs >= 0 &&
+          ageMs <= maxExpiredCacheAgeMs;
+        if (isFresh) {
+          return {
+            provider: {
+              provider: id,
+              status: "expired",
+              ...(saved.planType ? { planType: saved.planType } : {}),
+              agentIds: projected.agentIds,
+              windows: cloneWindows(saved.windows),
+              ...(saved.resetCredits ? { resetCredits: { ...saved.resetCredits } } : {})
+            },
+            dirty
+          };
+        }
+        if (lastOk[id]) {
+          delete lastOk[id];
+          dirty = true;
+        }
+      }
+      return { provider: projected, dirty };
+    }
+
+    return { provider: projected, dirty: false };
+  }
 
   async function load(): Promise<UsageSummary> {
+    ensureHydrated();
     const members = (options.listMembers ?? defaultMembers)();
     const [codex, antigravity] = await Promise.all([
       withTimeout(options.readCodex ?? (() => readCodexUsage()), timeoutMs),
       withTimeout(options.readAntigravity ?? (() => readAntigravityUsage()), timeoutMs)
     ]);
+    const nowMs = now();
+    const fetchedAt = new Date(nowMs).toISOString();
+    const resolvedCodex = resolveProviderState(
+      "codex",
+      projectCodex(codex, agentIdsFor("codex", members)),
+      fetchedAt,
+      nowMs
+    );
+    const resolvedAgy = resolveProviderState(
+      "antigravity",
+      projectAntigravity(antigravity, agentIdsFor("antigravity", members)),
+      fetchedAt,
+      nowMs
+    );
+    if (resolvedCodex.dirty || resolvedAgy.dirty) {
+      persistLastOk();
+    }
     return {
-      fetchedAt: new Date(now()).toISOString(),
-      providers: [
-        projectCodex(codex, agentIdsFor("codex", members)),
-        projectAntigravity(antigravity, agentIdsFor("antigravity", members))
-      ]
+      fetchedAt,
+      providers: [resolvedCodex.provider, resolvedAgy.provider]
     };
   }
 
-  return () => {
-    if (cached && now() - cached.at < cached.ttlMs) return Promise.resolve(cached.value);
+  const reader = (() => {
+    const currentRevision = options.getCacheRevision?.();
+    if (cached && cached.revision === currentRevision && now() - cached.at < cached.ttlMs) {
+      return Promise.resolve(cached.value);
+    }
     if (inFlight) return inFlight;
+    const requestRevision = currentRevision;
     inFlight = load()
       .then((value) => {
-        const hasUnavailable = value.providers.some((provider) => provider.status === "unavailable");
-        const ttlMs = hasUnavailable ? Math.min(cacheMs, failureCacheMs) : cacheMs;
-        cached = ttlMs > 0 ? { at: now(), ttlMs, value } : null;
+        const latestRevision = options.getCacheRevision?.();
+        const hasShortTtlStatus = value.providers.some(
+          (provider) => provider.status === "unavailable" || provider.status === "expired"
+        );
+        const ttlMs = hasShortTtlStatus ? Math.min(cacheMs, failureCacheMs) : cacheMs;
+        cached =
+          ttlMs > 0 && latestRevision === requestRevision
+            ? { at: now(), ttlMs, revision: latestRevision, value }
+            : null;
         return value;
       })
       .finally(() => {
         inFlight = null;
       });
     return inFlight;
+  }) as UsageSummaryReader;
+
+  reader.invalidate = (invalidateOptions) => {
+    cached = null;
+    if (invalidateOptions?.clearProvider) {
+      ensureHydrated();
+      if (lastOk[invalidateOptions.clearProvider]) {
+        delete lastOk[invalidateOptions.clearProvider];
+        persistLastOk();
+      }
+    }
   };
+
+  return reader;
 }
 
 function defaultMembers(): UsageMember[] {
@@ -151,10 +326,18 @@ function projectCodex(result: CodexUsageResult | null, agentIds: string[]): Usag
   };
 }
 
-function projectAntigravity(result: AntigravityUsageResult | null, agentIds: string[]): UsageProvider {
-  if (!result?.ok) return failed("antigravity", result, agentIds);
+interface AntigravityGroupInput {
+  readonly displayName?: string;
+  readonly buckets: readonly {
+    readonly windowSeconds: number;
+    readonly leftPercent: number;
+    readonly resetAt?: number;
+  }[];
+}
+
+function projectAntigravityGroups(groups: readonly AntigravityGroupInput[]): UsageWindow[] {
   const windows: UsageWindow[] = [];
-  for (const group of result.groups) {
+  for (const group of groups) {
     const groupName = displayName(group.displayName);
     for (const bucket of group.buckets) {
       const window = usageWindow(bucket.windowSeconds, bucket.leftPercent, bucket.resetAt);
@@ -164,7 +347,18 @@ function projectAntigravity(result: AntigravityUsageResult | null, agentIds: str
     }
     if (windows.length >= MAX_WINDOWS) break;
   }
-  return { provider: "antigravity", status: "ok", ...planType(result.planType), agentIds, windows };
+  return windows;
+}
+
+function projectAntigravity(result: AntigravityUsageResult | null, agentIds: string[]): UsageProvider {
+  if (!result?.ok) return failed("antigravity", result, agentIds);
+  return {
+    provider: "antigravity",
+    status: "ok",
+    ...planType(result.planType),
+    agentIds,
+    windows: projectAntigravityGroups(result.groups)
+  };
 }
 
 function usageWindow(windowSeconds: number, leftPercent: number, resetAtSeconds: number | undefined): UsageWindow | null {
@@ -174,6 +368,69 @@ function usageWindow(windowSeconds: number, leftPercent: number, resetAtSeconds:
     windowSeconds: Math.max(0, Math.min(31_536_000, Math.round(windowSeconds))),
     leftPercent: Math.max(0, Math.min(100, Math.round(leftPercent * 100) / 100)),
     ...(resetAt ? { resetAt } : {})
+  };
+}
+
+function cloneWindows(windows: readonly UsageWindow[]): UsageWindow[] {
+  return windows.map((window) => ({ ...window }));
+}
+
+function normalizeResetAtIso(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0) return undefined;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return undefined;
+  const date = new Date(parsed);
+  const year = date.getUTCFullYear();
+  return Number.isNaN(date.getTime()) || year < 2000 || year > 9999 ? undefined : date.toISOString();
+}
+
+function sanitizeUsageWindow(raw: unknown): UsageWindow | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.windowSeconds !== "number" || typeof record.leftPercent !== "number") return null;
+  if (!Number.isFinite(record.windowSeconds) || !Number.isFinite(record.leftPercent)) return null;
+  const group = typeof record.group === "string" ? displayName(record.group) : undefined;
+  const resetAt = normalizeResetAtIso(record.resetAt);
+  return {
+    ...(group ? { group } : {}),
+    windowSeconds: Math.max(0, Math.min(31_536_000, Math.round(record.windowSeconds))),
+    leftPercent: Math.max(0, Math.min(100, Math.round(record.leftPercent * 100) / 100)),
+    ...(resetAt ? { resetAt } : {})
+  };
+}
+
+function sanitizeResetCredits(raw: unknown): UsageProvider["resetCredits"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.available !== "number" || typeof record.total !== "number") return undefined;
+  if (!Number.isFinite(record.available) || !Number.isFinite(record.total)) return undefined;
+  const nextExpiresAt = normalizeResetAtIso(record.nextExpiresAt);
+  return {
+    available: count(record.available),
+    total: count(record.total),
+    ...(nextExpiresAt ? { nextExpiresAt } : {})
+  };
+}
+
+function sanitizeCachedSnapshot(raw: unknown): CachedUsageProviderSnapshot | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  const cachedAt = normalizeResetAtIso(record.cachedAt);
+  if (!cachedAt || !Array.isArray(record.windows)) return undefined;
+  const windows = record.windows
+    .map((item) => sanitizeUsageWindow(item))
+    .filter((item): item is UsageWindow => item !== null)
+    .slice(0, MAX_WINDOWS);
+  if (windows.length === 0) return undefined;
+  const normalizedPlan = typeof record.planType === "string" ? planType(record.planType).planType : undefined;
+  const resetCredits = sanitizeResetCredits(record.resetCredits);
+  const accountKey = typeof record.accountKey === "string" && record.accountKey.length > 0 ? record.accountKey : undefined;
+  return {
+    ...(normalizedPlan ? { planType: normalizedPlan } : {}),
+    windows,
+    ...(resetCredits ? { resetCredits } : {}),
+    cachedAt,
+    ...(accountKey ? { accountKey } : {})
   };
 }
 
@@ -198,4 +455,73 @@ function count(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.min(1000, Math.round(value))) : 0;
 }
 
-export const readUsageSummary = createUsageSummaryReader();
+function createSettingsUsageCacheStore(): UsageProviderCacheStore {
+  return {
+    load() {
+      try {
+        const raw = getSetting(SETTINGS_CACHE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw) as unknown;
+        return parsed && typeof parsed === "object"
+          ? (parsed as Partial<Record<UsageProviderId, CachedUsageProviderSnapshot>>)
+          : {};
+      } catch {
+        return {};
+      }
+    },
+    save(entries) {
+      try {
+        setSetting(SETTINGS_CACHE_KEY, JSON.stringify(entries));
+      } catch {
+        // Ignore database write failures (e.g. read-only mode).
+      }
+    }
+  };
+}
+
+function loadDefaultFallbackProvider(provider: UsageProviderId): CachedUsageProviderSnapshot | undefined {
+  if (provider !== "antigravity") return undefined;
+  try {
+    const record = getActiveAccountRecord("agy-acp");
+    const snapshot = record?.quotaSnapshot;
+    if (!record || !snapshot) return undefined;
+    if (!snapshot.ok && snapshot.reason !== "expired_token") return undefined;
+    if (!snapshot.groups || snapshot.groups.length === 0) return undefined;
+    const windows = projectAntigravityGroups(snapshot.groups);
+    if (windows.length === 0) return undefined;
+    const cachedAt = snapshot.ok
+      ? snapshot.fetchedAt
+      : snapshot.cachedFetchedAt ?? snapshot.fetchedAt;
+    const normalizedPlan = snapshot.ok ? planType(snapshot.planType).planType : undefined;
+    return {
+      ...(normalizedPlan ? { planType: normalizedPlan } : {}),
+      windows,
+      cachedAt,
+      accountKey: record.id
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function getDefaultProviderAccountKey(provider: UsageProviderId): string | undefined {
+  if (provider !== "antigravity") return undefined;
+  try {
+    return getActiveAccountContext("agy-acp").accountId;
+  } catch {
+    return undefined;
+  }
+}
+
+function getDefaultCacheRevision(): string {
+  return String(getAccountRevision("agy-acp"));
+}
+
+export const readUsageSummary = createUsageSummaryReader({
+  cacheStore: createSettingsUsageCacheStore(),
+  loadFallbackProvider: loadDefaultFallbackProvider,
+  getProviderAccountKey: getDefaultProviderAccountKey,
+  getCacheRevision: getDefaultCacheRevision
+});
+
+export const invalidateUsageSummaryCache = readUsageSummary.invalidate;

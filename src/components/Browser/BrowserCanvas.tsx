@@ -339,6 +339,9 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
   useEffect(() => {
     if (!nativeBrowserAvailable) return;
     return cliClient.onNativeBrowserState((state) => {
+      // Events arrive for every conversation view in this window; only the
+      // active conversation's view is the one being displayed here.
+      if (activeId && state.conversationId !== activeId) return;
       setNativeBrowserState(state);
       if (!activeId || !isNativeRemote) return;
       if (state.url) {
@@ -352,8 +355,8 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
   }, [activeId, isNativeRemote, nativeBrowserAvailable]);
 
   useEffect(() => {
-    if (!visible || !nativeBrowserAvailable || !isNativeRemote || !entry?.manualEntry) {
-      if (nativeBrowserAvailable) void cliClient.hideNativeBrowser();
+    if (!visible || !nativeBrowserAvailable || !isNativeRemote || !entry?.manualEntry || !activeId) {
+      if (nativeBrowserAvailable && activeId) void cliClient.hideNativeBrowser(activeId);
       setNativeBrowserState(EMPTY_NATIVE_BROWSER_STATE);
       return;
     }
@@ -377,8 +380,8 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
           : undefined;
         if (navigate) lastNativeTarget.current = { conversationId: activeId, target: entry.manualEntry! };
         const state = navigate
-          ? await cliClient.showNativeBrowser(resumeUrl || entry.manualEntry!, bounds)
-          : await cliClient.setNativeBrowserBounds(bounds);
+          ? await cliClient.showNativeBrowser(activeId, resumeUrl || entry.manualEntry!, bounds)
+          : await cliClient.setNativeBrowserBounds(activeId, bounds);
         if (!cancelled) {
           setNativeBrowserState(state);
           if (activeId && state.url) {
@@ -388,7 +391,7 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
         }
       } catch (nativeError) {
         if (cancelled) return;
-        void cliClient.hideNativeBrowser();
+        void cliClient.hideNativeBrowser(activeId);
         setError((nativeError as Error)?.message || t("browser.loadError"));
         setIsLoading(false);
         if (activeId) {
@@ -410,7 +413,7 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
       window.cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", onWindowResize);
-      void cliClient.hideNativeBrowser();
+      if (activeId) void cliClient.hideNativeBrowser(activeId);
     };
   }, [activeId, entry?.manualEntry, isNativeRemote, nativeBrowserAvailable, t, visible]);
 
@@ -545,15 +548,15 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
         feedActionBusy={feedActionId === currentFeedItem?.id}
         onNavigate={(target) => activeId && useBrowserStore.getState().navigate(activeId, target)}
         onGoBack={() => {
-          if (isNativeRemote) void cliClient.goBackNativeBrowser();
+          if (isNativeRemote && activeId) void cliClient.goBackNativeBrowser(activeId);
           else if (activeId) useBrowserStore.getState().goBack(activeId);
         }}
         onGoForward={() => {
-          if (isNativeRemote) void cliClient.goForwardNativeBrowser();
+          if (isNativeRemote && activeId) void cliClient.goForwardNativeBrowser(activeId);
           else if (activeId) useBrowserStore.getState().goForward(activeId);
         }}
         onReload={() => {
-          if (isNativeRemote) void cliClient.reloadNativeBrowser();
+          if (isNativeRemote && activeId) void cliClient.reloadNativeBrowser(activeId);
           else if (activeId) useBrowserStore.getState().reload(activeId);
         }}
         onViewportChange={setViewport}

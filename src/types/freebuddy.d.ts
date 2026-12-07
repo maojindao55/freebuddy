@@ -53,6 +53,7 @@ import type {
   BrowserToolResolution,
   NativeBrowserBounds,
   NativeBrowserState,
+  NativeBrowserStateEvent,
   PreviewHandoffBriefInput,
   PreviewHandoffBriefResult,
   TransferConversationInput,
@@ -419,19 +420,25 @@ declare global {
     resolveBrowserEntry(cwd: string): Promise<string | null>;
     readBrowserMarkdown(cwd: string, rel: string): Promise<string | null>;
     openBrowserExternal(url: string): Promise<boolean>;
-    showNativeBrowser(args: { url: string; bounds: NativeBrowserBounds }): Promise<NativeBrowserState>;
-    setNativeBrowserBounds(bounds: NativeBrowserBounds): Promise<NativeBrowserState>;
-    hideNativeBrowser(): Promise<NativeBrowserState>;
-    navigateNativeBrowser(url: string): Promise<NativeBrowserState>;
-    goBackNativeBrowser(): Promise<NativeBrowserState>;
-    goForwardNativeBrowser(): Promise<NativeBrowserState>;
-    reloadNativeBrowser(): Promise<NativeBrowserState>;
-    runNativeBrowserTool(args: {
-      action: BrowserToolAction;
-      params: Record<string, unknown>;
-    }): Promise<Partial<BrowserToolResult>>;
-    getNativeBrowserState(): Promise<NativeBrowserState>;
-    onNativeBrowserState(cb: (state: NativeBrowserState) => void): () => void;
+    showNativeBrowser(
+      conversationId: string,
+      args: { url: string; bounds: NativeBrowserBounds }
+    ): Promise<NativeBrowserState>;
+    setNativeBrowserBounds(conversationId: string, bounds: NativeBrowserBounds): Promise<NativeBrowserState>;
+    hideNativeBrowser(conversationId: string): Promise<NativeBrowserState>;
+    navigateNativeBrowser(conversationId: string, url: string): Promise<NativeBrowserState>;
+    goBackNativeBrowser(conversationId: string): Promise<NativeBrowserState>;
+    goForwardNativeBrowser(conversationId: string): Promise<NativeBrowserState>;
+    reloadNativeBrowser(conversationId: string): Promise<NativeBrowserState>;
+    runNativeBrowserTool(
+      conversationId: string,
+      args: {
+        action: BrowserToolAction;
+        params: Record<string, unknown>;
+      }
+    ): Promise<Partial<BrowserToolResult>>;
+    getNativeBrowserState(conversationId: string): Promise<NativeBrowserState>;
+    onNativeBrowserState(cb: (state: NativeBrowserStateEvent) => void): () => void;
     ensureAgentGuides(
       cwd: string,
       options?: { nativeBrowserTools?: boolean }

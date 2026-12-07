@@ -34,21 +34,34 @@ export interface NativeBrowserViewState {
   visible: boolean;
 }
 
+// State broadcast to the owner window; tagged so a renderer that hosts several
+// conversations can ignore events that belong to a different conversation.
+export interface NativeBrowserViewStateEvent extends NativeBrowserViewState {
+  conversationId: string;
+}
+
 export interface NativeBrowserViewBounds extends Rectangle {}
 
 interface BrowserViewEntry {
   view: WebContentsView;
   ownerWindow: BrowserWindow;
+  conversationId: string;
   visible: boolean;
   pendingNavigationUrl: string | null;
   consoleEntries: BrowserConsoleEntry[];
+  idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
-// One WebContentsView per owner window (keyed by BrowserWindow id), all sharing
-// the same persist session so cookies and login state stay common across windows.
-const views = new Map<number, BrowserViewEntry>();
-// Windows that already have a "closed" handler registered, so rebuilding a
-// window's view (after its page closes itself) does not stack more handlers.
+// How long a hidden view is kept alive (so switching back to its conversation
+// restores the page as it was) before it is torn down to free its renderer.
+export const NATIVE_BROWSER_VIEW_IDLE_MS = 10 * 60_000;
+const MAX_CONVERSATION_ID_CHARS = 200;
+
+// One WebContentsView per conversation per owner window, all sharing the same
+// persist session so cookies and login state stay common everywhere.
+const views = new Map<string, BrowserViewEntry>();
+// Windows that already have a "closed" handler registered, so (re)building a
+// window's views does not stack more handlers on the same window.
 const closedHandlerWindows = new Set<number>();
 let sessionConfigured = false;
 
@@ -68,13 +81,49 @@ function isEntryAlive(entry: BrowserViewEntry): boolean {
   return Boolean(contents && !contents.isDestroyed()) && !entry.ownerWindow.isDestroyed();
 }
 
-function entryFor(win: BrowserWindow): BrowserViewEntry | null {
-  const entry = views.get(win.id);
+function viewKey(win: BrowserWindow, conversationId: string): string {
+  return `${win.id}:${conversationId}`;
+}
+
+export function requireConversationId(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("Missing conversationId.");
+  }
+  const conversationId = value.trim();
+  if (conversationId.length > MAX_CONVERSATION_ID_CHARS) {
+    throw new Error("conversationId is too long.");
+  }
+  return conversationId;
+}
+
+function cancelIdleDestroy(entry: BrowserViewEntry): void {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = null;
+  }
+}
+
+// Hidden views are torn down after the idle timeout. Any later access pushes
+// the deadline back, so a background agent working on a hidden page keeps it.
+function scheduleIdleDestroy(win: BrowserWindow, entry: BrowserViewEntry): void {
+  cancelIdleDestroy(entry);
+  if (entry.visible) return;
+  entry.idleTimer = setTimeout(() => {
+    entry.idleTimer = null;
+    if (views.get(viewKey(win, entry.conversationId)) === entry) {
+      destroyBrowserViewFor(win, entry.conversationId);
+    }
+  }, NATIVE_BROWSER_VIEW_IDLE_MS);
+}
+
+function entryFor(win: BrowserWindow, conversationId: string): BrowserViewEntry | null {
+  const entry = views.get(viewKey(win, conversationId));
   if (!entry) return null;
   if (!isEntryAlive(entry)) {
-    destroyBrowserViewFor(win);
+    destroyBrowserViewFor(win, conversationId);
     return null;
   }
+  scheduleIdleDestroy(win, entry);
   return entry;
 }
 
@@ -117,8 +166,9 @@ function currentState(entry: BrowserViewEntry | null): NativeBrowserViewState {
 function emitState(entry: BrowserViewEntry | null): NativeBrowserViewState {
   const state = currentState(entry);
   const owner = entry?.ownerWindow;
-  if (owner && !owner.isDestroyed()) {
-    safeSendToWebContents(owner.webContents, STATE_CHANNEL, state);
+  if (owner && entry && !owner.isDestroyed()) {
+    const event: NativeBrowserViewStateEvent = { conversationId: entry.conversationId, ...state };
+    safeSendToWebContents(owner.webContents, STATE_CHANNEL, event);
   }
   return state;
 }
@@ -176,10 +226,12 @@ function configureSession(ses: Session): void {
   ses.on("will-download", (event) => event.preventDefault());
 }
 
-function destroyBrowserViewFor(win: BrowserWindow): void {
-  const entry = views.get(win.id);
+function destroyBrowserViewFor(win: BrowserWindow, conversationId: string): void {
+  const key = viewKey(win, conversationId);
+  const entry = views.get(key);
   if (!entry) return;
-  views.delete(win.id);
+  views.delete(key);
+  cancelIdleDestroy(entry);
   const contents = entry.view.webContents;
   if (!entry.ownerWindow.isDestroyed()) {
     entry.ownerWindow.contentView.removeChildView(entry.view);
@@ -189,8 +241,28 @@ function destroyBrowserViewFor(win: BrowserWindow): void {
   }
 }
 
-function ensureBrowserView(win: BrowserWindow): BrowserViewEntry {
-  const existing = entryFor(win);
+function destroyBrowserViewsForWindow(win: BrowserWindow): void {
+  const prefix = `${win.id}:`;
+  for (const key of [...views.keys()]) {
+    if (key.startsWith(prefix)) {
+      destroyBrowserViewFor(win, key.slice(prefix.length));
+    }
+  }
+}
+
+// Only the conversation the renderer is showing may keep a visible view; the
+// others stay alive but hidden so switching back restores their page.
+function hideOtherViewsInWindow(win: BrowserWindow, visibleEntry: BrowserViewEntry): void {
+  for (const entry of views.values()) {
+    if (entry === visibleEntry || entry.ownerWindow !== win || !entry.visible) continue;
+    entry.view.setVisible(false);
+    entry.visible = false;
+    scheduleIdleDestroy(win, entry);
+  }
+}
+
+function ensureBrowserView(win: BrowserWindow, conversationId: string): BrowserViewEntry {
+  const existing = entryFor(win, conversationId);
   if (existing) return existing;
 
   const browserSession = session.fromPartition(BROWSER_PARTITION, { cache: true });
@@ -209,11 +281,13 @@ function ensureBrowserView(win: BrowserWindow): BrowserViewEntry {
   const entry: BrowserViewEntry = {
     view,
     ownerWindow: win,
+    conversationId,
     visible: false,
     pendingNavigationUrl: null,
-    consoleEntries: []
+    consoleEntries: [],
+    idleTimer: null
   };
-  views.set(win.id, entry);
+  views.set(viewKey(win, conversationId), entry);
   view.setVisible(false);
   view.setBackgroundColor("#ffffff");
   win.contentView.addChildView(view);
@@ -278,7 +352,7 @@ function ensureBrowserView(win: BrowserWindow): BrowserViewEntry {
     closedHandlerWindows.add(win.id);
     win.once("closed", () => {
       closedHandlerWindows.delete(win.id);
-      destroyBrowserViewFor(win);
+      destroyBrowserViewsForWindow(win);
     });
   }
   return entry;
@@ -286,10 +360,13 @@ function ensureBrowserView(win: BrowserWindow): BrowserViewEntry {
 
 export async function showNativeBrowserView(
   win: BrowserWindow,
+  conversationId: string,
   input: { url: string; bounds: NativeBrowserViewBounds }
 ): Promise<NativeBrowserViewState> {
   const url = parseAllowedUrl(input.url);
-  const entry = ensureBrowserView(win);
+  const entry = ensureBrowserView(win, conversationId);
+  hideOtherViewsInWindow(win, entry);
+  cancelIdleDestroy(entry);
   entry.view.setBounds(normalizeBounds(input.bounds));
   entry.view.setVisible(true);
   entry.visible = true;
@@ -309,27 +386,33 @@ export async function showNativeBrowserView(
 
 export function setNativeBrowserViewBounds(
   win: BrowserWindow,
+  conversationId: string,
   bounds: NativeBrowserViewBounds
 ): NativeBrowserViewState {
-  const entry = ensureBrowserView(win);
+  const entry = ensureBrowserView(win, conversationId);
   entry.view.setBounds(normalizeBounds(bounds));
   return emitState(entry);
 }
 
-export function hideNativeBrowserView(win: BrowserWindow): NativeBrowserViewState {
-  const entry = entryFor(win);
+export function hideNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
   if (!entry) return emitState(null);
   entry.view.setVisible(false);
   entry.visible = false;
+  scheduleIdleDestroy(win, entry);
   return emitState(entry);
 }
 
 export async function navigateNativeBrowserView(
   win: BrowserWindow,
+  conversationId: string,
   url: string
 ): Promise<NativeBrowserViewState> {
   const target = parseAllowedUrl(url);
-  const entry = entryFor(win);
+  const entry = entryFor(win, conversationId);
   if (!entry) {
     throw new Error("The isolated browser view is not open.");
   }
@@ -344,8 +427,11 @@ export async function navigateNativeBrowserView(
   return emitState(entry);
 }
 
-export function goBackNativeBrowserView(win: BrowserWindow): NativeBrowserViewState {
-  const entry = entryFor(win);
+export function goBackNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
   const contents = entry?.view.webContents;
   if (contents && !contents.isDestroyed() && contents.navigationHistory.canGoBack()) {
     contents.navigationHistory.goBack();
@@ -353,8 +439,11 @@ export function goBackNativeBrowserView(win: BrowserWindow): NativeBrowserViewSt
   return emitState(entry ?? null);
 }
 
-export function goForwardNativeBrowserView(win: BrowserWindow): NativeBrowserViewState {
-  const entry = entryFor(win);
+export function goForwardNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
   const contents = entry?.view.webContents;
   if (contents && !contents.isDestroyed() && contents.navigationHistory.canGoForward()) {
     contents.navigationHistory.goForward();
@@ -362,8 +451,11 @@ export function goForwardNativeBrowserView(win: BrowserWindow): NativeBrowserVie
   return emitState(entry ?? null);
 }
 
-export function reloadNativeBrowserView(win: BrowserWindow): NativeBrowserViewState {
-  const entry = entryFor(win);
+export function reloadNativeBrowserView(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  const entry = entryFor(win, conversationId);
   const contents = entry?.view.webContents;
   if (contents && !contents.isDestroyed()) contents.reload();
   return emitState(entry ?? null);
@@ -371,12 +463,13 @@ export function reloadNativeBrowserView(win: BrowserWindow): NativeBrowserViewSt
 
 export async function runNativeBrowserTool(
   win: BrowserWindow,
+  conversationId: string,
   input: {
     action: BrowserToolAction;
     params?: Record<string, unknown>;
   }
 ): Promise<Partial<BrowserToolResult>> {
-  const entry = entryFor(win);
+  const entry = entryFor(win, conversationId);
   const contents = activeBrowserContents(entry);
   const params = input.params ?? {};
   const currentUrl = contents.getURL();
@@ -577,6 +670,9 @@ export async function runNativeBrowserTool(
   };
 }
 
-export function getNativeBrowserViewState(win: BrowserWindow): NativeBrowserViewState {
-  return currentState(entryFor(win));
+export function getNativeBrowserViewState(
+  win: BrowserWindow,
+  conversationId: string
+): NativeBrowserViewState {
+  return currentState(entryFor(win, conversationId));
 }

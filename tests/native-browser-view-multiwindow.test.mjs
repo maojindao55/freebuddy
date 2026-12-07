@@ -4,11 +4,25 @@ import fs from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 
-// Behavior-level tests for the per-window native browser view service. The
-// service is transpiled and executed inside a vm sandbox with a fake electron
-// module, so these run without launching Electron (unlike manual testing).
+// Behavior-level tests for the per-conversation native browser view service.
+// The service is transpiled and executed inside a vm sandbox with a fake electron
+// module and controllable timers, so these run without launching Electron.
 
 const VIEW_STATE_CHANNEL = "freebuddy://native-browser-state";
+const A = "conv-a";
+const B = "conv-b";
+const BOUNDS = { x: 0, y: 0, width: 320, height: 240 };
+// States are produced inside the vm realm, so compare serialized values to
+// avoid cross-realm prototype mismatches in deepStrictEqual.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const EMPTY_STATE = {
+  url: "",
+  title: "",
+  canGoBack: false,
+  canGoForward: false,
+  isLoading: false,
+  visible: false
+};
 
 class FakeWebContents {
   constructor(id) {
@@ -22,6 +36,8 @@ class FakeWebContents {
     this.handlers = new Map();
     this.openHandler = null;
     this.evalResults = new Map();
+    this.evalCalls = [];
+    this.loadCount = 0;
   }
   on(name, fn) {
     if (!this.handlers.has(name)) this.handlers.set(name, []);
@@ -52,6 +68,7 @@ class FakeWebContents {
     goForward: () => {}
   };
   async loadURL(url) {
+    this.loadCount += 1;
     this.url = url;
     this.loading = true;
     this.emit("did-start-loading");
@@ -60,6 +77,7 @@ class FakeWebContents {
     this.emit("did-stop-loading");
   }
   async executeJavaScript(code) {
+    this.evalCalls.push(code);
     return this.evalResults.get(code) ?? null;
   }
   // Page-initiated window.close() destroys the contents; Electron then reports
@@ -121,8 +139,38 @@ class FakeBrowserWindow {
   }
 }
 
+// Deterministic timers so the idle-destroy policy can be exercised.
+function createFakeTimers() {
+  let now = 0;
+  let nextId = 1;
+  const pending = new Map();
+  return {
+    setTimeout(fn, ms) {
+      const id = nextId++;
+      pending.set(id, { at: now + ms, fn });
+      return id;
+    },
+    clearTimeout(id) {
+      pending.delete(id);
+    },
+    advance(ms) {
+      now += ms;
+      for (const [id, timer] of [...pending]) {
+        if (timer.at <= now) {
+          pending.delete(id);
+          timer.fn();
+        }
+      }
+    },
+    get pendingCount() {
+      return pending.size;
+    }
+  };
+}
+
 function createHarness() {
   const recorded = { sentStates: [], partitionCalls: [], sessions: new Map() };
+  const timers = createFakeTimers();
 
   class FakeSession {
     getUserAgent() {
@@ -188,184 +236,274 @@ function createHarness() {
       throw new Error(`Unexpected import in nativeBrowserViewService: ${name}`);
     },
     URL,
-    setTimeout,
-    clearTimeout,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     console
   });
-  return { service, recorded };
+  return { service, recorded, timers };
 }
 
-const BOUNDS = { x: 0, y: 0, width: 320, height: 240 };
-// States are produced inside the vm realm, so compare serialized values to
-// avoid cross-realm prototype mismatches in deepStrictEqual.
-const plain = (value) => JSON.parse(JSON.stringify(value));
-const EMPTY_STATE = {
-  url: "",
-  title: "",
-  canGoBack: false,
-  canGoForward: false,
-  isLoading: false,
-  visible: false
-};
+const show = (service, win, conversationId, url) =>
+  service.showNativeBrowserView(win, conversationId, { url, bounds: BOUNDS });
 
-test("each window owns an independent browser view sharing one persist partition", async () => {
+test("each conversation owns an independent view and all views share one persist partition", async () => {
   const { service, recorded } = createHarness();
   const winA = new FakeBrowserWindow(1);
   const winB = new FakeBrowserWindow(2);
 
-  await service.showNativeBrowserView(winA, { url: "https://a.test/page-a", bounds: BOUNDS });
-  await service.showNativeBrowserView(winB, { url: "https://b.test/page-b", bounds: BOUNDS });
+  await show(service, winA, A, "https://a.test/page-a");
+  await show(service, winA, B, "https://b.test/page-b");
+  await show(service, winB, A, "https://a.test/other-window");
 
-  const [viewA, viewB] = [winA.contentView.views[0], winB.contentView.views[0]];
-  assert.ok(viewA && viewB && viewA !== viewB, "each window got its own view");
+  const [viewA, viewB] = winA.contentView.views;
+  const [viewOtherWindow] = winB.contentView.views;
+  assert.ok(viewA !== viewB && viewA !== viewOtherWindow, "every conversation got its own view");
   assert.equal(viewA.webContents.getURL(), "https://a.test/page-a");
   assert.equal(viewB.webContents.getURL(), "https://b.test/page-b");
+  assert.equal(viewOtherWindow.webContents.getURL(), "https://a.test/other-window");
   assert.equal(viewA.attachedTo, winA);
-  assert.equal(viewB.attachedTo, winB);
+  assert.equal(viewOtherWindow.attachedTo, winB);
 
   // All views share one session partition so login state stays common.
-  assert.equal(recorded.partitionCalls.length, 2, "one fromPartition call per view");
+  assert.equal(recorded.partitionCalls.length, 3, "one fromPartition call per view");
   assert.ok(
     recorded.partitionCalls.every(
       ([name, options]) => name === "persist:freebuddy-browser" && options.cache === true
     )
   );
   assert.equal(viewA.webPreferences.session, viewB.webPreferences.session);
+  assert.equal(viewA.webPreferences.session, viewOtherWindow.webPreferences.session);
 });
 
-test("navigate, hide, back, forward and reload only touch the owning window", async () => {
+test("showing one conversation hides the others without destroying them, and switching back does not reload", async () => {
+  const { service } = createHarness();
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/page-a");
+  await show(service, win, B, "https://b.test/page-b");
+  const [viewA, viewB] = win.contentView.views;
+
+  assert.equal(viewB.visible, true, "the conversation shown last is visible");
+  assert.equal(viewA.visible, false, "the previously shown conversation is hidden");
+  assert.ok(viewA.webContents, "hiding must keep the page alive");
+  assert.equal(win.contentView.views.length, 2, "hiding must not detach the view");
+
+  const aLoads = viewA.webContents.loadCount;
+  await show(service, win, A, "https://a.test/page-a");
+  assert.equal(viewA.visible, true);
+  assert.equal(viewB.visible, false);
+  assert.equal(
+    viewA.webContents.loadCount,
+    aLoads,
+    "switching back to the same URL must re-show the page, not reload it"
+  );
+  assert.equal(service.getNativeBrowserViewState(win, A).url, "https://a.test/page-a");
+  assert.equal(service.getNativeBrowserViewState(win, B).url, "https://b.test/page-b");
+});
+
+test("a background conversation's tool call operates on its own page, never the visible one", async () => {
+  const { service } = createHarness();
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/page-a");
+  await show(service, win, B, "https://b.test/page-b");
+  const [viewA, viewB] = win.contentView.views;
+  const script = "document.title";
+  viewA.contents.evalResults.set(script, "a-page");
+
+  // The user is looking at B, while A's agent keeps working in the background.
+  const result = await service.runNativeBrowserTool(win, A, {
+    action: "eval",
+    params: { script }
+  });
+  assert.equal(result.result, "a-page");
+  assert.deepEqual(viewA.contents.evalCalls, [script], "the eval ran on A's page");
+  assert.deepEqual(viewB.contents.evalCalls, [], "B's page was untouched");
+  assert.equal(viewB.visible, true, "the visible conversation stays visible");
+  assert.equal(viewA.visible, false, "the background conversation stays hidden");
+
+  await service.navigateNativeBrowserView(win, B, "https://b.test/next");
+  assert.equal(viewA.webContents.getURL(), "https://a.test/page-a", "navigate(B) left A alone");
+  service.hideNativeBrowserView(win, B);
+  assert.equal(service.getNativeBrowserViewState(win, A).visible, false);
+  assert.equal(service.getNativeBrowserViewState(win, B).visible, false);
+});
+
+test("state events are tagged with their conversation and only describe that view", async () => {
   const { service, recorded } = createHarness();
-  const winA = new FakeBrowserWindow(1);
-  const winB = new FakeBrowserWindow(2);
-  await service.showNativeBrowserView(winA, { url: "https://a.test/page-a", bounds: BOUNDS });
-  await service.showNativeBrowserView(winB, { url: "https://b.test/page-b", bounds: BOUNDS });
-  const viewA = winA.contentView.views[0];
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/page-a");
+  await show(service, win, B, "https://b.test/page-b");
   recorded.sentStates.length = 0;
 
-  await service.navigateNativeBrowserView(winB, "https://b.test/page-b2");
-  assert.equal(viewA.webContents.getURL(), "https://a.test/page-a", "navigate(B) must not touch A");
+  await service.navigateNativeBrowserView(win, B, "https://b.test/page-b2");
+  service.goBackNativeBrowserView(win, A);
+  service.reloadNativeBrowserView(win, A);
 
-  service.hideNativeBrowserView(winB);
-  assert.equal(service.getNativeBrowserViewState(winA).visible, true, "hide(B) keeps A visible");
-  assert.equal(service.getNativeBrowserViewState(winB).visible, false);
-
-  service.goBackNativeBrowserView(winA);
-  service.goForwardNativeBrowserView(winA);
-  service.reloadNativeBrowserView(winA);
-  assert.equal(service.getNativeBrowserViewState(winA).url, "https://a.test/page-a");
-
-  // State events are delivered per owner window only: A only ever hears about
-  // its own view, never about B's pages.
-  assert.ok(
-    recorded.sentStates.every(
-      (entry) =>
-        entry.contentsId !== winA.webContents.id ||
-        !String(entry.payload.url).includes("b.test")
-    ),
-    "A must not receive state events about B's view"
-  );
+  assert.ok(recorded.sentStates.length > 0);
+  for (const entry of recorded.sentStates) {
+    assert.equal(entry.contentsId, win.webContents.id, "events go to the owning window");
+    assert.equal(entry.channel, VIEW_STATE_CHANNEL);
+    assert.ok([A, B].includes(entry.payload.conversationId), "every event names its conversation");
+    if (entry.payload.conversationId === B) {
+      assert.ok(String(entry.payload.url).includes("b.test"), "B's events describe B's page");
+    } else {
+      assert.ok(String(entry.payload.url).includes("a.test"), "A's events describe A's page");
+    }
+  }
   assert.ok(
     recorded.sentStates.some(
-      (entry) =>
-        entry.contentsId === winB.webContents.id &&
-        entry.channel === VIEW_STATE_CHANNEL &&
-        entry.payload.url === "https://b.test/page-b2"
+      (entry) => entry.payload.conversationId === B && entry.payload.url === "https://b.test/page-b2"
     )
   );
 });
 
-test("closing a window cleans up only that window's view", async () => {
+test("closing a window destroys every conversation view it owns and leaves other windows alone", async () => {
   const { service } = createHarness();
   const winA = new FakeBrowserWindow(1);
   const winB = new FakeBrowserWindow(2);
-  await service.showNativeBrowserView(winA, { url: "https://a.test/page-a", bounds: BOUNDS });
-  await service.showNativeBrowserView(winB, { url: "https://b.test/page-b", bounds: BOUNDS });
-  const viewA = winA.contentView.views[0];
+  await show(service, winA, A, "https://a.test/page-a");
+  await show(service, winA, B, "https://a.test/page-b");
+  await show(service, winB, A, "https://b.test/page");
+  const [aViewA, aViewB] = winA.contentView.views;
 
-  const viewB = winB.contentView.views[0];
-  winB.close();
+  winA.close();
 
   // "closed" fires after the window is gone, so only the contents can be
   // closed; removing the child view is skipped for a destroyed owner.
-  assert.equal(viewB.webContents, undefined, "B's view contents were closed");
-  assert.deepEqual(plain(service.getNativeBrowserViewState(winB)), EMPTY_STATE);
-  assert.equal(service.getNativeBrowserViewState(winA).url, "https://a.test/page-a");
-  assert.equal(service.getNativeBrowserViewState(winA).visible, true);
-  assert.equal(winA.contentView.views.length, 1, "A's view must survive B's close");
+  assert.equal(aViewA.webContents, undefined);
+  assert.equal(aViewB.webContents, undefined);
+  assert.deepEqual(plain(service.getNativeBrowserViewState(winA, A)), EMPTY_STATE);
+  assert.deepEqual(plain(service.getNativeBrowserViewState(winA, B)), EMPTY_STATE);
+  assert.equal(service.getNativeBrowserViewState(winB, A).url, "https://b.test/page");
+  assert.equal(service.getNativeBrowserViewState(winB, A).visible, true);
   await assert.rejects(
-    () => service.runNativeBrowserTool(winB, { action: "eval", params: { script: "1" } }),
+    () => service.runNativeBrowserTool(winA, A, { action: "eval", params: { script: "1" } }),
     /not open/
   );
 });
 
-test("a window without a view fails explicitly and no-ops safely", async () => {
+test("a conversation without a view fails explicitly and no-ops safely", async () => {
   const { service, recorded } = createHarness();
-  const winC = new FakeBrowserWindow(3);
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/page-a");
   recorded.sentStates.length = 0;
 
   await assert.rejects(
-    () => service.navigateNativeBrowserView(winC, "https://c.test/page"),
+    () => service.navigateNativeBrowserView(win, B, "https://c.test/page"),
     /The isolated browser view is not open\./
   );
   await assert.rejects(
-    () => service.runNativeBrowserTool(winC, { action: "eval", params: { script: "1" } }),
+    () => service.runNativeBrowserTool(win, B, { action: "eval", params: { script: "1" } }),
     /The isolated browser view is not open\./
   );
-  assert.deepEqual(plain(service.hideNativeBrowserView(winC)), EMPTY_STATE);
-  assert.deepEqual(plain(service.goBackNativeBrowserView(winC)), EMPTY_STATE);
-  assert.deepEqual(plain(service.goForwardNativeBrowserView(winC)), EMPTY_STATE);
-  assert.deepEqual(plain(service.reloadNativeBrowserView(winC)), EMPTY_STATE);
-  assert.deepEqual(plain(service.getNativeBrowserViewState(winC)), EMPTY_STATE);
-  // No owner window: nothing may be broadcast as if it belonged to C.
+  assert.deepEqual(plain(service.hideNativeBrowserView(win, B)), EMPTY_STATE);
+  assert.deepEqual(plain(service.goBackNativeBrowserView(win, B)), EMPTY_STATE);
+  assert.deepEqual(plain(service.goForwardNativeBrowserView(win, B)), EMPTY_STATE);
+  assert.deepEqual(plain(service.reloadNativeBrowserView(win, B)), EMPTY_STATE);
+  assert.deepEqual(plain(service.getNativeBrowserViewState(win, B)), EMPTY_STATE);
+  // Nothing may be broadcast as if it belonged to the view-less conversation.
   assert.equal(recorded.sentStates.length, 0);
+  assert.equal(service.getNativeBrowserViewState(win, A).url, "https://a.test/page-a");
 });
 
 test("a view whose web contents died is reported closed and rebuilt by show", async () => {
   const { service } = createHarness();
-  const winA = new FakeBrowserWindow(1);
-  await service.showNativeBrowserView(winA, { url: "https://a.test/page-a", bounds: BOUNDS });
-  const deadView = winA.contentView.views[0];
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/page-a");
+  const deadView = win.contentView.views[0];
 
   // Simulate the page calling window.close(): the contents is destroyed and
   // view.webContents starts reporting undefined. This must not throw anywhere.
   deadView.contents.close();
 
-  assert.deepEqual(plain(service.getNativeBrowserViewState(winA)), EMPTY_STATE);
+  assert.deepEqual(plain(service.getNativeBrowserViewState(win, A)), EMPTY_STATE);
   await assert.rejects(
-    () => service.navigateNativeBrowserView(winA, "https://a.test/page-a2"),
+    () => service.navigateNativeBrowserView(win, A, "https://a.test/page-a2"),
     /not open/
   );
   await assert.rejects(
-    () => service.runNativeBrowserTool(winA, { action: "eval", params: { script: "1" } }),
+    () => service.runNativeBrowserTool(win, A, { action: "eval", params: { script: "1" } }),
     /not open/
   );
-  service.hideNativeBrowserView(winA);
-  service.goBackNativeBrowserView(winA);
-  service.reloadNativeBrowserView(winA);
+  service.hideNativeBrowserView(win, A);
+  service.goBackNativeBrowserView(win, A);
+  service.reloadNativeBrowserView(win, A);
 
-  await service.showNativeBrowserView(winA, { url: "https://a.test/fresh", bounds: BOUNDS });
-  assert.equal(winA.contentView.views.length, 1, "dead view was replaced, not stacked");
-  assert.notEqual(winA.contentView.views[0], deadView);
-  assert.equal(service.getNativeBrowserViewState(winA).url, "https://a.test/fresh");
-  assert.equal(service.getNativeBrowserViewState(winA).visible, true);
+  await show(service, win, A, "https://a.test/fresh");
+  assert.equal(win.contentView.views.length, 1, "dead view was replaced, not stacked");
+  assert.notEqual(win.contentView.views[0], deadView);
+  assert.equal(service.getNativeBrowserViewState(win, A).url, "https://a.test/fresh");
+  assert.equal(service.getNativeBrowserViewState(win, A).visible, true);
 });
 
 test("rebuilding a view does not stack closed handlers on the window", async () => {
   const { service } = createHarness();
-  const winA = new FakeBrowserWindow(1);
-  await service.showNativeBrowserView(winA, { url: "https://a.test/one", bounds: BOUNDS });
-  assert.equal(winA.closedHandlers.length, 1);
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/one");
+  assert.equal(win.closedHandlers.length, 1);
 
-  // Two page-initiated closes lead to two rebuilds on the same window.
+  // Two page-initiated closes lead to two rebuilds, plus a new conversation.
   for (const url of ["https://a.test/two", "https://a.test/three"]) {
-    winA.contentView.views[0].contents.close();
-    await service.showNativeBrowserView(winA, { url, bounds: BOUNDS });
+    win.contentView.views[0].contents.close();
+    await show(service, win, A, url);
   }
-  assert.equal(winA.closedHandlers.length, 1, "one closed handler per window, not one per view");
+  await show(service, win, B, "https://b.test/one");
+  assert.equal(win.closedHandlers.length, 1, "one closed handler per window, not one per view");
 
-  // The single remaining handler must still tear the current view down.
-  const liveView = winA.contentView.views[0];
-  winA.close();
-  assert.equal(liveView.webContents, undefined, "current view contents were closed");
-  assert.deepEqual(plain(service.getNativeBrowserViewState(winA)), EMPTY_STATE);
+  // The single remaining handler must still tear every current view down.
+  const [liveA, liveB] = win.contentView.views;
+  win.close();
+  assert.equal(liveA.webContents, undefined, "A's view contents were closed");
+  assert.equal(liveB.webContents, undefined, "B's view contents were closed");
+  assert.deepEqual(plain(service.getNativeBrowserViewState(win, A)), EMPTY_STATE);
+});
+
+test("a hidden view is destroyed after the idle timeout, kept alive by access, and rebuilt by show", async () => {
+  const { service, timers } = createHarness();
+  const idleMs = service.NATIVE_BROWSER_VIEW_IDLE_MS;
+  assert.ok(idleMs > 0);
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/page-a");
+  await show(service, win, B, "https://b.test/page-b");
+  const [viewA] = win.contentView.views;
+
+  // Hidden, so its idle countdown has started; still alive just before the deadline.
+  timers.advance(idleMs - 1);
+  assert.ok(viewA.webContents, "hidden view survives until the idle timeout");
+
+  // A background agent touching the page pushes the deadline back.
+  service.getNativeBrowserViewState(win, A);
+  timers.advance(idleMs - 1);
+  assert.ok(viewA.webContents, "access must reset the idle deadline");
+  assert.equal(timers.pendingCount, 1, "exactly one idle timer is armed");
+
+  timers.advance(2);
+  assert.equal(viewA.webContents, undefined, "hidden view is torn down once idle for long enough");
+  assert.deepEqual(plain(service.getNativeBrowserViewState(win, A)), EMPTY_STATE);
+  assert.equal(timers.pendingCount, 0);
+  assert.equal(service.getNativeBrowserViewState(win, B).url, "https://b.test/page-b");
+
+  // The next show rebuilds it from scratch, without stacking the old view.
+  await show(service, win, A, "https://a.test/page-a");
+  assert.equal(win.contentView.views.length, 2, "rebuilt view replaced the destroyed one");
+  assert.notEqual(win.contentView.views[1], viewA);
+  assert.equal(service.getNativeBrowserViewState(win, A).url, "https://a.test/page-a");
+});
+
+test("a visible view is never idle-destroyed", async () => {
+  const { service, timers } = createHarness();
+  const idleMs = service.NATIVE_BROWSER_VIEW_IDLE_MS;
+  const win = new FakeBrowserWindow(1);
+  await show(service, win, A, "https://a.test/page-a");
+  assert.equal(timers.pendingCount, 0, "a visible view has no idle timer");
+  timers.advance(idleMs * 3);
+  assert.equal(service.getNativeBrowserViewState(win, A).visible, true);
+  assert.equal(service.getNativeBrowserViewState(win, A).url, "https://a.test/page-a");
+});
+
+test("conversation ids are validated before they can become view keys", () => {
+  const { service } = createHarness();
+  assert.equal(service.requireConversationId("  conv-1  "), "conv-1");
+  for (const bad of [undefined, null, "", "   ", 42, {}, "x".repeat(201)]) {
+    assert.throws(() => service.requireConversationId(bad), /conversationId/);
+  }
 });

@@ -143,7 +143,9 @@ export function AgentBridgeListener() {
             });
           }
         } else if (usesNativeBrowser && NATIVE_BROWSER_TOOL_ACTIONS.has(action)) {
-          const nativeResult = await cliClient.runNativeBrowserTool(action, params);
+          // Scoped to the requesting conversation's own view, so an agent working
+          // in the background never acts on the page another conversation shows.
+          const nativeResult = await cliClient.runNativeBrowserTool(conversationId, action, params);
           if (nativeResult.resolvedUrl) {
             useBrowserStore.getState().setNativeBrowserUrl(conversationId, nativeResult.resolvedUrl);
           }

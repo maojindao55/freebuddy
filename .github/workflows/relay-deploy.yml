@@ -1,0 +1,190 @@
+name: Relay deploy
+
+# Build, verify and (with approval) deploy the Go Remote Relay to the M4 production host.
+#
+#   pull_request / push to main  -> verify (+ package on main); nothing is deployed
+#   workflow_dispatch            -> verify -> package -> deploy, gated by the
+#                                   `production` environment (required reviewers)
+#
+# The deploy job never holds registry credentials and never touches the host as
+# root: it uploads an image bundle as the unprivileged deploy account and runs
+# the root-owned, sudo-whitelisted /opt/freebuddy-m4/freebuddy-relay-deploy.sh.
+# Host prerequisites and the one-time setup are documented in
+# services/remote-relay/DEPLOYMENT.md ("自动化发布").
+
+on:
+  pull_request:
+    paths:
+      - "services/remote-relay/**"
+      - "protocol/remote/**"
+      - ".github/workflows/relay-deploy.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/remote-relay/**"
+      - "protocol/remote/**"
+      - ".github/workflows/relay-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Rehearse on the host without changing anything (RELAY_DRY_RUN=1)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RELAY_DIR: services/remote-relay
+  IMAGE_REPO: freebuddy/remote-relay
+
+jobs:
+  verify:
+    name: Verify relay (go vet + go test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/remote-relay/go.mod
+          cache-dependency-path: services/remote-relay/go.sum
+
+      - name: go vet
+        run: go vet ./...
+        working-directory: ${{ env.RELAY_DIR }}
+
+      - name: go test
+        run: go test ./...
+        working-directory: ${{ env.RELAY_DIR }}
+
+  package:
+    name: Build linux/amd64 image bundle
+    needs: verify
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve image metadata
+        id: meta
+        run: |
+          sha="${GITHUB_SHA}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE_REPO}:m4-${sha:0:8}" >> "$GITHUB_OUTPUT"
+
+      - name: Build image from source
+        run: |
+          docker buildx build --platform linux/amd64 \
+            --label "org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}" \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            -t "${{ steps.meta.outputs.image }}" --load "$RELAY_DIR"
+
+      - name: Assemble bundle
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          mkdir -p bundle
+          docker save "${{ steps.meta.outputs.image }}" | gzip -1 > bundle/image.tar.gz
+          {
+            echo "RELAY_SHA=${{ steps.meta.outputs.sha }}"
+            echo "RELAY_IMAGE=${{ steps.meta.outputs.image }}"
+            echo "RELAY_SOURCE=${{ github.server_url }}/${{ github.repository }}/commit/${{ steps.meta.outputs.sha }}"
+            if [ "$DRY_RUN" = "true" ]; then echo "RELAY_DRY_RUN=1"; else echo "RELAY_DRY_RUN=0"; fi
+          } > bundle/manifest
+          # The root script checks these before changing anything. /opt/freebuddy-m4
+          # stays mode 0700, so the unprivileged deploy account cannot hash them itself.
+          sha256sum "$RELAY_DIR/deploy/deploy-remote.sh" | awk '{ print $1 "  freebuddy-relay-deploy.sh" }' > bundle/trusted.sha256
+          (cd "$RELAY_DIR/deploy" && sha256sum compose.yaml compose.m4.yaml) | awk '{ print $1 "  deploy/" $2 }' >> bundle/trusted.sha256
+          cat bundle/trusted.sha256
+          tar -cf relay-bundle.tar -C bundle manifest image.tar.gz trusted.sha256
+          sha256sum relay-bundle.tar > relay-bundle.sha256
+
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: relay-bundle
+          path: |
+            relay-bundle.tar
+            relay-bundle.sha256
+          retention-days: 14
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy to production relay
+    needs: package
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://${{ vars.RELAY_PUBLIC_DOMAIN }}/readyz
+    steps:
+      - name: Download bundle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: relay-bundle
+
+      - name: Verify bundle integrity
+        run: sha256sum -c relay-bundle.sha256
+
+      - name: Configure SSH (pinned host key, dedicated deploy key)
+        env:
+          DEPLOY_KEY: ${{ secrets.RELAY_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ secrets.RELAY_SSH_KNOWN_HOSTS }}
+          RELAY_SSH_USER: ${{ secrets.RELAY_SSH_USER }}
+          RELAY_SSH_HOST: ${{ secrets.RELAY_SSH_HOST }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/relay_deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          [ -n "$RELAY_SSH_USER" ] && [ -n "$RELAY_SSH_HOST" ] || { echo "::error::RELAY_SSH_USER / RELAY_SSH_HOST secrets are not configured"; exit 1; }
+          ssh-keygen -F "$RELAY_SSH_HOST" -f ~/.ssh/known_hosts >/dev/null || { echo "::error::RELAY_SSH_KNOWN_HOSTS has no entry for $RELAY_SSH_HOST"; exit 1; }
+          echo "RELAY_SSH_TARGET=${RELAY_SSH_USER}@${RELAY_SSH_HOST}" >> "$GITHUB_ENV"
+
+      - name: Upload bundle as deploy account
+        run: |
+          set -euo pipefail
+          expected=$(awk '{ print $1 }' relay-bundle.sha256)
+          actual=$(ssh -i ~/.ssh/relay_deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "$RELAY_SSH_TARGET" '
+            umask 077
+            mkdir -p ~/relay-deploy
+            cat > ~/relay-deploy/bundle.tar.tmp
+            mv -f ~/relay-deploy/bundle.tar.tmp ~/relay-deploy/bundle.tar
+            sha256sum ~/relay-deploy/bundle.tar | cut -d" " -f1' < relay-bundle.tar)
+          [ "$actual" = "$expected" ] || { echo "::error::bundle checksum mismatch after upload ($actual != $expected)"; exit 1; }
+          echo "bundle uploaded: $expected"
+
+      - name: Run root-owned deploy script (sudo -n, no arguments)
+        run: |
+          set -o pipefail
+          ssh -i ~/.ssh/relay_deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes "$RELAY_SSH_TARGET" \
+            'sudo -n /opt/freebuddy-m4/freebuddy-relay-deploy.sh' 2>&1 | tee deploy.log
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### Relay deploy — \`${{ needs.package.outputs.image }}\`"
+            echo "Revision: \`${{ needs.package.outputs.sha }}\`"
+            echo
+            echo '```'
+            cat deploy.log 2>/dev/null || echo "(no deploy output)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

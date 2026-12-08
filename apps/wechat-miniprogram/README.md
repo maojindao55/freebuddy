@@ -5,11 +5,13 @@
 的 M4/M5 方向（[小程序实施方案](../../../docs/plans/2026-09-01-005-remote-admin-wechat-miniprogram-plan.md)
 的 W1–W5 纯 TS 基础层、配对与会话控制页面）。
 
-**当前处于 M5（W1–W5）阶段**：消费已冻结的 `protocol/remote/v1`，支持微信管理员登录
-（`wx.login` → `POST /v1/auth/wechat` → access/refresh 轮换）、一次性扫码配对与紧急撤销、
-主机快照与会话浏览、新建会话、发送消息、实时流式输出、停止运行、权限与认证审批和未知结果确认。
-任务、工作流和委托控制属于 W6。**远程终端（W7）已取消**。本地与集成链路均已在本机通过验证；
-仍未验证的是**部署后的云端 Relay / 合法域名 / 真实 TLS 证书链 / 真机**，详见下文与「微信管理员登录」。
+**当前已实现 M5（W1–W5）及后续交互完善**：消费已冻结的 `protocol/remote/v1`，支持微信管理员登录
+（`wx.login` → `POST /v1/auth/wechat` → access/refresh 轮换）、微信通用链接与小程序扫码一次性配对、
+多电脑切换/管理/解除绑定（`pages/computers` 与 `services/hostControl.ts`）、主机快照与会话浏览、
+新建会话、发送消息、实时流式输出、停止运行、权限与认证审批、未知结果确认、
+Codex / Antigravity 用量查询（`usage.summary`，含凭据待刷新时的上次缓存展示）、独立「我的」设置页（`pages/settings`）与交互式演示沙箱。
+小程序工程已配置已审核的生产 Relay 域名；任务、工作流和委托控制属于 W6。**远程终端（W7）已取消**。
+本地与跨端集成链路均已通过自动化验证；真机弱网回归与发布加固属于 W8。
 
 ## 当前范围（W1–W5：连接/恢复/配对/会话写与流式控制）
 
@@ -124,11 +126,11 @@ W4 配对（扫码 / 手动输入 + one-time claim）已实现：
   QR 非法 scheme/version/长度/夹带 `relay=`、短 secret、display code 拒绝、错误分类、单飞、
   secret 不出现在页面数据、成功选主机后真实 `AdminConnection` 发出 `sync.snapshot`。
 
-W4 管理员紧急撤销（`POST /v1/hosts/revoke`）已实现：
+W4 管理员紧急撤销（`POST /v1/hosts/revoke`）已实现（后续已整合至 `pages/computers/` 与共享服务 `services/hostControl.ts`）：
 
-- **入口只在 home 页**，且必须同时满足：微信管理员登录（`credentialSource === "wechat_code"`）
-  与已选择主机（`AdminConnection.getHostId()` 非空）。DEV 操作令牌不是管理员身份，既不显示按钮，
-  调用控制器也会拒绝；没有主机选择时不发请求。没有新增任何页面或通用主机管理 API。
+- 仅在微信管理员登录（`credentialSource === "wechat_code"`）且存在目标主机 `hostId` 时可用，
+  支持在「我的电脑」页切换、重连或解除绑定。DEV 操作令牌不是管理员身份，既不显示撤销入口，
+  调用控制器也会拒绝；没有目标主机时不发请求。
 - `services/hostRevokeClient.ts` 固定在 **环境表决定的 `<httpBaseUrl>/v1/hosts/revoke`** 上 POST，
   没有 endpoint setter；body 恰为生成绑定校验过的 `{hostId}`（`parseHostRevokeRequest`），access
   token 只进 `Authorization: Bearer`，**不进入 URL、body、页面 state、确认弹窗文本或日志**。
@@ -206,7 +208,7 @@ apps/wechat-miniprogram/
 │   ├── services/                # transport / RPC / 写流(writeRpc/sendFlow/actionFlow) / 视图 / 配对
 │   ├── stores/                  # 可重建缓存（connection / host / conversation / message / runStore）
 │   ├── utils/                   # 错误边界、脱敏、定时器 seam、展示 helper
-│   └── pages/                   # index（连接页）/ pairing（W4）/ home / conversations / chat
+│   └── pages/                   # index（连接页）/ pairing（W4）/ home / conversations / chat / settings / computers
 │       └── <page>/              # <page>.ts 只是适配层，逻辑在同目录 controller.ts
 ├── tests/                       # Node 单测与跨端集成测试（永不进入小程序包）
 │   └── helpers/                 # fake wx api / fake wx host / fake page runtime / 假 socket
@@ -233,7 +235,7 @@ npm run build             # sync:protocol + typecheck + emit:check + test
 **`npm run build` 不是小程序产物。** 它保证协议一致性、类型、JS 可输出性与单测；
 真正被打包/预览/上传的 JS 由微信开发者工具的 `typescript` 编译插件生成。
 `emit:check` 是两者之间的桥：它把同一批 `miniprogram/**` 源码 emit 到 `.tmp-js/`，
-断言 `app.js` 注册了 `App(`、五个页面各自注册了 `Page(`，并断言 emit 出的每个相对 `require` 都指向
+断言 `app.js` 注册了 `App(`、七个页面各自注册了 `Page(`，并断言 emit 出的每个相对 `require` 都指向
 **显式文件**（按微信加载器只追加 `.js`、不做目录 `index` 回退的规则严格解析，因此
 `import ... from "./protocol"` 这类目录导入会在这里失败），然后**删除**输出。
 因此 `miniprogramRoot` 内永远不会出现手工构建的陈旧 JS。

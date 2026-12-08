@@ -1,5 +1,12 @@
 import { listCliMembers } from "../cli/members.js";
-import { listConversations, getConversation, listMessages, type Conversation, type ConversationMessage } from "../cli/conversations.js";
+import {
+  listConversations,
+  getConversation,
+  listMessages,
+  listMessagesPageBefore,
+  type Conversation,
+  type ConversationMessage
+} from "../cli/conversations.js";
 import { getAdapterDefinition } from "../cli/adapters.js";
 import { BUTLERBUDDY_AGENT_ID } from "../cli/agentProfiles.js";
 import { listOverrides } from "../cli/store.js";
@@ -53,6 +60,25 @@ const safeText = (value: string, maxBytes = 8_192) => truncateUtf8Bytes(sanitize
 // the final reply text. Keep a generous safety ceiling above that so real coding turns
 // still project their reply text while pathological multi-megabyte blobs fail closed.
 const MAX_PERSISTED_STREAM_BYTES = 4 * 1024 * 1024;
+const MESSAGE_CURSOR_RE = /^before:(\d+):(.+)$/;
+
+function parseMessageCursor(cursor?: string): { beforeSequence: number; beforeCreatedAt: string } | undefined {
+  if (!cursor) return undefined;
+  const match = MESSAGE_CURSOR_RE.exec(cursor);
+  if (!match) return undefined;
+  const beforeSequence = Number.parseInt(match[1], 10);
+  const beforeCreatedAt = match[2];
+  if (!Number.isSafeInteger(beforeSequence) || beforeSequence <= 0 || beforeCreatedAt.length === 0 || beforeCreatedAt.length > 64) {
+    return undefined;
+  }
+  return { beforeSequence, beforeCreatedAt };
+}
+
+function formatMessageCursor(raw: ConversationMessage): string | null {
+  return raw.sequence !== undefined && Number.isSafeInteger(raw.sequence)
+    ? `before:${raw.sequence}:${raw.createdAt}`
+    : null;
+}
 
 function buildFolderToProjectIdMap(projects: readonly Project[]): Map<string, string> {
   const folderToProjectId = new Map<string, string>();
@@ -345,19 +371,26 @@ export class SnapshotService {
   messagePage(conversationId: string, cursor?: string, limit?: number): RemoteMethodResultMap["message.list"] | undefined {
     const conversation = getConversation(conversationId);
     if (!conversation) return undefined;
-    const allMessages = listMessages(conversationId);
-    const parsedStart = cursor ? Number.parseInt(cursor, 10) : 0;
-    const start = Number.isSafeInteger(parsedStart) && parsedStart >= 0 ? parsedStart : 0;
+    const parsedCursor = parseMessageCursor(cursor);
     const size = Math.max(1, Math.min(PAGE_MAX, limit ?? 50));
-    const candidates = allMessages.slice(start, start + size);
+    const { messages: candidates, hasMore: dbHasMore } = listMessagesPageBefore(conversationId, {
+      limit: size,
+      ...parsedCursor
+    });
 
     const icons = new Map(listOverrides().map(override => [override.id, override.icon]));
     const members = listCliMembers();
     const conversationAgent = projectAgentPresentation(conversation, icons);
+    const fittedRaw: ConversationMessage[] = [];
     const fittedItems: MessageSummary[] = [];
     const messageAgents: Record<string, AgentPresentation> = {};
     let usedBytes = Buffer.byteLength(
-      JSON.stringify({ items: [], nextCursor: "9999999999", conversationAgent, messageAgents: {} }),
+      JSON.stringify({
+        items: [],
+        nextCursor: "before:9999999999:9999-12-31T23:59:59.999Z",
+        conversationAgent,
+        messageAgents: {}
+      }),
       "utf8"
     );
 
@@ -383,15 +416,18 @@ export class SnapshotService {
         break;
       }
       usedBytes += itemBytes;
+      fittedRaw.push(raw);
       fittedItems.push(projected);
       if (authorPresentation) {
         messageAgents[raw.id] = authorPresentation;
       }
     }
 
-    const nextCursor = start + fittedItems.length < allMessages.length
-      ? String(start + fittedItems.length)
-      : null;
+    const truncatedByBudget = fittedRaw.length < candidates.length;
+    const hasMore = dbHasMore || truncatedByBudget;
+    const oldestRaw = fittedRaw[fittedRaw.length - 1];
+    const nextCursor = hasMore && oldestRaw ? formatMessageCursor(oldestRaw) : null;
+    fittedItems.reverse();
     return { items: fittedItems, nextCursor, conversationAgent, messageAgents };
   }
   tasks() {

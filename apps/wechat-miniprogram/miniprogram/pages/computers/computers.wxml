@@ -1,0 +1,187 @@
+<view class="theme-root theme--{{theme}}">
+<view class="page computers-page">
+  <view class="banner banner--{{banner.tone}} {{banner.floating ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}">
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{banner.label}}</view>
+      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
+    </view>
+    <button
+      class="btn btn--secondary btn--sm"
+      wx:if="{{banner.canReconnect}}"
+      bindtap="onReconnect"
+    >重连</button>
+  </view>
+
+  <view class="group-label">
+    <view class="computers-label">
+      <text>我的电脑</text>
+      <text class="mono" wx:if="{{computerCount > 0}}">{{computerCount}}</text>
+    </view>
+    <text
+      class="computers-manage-btn"
+      hover-class="row--hover"
+      wx:if="{{computerCount > 0 || canRevokeHost}}"
+      bindtap="onToggleManageComputers"
+    >{{manageComputersMode ? '完成' : '管理'}}</text>
+  </view>
+
+  <view class="card card--list">
+    <view class="row-list computers-rows" wx:if="{{computers.length}}">
+      <view
+        class="row computers-row {{!manageComputersMode && item.hostId !== selectedHostId ? 'row--tap' : ''}}"
+        hover-class="{{!manageComputersMode && item.hostId !== selectedHostId ? 'row--hover' : ''}}"
+        wx:for="{{computers}}"
+        wx:key="hostId"
+        data-id="{{item.hostId}}"
+        bindtap="onSelectComputer"
+        bindlongpress="onComputerLongPress"
+      >
+        <view class="dot {{item.hostId === selectedHostId && hasHost ? 'dot--' + hostTone : (item.online ? 'dot--ok' : 'dot--neutral')}}" />
+        <view class="row-main">
+          <view class="row-title">{{item.displayName}}</view>
+          <view class="row-subtitle" wx:if="{{item.hostId === selectedHostId && (hasHost || awaitingPairedHost)}}">{{hostSubtitle}}</view>
+          <view class="row-subtitle" wx:else>{{item.online ? '在线' : '离线'}}</view>
+        </view>
+        <button
+          class="computers-icon-btn computers-icon-btn--danger"
+          hover-class="row--hover"
+          wx:if="{{manageComputersMode}}"
+          disabled="{{revokeInFlight}}"
+          data-id="{{item.hostId}}"
+          aria-label="删除电脑"
+          catchtap="onDeleteComputer"
+        >
+          <image
+            class="computers-status-icon__img"
+            mode="aspectFit"
+            src="/assets/icons/computer-delete-{{theme}}.png"
+          />
+        </button>
+        <view
+          class="computers-status-icon computers-status-icon--ok"
+          wx:elif="{{item.hostId === selectedHostId}}"
+          aria-label="当前使用"
+        >
+          <image
+            class="computers-status-icon__img"
+            mode="aspectFit"
+            src="/assets/icons/computer-current-{{theme}}.png"
+          />
+        </view>
+        <view
+          class="computers-status-icon computers-status-icon--switch"
+          wx:else
+          aria-label="切换到此电脑"
+        >
+          <image
+            class="computers-status-icon__img"
+            mode="aspectFit"
+            src="/assets/icons/computer-switch-{{theme}}.png"
+          />
+        </view>
+      </view>
+    </view>
+
+    <view class="row-list computers-rows" wx:elif="{{selectedHostId || hasHost || computersLoading || !computersError}}">
+      <view
+        class="row computers-row"
+        wx:if="{{selectedHostId || hasHost}}"
+        data-id="{{canRevokeHost ? selectedHostId : ''}}"
+        bindlongpress="onComputerLongPress"
+      >
+        <view class="dot dot--{{hostTone}}" />
+        <view class="row-main">
+          <view class="row-title">{{currentComputerName || hostTitle}}</view>
+          <view class="row-subtitle">{{hostSubtitle}}</view>
+        </view>
+        <button
+          class="computers-icon-btn computers-icon-btn--danger"
+          hover-class="row--hover"
+          wx:if="{{manageComputersMode && canRevokeHost}}"
+          disabled="{{revokeInFlight}}"
+          data-id="{{selectedHostId}}"
+          aria-label="删除电脑"
+          catchtap="onDeleteComputer"
+        >
+          <image
+            class="computers-status-icon__img"
+            mode="aspectFit"
+            src="/assets/icons/computer-delete-{{theme}}.png"
+          />
+        </button>
+        <view
+          class="computers-status-icon computers-status-icon--{{hostTone}}"
+          wx:elif="{{hasHost}}"
+          aria-label="{{hostTone === 'ok' ? '在线' : '离线'}}"
+        >
+          <image
+            class="computers-status-icon__img"
+            mode="aspectFit"
+            src="/assets/icons/computer-{{hostTone === 'ok' ? 'current' : 'offline'}}-{{theme}}.png"
+          />
+        </view>
+        <button
+          class="computers-icon-btn"
+          hover-class="row--hover"
+          wx:elif="{{selectedHostId}}"
+          aria-label="重连"
+          bindtap="onReconnect"
+        >
+          <image
+            class="computers-status-icon__img"
+            mode="aspectFit"
+            src="/assets/icons/computer-reconnect-{{theme}}.png"
+          />
+        </button>
+      </view>
+      <view class="row computers-row computers-loading-row" wx:elif="{{computersLoading}}">
+        <view class="dot dot--ok dot--pulse" />
+        <text class="muted">正在加载电脑列表…</text>
+      </view>
+      <view class="row computers-row" wx:else>
+        <view class="row-main">
+          <view class="row-title">暂无电脑</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="computers-callout-wrap" wx:if="{{computersError}}">
+      <view class="callout callout--error computers-error-callout">
+        <text class="computers-error-callout__text">{{computersError}}</text>
+        <text
+          class="computers-error-callout__retry"
+          hover-class="row--hover"
+          bindtap="onReloadComputers"
+        >重试</text>
+      </view>
+    </view>
+
+    <view class="computers-callout-wrap" wx:if="{{hostStatusError}}">
+      <view class="callout callout--error">
+        <text>主机状态读取失败：{{hostStatusError}}</text>
+      </view>
+    </view>
+
+    <view class="computers-callout-wrap" wx:if="{{revokeNotice || revokeError}}">
+      <view class="callout {{revokeError ? 'callout--error' : 'callout--ok'}}">
+        <text>{{revokeError || revokeNotice}}</text>
+      </view>
+    </view>
+
+    <view
+      class="card-footer-action"
+      hover-class="row--hover"
+      wx:if="{{canOpenPairing}}"
+      bindtap="onOpenPairing"
+    >
+      <view class="icon-plus icon-plus--sm card-footer-action__icon" />
+      <text class="card-footer-action__text">连接新电脑</text>
+    </view>
+  </view>
+
+  <view class="computers-footnote" wx:if="{{computerCount > 0}}">
+    <text>{{manageComputersMode ? '点击右侧删除图标可解除电脑绑定，删除后需重新扫码配对' : '点击可切换当前电脑，点右上角「管理」或长按可删除'}}</text>
+  </view>
+</view>
+</view>

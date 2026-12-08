@@ -60,6 +60,12 @@
   min-width: 0;
 }
 
+.host-head .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .hero-badges {
   display: flex;
   align-items: center;
@@ -70,6 +76,7 @@
 .switch-pill {
   display: inline-flex;
   align-items: center;
+  gap: 8rpx;
   padding: 6rpx 16rpx;
   border-radius: 999rpx;
   font-size: 22rpx;
@@ -77,6 +84,18 @@
   color: var(--text-secondary);
   background: var(--bg-surface);
   border: 1rpx solid var(--border);
+}
+
+.switch-pill__chevron {
+  width: 9rpx;
+  height: 9rpx;
+  color: var(--text-muted);
+  transform: translateY(-2rpx) rotate(45deg);
+  transition: transform 0.2s ease;
+}
+
+.switch-pill__chevron--open {
+  transform: translateY(2rpx) rotate(-135deg);
 }
 
 .computer-picker {
@@ -89,6 +108,33 @@
 
 .computer-picker__row {
   padding: 16rpx 0;
+}
+
+.computer-picker__icon {
+  flex-shrink: 0;
+  width: 40rpx;
+  height: 40rpx;
+  border-radius: 999rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1rpx solid var(--border-subtle);
+  background: var(--neutral-bg);
+}
+
+.computer-picker__icon--ok {
+  background: var(--brand-bg);
+  border-color: var(--brand-border);
+}
+
+.computer-picker__icon--switch {
+  background: var(--neutral-bg);
+  border-color: var(--border-subtle);
+}
+
+.computer-picker__icon-img {
+  width: 22rpx;
+  height: 22rpx;
 }
 
 .kpi-strip {
@@ -141,6 +187,28 @@
   font-weight: 500;
 }
 
+.kpi-col--warn.kpi-col--tap .kpi-col__label {
+  color: var(--warn-text);
+}
+
+.kpi-col__label-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6rpx;
+  margin-top: 8rpx;
+}
+
+.kpi-col__label-row .kpi-col__label {
+  margin-top: 0;
+}
+
+.kpi-col__arrow {
+  width: 9rpx;
+  height: 9rpx;
+  color: var(--brand-text);
+}
+
 .hero-footer {
   display: flex;
   align-items: center;
@@ -157,8 +225,17 @@
 }
 
 .hero-footer__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
   font-size: 23rpx;
   font-weight: 600;
+  color: var(--brand-text);
+}
+
+.hero-footer__arrow {
+  width: 9rpx;
+  height: 9rpx;
   color: var(--brand-text);
 }
 
@@ -188,6 +265,12 @@
   font-size: 21rpx;
 }
 
+.usage-card__error {
+  margin-top: 12rpx;
+  padding: 14rpx 18rpx;
+  font-size: 22rpx;
+}
+
 .usage-provider {
   padding: 14rpx 0 18rpx;
   border-top: 1rpx solid var(--border-subtle);
@@ -197,7 +280,13 @@
   padding-bottom: 0;
 }
 
-.card-head + .usage-provider {
+.card-head + .usage-card__error {
+  margin-top: 12rpx;
+  padding: 14rpx 18rpx;
+  font-size: 22rpx;
+}
+
+.usage-provider {
   border-top: none;
 }
 
@@ -240,6 +329,36 @@
   align-items: flex-start;
 }
 
+.decision-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.decision-head__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.decision-row__title {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+.decision-row__subtitle {
+  margin-top: 6rpx;
+}
+
+.decision-head__arrow {
+  margin-top: 12rpx;
+  color: var(--warn-text);
+  opacity: 0.75;
+}
+
 .decision-actions {
   display: flex;
   flex-wrap: wrap;
@@ -277,40 +396,42 @@
 
 .idle-card {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  text-align: center;
-  padding: 44rpx 28rpx;
+  justify-content: space-between;
+  gap: 20rpx;
+  text-align: left;
+  padding: 24rpx 26rpx;
 }
 
-.idle-card__badge {
-  display: inline-flex;
+.idle-card__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.idle-card__heading {
+  display: flex;
   align-items: center;
-  gap: 8rpx;
-  padding: 6rpx 16rpx;
-  border-radius: 999rpx;
-  font-size: 21rpx;
-  font-weight: 500;
-  color: var(--brand-text);
-  background: var(--brand-bg);
+  gap: 10rpx;
 }
 
 .idle-card__title {
-  margin-top: 16rpx;
-  font-size: 32rpx;
+  margin-top: 0;
+  font-size: 28rpx;
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .idle-card__desc {
-  margin-top: 8rpx;
-  font-size: 24rpx;
+  margin-top: 4rpx;
+  font-size: 22rpx;
   color: var(--text-muted);
 }
 
 .idle-card__cta {
-  margin-top: 24rpx !important;
-  padding: 0 36rpx !important;
-  min-height: 68rpx !important;
-  font-size: 25rpx !important;
+  margin-top: 0 !important;
+  flex-shrink: 0;
+  padding: 0 26rpx !important;
+  min-height: 60rpx !important;
+  font-size: 23rpx !important;
 }

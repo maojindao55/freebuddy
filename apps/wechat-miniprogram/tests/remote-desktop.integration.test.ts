@@ -77,6 +77,7 @@ const CONVERSATION_PAGE = 50;
  */
 const SNAPSHOT_CONVERSATION_WINDOW = 50;
 const TARGET_CONVERSATION_INDEX = 0;
+const MESSAGE_PAGE = 20;
 const MESSAGE_COUNT = 55;
 /** A second conversation with its own messages: proves `message.list` is conversation-scoped. */
 const OTHER_CONVERSATION_INDEX = 10;
@@ -778,11 +779,12 @@ describe("three-end acceptance: mini program against a real Relay and a real des
         const newestWindow = await waitFor(
           () => {
             const data = chatPages.at(-1);
-            return data !== undefined && data.messages.length === CONVERSATION_PAGE ? data : null;
+            return data !== undefined && data.messages.length === MESSAGE_PAGE ? data : null;
           },
           15_000,
           "the first message window"
         );
+        const firstPageStart = MESSAGE_COUNT - MESSAGE_PAGE;
         assert.equal(newestWindow.title, conversationTitle(TARGET_CONVERSATION_INDEX));
         assert.equal(newestWindow.hasMore, true);
         assert.equal(newestWindow.loadOlderEnabled, true);
@@ -797,24 +799,29 @@ describe("three-end acceptance: mini program against a real Relay and a real des
             message.roleLabel
           ]),
           [
-            [messageId(0), messageContent(0), "我"],
-            [messageId(1), messageContent(1), "Three-end agent"]
+            [messageId(firstPageStart), messageContent(firstPageStart), "Three-end agent"],
+            [messageId(firstPageStart + 1), messageContent(firstPageStart + 1), "我"]
           ]
         );
         assert.equal(
-          newestWindow.messages[CONVERSATION_PAGE - 1].id,
-          messageId(CONVERSATION_PAGE - 1)
+          newestWindow.messages[MESSAGE_PAGE - 1].id,
+          messageId(MESSAGE_COUNT - 1)
         );
 
-        chat.loadOlder();
-        const fullThread = await waitFor(
-          () => {
-            const data = chatPages.at(-1);
-            return data !== undefined && data.messages.length === MESSAGE_COUNT ? data : null;
-          },
-          15_000,
-          "the older message page"
-        );
+        let fullThread = newestWindow;
+        while (fullThread.hasMore) {
+          const previousCount = fullThread.messages.length;
+          chat.loadOlder();
+          fullThread = await waitFor(
+            () => {
+              const data = chatPages.at(-1);
+              return data !== undefined && data.messages.length > previousCount && !data.loading ? data : null;
+            },
+            15_000,
+            "the older message page"
+          );
+        }
+        assert.equal(fullThread.messages.length, MESSAGE_COUNT);
         assert.equal(fullThread.hasMore, false);
         assert.equal(fullThread.loadedOlder, true);
         assert.equal(fullThread.messages[MESSAGE_COUNT - 1].id, messageId(MESSAGE_COUNT - 1));

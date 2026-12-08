@@ -1,4 +1,19 @@
-# Remote Host D3 POC
+# Remote Host
+
+## Current Scope
+
+> **Note:** The `Remote Host D3 POC`, `D4 read-only host`, and `M3 real Electron hidden-window acceptance` sections below are preserved as historical milestone records.
+
+This directory now implements the full desktop remote host stack:
+
+- **Cloud Remote & Pairing:** `cloudControl.ts`, `pairing.ts`, `credentials.ts` (`safeStorage`-backed host keys), and `relayClient.ts`.
+- **Headless Turn Execution & Write Control (M5):** `turnCoordinator.ts`, `turnWriteDispatcher.ts`, `turnWriteParams.ts`, and `writeRequestGuard.ts`.
+- **Desktop State & Run Sync:** `adminDispatcher.ts`, `snapshotService.ts`, `desktopRuns.ts`, `streamProjection.ts`, `hostStatusPublisher.ts`, `conversationModels.ts`, and `eventRingBuffer.ts`.
+- **Sleep Prevention & Cached Usage:** `sleepBlocker.ts` (keep desktop awake while connected + reconnect after wake) and `usageSummary.ts` (Codex / Antigravity quota summary with cached fallback on `expired_token`).
+
+## Historical Milestone Notes (D3 / D4 / M3)
+
+### Remote Host D3 POC
 
 This directory contains the D3 desktop host POC. It does not dispatch RPCs,
 persist remote payloads, or expose Electron IPC, shell, cwd, or environment

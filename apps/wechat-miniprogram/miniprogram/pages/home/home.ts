@@ -8,11 +8,11 @@
 import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
-import { createHomeController, type HomeController, type HomePageData } from "./controller";
+import { createHomeController, pickHomeRenderData, type HomeController, type HomeRenderData } from "./controller";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 import { EMPTY_USAGE_CARD } from "../../services/usageView";
 
-type PageData = HomePageData & ThemePageData & {
+type PageData = HomeRenderData & ThemePageData & {
   readonly showComputers: boolean;
 };
 
@@ -28,7 +28,6 @@ Page({
     pendingDecisionCount: 0,
     projectCount: 0,
     agentCount: 0,
-    terminalCount: 0,
     isIdleReady: false,
     awaitingPairedHost: false,
     banner: {
@@ -41,30 +40,21 @@ Page({
       terminal: true,
       floating: false
     },
-    environment: "",
     hasHost: false,
     hostTitle: "",
     hostSubtitle: "",
     hostTone: "neutral",
     remoteEnabled: false,
-    metrics: [],
-    projects: [],
     pendingDecisions: [],
     activeTasks: [],
     activeRuns: [],
     unreadConversations: [],
     hasPendingDecisions: false,
     canWrite: false,
-    credentialNotice: "",
-    isDevConnection: false,
     isDemoConnection: false,
     selectedHostId: "",
     canOpenPairing: false,
-    canRevokeHost: false,
     hostStatusError: null,
-    revokeInFlight: false,
-    revokeNotice: "",
-    revokeError: "",
     usage: EMPTY_USAGE_CARD
   } as PageData,
 
@@ -85,7 +75,7 @@ Page({
       listComputers: () => listWeChatComputers(session.auth, pairingClient),
       preloadConversations: true,
       loadUsage: true,
-      setData: (data) => this.setData(data)
+      setData: (data) => this.setData(pickHomeRenderData(data))
     });
   },
 
@@ -96,6 +86,9 @@ Page({
   },
 
   onHide() {
+    if (this.data.showComputers) {
+      this.setData({ showComputers: false });
+    }
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
@@ -123,6 +116,10 @@ Page({
     this.controller?.openSettings();
   },
 
+  onOpenComputers(_event: DatasetEventLike) {
+    this.controller?.openComputers();
+  },
+
   onOpenPairing(_event: DatasetEventLike) {
     this.controller?.openPairing();
   },
@@ -147,6 +144,18 @@ Page({
 
   onOpenTask(event: DatasetEventLike) {
     this.controller?.openTaskConversation(event?.currentTarget?.dataset?.taskId);
+  },
+
+  onOpenDecision(event: DatasetEventLike) {
+    this.controller?.openDecisionConversation(event?.currentTarget?.dataset?.id);
+  },
+
+  onTapRunningKpi(_event: DatasetEventLike) {
+    this.controller?.focusActiveRuns();
+  },
+
+  onTapDecisionsKpi(_event: DatasetEventLike) {
+    this.controller?.focusPendingDecisions();
   },
 
   onMarkAllRead() {

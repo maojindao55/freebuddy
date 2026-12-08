@@ -37,7 +37,7 @@ export interface UsageProviderView {
   readonly expanded: boolean;
   readonly expandable: boolean;
   readonly expandHint: string;
-  /** Non-empty when the provider has no usable windows (expired login, read failure). */
+  /** Non-empty when the provider has a status notice (e.g. pending credential refresh or read failure). */
   readonly notice: string;
   /** The primary summary window (prefers 5h, falling back to shortest window, ties broken by lowest remaining percent), shown while collapsed. */
   readonly summary: UsageRowView | null;
@@ -50,6 +50,7 @@ export interface UsageCardView {
   readonly loading: boolean;
   readonly providers: readonly UsageProviderView[];
   readonly updatedText: string;
+  readonly error: string;
 }
 
 export interface UsagePillView {
@@ -60,7 +61,7 @@ export interface UsagePillView {
   readonly updatedText: string;
 }
 
-export const EMPTY_USAGE_CARD: UsageCardView = { visible: false, loading: false, providers: [], updatedText: "" };
+export const EMPTY_USAGE_CARD: UsageCardView = { visible: false, loading: false, providers: [], updatedText: "", error: "" };
 
 const PROVIDER_NAMES: Record<UsageProviderId, string> = { codex: "Codex", antigravity: "Antigravity" };
 const GROUP_LABELS: Record<string, string> = {
@@ -122,15 +123,24 @@ function formatResetClock(value: string | undefined, nowMs: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hhmm}`;
 }
 
-function rowOf(window: UsageWindow, index: number, nowMs: number): UsageRowView {
-  const resetClock = formatResetClock(window.resetAt, nowMs);
+function rowOf(window: UsageWindow, index: number, nowMs: number, expired = false): UsageRowView {
+  let resetText = "";
+  if (window.resetAt) {
+    const parsed = Date.parse(window.resetAt);
+    if (expired && !Number.isNaN(parsed) && parsed <= nowMs) {
+      resetText = "上次周期已过，待刷新";
+    } else {
+      const resetClock = formatResetClock(window.resetAt, nowMs);
+      resetText = resetClock ? `${resetClock} 重置` : "";
+    }
+  }
   return {
     key: `${window.group ?? ""}:${window.windowSeconds}:${index}`,
     label: windowLabel(window.windowSeconds),
     leftText: `剩余 ${percentText(window.leftPercent)}%`,
     leftPercent: window.leftPercent,
     tone: toneOf(window.leftPercent),
-    resetText: resetClock ? `${resetClock} 重置` : ""
+    resetText
   };
 }
 
@@ -161,7 +171,8 @@ function providerView(
   nowMs: number,
   failedAgentIcons?: ReadonlySet<string>
 ): UsageProviderView {
-  const rows = provider.windows.map((window, index) => ({ window, row: rowOf(window, index, nowMs) }));
+  const isExpired = provider.status === "expired";
+  const rows = provider.windows.map((window, index) => ({ window, row: rowOf(window, index, nowMs, isExpired) }));
   const groups: { key: string; label: string; rows: UsageRowView[] }[] = [];
   for (const { window, row } of rows) {
     const key = window.group ?? "";
@@ -180,11 +191,13 @@ function providerView(
   const expiryClock = formatResetClock(credits?.nextExpiresAt, nowMs);
   const creditsExpiry = expiryClock ? ` · 下次 ${expiryClock} 过期` : "";
   const creditsText = credits ? `重置次数 ${credits.available} 可用 / ${credits.total} 总计${creditsExpiry}` : "";
+  const hasCachedExpired = isExpired && rows.length > 0;
   let notice = "";
-  if (provider.status === "expired") notice = "登录已过期，请在电脑上重新登录";
+  if (hasCachedExpired) notice = "凭据待刷新，发起对话后自动更新（以下为上次缓存）";
+  else if (isExpired) notice = "凭据待刷新，发起对话或在电脑重新登录后更新";
   else if (provider.status !== "ok") notice = "暂时无法读取用量";
   else if (rows.length === 0) notice = "暂无用量数据";
-  const expandable = notice === "" && (rows.length > 1 || creditsText.length > 0);
+  const expandable = (provider.status === "ok" || hasCachedExpired) && (rows.length > 1 || creditsText.length > 0);
   const expanded = expandable && requestedExpanded;
   const expandHint = !expandable ? "" : rows.length > 1 ? `共 ${rows.length} 项` : "含重置次数";
   const iconKey = inferAgentIconKey(provider.provider) ?? "";
@@ -237,13 +250,30 @@ export function buildUsageCardView(
   failedAgentIcons?: ReadonlySet<string>
 ): UsageCardView {
   const summary = state.summary;
-  if (!summary) return EMPTY_USAGE_CARD;
+  if (!summary) {
+    if (state.failed && !state.unsupported) {
+      return {
+        visible: true,
+        loading: state.loading,
+        providers: [],
+        updatedText: "",
+        error: "暂时无法读取 Agent 用量，请点击刷新重试"
+      };
+    }
+    return EMPTY_USAGE_CARD;
+  }
   const providers = summary.providers
     .filter((provider) => provider.status !== "not_signed_in")
     .map((provider) => providerView(provider, expanded.has(provider.provider), nowMs, failedAgentIcons));
   return providers.length === 0
     ? EMPTY_USAGE_CARD
-    : { visible: true, loading: state.loading, providers, updatedText: updatedText(summary.fetchedAt, nowMs) };
+    : {
+        visible: true,
+        loading: state.loading,
+        providers,
+        updatedText: updatedText(summary.fetchedAt, nowMs),
+        error: state.failed ? "上次刷新失败，当前显示缓存数据" : ""
+      };
 }
 
 /** The pill appears for a conversation whose agent draws from a signed-in or expired provider. */
@@ -262,15 +292,6 @@ export function buildUsagePillView(
   if (!provider) return null;
   const detail = providerView(provider, true, nowMs, failedAgentIcons);
   const updated = updatedText(summary.fetchedAt, nowMs);
-  if (provider.status === "expired") {
-    return {
-      text: `${detail.name} 登录已过期`,
-      tone: "error",
-      loading: state.loading,
-      detail,
-      updatedText: updated
-    };
-  }
   const groupNames = detail.groups.map((group) => group.key).filter(Boolean);
   const matchedGroup = detail.groups.length > 1 && modelName ? matchGroupName(groupNames, modelName) : undefined;
   const candidateWindows = matchedGroup
@@ -280,6 +301,25 @@ export function buildUsagePillView(
     candidateWindows.length > 0 ? candidateWindows : provider.windows,
     (window) => window
   );
+  if (provider.status === "expired") {
+    if (!primary) {
+      return {
+        text: `${detail.name} 凭据待刷新`,
+        tone: "warn",
+        loading: state.loading,
+        detail,
+        updatedText: updated
+      };
+    }
+    const prefix = detail.groups.length > 1 && primary.group ? `${compactGroupLabel(primary.group)} ` : "";
+    return {
+      text: `${prefix}${windowShortLabel(primary.windowSeconds)} 剩 ${percentText(primary.leftPercent)}% · 待刷新`,
+      tone: primary.leftPercent <= 0 ? "error" : "warn",
+      loading: state.loading,
+      detail,
+      updatedText: updated
+    };
+  }
   if (!primary) return null;
   const prefix = detail.groups.length > 1 && primary.group ? `${compactGroupLabel(primary.group)} ` : "";
   return {

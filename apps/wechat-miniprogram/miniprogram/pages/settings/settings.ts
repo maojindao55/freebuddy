@@ -9,7 +9,6 @@ import { getAppSession } from "../../services/appSession";
 import { attachPageTheme, getThemeStore, normalizeThemePreference, type ThemePageData } from "../../services/theme";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 import { createProfileClient } from "../../services/profileClient";
-import { EMPTY_USAGE_CARD } from "../../services/usageView";
 import { createSettingsController, type SettingsController, type SettingsPageData } from "./controller";
 
 type PageData = SettingsPageData & ThemePageData & {
@@ -28,14 +27,11 @@ Page({
     computerCount: 0,
     needsRelogin: false,
     canOpenDevConnect: false,
+    manageComputersMode: false,
     computers: [],
     currentComputerName: "",
-    activeRunCount: 0,
-    pendingDecisionCount: 0,
-    projectCount: 0,
-    agentCount: 0,
-    terminalCount: 0,
-    isIdleReady: false,
+    computersLoading: false,
+    computersError: "",
     awaitingPairedHost: false,
     banner: {
       status: "signedOut",
@@ -52,16 +48,6 @@ Page({
     hostTitle: "",
     hostSubtitle: "",
     hostTone: "neutral",
-    remoteEnabled: false,
-    metrics: [],
-    projects: [],
-    pendingDecisions: [],
-    activeTasks: [],
-    activeRuns: [],
-    unreadConversations: [],
-    hasPendingDecisions: false,
-    canWrite: false,
-    credentialNotice: "",
     isDevConnection: false,
     isDemoConnection: false,
     selectedHostId: "",
@@ -71,7 +57,6 @@ Page({
     revokeInFlight: false,
     revokeNotice: "",
     revokeError: "",
-    usage: EMPTY_USAGE_CARD,
     canEditProfile: false,
     profileNickname: "",
     profileAvatarUrl: "",
@@ -131,12 +116,8 @@ Page({
     this.controller?.reconnect();
   },
 
-  onSelectComputer(event: DatasetEventLike) {
-    this.controller?.selectComputer(event.currentTarget?.dataset?.id);
-  },
-
-  onOpenPairing(_event: DatasetEventLike) {
-    this.controller?.openPairing();
+  onOpenComputers(_event: DatasetEventLike) {
+    this.controller?.openComputers();
   },
 
   onSelectTheme(event: DatasetEventLike) {
@@ -150,10 +131,6 @@ Page({
 
   onOpenDevConnect(_event: DatasetEventLike) {
     this.controller?.openDevConnect();
-  },
-
-  onComputerLongPress(event: DatasetEventLike) {
-    void this.controller?.deleteComputer(event.currentTarget?.dataset?.id);
   },
 
   onLogout(_event: DatasetEventLike) {

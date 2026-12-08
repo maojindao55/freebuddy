@@ -14,81 +14,28 @@
   </view>
 
   <view class="group-label">
-    <view class="settings-computer-label">
-      <text>我的电脑</text>
-      <text class="mono" wx:if="{{computerCount > 0}}">{{computerCount}}</text>
-    </view>
-    <text class="settings-computer-hint" wx:if="{{computerCount > 0 || canRevokeHost}}">长按电脑可删除</text>
+    <text>我的电脑</text>
   </view>
 
   <view class="card card--list">
-    <view class="row-list settings-rows" wx:if="{{computers.length}}">
-      <view
-        class="row settings-row {{item.hostId === selectedHostId ? '' : 'row--tap'}}"
-        hover-class="{{item.hostId === selectedHostId ? '' : 'row--hover'}}"
-        wx:for="{{computers}}"
-        wx:key="hostId"
-        data-id="{{item.hostId}}"
-        bindtap="onSelectComputer"
-        bindlongpress="onComputerLongPress"
-      >
-        <view class="dot {{item.online ? 'dot--ok' : 'dot--neutral'}}" />
-        <view class="row-main">
-          <view class="row-title">{{item.displayName}}</view>
-          <view class="row-subtitle" wx:if="{{item.hostId === selectedHostId && hasHost}}">当前使用 · {{hostSubtitle}}</view>
-          <view class="row-subtitle" wx:else>{{item.hostId === selectedHostId ? '当前使用 · ' : ''}}{{item.online ? '在线' : '离线'}}</view>
-        </view>
-        <view class="badge badge--ok" wx:if="{{item.hostId === selectedHostId}}">当前</view>
-        <text class="settings-action-hint" wx:else>切换</text>
-      </view>
-    </view>
-
-    <view class="row-list settings-rows" wx:else>
-      <view
-        class="row settings-row"
-        wx:if="{{selectedHostId || hasHost}}"
-        data-id="{{canRevokeHost ? selectedHostId : ''}}"
-        bindlongpress="onComputerLongPress"
-      >
-        <view class="dot dot--{{hostTone}}" />
-        <view class="row-main">
-          <view class="row-title">{{currentComputerName || hostTitle}}</view>
-          <view class="row-subtitle">{{hostSubtitle}}</view>
-        </view>
-        <view class="badge badge--{{hostTone}}" wx:if="{{hasHost}}">{{hostTone === 'ok' ? '在线' : '离线'}}</view>
-        <button
-          class="btn btn--secondary btn--sm"
-          wx:elif="{{selectedHostId}}"
-          bindtap="onReconnect"
-        >重连</button>
-      </view>
-      <view class="row settings-row" wx:else>
-        <view class="row-main">
-          <view class="row-title">暂无电脑</view>
-        </view>
-      </view>
-    </view>
-
-    <view class="settings-callout-wrap" wx:if="{{hostStatusError}}">
-      <view class="callout callout--error">
-        <text>主机状态读取失败：{{hostStatusError}}</text>
-      </view>
-    </view>
-
-    <view class="settings-callout-wrap" wx:if="{{revokeNotice || revokeError}}">
-      <view class="callout {{revokeError ? 'callout--error' : 'callout--ok'}}">
-        <text>{{revokeError || revokeNotice}}</text>
-      </view>
-    </view>
-
     <view
-      class="card-footer-action"
-      hover-class="row--hover"
-      wx:if="{{canOpenPairing}}"
-      bindtap="onOpenPairing"
+      class="settings-computer-entry"
+      hover-class="account-row--hover"
+      bindtap="onOpenComputers"
     >
-      <view class="icon-plus icon-plus--sm card-footer-action__icon" />
-      <text class="card-footer-action__text">连接新电脑</text>
+      <view class="dot dot--{{selectedHostId || hasHost ? hostTone : 'neutral'}}" />
+      <view class="row-main">
+        <view class="row-title">{{currentComputerName || (hasHost ? hostTitle : selectedHostId ? '等待电脑连接' : '暂无电脑')}}</view>
+        <view class="row-subtitle" wx:if="{{hasHost || awaitingPairedHost}}">{{hostSubtitle}}</view>
+        <view class="row-subtitle" wx:elif="{{computersLoading}}">正在加载电脑列表…</view>
+        <view class="row-subtitle" wx:elif="{{computersError}}">{{computersError}}</view>
+        <view class="row-subtitle" wx:elif="{{computerCount > 0}}">共 {{computerCount}} 台电脑 · 点击管理或切换</view>
+        <view class="row-subtitle" wx:else>{{canOpenPairing ? '点击扫码连接新电脑' : '查看当前主机连接状态'}}</view>
+      </view>
+      <view class="settings-computer-entry__right">
+        <text class="settings-computer-entry__count" wx:if="{{computerCount > 0}}">{{computerCount}} 台</text>
+        <view class="icon-chevron icon-chevron--right account-row__arrow" />
+      </view>
     </view>
   </view>
 

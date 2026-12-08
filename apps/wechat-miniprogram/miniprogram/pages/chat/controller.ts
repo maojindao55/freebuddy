@@ -71,6 +71,7 @@ export interface ChatController {
   onDenyDecision(decisionId: unknown, kind: unknown): void;
   onConfirmDecision(decisionId: unknown): void;
   onAgentAvatarError(iconKey: unknown): void;
+  onToggleMessageExpand(messageId: unknown): void;
   onOpenUsage(): void;
   onRefreshUsage(): void;
   onCloseUsage(): void;
@@ -113,6 +114,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeUsage: (() => void) | null = null;
   let usageSheetOpen = false;
   const failedAgentIcons = new Set<string>();
+  const expandedMessageIds = new Set<string>();
   let modelPicker = EMPTY_MODEL_PICKER;
   let modelHostId = connection.getHostId();
   let modelOperation = 0;
@@ -145,6 +147,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         decisionState: (decisionId) => connection.actions.decisionState(decisionId),
         agents: connection.stores.host.getState().agents,
         failedAgentIcons,
+        expandedMessageIds,
         isWechatAdmin: options.isWechatAdmin?.() === true,
         isDemo: options.isDemo?.() === true
       }
@@ -608,6 +611,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     onAgentAvatarError(iconKey) {
       if (!started || !isAgentIconKey(iconKey) || failedAgentIcons.has(iconKey)) return;
       failedAgentIcons.add(iconKey);
+      render();
+    },
+
+    onToggleMessageExpand(messageId) {
+      if (!started || typeof messageId !== "string" || messageId.length === 0) return;
+      const target = build().messages.find((item) => item.id === messageId && item.expandable === true);
+      if (!target) return;
+      if (expandedMessageIds.has(messageId)) {
+        expandedMessageIds.delete(messageId);
+      } else {
+        expandedMessageIds.add(messageId);
+      }
       render();
     },
 

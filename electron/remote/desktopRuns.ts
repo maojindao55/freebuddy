@@ -5,6 +5,7 @@ import { cancelConversationSend } from "../cli/messageQueue.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
 import { broadcastEvent } from "../eventBus.js";
 import { projectRemoteStreamItems } from "./streamProjection.js";
+import { invalidateUsageSummaryCache } from "./usageSummary.js";
 
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_RECENT_ENTRIES = 64;
@@ -75,6 +76,7 @@ function finalizeDesktopRun(record: DesktopRunRecord): void {
   activeByRunId.delete(record.runId);
   if (record.terminalPublished) return;
   record.terminalPublished = true;
+  invalidateUsageSummaryCache();
 
   if (record.stopped) {
     broadcastEvent("remote-run://stopped", {

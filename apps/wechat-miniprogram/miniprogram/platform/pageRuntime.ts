@@ -39,6 +39,7 @@ export interface PageRuntime {
   switchTab(url: string): void;
   setTabBarBadge?(index: number, count: number): void;
   scrollToBottom?(options?: ScrollToBottomOptions): void;
+  scrollToSelector?(selector: string): void;
   showToast(options: ToastOptions): void;
   showConfirm(options: ConfirmOptions): Promise<boolean>;
   stopPullDownRefresh(): void;
@@ -75,7 +76,12 @@ export interface WxPageLike {
     index: number;
     fail?: (error: { errMsg: string }) => void;
   }): void;
-  pageScrollTo?(option: { scrollTop: number; duration?: number; fail?: (error: { errMsg: string }) => void }): void;
+  pageScrollTo?(option: {
+    scrollTop?: number;
+    selector?: string;
+    duration?: number;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
   showToast(option: { title: string; icon?: string; duration?: number }): void;
   showModal(option: {
     title?: string;
@@ -160,6 +166,14 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
         scrollTop: 999999,
         duration: options?.immediate ? 0 : 120,
         fail: () => undefined,
+      });
+    },
+
+    scrollToSelector(selector) {
+      host.pageScrollTo?.({
+        selector,
+        duration: 220,
+        fail: () => undefined
       });
     },
 

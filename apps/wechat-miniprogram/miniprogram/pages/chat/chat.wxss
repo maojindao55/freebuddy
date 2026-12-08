@@ -19,8 +19,8 @@
   min-width: 0;
   height: 100%;
   margin: 0;
-  padding: 0 8rpx 0 28rpx;
-  gap: 6rpx;
+  padding: 0 8rpx 0 18rpx;
+  gap: 2rpx;
   background: transparent;
   color: var(--text-primary);
 }
@@ -31,11 +31,8 @@
 
 .chat-header__back-icon {
   flex-shrink: 0;
-  width: 18rpx;
-  height: 18rpx;
-  border: solid currentColor;
-  border-width: 0 0 3.5rpx 3.5rpx;
-  transform: translateX(4rpx) rotate(45deg);
+  width: 44rpx;
+  height: 44rpx;
 }
 
 .chat-header__title {
@@ -450,9 +447,32 @@
   to { opacity: 1; }
 }
 
+.msg__footer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8rpx;
+  margin-top: 12rpx;
+}
+
+.msg__expand {
+  margin: 0;
+  padding: 6rpx 20rpx;
+  font-size: 24rpx;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--brand-text);
+  background: var(--brand-bg-subtle);
+  border: 1rpx solid var(--brand-border);
+  border-radius: 999rpx;
+}
+
+.msg__expand::after {
+  border: none;
+}
+
 .msg__truncated {
   display: block;
-  margin-top: 10rpx;
   font-size: 21rpx;
   color: var(--warn-text);
 }

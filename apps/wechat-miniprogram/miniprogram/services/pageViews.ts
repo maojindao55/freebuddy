@@ -38,6 +38,7 @@ export const ROUTES = {
   home: "/pages/home/home",
   conversations: "/pages/conversations/conversations",
   settings: "/pages/settings/settings",
+  computers: "/pages/computers/computers",
   chat: "/pages/chat/chat"
 } as const;
 
@@ -878,6 +879,7 @@ interface ChatAgentView {
 export interface ChatMessageView {
   readonly id: string;
   readonly renderKey: string;
+  readonly anchorId?: string;
   readonly role: MessageSummary["role"];
   readonly roleLabel: string;
   readonly agent?: ChatAgentView;
@@ -886,6 +888,10 @@ export interface ChatMessageView {
   readonly running?: boolean;
   readonly waiting?: boolean;
   readonly truncated: boolean;
+  readonly collapsed?: boolean;
+  readonly expandable?: boolean;
+  readonly expandLabel?: string;
+  readonly clippedByClient?: boolean;
   readonly at: string;
 }
 
@@ -956,6 +962,7 @@ export interface ChatRuntimeContext {
   readonly decisionState: (decisionId: RemoteId) => DecisionActionState | null;
   readonly agents?: readonly AgentSummary[];
   readonly failedAgentIcons?: ReadonlySet<string>;
+  readonly expandedMessageIds?: ReadonlySet<string>;
   readonly isWechatAdmin?: boolean;
   readonly isDemo?: boolean;
 }
@@ -1015,6 +1022,47 @@ export const EMPTY_MESSAGES_NONE = "该会话还没有消息。";
 
 /** Bounded so a single huge message cannot make the page unresponsive. */
 export const MAX_MESSAGE_RENDER_CHARS = 4_000;
+export const MAX_EXPANDED_MESSAGE_CHARS = 20_000;
+export const COLLAPSE_HISTORY_CHARS = 1_200;
+export const COLLAPSE_HISTORY_LINES = 24;
+export const COLLAPSED_PREVIEW_CHARS = 900;
+export const COLLAPSED_PREVIEW_LINES = 18;
+
+function cleanMessageText(content: unknown): string {
+  return String(content ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+}
+
+function sanitizeAnchorId(renderKey: string): string {
+  return renderKey.replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+function countLines(text: string): number {
+  if (text.length === 0) return 0;
+  let lines = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) lines += 1;
+  }
+  return lines;
+}
+
+function collapsePreviewText(cleanText: string): string {
+  const lines = cleanText.split("\n");
+  let preview = lines.length > COLLAPSED_PREVIEW_LINES ? lines.slice(0, COLLAPSED_PREVIEW_LINES).join("\n") : cleanText;
+  if (preview.length > COLLAPSED_PREVIEW_CHARS) {
+    preview = preview.slice(0, COLLAPSED_PREVIEW_CHARS);
+  }
+  preview = preview.trimEnd();
+  let fenceCount = 0;
+  for (const line of preview.split("\n")) {
+    if (line.trimStart().startsWith("```")) fenceCount += 1;
+  }
+  if (fenceCount % 2 === 1) {
+    return `${preview}\n\`\`\`\n…`;
+  }
+  return `${preview}…`;
+}
 
 /**
  * Plain-text rendering.
@@ -1024,9 +1072,7 @@ export const MAX_MESSAGE_RENDER_CHARS = 4_000;
  * is text, and the WXML binds it as text.
  */
 export function renderMessageText(content: unknown, max: number = MAX_MESSAGE_RENDER_CHARS): string {
-  const text = String(content ?? "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+  const text = cleanMessageText(content);
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
@@ -1194,16 +1240,74 @@ export function buildChatView(
   const replyMessageId = run && (replyText || hasStoredReply || waitingForReply)
     ? storedReply?.messageId ?? `live/${run.runId}` : null;
 
-  const claimedRunKeys = new Set<string>();
-  const messages: ChatMessageView[] = [];
-  for (const message of thread.items) {
-    // Never the raw value: control characters are removed and the length is bounded.
-    const text = message === storedReply ? replyText : renderMessageText(message.content);
+  const cleanStoredFull = cleanMessageText(storedReply?.content);
+  const replyCleanFull = run?.status !== "running" && hasStoredReply && cleanStoredFull.length > replyText.length
+    ? cleanStoredFull
+    : cleanMessageText(replyText);
+
+  const preparedItems = thread.items.map((message) => {
+    const cleanFull = message === storedReply ? replyCleanFull : cleanMessageText(message.content);
     const waiting = message === storedReply && waitingForReply;
     const truncated = message.truncated === true;
-    if (message.role === "assistant" && !waiting && !truncated && !text.trim()) {
+    const isRunning = message === storedReply && run?.status === "running";
+    const visible = !(message.role === "assistant" && !waiting && !truncated && !cleanFull.trim());
+    return { message, cleanFull, waiting, truncated, isRunning, visible };
+  });
+  let lastVisibleIndex = -1;
+  for (let i = preparedItems.length - 1; i >= 0; i -= 1) {
+    if (preparedItems[i].visible) {
+      lastVisibleIndex = i;
+      break;
+    }
+  }
+  const hasTrailingLiveBubble = Boolean(run && !storedReply && replyMessageId) || waitingForStart;
+
+  const claimedRunKeys = new Set<string>();
+  const messages: ChatMessageView[] = [];
+  for (let idx = 0; idx < preparedItems.length; idx += 1) {
+    const { message, cleanFull, waiting, truncated, isRunning, visible } = preparedItems[idx];
+    if (!visible) {
       continue;
     }
+    const isLatest = !hasTrailingLiveBubble && idx === lastVisibleIndex;
+    let text: string;
+    let collapsed = false;
+    let expandable = false;
+    let expandLabel = "";
+    let clippedByClient = false;
+
+    if (isRunning) {
+      text = replyText;
+    } else {
+      const isHistoryLong =
+        !isLatest &&
+        (cleanFull.length > COLLAPSE_HISTORY_CHARS || countLines(cleanFull) > COLLAPSE_HISTORY_LINES);
+      const isOverDefaultCap = cleanFull.length > MAX_MESSAGE_RENDER_CHARS;
+      expandable = isHistoryLong || isOverDefaultCap;
+      if (!expandable) {
+        text = cleanFull;
+      } else {
+        const isExpanded = runtime?.expandedMessageIds?.has(message.messageId) === true;
+        if (!isExpanded) {
+          text = isHistoryLong
+            ? collapsePreviewText(cleanFull)
+            : renderMessageText(cleanFull, MAX_MESSAGE_RENDER_CHARS);
+          collapsed = true;
+          expandLabel =
+            cleanFull.length > MAX_EXPANDED_MESSAGE_CHARS
+              ? "展开更多内容"
+              : isHistoryLong
+                ? "展开全文"
+                : "展开完整内容";
+        } else {
+          clippedByClient = cleanFull.length > MAX_EXPANDED_MESSAGE_CHARS;
+          text = clippedByClient ? renderMessageText(cleanFull, MAX_EXPANDED_MESSAGE_CHARS) : cleanFull;
+          collapsed = false;
+          expandLabel = "收起";
+        }
+      }
+    }
+
     const agent = message.role === "assistant" ? chatAgentView(
       thread.messageAgents?.get(message.messageId) ??
         (run && message === storedReply ? agentForRun(run, thread, runtime?.agents) : thread.conversationAgent),
@@ -1223,14 +1327,19 @@ export function buildChatView(
     messages.push({
       id: message.messageId,
       renderKey,
+      anchorId: sanitizeAnchorId(renderKey),
       role: message.role,
       roleLabel: agent?.name ?? roleLabelOf(message.role),
       ...(agent ? { agent } : {}),
       text,
       blocks: parseMarkdown(text),
-      running: message === storedReply && run?.status === "running",
+      running: isRunning,
       waiting,
       truncated,
+      collapsed,
+      expandable,
+      expandLabel,
+      clippedByClient,
       at: formatClock(message.createdAt)
     });
   }
@@ -1241,6 +1350,7 @@ export function buildChatView(
     messages.push({
       id: replyMessageId,
       renderKey,
+      anchorId: sanitizeAnchorId(renderKey),
       role: "assistant",
       roleLabel: agent.name,
       agent,
@@ -1249,6 +1359,10 @@ export function buildChatView(
       running: run.status === "running",
       waiting: waitingForReply,
       truncated: false,
+      collapsed: false,
+      expandable: false,
+      expandLabel: "",
+      clippedByClient: false,
       at: ""
     });
   }
@@ -1258,6 +1372,7 @@ export function buildChatView(
     messages.push({
       id: pendingId,
       renderKey: pendingId,
+      anchorId: sanitizeAnchorId(pendingId),
       role: "assistant",
       roleLabel: agent.name,
       agent,
@@ -1266,6 +1381,10 @@ export function buildChatView(
       running: true,
       waiting: true,
       truncated: false,
+      collapsed: false,
+      expandable: false,
+      expandLabel: "",
+      clippedByClient: false,
       at: ""
     });
   }

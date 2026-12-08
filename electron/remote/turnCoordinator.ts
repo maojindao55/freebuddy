@@ -31,6 +31,7 @@ import { getAdapterDefinition, type CLIAdapterId } from "../cli/adapters.js";
 import type { DecisionSummary, RunSummary } from "@freebuddy/protocol/remote";
 import { sanitizeRemoteSummaryText } from "./streamProjection.js";
 import { getMemberDefaultModel } from "./conversationModels.js";
+import { invalidateUsageSummaryCache } from "./usageSummary.js";
 import type { CliEventSink } from "../cli/runtime.js";
 import type { CliEvent, CliRunArgs } from "../cli/runtimeShared.js";
 import {
@@ -872,6 +873,7 @@ export class RemoteTurnCoordinator {
   private publishTerminal(turn: ActiveTurn, error: string | undefined, done: Extract<CliEvent, { type: "done" }>): void {
     if (turn.terminalPublished) return;
     turn.terminalPublished = true;
+    invalidateUsageSummaryCache();
     if (error) {
       const errorItem: CliStreamItem = { kind: "error", message: error, terminal: true };
       try { turn.onEvent?.({ type: "error", message: error }, this.eventMeta(turn, [errorItem])); } catch { /* consumer disconnected */ }

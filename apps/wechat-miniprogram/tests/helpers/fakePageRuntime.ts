@@ -10,6 +10,7 @@ export interface RecordedRuntime extends PageRuntime {
   readonly relaunches: readonly string[];
   readonly tabSwitches: readonly string[];
   readonly tabBadges: ReadonlyArray<{ readonly index: number; readonly count: number }>;
+  readonly scrolledSelectors: readonly string[];
   readonly confirms: readonly ConfirmOptions[];
   pullDownStops(): number;
   scrollToBottomCount(): number;
@@ -24,6 +25,7 @@ export function createRecordingPageRuntime(): RecordedRuntime {
   const relaunches: string[] = [];
   const tabSwitches: string[] = [];
   const tabBadges: Array<{ index: number; count: number }> = [];
+  const scrolledSelectors: string[] = [];
   const confirms: ConfirmOptions[] = [];
   let pullDownStopCount = 0;
   let scrollBottomCount = 0;
@@ -36,6 +38,7 @@ export function createRecordingPageRuntime(): RecordedRuntime {
     relaunches,
     tabSwitches,
     tabBadges,
+    scrolledSelectors,
     confirms,
 
     get toasts() {
@@ -72,6 +75,10 @@ export function createRecordingPageRuntime(): RecordedRuntime {
 
     scrollToBottom() {
       scrollBottomCount += 1;
+    },
+
+    scrollToSelector(selector) {
+      scrolledSelectors.push(selector);
     },
 
     showToast(options) {

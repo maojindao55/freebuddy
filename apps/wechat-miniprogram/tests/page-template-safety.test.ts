@@ -77,6 +77,7 @@ describe("declared pages are complete", () => {
       "pages/pairing/pairing",
       "pages/conversations/conversations",
       "pages/settings/settings",
+      "pages/computers/computers",
       "pages/chat/chat"
     ]) {
       assert.ok(PAGES.includes(expected), `app.json 未声明 ${expected}`);
@@ -116,6 +117,20 @@ describe("declared pages are complete", () => {
     assert.ok(!afterAdd.includes("chevron"), "项目 + 按钮右侧不得再放折叠箭头");
 
     const homeWxml = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    for (const arrow of ["›", "▸", "▾", "▴"]) {
+      assert.ok(!homeWxml.includes(arrow), `概览页不得使用粗糙文本箭头字符 ${arrow}`);
+    }
+    assert.ok(homeWxml.includes("onOpenDecision"), "概览页待审批卡片应支持点击跳转会话");
+    assert.ok(homeWxml.includes("onTapRunningKpi"), "概览页运行中 KPI 应支持点击定位");
+    assert.ok(homeWxml.includes("onTapDecisionsKpi"), "概览页待审批 KPI 应支持点击定位");
+    assert.ok(homeWxml.includes("computer-current-"), "概览页选电脑弹窗应使用当前电脑图标");
+    assert.ok(homeWxml.includes("computer-switch-"), "概览页选电脑弹窗应使用切换电脑图标");
+    assert.ok(homeWxml.includes("usage-card__error"), "概览页用量卡片应支持展示读取失败提示");
+    assert.ok(
+      homeWxml.indexOf("usage-card") < homeWxml.indexOf("idle-card"),
+      "概览页 Agent 用量卡片应位于空闲提示之上"
+    );
+    assert.ok(homeWxml.includes("onOpenComputers"), "概览页管理电脑应推入独立电脑管理二级页");
     const activeRunsBlock = homeWxml.match(/wx:if="\{\{activeRuns\.length\}\}">([\s\S]*?)<\/block>/)?.[1] ?? "";
     assert.ok(activeRunsBlock.includes("conv-row__avatar"), "概览页运行中的会话应与会话列表一致展示 Agent 头像");
     assert.ok(!activeRunsBlock.includes("›"), "概览页运行中的会话行不得使用粗糙文本箭头字符");
@@ -129,11 +144,29 @@ describe("declared pages are complete", () => {
         assert.ok(existsSync(shield), `缺少账号安全图标 ${shield}`);
       }
     }
+    for (const icon of ["computer-current", "computer-switch", "computer-offline", "computer-reconnect", "computer-delete"]) {
+      for (const theme of ["light", "dark"]) {
+        const asset = join(MP_ROOT, "assets", "icons", `${icon}-${theme}.png`);
+        assert.ok(existsSync(asset), `缺少电脑状态图标 ${asset}`);
+      }
+    }
     const settingsWxml = read(join(MP_ROOT, "pages", "settings", "settings.wxml"));
     assert.ok(settingsWxml.includes("account-shield-icon"), "我的页账号安全模块应展示盾牌状态图标");
+    assert.ok(settingsWxml.includes("onOpenComputers"), "我的页应提供进入独立电脑管理二级页的入口");
     assert.ok(settingsWxml.includes("account-logout-card"), "退出登录应独立成危险操作卡片");
     assert.ok(!settingsWxml.includes("连接设置"), "我的页已涵盖电脑管理与退出登录，不应再展示重复的连接设置入口");
     assert.ok(!settingsWxml.includes("›"), "我的页不得使用粗糙文本箭头字符");
+
+    const computersWxml = read(join(MP_ROOT, "pages", "computers", "computers.wxml"));
+    for (const arrow of ["›", "▸", "▾", "▴"]) {
+      assert.ok(!computersWxml.includes(arrow), `电脑管理页不得使用粗糙文本箭头字符 ${arrow}`);
+    }
+    assert.ok(computersWxml.includes("computers-status-icon"), "电脑管理列表应使用图标展示当前与切换状态");
+    assert.ok(computersWxml.includes("computer-current-"), "电脑管理列表应引用当前电脑图标");
+    assert.ok(computersWxml.includes("computer-switch-"), "电脑管理列表应引用切换电脑图标");
+    assert.ok(computersWxml.includes("computer-delete-"), "电脑管理页管理模式应引用删除电脑图标");
+    assert.ok(computersWxml.includes("onToggleManageComputers"), "电脑管理页应提供管理模式开关");
+    assert.ok(computersWxml.includes("onReloadComputers"), "电脑管理页应提供加载失败重试入口");
 
     assert.ok(existsSync(join(MP_ROOT, "assets", "icons", "brand-app-icon.png")), "缺少未登录页品牌图标 brand-app-icon.png");
     for (const icon of ["welcome-chat", "welcome-approval", "welcome-scan"]) {
@@ -198,6 +231,11 @@ describe("templates have no HTML or scheme execution surface", () => {
     const header = wxml.slice(wxml.indexOf('<view class="chat-header"'), wxml.indexOf('<view class="page chat-page"'));
     assert.match(header, /class="chat-header__title">\{\{title\b/);
     assert.match(header, /<button\s[^>]*wx:if="\{\{canSend\}\}"[^>]*disabled="\{\{!canPickModel\}\}"[^>]*bindtap="onOpenModelPicker"/);
+    for (const theme of ["light", "dark"]) {
+      const asset = join(MP_ROOT, "assets", "icons", `nav-back-${theme}.png`);
+      assert.ok(existsSync(asset), `缺少顶部返回图标 ${asset}`);
+    }
+    assert.ok(header.includes("nav-back-"), "自定义导航栏应使用统一的返回箭头图标");
     const config = JSON.parse(read(join(MP_ROOT, "pages", "chat", "chat.json")));
     assert.equal(config.navigationStyle, "custom");
   });

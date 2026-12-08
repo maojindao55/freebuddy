@@ -490,7 +490,9 @@ if [ ! -f /opt/freebuddy-m4/deploy/Caddyfile ]; then
 fi
 chmod 0700 /opt/freebuddy-m4
 if ! id -u freebuddy-deploy >/dev/null 2>&1; then
-  useradd --create-home --shell /usr/sbin/nologin freebuddy-deploy
+  # /usr/sbin/nologin rejects every SSH session, including forced commands.
+  # The deploy job must be able to upload the bundle before sudo.
+  useradd --create-home --shell /bin/bash freebuddy-deploy
 fi
 install -d -m 0700 -o freebuddy-deploy -g freebuddy-deploy /home/freebuddy-deploy/.ssh /home/freebuddy-deploy/relay-deploy
 touch /home/freebuddy-deploy/.ssh/authorized_keys

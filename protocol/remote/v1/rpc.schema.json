@@ -156,6 +156,25 @@
           "if": {
             "properties": {
               "method": {
+                "const": "conversation.digest"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/conversation.schema.json#/$defs/conversation.digest.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "message.list"
               }
             },

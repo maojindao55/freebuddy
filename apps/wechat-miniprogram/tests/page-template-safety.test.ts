@@ -224,6 +224,8 @@ describe("templates have no HTML or scheme execution surface", () => {
     assert.equal((wxml.match(/bindtap="onSend"/g) ?? []).length, 1);
     assert.equal((wxml.match(/bindtap="onStopRun"/g) ?? []).length, 1);
     assert.ok(wxml.includes("加载更早消息"));
+    assert.ok(wxml.includes("digest-rail"), "会话页应包含左侧微刻度尺需求目录入口");
+    assert.ok(wxml.includes("onSelectDigestTopic"), "需求目录弹窗应绑定固定条目选择处理函数");
   });
 
   test("the custom chat header contains the conversation title and gated model picker", () => {

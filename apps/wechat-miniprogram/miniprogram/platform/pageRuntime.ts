@@ -40,6 +40,7 @@ export interface PageRuntime {
   setTabBarBadge?(index: number, count: number): void;
   scrollToBottom?(options?: ScrollToBottomOptions): void;
   scrollToSelector?(selector: string): void;
+  vibrateShort?(): void;
   showToast(options: ToastOptions): void;
   showConfirm(options: ConfirmOptions): Promise<boolean>;
   stopPullDownRefresh(): void;
@@ -80,6 +81,10 @@ export interface WxPageLike {
     scrollTop?: number;
     selector?: string;
     duration?: number;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  vibrateShort?(option?: {
+    type?: "heavy" | "medium" | "light";
     fail?: (error: { errMsg: string }) => void;
   }): void;
   showToast(option: { title: string; icon?: string; duration?: number }): void;
@@ -175,6 +180,14 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
         duration: 220,
         fail: () => undefined
       });
+    },
+
+    vibrateShort() {
+      try {
+        host.vibrateShort?.({ type: "light", fail: () => undefined });
+      } catch {
+        // Best-effort haptic tick feedback.
+      }
     },
 
     showToast(options) {

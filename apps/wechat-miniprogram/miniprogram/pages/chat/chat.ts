@@ -16,7 +16,32 @@ import { getAppSession } from "../../services/appSession";
 import { readConversationId, ROUTES } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createChatDataFlusher, type ChatDataFlusher } from "./chatPatch";
-import { createChatController, EMPTY_MODEL_PICKER, type ChatController, type ChatPageData } from "./controller";
+import {
+  createChatController,
+  EMPTY_DIGEST_RAIL,
+  EMPTY_DIGEST_SHEET,
+  EMPTY_MODEL_PICKER,
+  type ChatController,
+  type ChatPageData
+} from "./controller";
+
+interface TouchPointLike {
+  readonly clientX?: number;
+  readonly clientY?: number;
+}
+
+interface TouchEventLike {
+  readonly touches?: readonly TouchPointLike[];
+  readonly changedTouches?: readonly TouchPointLike[];
+}
+
+function readTouchPoint(event: TouchEventLike | undefined): { clientX: number; clientY: number } | null {
+  const point = event?.touches?.[0] ?? event?.changedTouches?.[0];
+  if (!point || typeof point.clientX !== "number" || typeof point.clientY !== "number") {
+    return null;
+  }
+  return { clientX: point.clientX, clientY: point.clientY };
+}
 
 function readViewportHeight(): number {
   const window = wx.getWindowInfo?.() ?? wx.getSystemInfoSync();
@@ -77,6 +102,9 @@ Page({
     decisions: [],
     usagePill: null,
     usageSheetOpen: false,
+    digestRail: EMPTY_DIGEST_RAIL,
+    digestSheet: EMPTY_DIGEST_SHEET,
+    highlightedMessageId: "",
     headerInsets: { top: 0, height: 44, right: 104 }
   } as ChatPageData & ThemePageData & { headerInsets: ReturnType<typeof readHeaderInsets> },
 
@@ -87,8 +115,21 @@ Page({
   lastScrollTop: 0,
   lastAutoScrollAt: 0,
   lastBottomCheckAt: 0,
+  lastActiveCheckAt: 0,
   viewportHeight: 667,
   pendingOlderAnchor: null as { anchorId: string; beforeTop: number } | null,
+  pendingJumpAnchorId: null as string | null,
+  jumpPatchPending: false,
+  topicAnchors: [] as Array<{ topicIndex: number; docTop: number }>,
+  lastAnchorMeasureKey: "",
+  railTouch: {
+    mode: "idle" as "idle" | "pending" | "scrub" | "cancelled",
+    startX: 0,
+    startY: 0,
+    railRect: null as { right: number; top: number; height: number } | null,
+    holdTimer: null as ReturnType<typeof setTimeout> | null,
+    lastScrubIndex: null as number | null
+  },
 
   captureOlderAnchor() {
     if (!this.data.loadOlderEnabled || !this.data.messages.length) {
@@ -145,6 +186,111 @@ Page({
     });
   },
 
+  scrollToPendingJumpAnchorIfNeeded() {
+    const anchorId = this.pendingJumpAnchorId;
+    if (!anchorId) return;
+    this.pendingJumpAnchorId = null;
+    if (typeof wx === "undefined" || typeof wx.createSelectorQuery !== "function") {
+      return;
+    }
+    const headerOffset = this.data.headerInsets.top + this.data.headerInsets.height + 12;
+    const query = wx.createSelectorQuery().in(this);
+    query.select(`#msg-${anchorId}`).boundingClientRect();
+    query.selectViewport().scrollOffset();
+    query.exec((results) => {
+      const rect = Array.isArray(results) ? (results[0] as { top?: number } | null) : null;
+      const viewport = Array.isArray(results) ? (results[1] as { scrollTop?: number } | null) : null;
+      if (
+        rect &&
+        viewport &&
+        typeof rect.top === "number" &&
+        typeof viewport.scrollTop === "number"
+      ) {
+        const scrollTop = Math.max(0, Math.round(viewport.scrollTop + rect.top - headerOffset));
+        this.autoFollow = false;
+        this.lastAutoScrollAt = Date.now();
+        wx.pageScrollTo?.({ scrollTop, duration: 220, fail: () => undefined });
+      }
+    });
+  },
+
+  requestJumpToAnchor(anchorId: string) {
+    this.autoFollow = false;
+    this.pendingJumpAnchorId = anchorId;
+    this.flusher?.flushNow();
+    if (!this.jumpPatchPending && this.pendingJumpAnchorId === anchorId) {
+      this.scrollToPendingJumpAnchorIfNeeded();
+    }
+  },
+
+  scheduleTopicAnchorMeasure() {
+    if (!this.data.digestRail.visible || typeof wx === "undefined" || typeof wx.createSelectorQuery !== "function") {
+      this.topicAnchors = [];
+      this.lastAnchorMeasureKey = "";
+      return;
+    }
+    const msgs = this.data.messages;
+    const topics = this.data.digestSheet.topics;
+    const expandedCount = msgs.reduce((acc, item) => acc + (item.expandable && !item.collapsed ? 1 : 0), 0);
+    const sig = `${msgs.length}:${msgs[0]?.id ?? ""}:${msgs[msgs.length - 1]?.id ?? ""}:${topics.length}:${expandedCount}`;
+    if (sig === this.lastAnchorMeasureKey) return;
+    this.lastAnchorMeasureKey = sig;
+
+    const anchorByMessageId = new Map<string, string>();
+    for (const msg of msgs) {
+      if (msg.anchorId) {
+        anchorByMessageId.set(msg.id, msg.anchorId);
+      }
+    }
+    const targets: Array<{ topicIndex: number; anchorId: string }> = [];
+    for (const topic of topics) {
+      const anchorId = anchorByMessageId.get(topic.startMessageId);
+      if (anchorId) {
+        targets.push({ topicIndex: topic.index, anchorId });
+      }
+    }
+    if (targets.length === 0) {
+      this.topicAnchors = [];
+      return;
+    }
+
+    const query = wx.createSelectorQuery().in(this);
+    for (const target of targets) {
+      query.select(`#msg-${target.anchorId}`).boundingClientRect();
+    }
+    query.selectViewport().scrollOffset();
+    query.exec((results) => {
+      if (!Array.isArray(results) || results.length !== targets.length + 1) return;
+      const viewport = results[targets.length] as { scrollTop?: number } | null;
+      const scrollTop = typeof viewport?.scrollTop === "number" ? viewport.scrollTop : 0;
+      const anchors: Array<{ topicIndex: number; docTop: number }> = [];
+      for (let i = 0; i < targets.length; i += 1) {
+        const rect = results[i] as { top?: number } | null;
+        if (rect && typeof rect.top === "number") {
+          anchors.push({ topicIndex: targets[i].topicIndex, docTop: rect.top + scrollTop });
+        }
+      }
+      this.topicAnchors = anchors;
+    });
+  },
+
+  clearRailHoldTimer() {
+    if (this.railTouch.holdTimer !== null) {
+      clearTimeout(this.railTouch.holdTimer);
+      this.railTouch.holdTimer = null;
+    }
+  },
+
+  topicIndexFromY(clientY: number): number {
+    const total = this.data.digestRail.totalTopics;
+    const rect = this.railTouch.railRect;
+    if (total <= 1 || !rect || rect.height <= 0) {
+      return Math.max(0, total - 1);
+    }
+    const ratio = Math.max(0, Math.min(0.9999, (clientY - rect.top) / rect.height));
+    return Math.min(total - 1, Math.floor(ratio * total));
+  },
+
   onLoad(query: Record<string, unknown>) {
     this.viewportHeight = readViewportHeight();
     this.setData({ headerInsets: readHeaderInsets() });
@@ -159,8 +305,12 @@ Page({
     const baseRuntime = getPageRuntime();
     this.flusher = createChatDataFlusher({
       applyPatch: (patch, onCommitted) => {
+        this.jumpPatchPending = true;
         this.setData(patch, () => {
+          this.jumpPatchPending = false;
           this.restoreOlderAnchorIfNeeded();
+          this.scrollToPendingJumpAnchorIfNeeded();
+          this.scheduleTopicAnchorMeasure();
           onCommitted?.();
         });
       },
@@ -191,7 +341,8 @@ Page({
       isDemo: () => session.auth.getState().mode === "demo",
       runtime: chatRuntime,
       conversationId,
-      setData: (data) => this.flusher?.push(data)
+      setData: (data) => this.flusher?.push(data),
+      onScrollToAnchor: (anchorId) => this.requestJumpToAnchor(anchorId)
     });
   },
 
@@ -226,6 +377,19 @@ Page({
       }
     }
     this.lastScrollTop = scrollTop;
+    if (this.topicAnchors.length > 0 && now - this.lastActiveCheckAt >= 180 && now - this.lastAutoScrollAt > 350) {
+      this.lastActiveCheckAt = now;
+      const probeY = scrollTop + this.data.headerInsets.top + this.data.headerInsets.height + 120;
+      let bestIndex = this.topicAnchors[0].topicIndex;
+      for (const anchor of this.topicAnchors) {
+        if (anchor.docTop <= probeY) {
+          bestIndex = anchor.topicIndex;
+        } else {
+          break;
+        }
+      }
+      this.controller?.setActiveTopicIndex(bestIndex);
+    }
   },
 
   onBack() {
@@ -235,7 +399,14 @@ Page({
   },
 
   onHide() {
+    this.clearRailHoldTimer();
+    this.railTouch.mode = "idle";
+    this.railTouch.lastScrubIndex = null;
     this.pendingOlderAnchor = null;
+    this.pendingJumpAnchorId = null;
+    this.jumpPatchPending = false;
+    this.lastAnchorMeasureKey = "";
+    this.topicAnchors = [];
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
@@ -243,7 +414,14 @@ Page({
   },
 
   onUnload() {
+    this.clearRailHoldTimer();
+    this.railTouch.mode = "idle";
+    this.railTouch.lastScrubIndex = null;
     this.pendingOlderAnchor = null;
+    this.pendingJumpAnchorId = null;
+    this.jumpPatchPending = false;
+    this.lastAnchorMeasureKey = "";
+    this.topicAnchors = [];
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
@@ -321,5 +499,112 @@ Page({
 
   onCloseUsage() {
     this.controller?.onCloseUsage();
+  },
+
+  onOpenDigest() {
+    this.controller?.onOpenDigest();
+  },
+
+  onCloseDigest() {
+    this.controller?.onCloseDigest();
+  },
+
+  onSelectDigestTopic(event: DatasetEventLike) {
+    this.controller?.onSelectDigestTopic(event?.currentTarget?.dataset?.id);
+  },
+
+  onDigestRailTouchStart(event: TouchEventLike) {
+    this.clearRailHoldTimer();
+    const point = readTouchPoint(event);
+    if (!point || !this.data.digestRail.visible) {
+      this.railTouch.mode = "idle";
+      return;
+    }
+    this.railTouch.mode = "pending";
+    this.railTouch.startX = point.clientX;
+    this.railTouch.startY = point.clientY;
+    this.railTouch.lastScrubIndex = null;
+
+    if (typeof wx !== "undefined" && typeof wx.createSelectorQuery === "function") {
+      wx.createSelectorQuery()
+        .in(this)
+        .select(".digest-rail")
+        .boundingClientRect((rect) => {
+          if (rect && typeof rect.top === "number" && typeof rect.height === "number" && typeof rect.right === "number") {
+            this.railTouch.railRect = { right: rect.right, top: rect.top, height: rect.height };
+          }
+        })
+        .exec();
+    }
+
+    this.railTouch.holdTimer = setTimeout(() => {
+      this.railTouch.holdTimer = null;
+      if (this.railTouch.mode !== "pending") return;
+      this.railTouch.mode = "scrub";
+      const idx = this.topicIndexFromY(this.railTouch.startY);
+      this.railTouch.lastScrubIndex = idx;
+      this.controller?.onScrubDigest(idx);
+    }, 140);
+  },
+
+  onDigestRailTouchMove(event: TouchEventLike) {
+    const point = readTouchPoint(event);
+    if (!point) return;
+
+    if (this.railTouch.mode === "pending") {
+      const dx = point.clientX - this.railTouch.startX;
+      const dy = point.clientY - this.railTouch.startY;
+      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy)) {
+        this.clearRailHoldTimer();
+        this.railTouch.mode = "cancelled";
+        return;
+      }
+      if (Math.abs(dy) > 10) {
+        this.clearRailHoldTimer();
+        this.railTouch.mode = "scrub";
+      } else {
+        return;
+      }
+    }
+
+    if (this.railTouch.mode !== "scrub") return;
+
+    const cancelRight = (this.railTouch.railRect?.right ?? this.railTouch.startX) + 72;
+    if (point.clientX > cancelRight) {
+      if (this.railTouch.lastScrubIndex !== null) {
+        this.railTouch.lastScrubIndex = null;
+        this.controller?.onScrubDigest(null);
+      }
+      return;
+    }
+
+    const idx = this.topicIndexFromY(point.clientY);
+    if (idx !== this.railTouch.lastScrubIndex) {
+      this.railTouch.lastScrubIndex = idx;
+      this.controller?.onScrubDigest(idx);
+    }
+  },
+
+  onDigestRailTouchEnd() {
+    this.clearRailHoldTimer();
+    const mode = this.railTouch.mode;
+    const commitIndex = this.railTouch.lastScrubIndex;
+    this.railTouch.mode = "idle";
+    this.railTouch.lastScrubIndex = null;
+    if (mode === "pending") {
+      this.controller?.onOpenDigest();
+    } else if (mode === "scrub") {
+      this.controller?.onCommitScrubDigest(commitIndex);
+    }
+  },
+
+  onDigestRailTouchCancel() {
+    this.clearRailHoldTimer();
+    const wasScrub = this.railTouch.mode === "scrub";
+    this.railTouch.mode = "idle";
+    this.railTouch.lastScrubIndex = null;
+    if (wasScrub) {
+      this.controller?.onScrubDigest(null);
+    }
   }
 });

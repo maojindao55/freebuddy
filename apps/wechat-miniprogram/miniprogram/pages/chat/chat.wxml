@@ -123,7 +123,7 @@
 
   <view class="stream" wx:if="{{messages.length}}">
     <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="renderKey" id="msg-{{item.anchorId}}">
-      <view class="msg msg--{{item.role}}">
+      <view class="msg msg--{{item.role}} {{highlightedMessageId === item.id ? 'msg--jump-highlight' : ''}}">
         <view class="msg__meta">
           <template wx:if="{{item.agent}}" is="agentAvatar" data="{{agent: item.agent}}" />
           <text class="msg__role">{{item.roleLabel}}</text>
@@ -317,6 +317,88 @@
         <template is="usageDetail" data="{{provider: usagePill.detail}}" />
       </scroll-view>
       <text class="usage-sheet__updated" wx:if="{{usagePill.updatedText}}">{{usagePill.updatedText}}</text>
+    </view>
+  </view>
+
+  <view
+    class="digest-rail {{digestRail.scrubbing ? 'digest-rail--scrubbing' : ''}}"
+    wx:if="{{digestRail.visible && !digestSheet.open}}"
+    role="button"
+    aria-label="需求目录，点击查看全部，按住上下拖动快速预览"
+    bindtouchstart="onDigestRailTouchStart"
+    catchtouchmove="onDigestRailTouchMove"
+    bindtouchend="onDigestRailTouchEnd"
+    bindtouchcancel="onDigestRailTouchCancel"
+  >
+    <view
+      wx:for="{{digestRail.ticks}}"
+      wx:key="topicId"
+      class="digest-rail__tick digest-rail__tick--{{item.scale}} {{item.isActive && !digestRail.scrubbing ? 'digest-rail__tick--current' : ''}}"
+    />
+  </view>
+
+  <view class="digest-preview" wx:if="{{digestRail.preview}}">
+    <view class="digest-preview__head">
+      <view class="digest-dot digest-dot--{{digestRail.preview.status}}" />
+      <text class="digest-preview__title">{{digestRail.preview.title}}</text>
+      <text class="digest-preview__index mono">{{digestRail.preview.indexLabel}}</text>
+    </view>
+    <text class="digest-preview__summary" wx:if="{{digestRail.preview.summary}}">{{digestRail.preview.summary}}</text>
+    <view class="digest-preview__meta" wx:if="{{digestRail.preview.turnLabel || digestRail.preview.filesText || digestRail.preview.status !== 'done'}}">
+      <text class="digest-preview__status digest-preview__status--{{digestRail.preview.status}}" wx:if="{{digestRail.preview.status !== 'done'}}">{{digestRail.preview.statusLabel}}</text>
+      <text class="digest-preview__turns" wx:if="{{digestRail.preview.turnLabel}}">{{digestRail.preview.turnLabel}}</text>
+      <text class="digest-preview__files mono" wx:if="{{digestRail.preview.filesText}}">{{digestRail.preview.filesText}}</text>
+    </view>
+  </view>
+
+  <view class="model-picker" wx:if="{{digestSheet.open}}">
+    <view class="model-picker__backdrop" bindtap="onCloseDigest" />
+    <view class="model-picker__panel digest-sheet__panel">
+      <view class="model-picker__header">
+        <view class="digest-sheet__title">
+          <text>{{digestSheet.title}}</text>
+          <text class="digest-sheet__count mono">{{digestSheet.count}}</text>
+          <view class="badge {{digestSheet.isLlm ? 'badge--ok' : 'badge--muted'}} digest-sheet__source">
+            <view class="conv-spinner conv-spinner--sm" wx:if="{{digestSheet.isBusy}}" aria-hidden="true" />
+            <text>{{digestSheet.sourceLabel}}</text>
+          </view>
+        </view>
+        <view
+          class="digest-sheet__close"
+          hover-class="digest-sheet__close--hover"
+          hover-stay-time="80"
+          role="button"
+          aria-label="关闭需求目录"
+          bindtap="onCloseDigest"
+        >
+          <view class="icon-close" aria-hidden="true" />
+        </view>
+      </view>
+      <scroll-view class="digest-sheet__body" scroll-y="{{true}}">
+        <view class="digest-sheet__list">
+          <view
+            wx:for="{{digestSheet.topics}}"
+            wx:key="topicId"
+            class="digest-item {{item.isCurrent ? 'digest-item--current' : ''}}"
+            hover-class="digest-item--hover"
+            hover-stay-time="80"
+            role="button"
+            data-id="{{item.topicId}}"
+            bindtap="onSelectDigestTopic"
+          >
+            <view class="digest-item__head">
+              <view class="digest-dot digest-dot--{{item.status}}" />
+              <text class="digest-item__title">{{item.title}}</text>
+              <text class="digest-item__turns" wx:if="{{item.turnLabel}}">{{item.turnLabel}}</text>
+              <text class="digest-item__jumping" wx:if="{{digestSheet.jumpingTopicId === item.topicId}}">定位中…</text>
+              <text class="digest-item__status digest-item__status--{{item.status}}" wx:elif="{{item.status !== 'done'}}">{{item.statusLabel}}</text>
+            </view>
+            <text class="digest-item__summary" wx:if="{{item.summary}}">{{item.summary}}</text>
+            <text class="digest-item__files mono" wx:if="{{item.filesText}}">{{item.filesText}}</text>
+          </view>
+        </view>
+      </scroll-view>
+      <text class="digest-sheet__hint" wx:if="{{digestSheet.hint}}">{{digestSheet.hint}}</text>
     </view>
   </view>
 

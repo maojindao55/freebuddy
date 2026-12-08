@@ -19,8 +19,13 @@ import {
   exceedsChunkLimit,
   type AgentPresentation,
   type AgentSummary,
+  type ConversationDigestSource,
+  type ConversationDigestStatus,
+  type ConversationDigestSummary,
+  type ConversationDigestTopic,
   type ConversationModel,
   type ConversationSummary,
+  type ConversationTopicStatus,
   type ConversationUnreadInfo,
   type DecisionSummary,
   type HostStatus,
@@ -138,6 +143,91 @@ export function pickUsageSummary(value: unknown): UsageSummary | null {
   const fetchedAt = timestamp(value.fetchedAt);
   if (fetchedAt === null) return null;
   return { fetchedAt, providers: pickArray(value.providers, pickUsageProvider).slice(0, 8) as UsageProvider[] };
+}
+
+function cleanSingleLine(value: unknown, maxChars: number): string {
+  const raw = text(value)?.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  return Array.from(raw).slice(0, maxChars).join("");
+}
+
+function pickConversationDigestTopic(value: unknown): ConversationDigestTopic | null {
+  if (!isRecord(value)) return null;
+  const topicId = id(value.topicId);
+  const startMessageId = id(value.startMessageId);
+  const endMessageId = id(value.endMessageId);
+  const status = oneOf(value.status, ["open", "done", "blocked", "abandoned"] as readonly ConversationTopicStatus[]);
+  const source = oneOf(value.source, ["rule", "llm"] as readonly ConversationDigestSource[]);
+  const updatedAt = timestamp(value.updatedAt);
+  const title = cleanSingleLine(value.title, 160);
+  if (
+    topicId === null ||
+    startMessageId === null ||
+    endMessageId === null ||
+    status === null ||
+    source === null ||
+    updatedAt === null ||
+    !title
+  ) {
+    return null;
+  }
+  const summary = cleanSingleLine(value.summary, 480);
+  const rawTurn = count(value.turnCount);
+  if (rawTurn === null || rawTurn < 1 || rawTurn > 999) return null;
+  const rawFiles = list(value.files);
+  const files: string[] = [];
+  if (rawFiles) {
+    for (const entry of rawFiles.slice(0, 15)) {
+      const cleaned = cleanSingleLine(entry, 160);
+      if (cleaned) files.push(cleaned);
+    }
+  }
+  return {
+    topicId,
+    title,
+    summary,
+    status,
+    source,
+    startMessageId,
+    endMessageId,
+    turnCount: rawTurn,
+    files,
+    updatedAt
+  };
+}
+
+/** Whitelists and bounds `conversation.digest` fields; rejects missing required metadata. */
+export function pickConversationDigest(value: unknown): ConversationDigestSummary | null {
+  if (!isRecord(value)) return null;
+  const conversationId = id(value.conversationId);
+  const source = oneOf(value.source, ["rule", "llm"] as readonly ConversationDigestSource[]);
+  const status = oneOf(value.status, ["idle", "queued", "running", "ready", "error"] as readonly ConversationDigestStatus[]);
+  const topicCount = count(value.topicCount);
+  const updatedAt = timestamp(value.updatedAt);
+  if (
+    conversationId === null ||
+    source === null ||
+    status === null ||
+    topicCount === null ||
+    topicCount > 500 ||
+    updatedAt === null ||
+    list(value.topics) === null
+  ) {
+    return null;
+  }
+  const overallSummary = cleanSingleLine(value.overallSummary, 320);
+  const error = cleanSingleLine(value.error, 120);
+  const topics = pickArray(value.topics, pickConversationDigestTopic).slice(0, 50) as ConversationDigestTopic[];
+  return {
+    conversationId,
+    ...(overallSummary ? { overallSummary } : {}),
+    source,
+    status,
+    topicCount,
+    topics,
+    ...(error ? { error } : {}),
+    updatedAt
+  };
 }
 
 function pickArray<T>(value: unknown, pick: (item: unknown) => T | null): readonly T[] {

@@ -69,6 +69,7 @@ export const READ_REMOTE_METHODS = [
   "conversation.list",
   "conversation.get",
   "conversation.models",
+  "conversation.digest",
   "message.list",
   "task.list",
   "task.readLog",
@@ -184,6 +185,34 @@ export interface ConversationSummary {
 export interface ConversationModel {
   modelId: RemoteId;
   name: string;
+}
+
+export type ConversationDigestStatus = "idle" | "queued" | "running" | "ready" | "error";
+export type ConversationDigestSource = "rule" | "llm";
+export type ConversationTopicStatus = "open" | "done" | "blocked" | "abandoned";
+
+export interface ConversationDigestTopic {
+  topicId: RemoteId;
+  title: string;
+  summary: string;
+  status: ConversationTopicStatus;
+  source: ConversationDigestSource;
+  startMessageId: RemoteId;
+  endMessageId: RemoteId;
+  turnCount: number;
+  files: string[];
+  updatedAt: RemoteTimestamp;
+}
+
+export interface ConversationDigestSummary {
+  conversationId: RemoteId;
+  overallSummary?: string;
+  source: ConversationDigestSource;
+  status: ConversationDigestStatus;
+  topicCount: number;
+  topics: ConversationDigestTopic[];
+  error?: string;
+  updatedAt: RemoteTimestamp;
 }
 
 export interface MessageSummary {
@@ -406,6 +435,7 @@ export interface RemoteMethodParamsMap {
   "conversation.list": RemotePageParams & { projectId?: RemoteId };
   "conversation.get": { conversationId: RemoteId };
   "conversation.models": { conversationId: RemoteId };
+  "conversation.digest": { conversationId: RemoteId };
   "message.list": RemotePageParams & { conversationId: RemoteId };
   "task.list": RemotePageParams & { projectId?: RemoteId; conversationId?: RemoteId };
   "task.readLog": RemotePageParams & { taskId: RemoteId };
@@ -443,6 +473,7 @@ export interface RemoteMethodResultMap {
   "conversation.list": ConversationPageResult;
   "conversation.get": ConversationSummary;
   "conversation.models": { models: ConversationModel[]; current?: ConversationModel };
+  "conversation.digest": ConversationDigestSummary;
   "message.list": MessagePageResult;
   "task.list": RemotePageResult<TaskSummary>;
   "task.readLog": RemotePageResult<TaskLogItem>;
@@ -517,6 +548,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "conversation.list": [],
   "conversation.get": [],
   "conversation.models": [],
+  "conversation.digest": [],
   "message.list": [],
   "task.list": [],
   "task.readLog": [],

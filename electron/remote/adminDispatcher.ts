@@ -4,6 +4,7 @@ import { runAsCaller } from "../cli/callerContext.js";
 import { REMOTE_PROTOCOL_VERSION, READ_REMOTE_METHODS, isRemoteMethod, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame, type RemoteMethod, type RemoteMethodResultMap } from "@freebuddy/protocol/remote";
 import { SnapshotService } from "./snapshotService.js";
 import { listConversationModels } from "./conversationModels.js";
+import { readRemoteConversationDigest } from "./conversationDigest.js";
 import { readUsageSummary } from "./usageSummary.js";
 
 type ErrorCode = "invalid_request" | "method_not_allowed" | "not_found" | "internal_error";
@@ -22,6 +23,7 @@ export class AdminDispatcher {
     private readonly options: {
       allowEmptyDatabaseReadOnly?: boolean;
       readUsageSummary?: () => Promise<RemoteMethodResultMap["usage.summary"]>;
+      readConversationDigest?: (conversationId: string) => RemoteMethodResultMap["conversation.digest"] | undefined;
     } = {}
   ) {}
   async dispatch(frame: RemoteFrame): Promise<RpcResponseFrame | undefined> {
@@ -54,7 +56,7 @@ export class AdminDispatcher {
     if (method === "sync.snapshot") return only(params, ["conversationLimit"]) && (params.conversationLimit === undefined || typeof params.conversationLimit === "number" && Number.isInteger(params.conversationLimit) && params.conversationLimit >= 1 && params.conversationLimit <= 100);
     if (["project.list", "workflow.list", "delegation.list"].includes(method)) return page(params) && only(params, ["cursor", "limit"]);
     if (method === "agent.list" || method === "conversation.list" || method === "task.list") return page(params) && only(params, method === "task.list" ? ["cursor", "limit", "projectId", "conversationId"] : ["cursor", "limit", "projectId"]) && Object.values(params).every(v => v === undefined || typeof v === "string" || Number.isInteger(v));
-    if (method === "conversation.get" || method === "conversation.models") return only(params, ["conversationId"]) && id(params.conversationId);
+    if (method === "conversation.get" || method === "conversation.models" || method === "conversation.digest") return only(params, ["conversationId"]) && id(params.conversationId);
     if (["message.list"].includes(method)) return page(params) && only(params, ["cursor", "limit", "conversationId"]) && id(params.conversationId);
     if (["task.readLog"].includes(method)) return page(params) && only(params, ["cursor", "limit", "taskId"]) && id(params.taskId);
     if (["workflow.get"].includes(method)) return only(params, ["workflowId"]) && id(params.workflowId);
@@ -81,6 +83,11 @@ export class AdminDispatcher {
       case "conversation.get": { const result = this.snapshots.conversation(params.conversationId as string); if (!result) throw new NotFound(); return result; }
       case "conversation.models": {
         const result = await listConversationModels(params.conversationId as string);
+        if (!result) throw new NotFound();
+        return result;
+      }
+      case "conversation.digest": {
+        const result = (this.options.readConversationDigest ?? readRemoteConversationDigest)(params.conversationId as string);
         if (!result) throw new NotFound();
         return result;
       }

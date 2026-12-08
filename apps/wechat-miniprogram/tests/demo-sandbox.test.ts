@@ -287,6 +287,33 @@ describe("public interactive Demo Sandbox", () => {
     assert.equal(chatBox.data.usagePill?.tone, "ok");
     assert.equal(chatBox.data.usagePill?.detail.name, "Codex");
 
+    const cssDigest = await demo.connection.reads.getConversationDigest("conv-css");
+    assert.equal(cssDigest.ok, true);
+    assert.ok(cssDigest.value.topics.length >= 2);
+    const cssMessages = await demo.connection.reads.listMessages("conv-css");
+    assert.equal(cssMessages.ok, true);
+    const cssMsgIds = new Set(cssMessages.value.items.map((item) => item.messageId));
+    for (const topic of cssDigest.value.topics) {
+      assert.equal(cssMsgIds.has(topic.startMessageId), true);
+    }
+
+    const cssBox: { data: ChatPageData | null } = { data: null };
+    const cssChat = createChatController({
+      connection: demo.connection,
+      runtime: createMockRuntime().runtime,
+      conversationId: "conv-css",
+      isWechatAdmin: () => demo.auth.getState().mode === "wechat",
+      isDemo: () => demo.auth.getState().mode === "demo",
+      setData: (data) => {
+        cssBox.data = data;
+      }
+    });
+    cssChat.start();
+    await waitUntil(() => cssBox.data?.digestRail.visible === true);
+    assert.ok(cssBox.data?.digestRail.ticks.length === 4);
+    assert.equal(cssBox.data?.digestSheet.sourceLabel, "Butler 整理");
+    cssChat.stop();
+
     chat.stop();
     settings.stop();
     home.exitDemo();

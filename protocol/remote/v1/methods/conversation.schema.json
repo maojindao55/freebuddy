@@ -87,6 +87,65 @@
         "name": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" }
       }
     },
+    "conversation.digest.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "ConversationDigestTopic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "topicId",
+        "title",
+        "summary",
+        "status",
+        "source",
+        "startMessageId",
+        "endMessageId",
+        "turnCount",
+        "files",
+        "updatedAt"
+      ],
+      "properties": {
+        "topicId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 0, "maxLength": 480 },
+        "status": { "type": "string", "enum": ["open", "done", "blocked", "abandoned"] },
+        "source": { "type": "string", "enum": ["rule", "llm"] },
+        "startMessageId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "endMessageId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "turnCount": { "type": "integer", "minimum": 1, "maximum": 999 },
+        "files": {
+          "type": "array",
+          "maxItems": 15,
+          "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+        },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "conversation.digest.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId", "source", "status", "topicCount", "topics", "updatedAt"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "overallSummary": { "type": "string", "minLength": 1, "maxLength": 320 },
+        "source": { "type": "string", "enum": ["rule", "llm"] },
+        "status": { "type": "string", "enum": ["idle", "queued", "running", "ready", "error"] },
+        "topicCount": { "type": "integer", "minimum": 0, "maximum": 500 },
+        "topics": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/ConversationDigestTopic" }
+        },
+        "error": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
     "conversation.setModel.params": {
       "type": "object",
       "additionalProperties": false,

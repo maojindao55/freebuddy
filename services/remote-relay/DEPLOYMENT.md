@@ -2,7 +2,7 @@
 
 本手册覆盖 M2「公网 DEV 可访问环境」。当前仍使用显式 `DEV_AUTH_MODE` 临时令牌，不包含真实微信 `code2Session`、正式主机配对、Electron 远程写操作、小程序业务页面或终端能力。
 
-> **M4 部署前置说明：** 若需切换到 `DEV_AUTH_MODE=false` 的正式微信 `code2Session` 鉴权与 Relay 出站网络配置，请使用独立的 [Remote Relay M4 部署前置运维手册](./DEPLOYMENT-M4.md) 与 `deploy/compose.m4.yaml`，勿直接修改本 M2 流程或运行中的 M2 环境文件。
+> **M4 部署前置说明：** 若需切换到 `DEV_AUTH_MODE=false` 的正式微信 `code2Session` 鉴权与 Relay 出站网络配置，请使用独立的 [Remote Relay M4 部署前置运维手册](./DEPLOYMENT-M4.md) 与 `deploy/compose.m4.yaml`，勿直接修改本 M2 流程或运行中的 M2 环境文件。M4 生产环境的自动构建与审批部署见文末 [自动化发布](#自动化发布)。
 
 ## DNS、备案与 TLS
 
@@ -422,3 +422,123 @@ sudo docker compose --env-file /etc/freebuddy/remote-relay.env \
 **DEV 例外与后续阶段出口明确**：
 1. **共享主机既存端口例外**：共用云主机上既有业务的 3000/8791 维持现状，是用户批准的 M2 公网 DEV 阶段例外，不作为当前 M2 DEV 验收的阻塞项。该例外不代表整机生产网络边界已合格；M8 发布前须重新审查共享主机的公网暴露与隔离风险，并单独作出生产风险决策。
 2. **元数据持久性验收解耦**：DEV smoke 与 migration 元数据持久性可签 M2 DEV 出口。真实管理员会话与主机配对业务记录的跨重启持久性统一推迟至 M4 验收，不在 M2 造成阻塞。
+
+## 自动化发布
+
+这一节只覆盖当前 M4 生产栈（compose project `freebuddy-remote-relay-m4`，环境文件 `/etc/freebuddy/remote-relay-m4.env`）。上面的 M2 手工命令保持不变。工作流文件是 `.github/workflows/relay-deploy.yml`，主机侧执行器是 `deploy/deploy-remote.sh`，安装到主机后的路径是 `/opt/freebuddy-m4/freebuddy-relay-deploy.sh`。
+
+合进 `main` 且改动落在 `services/remote-relay/**`、`protocol/remote/**` 或该 workflow 时，Actions 只跑 `verify`（`go vet`、`go test`）和 `package`（从源码构建 `linux/amd64` 镜像并上传 bundle）。这一步不登录主机。真正切换线上容器只能通过 **Actions → Relay deploy → Run workflow**，并且 `production` 环境保护规则批准之后，`deploy` job 才会开始。
+
+部署账号没有 root shell。它只能把 bundle 写到自己的家目录，再无参数执行：
+
+```bash
+sudo -n /opt/freebuddy-m4/freebuddy-relay-deploy.sh
+```
+
+sudoers 必须保持 `env_reset` 且不允许 `SETENV`，调用方不能传入 `RELAY_ENV_FILE`、`RELAY_DEPLOY_ROOT` 或其他变量。脚本以 root 读取 bundle，只做这些事：
+
+1. 核对 `trusted.sha256`。`/opt/freebuddy-m4` 保持 `0700`，部署账号读不到这些文件，所以校验在 root 脚本里完成。不一致就退出 `2`，磁盘上的 compose 和脚本都不会被改写。
+2. 在线备份 SQLite（含 `integrity_check`）和一份 `0600` 的环境文件副本。脚本不打印环境文件，只改其中一行 `RELAY_IMAGE`。
+3. `docker compose up -d --no-deps --no-build relay`。只重建 `relay`。Caddy 和其他业务容器不动，也不执行 `compose down`、镜像清理以外的 prune。
+4. 等待健康检查，核对镜像 revision label、本机与公网 `/readyz`，并确认 `schema_migrations` 没有变化。
+5. 校验失败且没有新 migration 时，恢复环境文件备份并拉回原来的镜像，退出 `3`。已经执行了新 migration 时不自动回滚，退出 `4`，并留下备份路径。
+
+镜像仓库必须是 `freebuddy/remote-relay`，tag 必须是 `m4-` 加 commit sha 前缀，且与 label `org.opencontainers.image.revision` 一致。`RELAY_DRY_RUN=1` 时脚本只打印计划，不创建 release 目录，也不写备份。
+
+主机上的 `Caddyfile` 含备案页和域名校验内容，仓库里的 `deploy/Caddyfile` 不能覆盖它。脚本只检查 `/opt/freebuddy-m4/deploy/Caddyfile` 存在，从不写入。当前正在服务的文件是 `/opt/freebuddy-m4/20261203-public/deploy/Caddyfile`。`compose.yaml` 与 `compose.m4.yaml` 必须和即将部署的 commit 逐字节一致；当前线上这两份文件已经与仓库一致。
+
+### 主机一次性准备
+
+在准备发布的 commit 上，从仓库根目录把三个受信文件和部署公钥传到主机。不要传仓库里的 `Caddyfile`。
+
+```bash
+set -euo pipefail
+umask 077
+install -d -m 0700 "$HOME/.ssh"
+key="$HOME/.ssh/freebuddy_relay_deploy"
+if [ ! -f "$key" ]; then
+  ssh-keygen -t ed25519 -f "$key" -N "" -C "freebuddy-relay-deploy"
+fi
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+install -m 0644 services/remote-relay/deploy/compose.yaml "$stage/compose.yaml"
+install -m 0644 services/remote-relay/deploy/compose.m4.yaml "$stage/compose.m4.yaml"
+install -m 0755 services/remote-relay/deploy/deploy-remote.sh "$stage/deploy-remote.sh"
+install -m 0644 "$key.pub" "$stage/freebuddy-deploy.pub"
+ssh -o BatchMode=yes -o StrictHostKeyChecking=yes root@106.13.104.125 'install -d -m 0700 /root/relay-setup'
+scp -o BatchMode=yes -o StrictHostKeyChecking=yes \
+  "$stage/compose.yaml" \
+  "$stage/compose.m4.yaml" \
+  "$stage/deploy-remote.sh" \
+  "$stage/freebuddy-deploy.pub" \
+  root@106.13.104.125:/root/relay-setup/
+```
+
+然后在主机上以 root 执行。这段命令不读取、不打印 `/etc/freebuddy/remote-relay-m4.env`。
+
+```bash
+set -euo pipefail
+umask 077
+install -d -m 0700 /root/relay-setup /opt/freebuddy-m4/deploy /opt/freebuddy-m4/releases /var/backups/freebuddy
+install -m 0644 -o root -g root /root/relay-setup/compose.yaml /opt/freebuddy-m4/deploy/compose.yaml
+install -m 0644 -o root -g root /root/relay-setup/compose.m4.yaml /opt/freebuddy-m4/deploy/compose.m4.yaml
+install -m 0755 -o root -g root /root/relay-setup/deploy-remote.sh /opt/freebuddy-m4/freebuddy-relay-deploy.sh
+if [ ! -f /opt/freebuddy-m4/deploy/Caddyfile ]; then
+  live_caddy=/opt/freebuddy-m4/20261203-public/deploy/Caddyfile
+  [ -f "$live_caddy" ]
+  install -m 0644 -o root -g root "$live_caddy" /opt/freebuddy-m4/deploy/Caddyfile
+fi
+chmod 0700 /opt/freebuddy-m4
+if ! id -u freebuddy-deploy >/dev/null 2>&1; then
+  useradd --create-home --shell /usr/sbin/nologin freebuddy-deploy
+fi
+install -d -m 0700 -o freebuddy-deploy -g freebuddy-deploy /home/freebuddy-deploy/.ssh /home/freebuddy-deploy/relay-deploy
+touch /home/freebuddy-deploy/.ssh/authorized_keys
+key_line=$(cat /root/relay-setup/freebuddy-deploy.pub)
+if ! grep -qxF "$key_line" /home/freebuddy-deploy/.ssh/authorized_keys; then
+  printf '%s\n' "$key_line" >> /home/freebuddy-deploy/.ssh/authorized_keys
+fi
+chown freebuddy-deploy:freebuddy-deploy /home/freebuddy-deploy/.ssh/authorized_keys
+chmod 0600 /home/freebuddy-deploy/.ssh/authorized_keys
+cat > /etc/sudoers.d/freebuddy-relay-deploy <<'EOF'
+Defaults:freebuddy-deploy env_reset
+Defaults:freebuddy-deploy !setenv
+freebuddy-deploy ALL=(root) NOPASSWD: /opt/freebuddy-m4/freebuddy-relay-deploy.sh
+EOF
+chmod 0440 /etc/sudoers.d/freebuddy-relay-deploy
+visudo -cf /etc/sudoers.d/freebuddy-relay-deploy
+python3 -c 'import sqlite3'
+command -v curl
+command -v flock
+docker compose version --short
+```
+
+`/opt/freebuddy-m4` 不要改成 `0755`。里面还有历史构建目录；父目录保持 `0700`，部署账号只通过 `sudo` 碰到受信脚本。环境文件保持 `root:root`、`0600`。准备完成后用部署私钥做一次 dry-run（workflow 勾选 `dry_run`，或在 root 下把同一 bundle 的 manifest 设为 `RELAY_DRY_RUN=1` 再执行脚本），确认输出包含 `trusted assets match this commit` 和 `[dry-run] no changes were made`，并且容器镜像仍是 `freebuddy/remote-relay:m4-host-rename`。
+
+以后 `deploy-remote.sh`、`compose.yaml` 或 `compose.m4.yaml` 有变更时，先按同样方式更新这三份 root 文件，再批准部署。不更新的话，脚本会因为哈希不一致拒绝执行。
+
+### 发布怎么触发
+
+1. 在 GitHub 仓库 Settings → Environments 创建 `production`，打开 Required reviewers。公开仓库可以免费使用这条保护规则。
+2. 把下面的 secret 建在 `production` 环境上，不要写成仓库级 Actions 日志能展开的明文：`RELAY_SSH_PRIVATE_KEY`（刚才生成的私钥全文）、`RELAY_SSH_KNOWN_HOSTS`（`ssh-keyscan -t ed25519 106.13.104.125` 的结果）、`RELAY_SSH_USER`（`freebuddy-deploy`）、`RELAY_SSH_HOST`（`106.13.104.125`）。
+3. 在同一环境创建变量 `RELAY_PUBLIC_DOMAIN`，值为当前 M4 域名 `fb.okrd.cn`。
+4. 日常发布：把代码合进 `main`，等 `package` 成功；再 Run workflow，选中要发布的 commit，批准 `production`。Summary 里会有 revision、备份路径和公网 `/readyz` 结果。
+5. 回滚到旧镜像：对那个旧 commit 再 Run workflow。中间如果已经有新 migration，脚本不会自动换回旧二进制，只能按备份恢复。
+6. 桌面端要等 Relay 先部署到包含 `conversation.digest` 的版本，再打对应的 `v*` tag。顺序反了的话，旧 Relay 会拒绝新方法。
+
+本机已登录 `gh` 时，环境 secret 可以这样写入（私钥文件不要提交进仓库）：
+
+```bash
+set -euo pipefail
+umask 077
+repo=maojindao55/freebuddy
+gh api --method PUT "repos/${repo}/environments/production" >/dev/null
+ssh-keyscan -t ed25519 106.13.104.125 > "$HOME/.ssh/freebuddy_relay_known_hosts"
+gh secret set RELAY_SSH_PRIVATE_KEY --env production --repo "$repo" < "$HOME/.ssh/freebuddy_relay_deploy"
+gh secret set RELAY_SSH_KNOWN_HOSTS --env production --repo "$repo" < "$HOME/.ssh/freebuddy_relay_known_hosts"
+printf '%s' freebuddy-deploy | gh secret set RELAY_SSH_USER --env production --repo "$repo"
+printf '%s' 106.13.104.125 | gh secret set RELAY_SSH_HOST --env production --repo "$repo"
+printf '%s' fb.okrd.cn | gh variable set RELAY_PUBLIC_DOMAIN --env production --repo "$repo"
+```
+
+Required reviewers 仍要在环境设置页面指定具体的人。`gh` 未登录时先执行 `gh auth login`，不要把 token 写进 shell 配置。

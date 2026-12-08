@@ -133,3 +133,7 @@ sudo env RELAY_ENV_FILE=/etc/freebuddy/remote-relay-m4.env docker compose \
 - [ ] 微信小程序后台已配置 `request`（`https://<domain>`）与 `socket`（`wss://<domain>`）合法域名。
 - [ ] 若与 M2 共用宿主机，`sudo ss -lntup` 已确认无 `80/443` 端口冲突（M2 已先停止），且 M2 `relay.db` 已备份；既有业务端口保持不动。
 - [ ] 以上 `--quiet`、`--services` 与 `validate-m4-artifacts.sh` 检查全部退出码为 `0`。
+
+## 自动化发布
+
+生产环境的镜像构建、人工批准和主机一次性准备见 [DEPLOYMENT.md 的「自动化发布」](./DEPLOYMENT.md#自动化发布)。工作流只重建 `relay` 服务，不覆盖主机上的 `Caddyfile`。

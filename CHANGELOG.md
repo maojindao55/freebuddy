@@ -2,6 +2,20 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.7] - 2026-12-08
+
+### 新功能
+
+- paginate chat newest-first, collapse long history, and preserve scroll anchor
+- add computers page, polish overview UX, and cache usage on expired tokens
+
+### 问题修复
+
+- give each conversation its own native browser view
+- register the window closed handler once per window
+- recover the native browser view after its web contents closes
+- give each window its own native browser view
+
 ## [0.11.6] - 2026-12-06
 
 ### 新功能

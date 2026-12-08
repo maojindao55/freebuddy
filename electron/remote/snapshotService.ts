@@ -54,6 +54,8 @@ const sanitizeText = (value: string) => value
   ) => webUrl || (unixPath && isAttachedToRelativeText(source, offset)) ? reference : "[local-path]")
   .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*\S+/gi, "$1=[redacted]");
 
+export const sanitizeRemoteText = sanitizeText;
+
 const safeText = (value: string, maxBytes = 8_192) => truncateUtf8Bytes(sanitizeText(value), maxBytes);
 // Persisted assistant stream rows can legitimately reach MAX_IPC_MESSAGE_CONTENT_CHARS
 // (400k chars, up to ~1.6 MiB UTF-8) because they include thinking and tool I/O alongside

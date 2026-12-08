@@ -14,6 +14,7 @@ export interface RecordedRuntime extends PageRuntime {
   readonly confirms: readonly ConfirmOptions[];
   pullDownStops(): number;
   scrollToBottomCount(): number;
+  vibrateShortCount(): number;
   /** Answer used by `showConfirm`. Defaults to `true` so destructive flows can be exercised. */
   confirmResult: boolean;
 }
@@ -29,6 +30,7 @@ export function createRecordingPageRuntime(): RecordedRuntime {
   const confirms: ConfirmOptions[] = [];
   let pullDownStopCount = 0;
   let scrollBottomCount = 0;
+  let vibrateCount = 0;
   let confirmResult = true;
 
   return {
@@ -81,6 +83,10 @@ export function createRecordingPageRuntime(): RecordedRuntime {
       scrolledSelectors.push(selector);
     },
 
+    vibrateShort() {
+      vibrateCount += 1;
+    },
+
     showToast(options) {
       toasts.push(options);
     },
@@ -100,6 +106,10 @@ export function createRecordingPageRuntime(): RecordedRuntime {
 
     scrollToBottomCount() {
       return scrollBottomCount;
+    },
+
+    vibrateShortCount() {
+      return vibrateCount;
     }
   };
 }

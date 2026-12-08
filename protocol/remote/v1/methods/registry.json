@@ -72,6 +72,16 @@
       "events": []
     },
     {
+      "method": "conversation.digest",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/conversation.schema.json",
+      "events": []
+    },
+    {
       "method": "message.list",
       "kind": "read",
       "timeoutMs": 15000,

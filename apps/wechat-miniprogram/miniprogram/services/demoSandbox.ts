@@ -22,6 +22,8 @@ import {
   type AgentSummary,
   type AuthOkFrame,
   type ConnectionLimits,
+  type ConversationDigestSummary,
+  type ConversationDigestTopic,
   type ConversationModel,
   type ConversationSummary,
   type ConversationUnreadInfo,
@@ -326,7 +328,7 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
         conversationId: "conv-css",
         role: "user",
         content: "总结一下底部输入栏在全面屏上的安全区适配要点。",
-        createdAt: isoOffset(baseMs, -10)
+        createdAt: isoOffset(baseMs, -16)
       },
       {
         messageId: "msg-demo-4",
@@ -334,6 +336,51 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
         role: "assistant",
         content:
           "已整理本机样式改动与核对要点：\n\n```css\n.page-footer {\n  padding-bottom: calc(24rpx + env(safe-area-inset-bottom));\n}\n```\n\n- 底部主按钮保留至少 `24rpx` 呼吸间距\n- 浅色与深色模式均已验证对比度",
+        createdAt: isoOffset(baseMs, -15)
+      },
+      {
+        messageId: "msg-demo-3b",
+        conversationId: "conv-css",
+        role: "user",
+        content: "深色模式下的主按钮、输入框描边和边框对比度也一起核对一遍。",
+        createdAt: isoOffset(baseMs, -14)
+      },
+      {
+        messageId: "msg-demo-4b",
+        conversationId: "conv-css",
+        role: "assistant",
+        content:
+          "已核对 `.theme--dark` 下的关键配色变量：\n\n- `--bg-composer` 与 `--bg-card` 保持层次差，输入框边框使用 `--border-strong`\n- 主要强调文字 `--brand-text` 在 `#0a0d14` 背景下达到可读对比度",
+        createdAt: isoOffset(baseMs, -13)
+      },
+      {
+        messageId: "msg-demo-3c",
+        conversationId: "conv-css",
+        role: "user",
+        content: "半屏弹窗在窄屏手机上容易顶满高度，怎么限制最大高度和内部滚动？",
+        createdAt: isoOffset(baseMs, -11)
+      },
+      {
+        messageId: "msg-demo-4c",
+        conversationId: "conv-css",
+        role: "assistant",
+        content:
+          "建议面板统一限制 `max-height: 75vh`，并将列表容器放入独立 `<scroll-view scroll-y>`（`max-height: 52vh`），底部同步预留 `env(safe-area-inset-bottom)`。",
+        createdAt: isoOffset(baseMs, -10)
+      },
+      {
+        messageId: "msg-demo-3d",
+        conversationId: "conv-css",
+        role: "user",
+        content: "长历史消息默认折叠成预览后再展开，切换动画和滚动位置会跳动吗？",
+        createdAt: isoOffset(baseMs, -9)
+      },
+      {
+        messageId: "msg-demo-4d",
+        conversationId: "conv-css",
+        role: "assistant",
+        content:
+          "目前历史长消息会在渲染阶段折叠至 `900` 字 / `18` 行，仅保留最后一条完整展开；正在配合 `restoreOlderAnchorIfNeeded` 继续验证跨页定位时的锚点稳定。",
         createdAt: isoOffset(baseMs, -8)
       }
     ],
@@ -465,6 +512,124 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
       activeRuns: [...activeRuns],
       pendingDecisions: [...pendingDecisions],
       activeTasks: [...activeTasks]
+    };
+  }
+
+  function buildDemoDigest(conversationId: RemoteId, fallbackUpdatedAt: string): ConversationDigestSummary {
+    const msgs = messagesByConversation[conversationId] ?? [];
+    const buildRuleTopic = (
+      userMsg: MessageSummary,
+      assistantMsg: MessageSummary | undefined,
+      turnNumber: number
+    ): ConversationDigestTopic => {
+      const titleLine = userMsg.content.replace(/\s+/g, " ").trim();
+      const title = titleLine.length > 44 ? `${titleLine.slice(0, 44)}…` : titleLine || `第 ${turnNumber} 轮需求`;
+      const rawReply = (assistantMsg?.content ?? "").replace(/[`#>*]/g, "").replace(/\s+/g, " ").trim();
+      const summary = rawReply.length > 96 ? `${rawReply.slice(0, 96)}…` : rawReply;
+      const isRunning = activeRuns.some(
+        (run) => run.conversationId === conversationId && run.status === "running" && assistantMsg?.runId === run.runId
+      );
+      return {
+        topicId: `rule-${userMsg.messageId}`,
+        title,
+        summary,
+        status: isRunning ? "open" : assistantMsg ? "done" : "open",
+        source: "rule",
+        startMessageId: userMsg.messageId,
+        endMessageId: assistantMsg?.messageId ?? userMsg.messageId,
+        turnCount: 1,
+        files: [],
+        updatedAt: assistantMsg?.createdAt ?? userMsg.createdAt
+      };
+    };
+
+    const extractTrailingRuleTopics = (afterMessageId?: string): ConversationDigestTopic[] => {
+      let startIndex = 0;
+      if (afterMessageId) {
+        const idx = msgs.findIndex((item) => item.messageId === afterMessageId);
+        if (idx >= 0) startIndex = idx + 1;
+      }
+      const result: ConversationDigestTopic[] = [];
+      for (let i = startIndex; i < msgs.length; i += 1) {
+        const msg = msgs[i];
+        if (msg.role !== "user") continue;
+        const reply = msgs[i + 1]?.role === "assistant" ? msgs[i + 1] : undefined;
+        result.push(buildRuleTopic(msg, reply, result.length + 1));
+      }
+      return result;
+    };
+
+    if (conversationId === "conv-css") {
+      const seededTopics: ConversationDigestTopic[] = [
+        {
+          topicId: "topic-demo-css-1",
+          title: "底部输入栏安全区适配",
+          summary: "明确 env(safe-area-inset-bottom) 预留空间与主按钮呼吸间距",
+          status: "done",
+          source: "llm",
+          startMessageId: "msg-demo-3",
+          endMessageId: "msg-demo-4",
+          turnCount: 1,
+          files: ["app.wxss"],
+          updatedAt: isoOffset(baseMs, -15)
+        },
+        {
+          topicId: "topic-demo-css-2",
+          title: "深色模式边框与文字对比度校验",
+          summary: "对齐 .theme--dark 下的输入栏层次与强调色可读性",
+          status: "done",
+          source: "llm",
+          startMessageId: "msg-demo-3b",
+          endMessageId: "msg-demo-4b",
+          turnCount: 1,
+          files: ["app.wxss", "chat.wxss"],
+          updatedAt: isoOffset(baseMs, -13)
+        },
+        {
+          topicId: "topic-demo-css-3",
+          title: "半屏弹窗最大高度与滚动隔离",
+          summary: "面板限制 max-height: 75vh，列表放入独立 scroll-view 并保留底部安全区",
+          status: "done",
+          source: "llm",
+          startMessageId: "msg-demo-3c",
+          endMessageId: "msg-demo-4c",
+          turnCount: 2,
+          files: ["chat.wxml", "chat.wxss"],
+          updatedAt: isoOffset(baseMs, -10)
+        },
+        {
+          topicId: "topic-demo-css-4",
+          title: "长历史折叠预览与滚动锚点稳定",
+          summary: "历史长消息默认折叠预览，结合 restoreOlderAnchorIfNeeded 保持跨页定位稳定",
+          status: "open",
+          source: "llm",
+          startMessageId: "msg-demo-3d",
+          endMessageId: "msg-demo-4d",
+          turnCount: 1,
+          files: ["chat.ts", "pageViews.ts"],
+          updatedAt: isoOffset(baseMs, -8)
+        }
+      ];
+      const topics = [...seededTopics, ...extractTrailingRuleTopics("msg-demo-4d")];
+      return {
+        conversationId,
+        overallSummary: "梳理移动端安全区、深色对比度、半屏抽屉与历史折叠交互",
+        source: "llm",
+        status: "ready",
+        topicCount: topics.length,
+        topics,
+        updatedAt: topics[topics.length - 1]?.updatedAt ?? fallbackUpdatedAt
+      };
+    }
+
+    const ruleTopics = extractTrailingRuleTopics();
+    return {
+      conversationId,
+      source: "rule",
+      status: "idle",
+      topicCount: ruleTopics.length,
+      topics: ruleTopics,
+      updatedAt: ruleTopics[ruleTopics.length - 1]?.updatedAt ?? fallbackUpdatedAt
     };
   }
 
@@ -683,6 +848,17 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
         const conversationId = (params as { conversationId: RemoteId }).conversationId;
         const current = conversationModelMap[conversationId] ?? DEMO_MODELS[0];
         emitRpcOk(reqId, { models: [...DEMO_MODELS], current });
+        return;
+      }
+
+      case "conversation.digest": {
+        const conversationId = (params as { conversationId: RemoteId }).conversationId;
+        const conv = conversations.find((item) => item.conversationId === conversationId);
+        if (!conv) {
+          emitRpcError(reqId, "not_found", "演示会话不存在");
+          return;
+        }
+        emitRpcOk(reqId, buildDemoDigest(conversationId, conv.updatedAt));
         return;
       }
 

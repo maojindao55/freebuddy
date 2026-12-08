@@ -211,13 +211,13 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 	if err := json.Unmarshal(env.Payload, &req); err != nil {
 		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInvalidRequest, "invalid RPC request", false, nil))
 	}
-	if req.Method == "usage.summary" {
+	if gate, gated := versionGatedMethods[req.Method]; gated {
 		version := hostConn.HostAppVersion()
 		if version == "" {
 			return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeConflict, "host status has not been received yet", true, nil))
 		}
-		if !supportsUsageSummary(version) {
-			return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeMethodNotAllowed, "this host does not support usage summaries", false, nil))
+		if !hostAppVersionAtLeast(version, gate.minVersion) {
+			return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeMethodNotAllowed, gate.unsupportedMessage, false, nil))
 		}
 	}
 
@@ -635,7 +635,21 @@ func (r *Router) recordHostStatus(conn *wsconn.WSConn, raw json.RawMessage) {
 	}
 }
 
-func supportsUsageSummary(appVersion string) bool {
+var versionGatedMethods = map[string]struct {
+	minVersion         [3]uint64
+	unsupportedMessage string
+}{
+	"usage.summary": {
+		minVersion:         [3]uint64{0, 11, 5},
+		unsupportedMessage: "this host does not support usage summaries",
+	},
+	"conversation.digest": {
+		minVersion:         [3]uint64{0, 11, 8},
+		unsupportedMessage: "this host does not support conversation digests",
+	},
+}
+
+func hostAppVersionAtLeast(appVersion string, min [3]uint64) bool {
 	// Older desktop parsers close the connection on unknown RPCs. The shipped
 	// host.auth clientVersion is hard-coded and cannot identify these builds.
 	core, _, _ := strings.Cut(strings.TrimPrefix(appVersion, "v"), "+")
@@ -651,7 +665,15 @@ func supportsUsageSummary(appVersion string) bool {
 		}
 		version[i] = number
 	}
-	return slices.Compare(version[:], []uint64{0, 11, 5}) >= 0
+	return slices.Compare(version[:], min[:]) >= 0
+}
+
+func supportsUsageSummary(appVersion string) bool {
+	return hostAppVersionAtLeast(appVersion, [3]uint64{0, 11, 5})
+}
+
+func supportsConversationDigest(appVersion string) bool {
+	return hostAppVersionAtLeast(appVersion, [3]uint64{0, 11, 8})
 }
 
 func (r *Router) sendToHostAccount(host *wsconn.WSConn, env *protocol.Envelope) {

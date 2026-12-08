@@ -19,7 +19,7 @@ import type {
   SnapshotPayload
 } from "../protocol/remote.generated";
 import type { RpcClient, RpcResult } from "./rpcClient";
-import { pickConversationModel, pickUsageSummary } from "../stores/entityFields";
+import { pickConversationDigest, pickConversationModel, pickUsageSummary } from "../stores/entityFields";
 
 export interface ReadRpcApi {
   hostStatus(): Promise<RpcResult<HostStatus>>;
@@ -35,6 +35,7 @@ export interface ReadRpcApi {
     conversationId: RemoteId
   ): Promise<RpcResult<RemoteMethodResultMap["conversation.get"]>>;
   listConversationModels(conversationId: RemoteId): Promise<RpcResult<RemoteMethodResultMap["conversation.models"]>>;
+  getConversationDigest(conversationId: RemoteId): Promise<RpcResult<RemoteMethodResultMap["conversation.digest"]>>;
   listMessages(
     conversationId: RemoteId,
     page?: RemotePageParams
@@ -170,6 +171,23 @@ export function createReadRpcApi(client: RpcClient, getHostId: () => string | nu
       return summary
         ? { ok: true, value: summary }
         : { ok: false, error: { code: "internal_error", message: "主机返回的用量数据无效", retryable: false } };
+    },
+
+    async getConversationDigest(conversationId) {
+      const hostId = getHostId();
+      if (hostId === null) return NO_HOST_FAILURE;
+      let result = await client.request("conversation.digest", hostId, { conversationId });
+      if (!result.ok && result.error.code === "conflict" && result.error.retryable && getHostId() === hostId) {
+        const status = await client.request("host.status", hostId, {});
+        if (status.ok && status.value?.hostId === hostId && getHostId() === hostId) {
+          result = await client.request("conversation.digest", hostId, { conversationId });
+        }
+      }
+      if (!result.ok) return result;
+      const digest = pickConversationDigest(result.value);
+      return digest
+        ? { ok: true, value: digest }
+        : { ok: false, error: { code: "internal_error", message: "主机返回的需求目录无效", retryable: false } };
     }
   };
 }

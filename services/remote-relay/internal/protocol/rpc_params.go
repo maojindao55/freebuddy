@@ -72,6 +72,9 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 	"conversation.models": {
 		"conversationId": remoteIDParam(true),
 	},
+	"conversation.digest": {
+		"conversationId": remoteIDParam(true),
+	},
 	"message.list": {
 		"conversationId": remoteIDParam(true),
 		"cursor":         stringParam(false, 1, 256),

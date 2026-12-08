@@ -8,7 +8,12 @@ import {
   isPureStreamingUpdate,
   type ChatScrollRequest
 } from "../miniprogram/pages/chat/chatPatch";
-import { EMPTY_MODEL_PICKER, type ChatPageData } from "../miniprogram/pages/chat/controller";
+import {
+  EMPTY_DIGEST_RAIL,
+  EMPTY_DIGEST_SHEET,
+  EMPTY_MODEL_PICKER,
+  type ChatPageData
+} from "../miniprogram/pages/chat/controller";
 import { createWechatPageRuntime } from "../miniprogram/platform/pageRuntime";
 import { buildChatView } from "../miniprogram/services/pageViews";
 import type { UsagePillView } from "../miniprogram/services/usageView";
@@ -28,6 +33,9 @@ function makePageData(overrides: Partial<ChatPageData> = {}): ChatPageData {
     canPickModel: false,
     usagePill: null,
     usageSheetOpen: false,
+    digestRail: EMPTY_DIGEST_RAIL,
+    digestSheet: EMPTY_DIGEST_SHEET,
+    highlightedMessageId: "",
     ...overrides
   };
 }
@@ -416,5 +424,65 @@ describe("chat incremental diffing and stream throttling", () => {
     assert.equal(patch["messages[0].collapsed"], false);
     assert.equal(patch["messages[0].expandLabel"], "收起");
     assert.equal(isPureStreamingUpdate(prev, next), false);
+  });
+
+  test("digest rail, sheet and highlight updates diff cleanly and bypass stream throttle", () => {
+    const runningRun = {
+      runId: "r1",
+      status: "running" as const,
+      statusLabel: "运行中",
+      isRunning: true,
+      waiting: false,
+      replyMessageId: "live/r1",
+      errorMessage: "",
+      canStop: true,
+      canConfirmStop: false,
+      stopping: false,
+      stopHint: ""
+    };
+    const railA = {
+      ...EMPTY_DIGEST_RAIL,
+      visible: true,
+      totalTopics: 2,
+      ticks: [
+        { topicIndex: 0, topicId: "t1", status: "done" as const, isActive: false, scale: "normal" as const },
+        { topicIndex: 1, topicId: "t2", status: "open" as const, isActive: true, scale: "normal" as const }
+      ]
+    };
+    const railB = {
+      ...railA,
+      scrubbing: true,
+      preview: {
+        topicId: "t1",
+        indexLabel: "1 / 2",
+        title: "需求一",
+        summary: "摘要",
+        status: "done" as const,
+        statusLabel: "已完成",
+        turnLabel: "",
+        filesText: "chat.ts"
+      }
+    };
+
+    const prev = makePageData({ activeRun: runningRun, digestRail: railA });
+    const same = makePageData({
+      activeRun: { ...runningRun },
+      digestRail: { ...railA, ticks: railA.ticks.map((item) => ({ ...item })) }
+    });
+    assert.equal(diffChatPageData(prev, same), null);
+
+    const nextScrub = makePageData({ activeRun: { ...runningRun }, digestRail: railB });
+    const patch = diffChatPageData(prev, nextScrub);
+    assert.ok(patch && Object.hasOwn(patch, "digestRail"));
+    assert.equal(isPureStreamingUpdate(prev, nextScrub), false);
+
+    const nextHighlight = makePageData({
+      activeRun: { ...runningRun },
+      digestRail: { ...railA, ticks: railA.ticks.map((item) => ({ ...item })) },
+      highlightedMessageId: "m1"
+    });
+    const hlPatch = diffChatPageData(prev, nextHighlight);
+    assert.equal(hlPatch?.highlightedMessageId, "m1");
+    assert.equal(isPureStreamingUpdate(prev, nextHighlight), false);
   });
 });

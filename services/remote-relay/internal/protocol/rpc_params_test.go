@@ -30,6 +30,7 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"usage.summary":          `{}`,
 		"conversation.create":    `{"projectId":"project_1","title":"Title","agentId":"agent_1"}`,
 		"conversation.models":    `{"conversationId":"conversation_1"}`,
+		"conversation.digest":    `{"conversationId":"conversation_1"}`,
 		"conversation.setModel":  `{"conversationId":"conversation_1","modelId":"model_1"}`,
 		"conversation.rename":    `{"conversationId":"conversation_1","title":"Title"}`,
 		"conversation.archive":   `{"conversationId":"conversation_1"}`,

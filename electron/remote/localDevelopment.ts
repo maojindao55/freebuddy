@@ -1,3 +1,4 @@
+import { APP_VERSION } from "../app-meta.js";
 import { electronModule } from "../shared/electronModule.js";
 import { createHostCredentials, SettingsCredentialStore, type HostCredentialRecord, type HostCredentialStore } from "./credentials.js";
 import { ReadOnlyRemoteService, type DevelopmentReadOnlyRelayOptions } from "./readOnlyService.js";
@@ -10,6 +11,50 @@ import { ensureOwnerUser, getOwnerUser, listUsers, type RemoteUser } from "../cl
 export { SettingsCredentialStore };
 export const DEV_DESKTOP_REMOTE_HOST_ID = "host_dev_desktop";
 export const DEV_DESKTOP_REMOTE_ENDPOINT = "ws://127.0.0.1:29082/v1/ws/host";
+export const DEV_REMOTE_CAPABILITY_APP_VERSION = "0.11.8";
+
+function parseSemverTriplet(version: string): [number, number, number] | null {
+  const trimmed = version.trim().replace(/^v/, "");
+  const core = trimmed.split("+", 1)[0] ?? "";
+  const parts = core.split(".");
+  if (parts.length !== 3) return null;
+  const numbers: number[] = [];
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    const parsed = Number(part);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) return null;
+    numbers.push(parsed);
+  }
+  return [numbers[0], numbers[1], numbers[2]];
+}
+
+function compareSemverTriplets(left: [number, number, number], right: [number, number, number]): number {
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) return left[i] - right[i];
+  }
+  return 0;
+}
+
+/**
+ * Resolves the `HostStatus.appVersion` advertised by local development remote hosts.
+ * Explicit `FB_APP_VERSION` overrides win (allowing downgrade tests); otherwise
+ * development builds advertise at least `DEV_REMOTE_CAPABILITY_APP_VERSION` so
+ * Relay method gates match the current source tree even before `package.json` bumps.
+ */
+export function resolveDevRemoteAppVersion(
+  explicitOverride?: string,
+  packageVersion: string = APP_VERSION
+): string {
+  const trimmedOverride = explicitOverride?.trim();
+  if (trimmedOverride) return trimmedOverride;
+
+  const pkgTriplet = parseSemverTriplet(packageVersion);
+  const minTriplet = parseSemverTriplet(DEV_REMOTE_CAPABILITY_APP_VERSION);
+  if (!pkgTriplet || !minTriplet) return DEV_REMOTE_CAPABILITY_APP_VERSION;
+  return compareSemverTriplets(pkgTriplet, minTriplet) >= 0
+    ? packageVersion.trim()
+    : DEV_REMOTE_CAPABILITY_APP_VERSION;
+}
 
 /**
  * Explicit local-only D4 entry point. It is intentionally enabled only by
@@ -55,12 +100,27 @@ export interface ReadOnlyRemoteDevelopmentConfiguration {
   readonly allowDevConversationSend: boolean;
 }
 const capturedReadOnlyRemoteConfigurations = new WeakSet<object>();
+const capturedDevAppVersions = new WeakMap<object, string | undefined>();
 
 export interface RemoteDevelopmentStartupConfiguration {
   readonly devDesktopRequested: boolean;
   readonly readOnlyRequested: boolean;
   readonly devDesktop?: DevDesktopRemoteConfiguration;
   readonly readOnly?: ReadOnlyRemoteDevelopmentConfiguration;
+}
+
+/**
+ * Returns the `HostStatus.appVersion` captured for a dev startup configuration,
+ * immune to later `process.env.FB_APP_VERSION` overwrites in `main.ts`.
+ */
+export function getCapturedDevRemoteAppVersion(
+  configuration: DevDesktopRemoteConfiguration | ReadOnlyRemoteDevelopmentConfiguration,
+  packageVersion: string = APP_VERSION
+): string {
+  const explicitOverride = capturedDevAppVersions.has(configuration)
+    ? capturedDevAppVersions.get(configuration)
+    : process.env.FB_APP_VERSION;
+  return resolveDevRemoteAppVersion(explicitOverride, packageVersion);
 }
 
 /** Capture one validated startup configuration before login-shell env merging. */
@@ -85,6 +145,7 @@ export function captureRemoteDevelopmentStartupConfiguration(input: {
   const environment = input.environment;
   const devDesktopRequested = environment.FB_REMOTE_DEV_DESKTOP === "1";
   const readOnlyRequested = environment.FB_REMOTE_READONLY_DEV === "1";
+  const explicitAppVersion = environment.FB_APP_VERSION?.trim() || undefined;
   const startupValues = {
     desktopFlag: environment.FB_REMOTE_DEV_DESKTOP,
     readOnlyFlag: environment.FB_REMOTE_READONLY_DEV,
@@ -100,6 +161,7 @@ export function captureRemoteDevelopmentStartupConfiguration(input: {
     readOnlyFlag: startupValues.readOnlyFlag,
     hostToken: startupValues.hostToken
   });
+  if (devDesktop) capturedDevAppVersions.set(devDesktop, explicitAppVersion);
   const readOnly = devDesktopRequested
     ? undefined
     : captureReadOnlyRemoteConfiguration({
@@ -110,6 +172,7 @@ export function captureRemoteDevelopmentStartupConfiguration(input: {
       hostToken: startupValues.hostToken,
       hostId: startupValues.hostId
       });
+  if (readOnly) capturedDevAppVersions.set(readOnly, explicitAppVersion);
 
   // This is a local DEV-only bearer token. No renderer or Agent child needs it.
   delete environment.FB_REMOTE_DEV_HOST_TOKEN;
@@ -198,6 +261,7 @@ export function startReadOnlyRemoteDevelopment(options: ReadOnlyRemoteDevelopmen
   if (credentials.hostId !== configuration.hostId) return undefined;
 
   let relayState = false;
+  const appVersion = getCapturedDevRemoteAppVersion(configuration);
   const service = new ReadOnlyRemoteService({
     hostId: credentials.hostId,
     allowEmptyDatabaseReadOnly: true,
@@ -208,7 +272,7 @@ export function startReadOnlyRemoteDevelopment(options: ReadOnlyRemoteDevelopmen
       pendingDecisions: () => remoteTurnCoordinator.pendingDecisions()
     },
     status: () => ({
-      hostId: credentials.hostId, online: relayState, appVersion: process.env.FB_APP_VERSION || "0.9.10",
+      hostId: credentials.hostId, online: relayState, appVersion,
       protocolVersion: 1, remoteEnabled: true,
       activeRunCount: remoteTurnCoordinator.activeRuns().length,
       pendingDecisionCount: remoteTurnCoordinator.pendingDecisions().length,
@@ -251,6 +315,7 @@ export function startDevDesktopRemoteDevelopment(options: {
   }
 
   let relayState = false;
+  const appVersion = getCapturedDevRemoteAppVersion(configuration);
   const service = new ReadOnlyRemoteService({
     hostId: DEV_DESKTOP_REMOTE_HOST_ID,
     allowEmptyDatabaseReadOnly: false,
@@ -263,7 +328,7 @@ export function startDevDesktopRemoteDevelopment(options: {
     status: () => ({
       hostId: DEV_DESKTOP_REMOTE_HOST_ID,
       online: relayState,
-      appVersion: process.env.FB_APP_VERSION || "0.9.10",
+      appVersion,
       protocolVersion: 1,
       remoteEnabled: true,
       activeRunCount: remoteTurnCoordinator.activeRuns().length,

@@ -43,6 +43,7 @@ import { createActionFlow, type ActionFlow } from "./actionFlow";
 import { createConversationCreateFlow } from "./conversationCreateFlow";
 import { createSendFlow, type SendFlow } from "./sendFlow";
 import { createUsageFlow, type UsageFlow } from "./usageFlow";
+import { createDigestFlow, type DigestFlow } from "./digestFlow";
 import {
   CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
@@ -170,6 +171,8 @@ export interface AdminConnection {
   readonly actions: ActionFlow;
   /** App-owned Codex/Antigravity usage cache shared by Home and Chat. */
   readonly usage: UsageFlow;
+  /** App-owned per-conversation digest cache for Chat. */
+  readonly digest: DigestFlow;
   /** Full write gate, including online + selected host. */
   canWrite(): boolean;
   /** Marks a conversation read locally and best-effort syncs the read state to the host. */
@@ -433,6 +436,11 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     getHostId: () => hostTarget.getHostId(),
     isOnline: () => socket.getSnapshot().status === "online"
   });
+  const digest = createDigestFlow({
+    reads,
+    getHostId: () => hostTarget.getHostId(),
+    isOnline: () => socket.getSnapshot().status === "online"
+  });
   const queuedRemoteReadIds = new Set<RemoteId>();
   const pendingRemoteReadIds = new Set<RemoteId>();
   const inFlightRemoteReadIds = new Set<RemoteId>();
@@ -613,6 +621,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       actions.onHostChanged(previous, target.hostId);
       creations.reset();
       usage.reset();
+      digest.reset();
       clearRemoteReadSyncState();
       // Establish the new host's baseline now, while the transport is still usable.
       if (target.hostId !== null) {
@@ -663,6 +672,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       actions.onSessionEnded();
       creations.reset();
       usage.reset();
+      digest.reset();
       clearRemoteReadSyncState();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
       state.clearAll();
@@ -742,6 +752,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       actions.onSessionEnded();
       creations.reset();
       usage.reset();
+      digest.reset();
       clearRemoteReadSyncState();
       eventListeners.clear();
       snapshotListeners.clear();
@@ -769,6 +780,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     sends,
     actions,
     usage,
+    digest,
     canWrite: canWriteNow,
     markConversationRead(conversationId, readOptions) {
       stores.conversations.markRead(conversationId);

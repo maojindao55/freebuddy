@@ -14,6 +14,13 @@
 import type { ChatDecisionView, ChatMessageView, ChatRunView } from "../../services/pageViews";
 import type { ConnectionBanner } from "../../services/pageViews";
 import type { UsageGroupView, UsagePillView, UsageProviderView, UsageRowView } from "../../services/usageView";
+import type {
+  DigestPreviewView,
+  DigestRailView,
+  DigestSheetView,
+  DigestTickView,
+  DigestTopicView
+} from "../../services/digestView";
 import type { MarkdownBlock, MarkdownSpan } from "../../utils/markdown";
 import type { ChatModelPicker, ChatPageData } from "./controller";
 
@@ -39,7 +46,8 @@ const SCALAR_KEYS = [
   "canSubmit",
   "canPickModel",
   "modeLabel",
-  "usageSheetOpen"
+  "usageSheetOpen",
+  "highlightedMessageId"
 ] as const;
 
 function sameUsageRow(a: UsageRowView | null, b: UsageRowView | null): boolean {
@@ -98,6 +106,92 @@ function sameUsagePill(a: UsagePillView | null, b: UsagePillView | null): boolea
     a.loading === b.loading &&
     a.updatedText === b.updatedText &&
     sameUsageDetail(a.detail, b.detail)
+  );
+}
+
+function sameDigestPreview(a: DigestPreviewView | null, b: DigestPreviewView | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.topicId === b.topicId &&
+    a.indexLabel === b.indexLabel &&
+    a.title === b.title &&
+    a.summary === b.summary &&
+    a.status === b.status &&
+    a.statusLabel === b.statusLabel &&
+    a.turnLabel === b.turnLabel &&
+    a.filesText === b.filesText
+  );
+}
+
+function sameDigestTicks(a: readonly DigestTickView[], b: readonly DigestTickView[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.topicIndex !== right.topicIndex ||
+      left.topicId !== right.topicId ||
+      left.status !== right.status ||
+      left.isActive !== right.isActive ||
+      left.scale !== right.scale
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameDigestRail(a: DigestRailView, b: DigestRailView): boolean {
+  if (a === b) return true;
+  return (
+    a.visible === b.visible &&
+    a.totalTopics === b.totalTopics &&
+    a.scrubbing === b.scrubbing &&
+    sameDigestTicks(a.ticks, b.ticks) &&
+    sameDigestPreview(a.preview, b.preview)
+  );
+}
+
+function sameDigestTopics(a: readonly DigestTopicView[], b: readonly DigestTopicView[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.topicId !== right.topicId ||
+      left.index !== right.index ||
+      left.title !== right.title ||
+      left.summary !== right.summary ||
+      left.status !== right.status ||
+      left.statusLabel !== right.statusLabel ||
+      left.turnLabel !== right.turnLabel ||
+      left.filesText !== right.filesText ||
+      left.startMessageId !== right.startMessageId ||
+      left.isCurrent !== right.isCurrent ||
+      left.inWindow !== right.inWindow
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameDigestSheet(a: DigestSheetView, b: DigestSheetView): boolean {
+  if (a === b) return true;
+  return (
+    a.open === b.open &&
+    a.loading === b.loading &&
+    a.title === b.title &&
+    a.count === b.count &&
+    a.sourceLabel === b.sourceLabel &&
+    a.isLlm === b.isLlm &&
+    a.isBusy === b.isBusy &&
+    a.hint === b.hint &&
+    a.jumpingTopicId === b.jumpingTopicId &&
+    sameDigestTopics(a.topics, b.topics)
   );
 }
 
@@ -391,6 +485,14 @@ export function diffChatPageData(
     patch.usagePill = next.usagePill;
     hasChanges = true;
   }
+  if (!sameDigestRail(prev.digestRail, next.digestRail)) {
+    patch.digestRail = next.digestRail;
+    hasChanges = true;
+  }
+  if (!sameDigestSheet(prev.digestSheet, next.digestSheet)) {
+    patch.digestSheet = next.digestSheet;
+    hasChanges = true;
+  }
   if (!sameDecisions(prev.decisions, next.decisions)) {
     patch.decisions = next.decisions;
     hasChanges = true;
@@ -418,13 +520,16 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     prev.sendPhase !== next.sendPhase ||
     prev.sendHint !== next.sendHint ||
     prev.usageSheetOpen !== next.usageSheetOpen ||
+    prev.highlightedMessageId !== next.highlightedMessageId ||
     prev.loading !== next.loading ||
     prev.error !== next.error ||
     prev.decisions.length !== next.decisions.length ||
     prev.messages.length !== next.messages.length ||
     !sameBanner(prev.banner, next.banner) ||
     !sameModelPicker(prev.modelPicker, next.modelPicker) ||
-    !sameUsagePill(prev.usagePill, next.usagePill)
+    !sameUsagePill(prev.usagePill, next.usagePill) ||
+    !sameDigestRail(prev.digestRail, next.digestRail) ||
+    !sameDigestSheet(prev.digestSheet, next.digestSheet)
   ) {
     return false;
   }

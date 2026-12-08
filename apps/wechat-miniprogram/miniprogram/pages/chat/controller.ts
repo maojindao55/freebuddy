@@ -20,7 +20,16 @@ import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
 import type { ConversationModel, RemoteId } from "../../protocol/remote.generated";
 import type { DecisionKind } from "../../services/actionFlow";
 import { buildUsagePillView, type UsagePillView } from "../../services/usageView";
+import {
+  buildDigestView,
+  EMPTY_DIGEST_RAIL,
+  EMPTY_DIGEST_SHEET,
+  type DigestRailView,
+  type DigestSheetView
+} from "../../services/digestView";
 import { isAgentIconKey } from "../../utils/agentAvatar";
+
+export { EMPTY_DIGEST_RAIL, EMPTY_DIGEST_SHEET };
 
 export interface ChatModelPicker {
   readonly open: boolean;
@@ -41,6 +50,9 @@ export interface ChatPageData extends ChatView {
   /** Plan usage of the provider behind this conversation's agent (Codex / Antigravity only). */
   readonly usagePill: UsagePillView | null;
   readonly usageSheetOpen: boolean;
+  readonly digestRail: DigestRailView;
+  readonly digestSheet: DigestSheetView;
+  readonly highlightedMessageId: string;
 }
 
 export interface ChatControllerOptions {
@@ -48,6 +60,9 @@ export interface ChatControllerOptions {
   readonly runtime: PageRuntime;
   readonly conversationId: RemoteId;
   readonly setData: (data: ChatPageData) => void;
+  readonly onScrollToAnchor?: (anchorId: string) => void;
+  readonly scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  readonly clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
   /** True when the credential in force is the WeChat administrator (labels only, not a gate). */
   readonly isWechatAdmin?: () => boolean;
   /** True when the local Demo Sandbox session is active (labels only, not a gate). */
@@ -75,6 +90,12 @@ export interface ChatController {
   onOpenUsage(): void;
   onRefreshUsage(): void;
   onCloseUsage(): void;
+  onOpenDigest(): void;
+  onCloseDigest(): void;
+  onSelectDigestTopic(topicId: unknown): void;
+  onScrubDigest(topicIndex: number | null): void;
+  onCommitScrubDigest(topicIndex: number | null): void;
+  setActiveTopicIndex(topicIndex: number): void;
 }
 
 function asDecisionKind(value: unknown): DecisionKind | null {
@@ -112,12 +133,48 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeActions: (() => void) | null = null;
   let unsubscribeEvents: (() => void) | null = null;
   let unsubscribeUsage: (() => void) | null = null;
+  let unsubscribeDigest: (() => void) | null = null;
   let usageSheetOpen = false;
+  let digestSheetOpen = false;
+  let activeTopicIndex: number | null = null;
+  let scrubTopicIndex: number | null = null;
+  let jumpingTopicId = "";
+  let highlightedMessageId = "";
+  let jumpToken = 0;
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  let postRunDigestTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleTimer = options.scheduleTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer = options.clearTimer ?? ((id) => clearTimeout(id));
   const failedAgentIcons = new Set<string>();
   const expandedMessageIds = new Set<string>();
   let modelPicker = EMPTY_MODEL_PICKER;
   let modelHostId = connection.getHostId();
   let modelOperation = 0;
+
+  function clearHighlightTimer(): void {
+    if (highlightTimer !== null) {
+      clearTimer(highlightTimer);
+      highlightTimer = null;
+    }
+  }
+
+  function clearPostRunDigestTimer(): void {
+    if (postRunDigestTimer !== null) {
+      clearTimer(postRunDigestTimer);
+      postRunDigestTimer = null;
+    }
+  }
+
+  function triggerHighlight(messageId: string): void {
+    clearHighlightTimer();
+    highlightedMessageId = messageId;
+    highlightTimer = scheduleTimer(() => {
+      highlightTimer = null;
+      if (!started) return;
+      highlightedMessageId = "";
+      render();
+    }, 1_600);
+  }
 
   function titleOf(): string | null {
     const match = connection.stores.conversations
@@ -162,6 +219,15 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       picker.current?.name,
       failedAgentIcons
     );
+    const loadedMessageIds = new Set(view.messages.map((item) => item.id));
+    const { digestRail, digestSheet } = buildDigestView({
+      entry: connection.digest.getState(conversationId),
+      sheetOpen: digestSheetOpen,
+      activeTopicIndex,
+      scrubTopicIndex,
+      jumpingTopicId,
+      loadedMessageIds
+    });
     return {
       ...view,
       modelPicker: picker,
@@ -169,7 +235,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       canPickModel: view.canSend && !view.activeRun?.isRunning &&
         view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving,
       usagePill,
-      usageSheetOpen: usageSheetOpen && usagePill !== null
+      usageSheetOpen: usageSheetOpen && usagePill !== null,
+      digestRail,
+      digestSheet,
+      highlightedMessageId
     };
   }
 
@@ -297,6 +366,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       void load(true);
       refreshModels();
       void connection.usage.refresh();
+      void connection.digest.refresh(conversationId);
     }
     render();
   }
@@ -379,6 +449,14 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     }
     if (runEnded) {
       void connection.usage.refresh({ force: true });
+      void connection.digest.refresh(conversationId, { force: true });
+      clearPostRunDigestTimer();
+      postRunDigestTimer = scheduleTimer(() => {
+        postRunDigestTimer = null;
+        if (started && connection.stores.connection.getState().status === "online") {
+          void connection.digest.refresh(conversationId, { force: true });
+        }
+      }, 4_500);
     }
     if (run === lastRunRef && sameRefList(decisions, lastDecisionRefs)) {
       return;
@@ -401,6 +479,84 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       }
       render();
     });
+  }
+
+  async function jumpToTopic(topicIndex: number, fromScrub: boolean): Promise<void> {
+    const topics = connection.digest.getState(conversationId).digest?.topics ?? [];
+    const topic = topics[topicIndex];
+    if (!started || !topic) return;
+
+    const myToken = ++jumpToken;
+    const findLoadedMatch = () => build().messages.find((item) => item.id === topic.startMessageId);
+
+    const initialMatch = findLoadedMatch();
+    if (initialMatch) {
+      digestSheetOpen = false;
+      jumpingTopicId = "";
+      activeTopicIndex = topicIndex;
+      triggerHighlight(initialMatch.id);
+      render();
+      options.onScrollToAnchor?.(initialMatch.anchorId ?? initialMatch.id.replace(/[^A-Za-z0-9_-]/g, "_"));
+      return;
+    }
+
+    const initialThread = connection.stores.messages.thread(conversationId);
+    const isOnline = connection.stores.connection.getState().status === "online";
+    if (!initialThread.hasMore || !isOnline) {
+      jumpingTopicId = "";
+      runtime.showToast({
+        title: initialThread.truncated ? "该需求较早，已超出最近 200 条记录" : "当前消息窗口中未找到该条记录",
+        icon: "none"
+      });
+      if (fromScrub) {
+        digestSheetOpen = true;
+      }
+      render();
+      return;
+    }
+
+    jumpingTopicId = topic.topicId;
+    render();
+
+    olderLoadsInFlight += 1;
+    try {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        await connection.state.loadMessages(conversationId, false);
+        if (!started || myToken !== jumpToken) return;
+
+        const matched = findLoadedMatch();
+        if (matched) {
+          digestSheetOpen = false;
+          jumpingTopicId = "";
+          activeTopicIndex = topicIndex;
+          triggerHighlight(matched.id);
+          render();
+          options.onScrollToAnchor?.(matched.anchorId ?? matched.id.replace(/[^A-Za-z0-9_-]/g, "_"));
+          return;
+        }
+
+        const thread = connection.stores.messages.thread(conversationId);
+        if (!thread.hasMore || thread.truncated || thread.error !== null) {
+          break;
+        }
+      }
+    } finally {
+      olderLoadsInFlight = Math.max(0, olderLoadsInFlight - 1);
+    }
+
+    if (!started || myToken !== jumpToken) return;
+    jumpingTopicId = "";
+    const threadAfter = connection.stores.messages.thread(conversationId);
+    runtime.showToast({
+      title: threadAfter.truncated || !threadAfter.hasMore
+        ? "该需求较早，已超出最近 200 条记录"
+        : "暂未能定位到该条消息",
+      icon: "none"
+    });
+    if (fromScrub) {
+      digestSheetOpen = true;
+    }
+    render();
   }
 
   return {
@@ -441,14 +597,19 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         }
       });
       unsubscribeUsage = connection.usage.subscribe(render);
+      unsubscribeDigest = connection.digest.subscribe(render);
       refreshModels();
       render();
       void load(true);
       void connection.usage.refresh();
+      void connection.digest.refresh(conversationId);
     },
 
     stop() {
       started = false;
+      jumpToken += 1;
+      clearHighlightTimer();
+      clearPostRunDigestTimer();
       connection.stores.conversations.setViewingConversation(conversationId, false);
       lastRunStatus = null;
       lastThreadRef = undefined;
@@ -467,6 +628,11 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       lastDecisionCount = 0;
       olderLoadsInFlight = 0;
       pendingRefresh = false;
+      digestSheetOpen = false;
+      activeTopicIndex = null;
+      scrubTopicIndex = null;
+      jumpingTopicId = "";
+      highlightedMessageId = "";
       if (!modelPicker.saving) {
         modelOperation += 1;
         modelPicker = { ...modelPicker, open: false, loading: false };
@@ -489,6 +655,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeEvents = null;
       unsubscribeUsage?.();
       unsubscribeUsage = null;
+      unsubscribeDigest?.();
+      unsubscribeDigest = null;
       usageSheetOpen = false;
     },
 
@@ -496,6 +664,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
 
     refresh() {
       void connection.usage.refresh({ force: true });
+      void connection.digest.refresh(conversationId, { force: true });
       // Refresh is the operator's explicit confirmation step after an unknown outcome; it reads
       // the existing message list and keeps the idempotency key instead of resending.
       void connection.sends
@@ -642,6 +811,75 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       if (!usageSheetOpen) return;
       usageSheetOpen = false;
       render();
+    },
+
+    onOpenDigest() {
+      const digestState = connection.digest.getState(conversationId);
+      const count = digestState.digest?.topics.length ?? 0;
+      if (!started || digestState.unsupported || count < 2) return;
+      usageSheetOpen = false;
+      scrubTopicIndex = null;
+      digestSheetOpen = true;
+      render();
+      void connection.digest.refresh(conversationId);
+    },
+
+    onCloseDigest() {
+      if (!digestSheetOpen && !jumpingTopicId) return;
+      jumpToken += 1;
+      jumpingTopicId = "";
+      digestSheetOpen = false;
+      render();
+    },
+
+    onSelectDigestTopic(topicId) {
+      if (!started || typeof topicId !== "string" || topicId.length === 0) return;
+      const topics = connection.digest.getState(conversationId).digest?.topics ?? [];
+      const idx = topics.findIndex((item) => item.topicId === topicId);
+      if (idx === -1) return;
+      void jumpToTopic(idx, false);
+    },
+
+    onScrubDigest(topicIndex) {
+      if (!started) return;
+      const total = connection.digest.getState(conversationId).digest?.topics.length ?? 0;
+      if (total < 2 || topicIndex === null || !Number.isFinite(topicIndex)) {
+        if (scrubTopicIndex !== null) {
+          scrubTopicIndex = null;
+          render();
+        }
+        return;
+      }
+      const clamped = Math.max(0, Math.min(total - 1, Math.floor(topicIndex)));
+      if (clamped !== scrubTopicIndex) {
+        scrubTopicIndex = clamped;
+        runtime.vibrateShort?.();
+        render();
+      }
+    },
+
+    onCommitScrubDigest(topicIndex) {
+      if (!started) return;
+      const total = connection.digest.getState(conversationId).digest?.topics.length ?? 0;
+      scrubTopicIndex = null;
+      if (total >= 2 && topicIndex !== null && Number.isFinite(topicIndex)) {
+        const clamped = Math.max(0, Math.min(total - 1, Math.floor(topicIndex)));
+        void jumpToTopic(clamped, true);
+      } else {
+        render();
+      }
+    },
+
+    setActiveTopicIndex(topicIndex) {
+      if (!started || !Number.isFinite(topicIndex)) return;
+      const total = connection.digest.getState(conversationId).digest?.topics.length ?? 0;
+      if (total < 2) return;
+      const clamped = Math.max(0, Math.min(total - 1, Math.floor(topicIndex)));
+      if (clamped === activeTopicIndex) return;
+      activeTopicIndex = clamped;
+      if (!digestSheetOpen && scrubTopicIndex === null) {
+        render();
+      }
     }
   };
 }

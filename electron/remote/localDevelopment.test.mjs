@@ -5,13 +5,16 @@ import test from "node:test";
 const {
   DEV_DESKTOP_REMOTE_ENDPOINT,
   DEV_DESKTOP_REMOTE_HOST_ID,
+  DEV_REMOTE_CAPABILITY_APP_VERSION,
   captureDevDesktopRemoteConfiguration,
   captureRemoteDevelopmentStartupConfiguration,
+  getCapturedDevRemoteAppVersion,
   isCloudRemoteActionAllowed,
   isCloudRemoteSettingsAvailable,
   isDevConversationSendEnabled,
   isDevDesktopRemoteEnabled,
   prepareDevDesktopRemoteOwner,
+  resolveDevRemoteAppVersion,
   shouldMergeLoginShellVariable,
   startDevDesktopRemoteDevelopment,
   startReadOnlyRemoteDevelopment
@@ -240,4 +243,97 @@ test("DEV desktop bootstrap does not replace a disabled owner or promote an exis
   assert.equal(prepareDevDesktopRemoteOwner(true), undefined);
   assert.equal(users.listUsers().length, 1);
   assert.equal(users.getUserById(member.id)?.isOwner, false);
+});
+
+test("dev remote appVersion defaults to capability floor and honors explicit overrides", () => {
+  assert.equal(DEV_REMOTE_CAPABILITY_APP_VERSION, "0.11.8");
+  assert.equal(resolveDevRemoteAppVersion(undefined, "0.11.7"), "0.11.8");
+  assert.equal(resolveDevRemoteAppVersion(undefined, "0.11.9"), "0.11.9");
+  assert.equal(resolveDevRemoteAppVersion("0.11.7", "0.11.7"), "0.11.7");
+  assert.equal(resolveDevRemoteAppVersion(" 0.11.8 ", "0.11.7"), "0.11.8");
+});
+
+test("captured dev startup configs keep initial appVersion across later process.env overwrites", t => {
+  const originalEnvVersion = process.env.FB_APP_VERSION;
+  t.after(() => {
+    if (originalEnvVersion === undefined) delete process.env.FB_APP_VERSION;
+    else process.env.FB_APP_VERSION = originalEnvVersion;
+  });
+
+  const devDefault = captureRemoteDevelopmentStartupConfiguration({
+    isPackaged: false,
+    isDev: true,
+    environment: {
+      FB_REMOTE_DEV_DESKTOP: "1",
+      FB_REMOTE_DEV_HOST_TOKEN: "token-default"
+    }
+  });
+  const devDowngraded = captureRemoteDevelopmentStartupConfiguration({
+    isPackaged: false,
+    isDev: true,
+    environment: {
+      FB_REMOTE_DEV_DESKTOP: "1",
+      FB_REMOTE_DEV_HOST_TOKEN: "token-downgrade",
+      FB_APP_VERSION: "0.11.7"
+    }
+  });
+  const devUpgraded = captureRemoteDevelopmentStartupConfiguration({
+    isPackaged: false,
+    isDev: true,
+    environment: {
+      FB_REMOTE_DEV_DESKTOP: "1",
+      FB_REMOTE_DEV_HOST_TOKEN: "token-upgrade",
+      FB_APP_VERSION: "0.11.8"
+    }
+  });
+  const readOnlyDefault = captureRemoteDevelopmentStartupConfiguration({
+    isPackaged: false,
+    isDev: true,
+    environment: {
+      FB_REMOTE_READONLY_DEV: "1",
+      FB_REMOTE_DEV_ENDPOINT: "ws://127.0.0.1:8080/v1/ws/host",
+      FB_REMOTE_DEV_HOST_TOKEN: "token-ro-default",
+      FB_REMOTE_DEV_HOST_ID: "host_ro_default"
+    }
+  });
+  const readOnlyDowngraded = captureRemoteDevelopmentStartupConfiguration({
+    isPackaged: false,
+    isDev: true,
+    environment: {
+      FB_REMOTE_READONLY_DEV: "1",
+      FB_REMOTE_DEV_ENDPOINT: "ws://127.0.0.1:8080/v1/ws/host",
+      FB_REMOTE_DEV_HOST_TOKEN: "token-ro-downgrade",
+      FB_REMOTE_DEV_HOST_ID: "host_ro_downgrade",
+      FB_APP_VERSION: "0.11.7"
+    }
+  });
+  const readOnlyUpgraded = captureRemoteDevelopmentStartupConfiguration({
+    isPackaged: false,
+    isDev: true,
+    environment: {
+      FB_REMOTE_READONLY_DEV: "1",
+      FB_REMOTE_DEV_ENDPOINT: "ws://127.0.0.1:8080/v1/ws/host",
+      FB_REMOTE_DEV_HOST_TOKEN: "token-ro-upgrade",
+      FB_REMOTE_DEV_HOST_ID: "host_ro_upgrade",
+      FB_APP_VERSION: "0.11.8"
+    }
+  });
+
+  // Simulate main.ts overwriting process.env.FB_APP_VERSION = APP_VERSION ("0.11.7").
+  process.env.FB_APP_VERSION = "0.11.7";
+
+  assert.ok(devDefault.devDesktop);
+  assert.ok(devDowngraded.devDesktop);
+  assert.ok(devUpgraded.devDesktop);
+  assert.ok(readOnlyDefault.readOnly);
+  assert.ok(readOnlyDowngraded.readOnly);
+  assert.ok(readOnlyUpgraded.readOnly);
+
+  assert.equal(getCapturedDevRemoteAppVersion(devDefault.devDesktop, "0.11.7"), "0.11.8");
+  assert.equal(getCapturedDevRemoteAppVersion(devDowngraded.devDesktop, "0.11.7"), "0.11.7");
+  assert.equal(getCapturedDevRemoteAppVersion(devUpgraded.devDesktop, "0.11.7"), "0.11.8");
+
+  assert.equal(getCapturedDevRemoteAppVersion(readOnlyDefault.readOnly, "0.11.7"), "0.11.8");
+  assert.equal(getCapturedDevRemoteAppVersion(readOnlyDowngraded.readOnly, "0.11.7"), "0.11.7");
+  assert.equal(getCapturedDevRemoteAppVersion(readOnlyUpgraded.readOnly, "0.11.7"), "0.11.8");
 });

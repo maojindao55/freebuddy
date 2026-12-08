@@ -914,6 +914,34 @@ button::after {
   height: 18rpx;
 }
 
+.icon-close {
+  position: relative;
+  width: 22rpx;
+  height: 22rpx;
+  flex-shrink: 0;
+}
+
+.icon-close::before,
+.icon-close::after {
+  content: "";
+  display: block;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22rpx;
+  height: 2.8rpx;
+  background: currentColor;
+  border-radius: 999rpx;
+}
+
+.icon-close::before {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+.icon-close::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+
 .icon-chevron {
   width: 11rpx;
   height: 11rpx;

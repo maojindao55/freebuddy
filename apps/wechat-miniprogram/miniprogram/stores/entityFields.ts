@@ -17,6 +17,8 @@
 
 import {
   exceedsChunkLimit,
+  MAX_ATTACHMENT_BYTES,
+  MAX_MESSAGE_ATTACHMENTS,
   type AgentPresentation,
   type AgentSummary,
   type ConversationDigestSource,
@@ -29,6 +31,7 @@ import {
   type ConversationUnreadInfo,
   type DecisionSummary,
   type HostStatus,
+  type MessageAttachment,
   type MessageSummary,
   type ProjectSummary,
   type RemoteId,
@@ -351,6 +354,41 @@ export function pickConversation(value: unknown): ConversationSummary | null {
   };
 }
 
+export function pickMessageAttachment(value: unknown): MessageAttachment | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  const attachmentId = id(value.attachmentId);
+  const kind = oneOf(value.kind, ["image", "document", "code"] as const);
+  const rawName = text(value.name)?.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim() ?? "";
+  const mimeType =
+    typeof value.mimeType === "string" &&
+    value.mimeType.length >= 3 &&
+    value.mimeType.length <= 128 &&
+    /^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/.test(value.mimeType)
+      ? value.mimeType
+      : null;
+  const size = count(value.size);
+  if (
+    attachmentId === null ||
+    kind === null ||
+    rawName.length === 0 ||
+    Array.from(rawName).length > 120 ||
+    mimeType === null ||
+    size === null ||
+    size > MAX_ATTACHMENT_BYTES
+  ) {
+    return null;
+  }
+  return {
+    attachmentId,
+    kind,
+    name: rawName,
+    mimeType,
+    size
+  };
+}
+
 export function pickMessage(value: unknown): MessageSummary | null {
   if (!isRecord(value)) {
     return null;
@@ -363,12 +401,17 @@ export function pickMessage(value: unknown): MessageSummary | null {
   if (messageId === null || conversationId === null || content === null || createdAt === null || role === null) {
     return null;
   }
+  const attachments =
+    list(value.attachments) !== null
+      ? pickArray(value.attachments, pickMessageAttachment).slice(0, MAX_MESSAGE_ATTACHMENTS)
+      : [];
   return {
     messageId,
     conversationId,
     role,
     content,
     createdAt,
+    ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
     ...(flag(value.truncated) === null ? {} : { truncated: value.truncated === true }),
     ...(optionalId(value.runId) === undefined ? {} : { runId: value.runId as RemoteId })
   };

@@ -12,10 +12,13 @@
 				request>headers>Authorization delete
 				request>headers>X-Dev-Admin-Token delete
 				request>headers>X-Dev-Host-Token delete
+				request>headers>X-Transfer-Token delete
+				request>headers>X-File-Name delete
 				request>headers>Cookie delete
 				request>uri query {
 					delete secret
 					delete pairingId
+					delete ticket
 				}
 			}
 		}

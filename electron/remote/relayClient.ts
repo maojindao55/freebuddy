@@ -241,7 +241,13 @@ export class RelayClient {
     }
     this.transition("connecting");
     this.challengeConnectionId = undefined;
-    const headers = development ? { Authorization: `Bearer ${development.hostToken}`, "X-Host-Id": development.hostId } : undefined;
+    const headers: Record<string, string> = development
+      ? {
+          Authorization: `Bearer ${development.hostToken}`,
+          "X-Host-Id": development.hostId,
+          "X-FreeBuddy-Capabilities": "att1"
+        }
+      : { "X-FreeBuddy-Capabilities": "att1" };
     const factory = this.options.webSocketFactory ?? ((url, wsOptions) => new WebSocket(url, wsOptions));
     const socket = factory(endpoint.toString(), { headers, maxPayload: MAX_FRAME_BYTES, rejectUnauthorized: true, followRedirects: false });
     this.socket = socket;
@@ -272,6 +278,35 @@ export class RelayClient {
           errorCode: "unsupported_version",
           recovery: "upgrade_client"
         });
+      } else if (
+        this.authenticated &&
+        parsed.error.code === "method_not_allowed" &&
+        isRecord(raw) &&
+        raw.type === "rpc.request" &&
+        isId(raw.id) &&
+        (raw.hostId === undefined || raw.hostId === this.expectedHostId())
+      ) {
+        const targetHostId = typeof raw.hostId === "string" ? raw.hostId : this.expectedHostId();
+        if (targetHostId && isId(targetHostId)) {
+          this.send({
+            v: REMOTE_PROTOCOL_VERSION,
+            type: "rpc.response",
+            id: `msg_${randomBytes(12).toString("base64url")}`,
+            hostId: targetHostId,
+            sentAt: new Date(this.now()).toISOString(),
+            payload: {
+              requestId: raw.id,
+              ok: false,
+              error: {
+                code: "method_not_allowed",
+                message: "Method is not supported by this host",
+                retryable: false
+              }
+            }
+          });
+        } else {
+          this.rejectInbound("invalid relay frame");
+        }
       } else {
         this.rejectInbound("invalid relay frame");
       }

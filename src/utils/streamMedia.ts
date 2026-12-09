@@ -104,7 +104,7 @@ function compactUnknownStreamValue(value: unknown): unknown {
 }
 
 function isToolImagePreview(item: CliStreamItem): boolean {
-  return item.kind === "content-block" && item.blockType === "image";
+  return item.kind === "content-block" && item.blockType === "image" && !item.uri;
 }
 
 export function sanitizeStreamItems(
@@ -197,12 +197,13 @@ export function sanitizeStreamItems(
           data: item.data,
           mimeType: item.mimeType ?? "image/png"
         });
-        if (previewKey) {
+        if (previewKey || item.uri) {
           out.push({
             kind: "content-block",
             blockType: "image",
             mimeType: item.mimeType,
-            previewKey,
+            ...(previewKey ? { previewKey } : {}),
+            ...(item.uri ? { uri: item.uri } : {}),
             ...(item.name ? { name: item.name } : {}),
             ...(item.title ? { title: item.title } : {})
           });

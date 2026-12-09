@@ -973,3 +973,43 @@ test("coordinator exposes live activeRuns, pendingDecisions, and safe resolveRem
   await flush();
   assert.equal(state.coordinator.getRunConversationId(result.runId), conversation.id);
 });
+
+test("coordinator supports attachment-only sends, injects prompt paths + promptAttachments, and rolls back cleanly on missing attachment", async () => {
+  const consumed = [{
+    id: "att_img_01",
+    kind: "image",
+    name: "screenshot.png",
+    path: "/managed/att_img_01.png",
+    mimeType: "image/png",
+    size: 2048,
+    extension: "png",
+    managed: true
+  }];
+  const state = setup({
+    consumeAttachments: (ids) => {
+      if (ids.includes("att_missing")) throw new Error("attachment_not_found");
+      return consumed;
+    }
+  });
+
+  // Missing attachment must abort before inserting messages or locking the conversation
+  assert.throws(() => state.coordinator.start(conversation.id, "", undefined, ["att_missing"]), /attachment_not_found/);
+  assert.equal(state.messages.length, 0);
+
+  // Empty content with valid attachmentId succeeds
+  const res = state.coordinator.start(conversation.id, "", undefined, ["att_img_01"]);
+  assert.ok(res.runId);
+  assert.equal(state.messages[0].role, "user");
+  assert.equal(state.messages[0].content, "");
+  assert.deepEqual(state.messages[0].attachments, consumed);
+  assert.deepEqual(state.runs[0].args.promptAttachments, [{
+    path: "/managed/att_img_01.png",
+    kind: "image",
+    mimeType: "image/png",
+    name: "screenshot.png"
+  }]);
+  assert.match(state.runs[0].args.prompt, /screenshot\.png \(image\/png, 2 KB\): \/managed\/att_img_01\.png/);
+
+  turnResult(state.runs[0], 0);
+  await flush();
+});

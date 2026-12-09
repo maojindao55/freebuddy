@@ -16,6 +16,8 @@ import {
   FORBIDDEN_REMOTE_METHODS,
   MAX_CHUNK_BYTES,
   MAX_FRAME_BYTES,
+  MAX_ATTACHMENT_BYTES,
+  MAX_MESSAGE_ATTACHMENTS,
   HTTP_BODY_KINDS,
   HTTP_SCHEMA_ID,
   PAIRING_TTL_MS,
@@ -943,4 +945,144 @@ test("owner profile HTTP bodies and canonical payload validate against schema an
   assert.equal(validateHttpDef("HostOwnerProfileRequest", validHostReq), true);
   assert.equal(parseHostOwnerProfileRequest(validHostReq).ok, true);
   assert.equal(parseHostOwnerProfileRequest({ ...validHostReq, nonce: "short" }).ok, false);
+});
+
+test("MessageSummary.attachments, conversation.send attachmentIds, and attachment.transfer validate against schemas", () => {
+  assert.equal(MAX_ATTACHMENT_BYTES, 5_242_880);
+  assert.equal(MAX_MESSAGE_ATTACHMENTS, 10);
+
+  const sendWithAttachmentsOnly = {
+    v: 1,
+    type: "rpc.request",
+    id: "msg_send_att_only",
+    hostId: "host_fixture_001",
+    sentAt: "2026-09-01T10:00:00.000Z",
+    expiresAt: "2026-09-01T10:00:30.000Z",
+    idempotencyKey: "idem_fixture_aaaaaaaaaaaaaaaa",
+    payload: {
+      method: "conversation.send",
+      params: {
+        conversationId: "conv_fixture_001",
+        content: "",
+        attachmentIds: ["att_01", "att_02"]
+      }
+    }
+  };
+  assert.equal(validateEnvelope(sendWithAttachmentsOnly), true, JSON.stringify(validateEnvelope.errors));
+  assert.equal(parseRemoteFrame(sendWithAttachmentsOnly).ok, true);
+
+  const sendEmptyBoth = {
+    ...sendWithAttachmentsOnly,
+    payload: {
+      method: "conversation.send",
+      params: { conversationId: "conv_fixture_001", content: "" }
+    }
+  };
+  assert.equal(validateEnvelope(sendEmptyBoth), false);
+
+  const sendDuplicateAttachmentIds = {
+    ...sendWithAttachmentsOnly,
+    payload: {
+      method: "conversation.send",
+      params: { conversationId: "conv_fixture_001", content: "hi", attachmentIds: ["att_01", "att_01"] }
+    }
+  };
+  assert.equal(validateEnvelope(sendDuplicateAttachmentIds), false);
+
+  const sendTooManyAttachmentIds = {
+    ...sendWithAttachmentsOnly,
+    payload: {
+      method: "conversation.send",
+      params: {
+        conversationId: "conv_fixture_001",
+        content: "hi",
+        attachmentIds: Array.from({ length: 11 }, (_, i) => `att_${i}`)
+      }
+    }
+  };
+  assert.equal(validateEnvelope(sendTooManyAttachmentIds), false);
+
+  const transferUpload = {
+    v: 1,
+    type: "rpc.request",
+    id: "msg_att_upload",
+    hostId: "host_fixture_001",
+    sentAt: "2026-09-01T10:00:00.000Z",
+    payload: {
+      method: "attachment.transfer",
+      params: {
+        direction: "upload",
+        transferId: "xfer_01",
+        transferToken: "tok_0123456789abcdef0123456789abcdef",
+        name: "photo.png",
+        mimeType: "image/png",
+        declaredSize: 1024
+      }
+    }
+  };
+  assert.equal(validateEnvelope(transferUpload), true, JSON.stringify(validateEnvelope.errors));
+  assert.equal(parseRemoteFrame(transferUpload).ok, true);
+
+  const transferDownload = {
+    v: 1,
+    type: "rpc.request",
+    id: "msg_att_download",
+    hostId: "host_fixture_001",
+    sentAt: "2026-09-01T10:00:00.000Z",
+    payload: {
+      method: "attachment.transfer",
+      params: {
+        direction: "download",
+        transferId: "xfer_02",
+        transferToken: "tok_0123456789abcdef0123456789abcdef",
+        attachmentId: "att_01"
+      }
+    }
+  };
+  assert.equal(validateEnvelope(transferDownload), true, JSON.stringify(validateEnvelope.errors));
+  assert.equal(parseRemoteFrame(transferDownload).ok, true);
+
+  const transferBadBranch = {
+    ...transferDownload,
+    payload: {
+      method: "attachment.transfer",
+      params: {
+        direction: "upload",
+        transferId: "xfer_03",
+        transferToken: "tok_0123456789abcdef0123456789abcdef",
+        attachmentId: "att_01"
+      }
+    }
+  };
+  assert.equal(validateEnvelope(transferBadBranch), false);
+
+  const messageEventWithAttachments = {
+    v: 1,
+    type: "event",
+    id: "msg_ev_att",
+    hostId: "host_fixture_001",
+    sentAt: "2026-09-01T10:00:00.000Z",
+    seq: 42,
+    payload: {
+      name: "message.created",
+      data: {
+        messageId: "msg_01",
+        conversationId: "conv_fixture_001",
+        role: "user",
+        content: "",
+        attachments: [
+          {
+            attachmentId: "att_01",
+            kind: "image",
+            name: "screen.png",
+            mimeType: "image/png",
+            size: 2048
+          }
+        ],
+        createdAt: "2026-09-01T10:00:00.000Z"
+      }
+    }
+  };
+  assert.equal(validateEnvelope(messageEventWithAttachments), true, JSON.stringify(validateEnvelope.errors));
+  assert.equal(parseRemoteFrame(messageEventWithAttachments).ok, true);
 });

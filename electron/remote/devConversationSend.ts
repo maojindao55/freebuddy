@@ -3,7 +3,7 @@ import type { RemoteErrorCode, RpcRequestFrame } from "@freebuddy/protocol/remot
 import { getDb } from "../cli/db.js";
 import { broadcastEvent } from "../eventBus.js";
 import { createRemoteWriteGuard, type RemoteWriteGuardError, type RemoteWriteGuardResult } from "./writeRequestGuard.js";
-import type { RemoteTurnCoordinator, RemoteTurnResult } from "./turnCoordinator.js";
+import type { RemoteTurnCoordinator, RemoteTurnEventSink, RemoteTurnResult } from "./turnCoordinator.js";
 import type { RemoteEventInput } from "./eventRingBuffer.js";
 
 /** Stable local identity for the single administrator in the isolated DEV Relay profile. */
@@ -27,6 +27,7 @@ function mappedStartError(error: unknown): RemoteWriteGuardError {
     case "owner_unavailable": mapped = "forbidden"; message = "Local owner administrator is unavailable"; break;
     case "conversation_not_found":
     case "project_not_found": mapped = "not_found"; message = "Conversation was not found"; break;
+    case "attachment_not_found": mapped = "not_found"; message = "Attachment was not found"; break;
     case "conversation_busy": mapped = "conflict"; message = "Conversation already has an active run"; break;
     case "conversation_type_unsupported":
     case "agent_unavailable": mapped = "conflict"; message = "Conversation cannot be run with its current local configuration"; break;
@@ -62,7 +63,11 @@ export function createDevConversationSendHandler(input: {
       if (validated.payload.method !== "conversation.send") {
         return { ok: false, error: { code: "method_not_allowed", message: "This DEV host permits conversation.send only", retryable: false } };
       }
-      const { conversationId, content } = validated.payload.params as { conversationId: string; content: string };
+      const { conversationId, content, attachmentIds } = validated.payload.params as {
+        conversationId: string;
+        content: string;
+        attachmentIds?: string[];
+      };
       let result: RemoteTurnResult | undefined;
       let terminal: "run.finished" | "run.failed" | undefined;
       let sawError = false;
@@ -82,7 +87,7 @@ export function createDevConversationSendHandler(input: {
       };
 
       try {
-        result = input.coordinator.start(conversationId, content, event => {
+        const onEvent: RemoteTurnEventSink = event => {
           if (event.type === "done") {
             terminal = event.exitCode === 0 && !sawError ? "run.finished" : "run.failed";
             publishTerminal();
@@ -93,7 +98,10 @@ export function createDevConversationSendHandler(input: {
           // SnapshotService then emits only its bounded, redacted MessageSummary.
           try { notifyMessagesChanged(conversationId); }
           catch { /* Event fan-out must not affect the running turn. */ }
-        });
+        };
+        result = attachmentIds !== undefined
+          ? input.coordinator.start(conversationId, content, onEvent, attachmentIds)
+          : input.coordinator.start(conversationId, content, onEvent);
         publishTerminal();
         return { ok: true, value: result };
       } catch (error) {

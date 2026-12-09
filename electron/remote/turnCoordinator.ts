@@ -19,6 +19,7 @@ import {
   renameConversation,
   requireOwnedConversation,
   updateMessage,
+  type ChatAttachment,
   type Conversation,
   type ConversationMessage
 } from "../cli/conversations.js";
@@ -28,7 +29,8 @@ import { getProject, resolveWorkspaceRootsForConversation } from "../cli/project
 import { getToolSession } from "../cli/store.js";
 import { getActiveAccountContext } from "../cli/accounts/accountContext.js";
 import { getAdapterDefinition, type CLIAdapterId } from "../cli/adapters.js";
-import type { DecisionSummary, RunSummary } from "@freebuddy/protocol/remote";
+import { MAX_MESSAGE_ATTACHMENTS, type DecisionSummary, type RunSummary } from "@freebuddy/protocol/remote";
+import { composeRemotePromptWithAttachments, remoteAttachmentService } from "./attachmentService.js";
 import { sanitizeRemoteSummaryText } from "./streamProjection.js";
 import { getMemberDefaultModel } from "./conversationModels.js";
 import { invalidateUsageSummaryCache } from "./usageSummary.js";
@@ -118,6 +120,9 @@ export interface TurnCoordinatorDependencies {
   getContextReferences(conversationId: string): ReturnType<typeof listResolvedConversationContextPayloads>;
   getContextPrompt(references: ReturnType<typeof listResolvedConversationContextPayloads>): string;
   getAdapterDefinition(adapter: string): ReturnType<typeof getAdapterDefinition>;
+  consumeAttachments?(attachmentIds: readonly string[]): ChatAttachment[];
+  /** Persist inline base64 images to generated media files (defaults to the shared attachment service). */
+  materializeStreamItems?(items: CliStreamItem[]): CliStreamItem[];
   listDesktopRuns?(ownerId: string): RunSummary[];
   getDesktopRunConversationId?(runId: string): string | undefined;
   wasDesktopRunStopped?(runId: string): boolean;
@@ -212,7 +217,12 @@ function followupPrompt(messages: ConversationMessage[], prompt: string): string
   ).slice(-12);
   if (previous.length === 0) return prompt;
   const blocks = previous.flatMap((message) => {
-    if (message.role === "user") return [`User:\n${message.content.slice(-1500)}`];
+    if (message.role === "user") {
+      const attNote = message.attachments?.length
+        ? `\n[Attachments: ${message.attachments.map((att) => att.name).join(", ")}]`
+        : "";
+      return [`User:\n${message.content.slice(-1500)}${attNote}`];
+    }
     const items = parseStoredStreamItems(message.content, message.id) ?? [];
     const text = plainAssistantText(items).trim();
     return text ? [`Assistant:\n${text.slice(-2000)}`] : [];
@@ -258,14 +268,24 @@ export class RemoteTurnCoordinator {
 
   constructor(private readonly dependencies: TurnCoordinatorDependencies) {}
 
-  start(conversationId: string, content: string, onEvent?: RemoteTurnEventSink): RemoteTurnResult {
-    if (typeof conversationId !== "string" || !conversationId ||
-      typeof content !== "string" || !content.trim() || content.length > MAX_CONTENT_LENGTH) {
+  start(
+    conversationId: string,
+    content: string,
+    onEvent?: RemoteTurnEventSink,
+    attachmentIds?: readonly string[]
+  ): RemoteTurnResult {
+    if (
+      typeof conversationId !== "string" || !conversationId ||
+      typeof content !== "string" || content.length > MAX_CONTENT_LENGTH ||
+      !validAttachmentIds(attachmentIds) ||
+      (!content.trim() && (!attachmentIds || attachmentIds.length === 0))
+    ) {
       throw new Error("invalid_request");
     }
     const owner = this.getEnabledOwner();
     if (!owner) throw new Error("owner_unavailable");
-    return this.dependencies.runAsOwner(owner.id, () => this.startAsOwner(owner, conversationId, content, onEvent));
+    return this.dependencies.runAsOwner(owner.id, () =>
+      this.startAsOwner(owner, conversationId, content, onEvent, attachmentIds));
   }
 
   async stop(runId: string): Promise<boolean> {
@@ -488,7 +508,13 @@ export class RemoteTurnCoordinator {
     return conversation?.ownerId === ownerId ? conversation : undefined;
   }
 
-  private startAsOwner(owner: RemoteUser, conversationId: string, content: string, onEvent?: RemoteTurnEventSink): RemoteTurnResult {
+  private startAsOwner(
+    owner: RemoteUser,
+    conversationId: string,
+    content: string,
+    onEvent?: RemoteTurnEventSink,
+    attachmentIds?: readonly string[]
+  ): RemoteTurnResult {
     const conversation = this.getOwnedConversation(owner.id, conversationId);
     if (!conversation || conversation.archived) throw new Error("conversation_not_found");
     if (this.activeByConversation.has(conversationId)) throw new Error("conversation_busy");
@@ -503,7 +529,7 @@ export class RemoteTurnCoordinator {
     const claim = { conversationId, sessionId: runId };
     if (!this.dependencies.claimConversationSend(claim)) throw new Error("conversation_busy");
     try {
-      return this.startClaimedTurn(owner, conversation, member, definition, runId, content, onEvent);
+      return this.startClaimedTurn(owner, conversation, member, definition, runId, content, onEvent, attachmentIds);
     } catch (error) {
       this.dependencies.releaseConversationSend(claim);
       throw error;
@@ -517,9 +543,17 @@ export class RemoteTurnCoordinator {
     definition: NonNullable<ReturnType<typeof getAdapterDefinition>>,
     runId: string,
     content: string,
-    onEvent?: RemoteTurnEventSink
+    onEvent?: RemoteTurnEventSink,
+    attachmentIds?: readonly string[]
   ): RemoteTurnResult {
     const conversationId = conversation.id;
+    let attachments: ChatAttachment[] = [];
+    if (attachmentIds && attachmentIds.length > 0) {
+      if (!this.dependencies.consumeAttachments) {
+        throw new Error("attachment_not_found");
+      }
+      attachments = this.dependencies.consumeAttachments(attachmentIds);
+    }
     const previousMessages = this.dependencies.listMessages(conversationId);
     const messageId = createRemoteTurnId();
     const userMessageId = createRemoteTurnId();
@@ -535,7 +569,8 @@ export class RemoteTurnCoordinator {
       : storedSessionId ?? latestSessionId(previousMessages, member.cli.adapter);
     const replay = collectReplayData(previousMessages);
     const references = this.dependencies.getContextReferences(conversationId);
-    const contextPrompt = resumedSessionId ? content : followupPrompt(previousMessages, content);
+    const effectivePrompt = composeRemotePromptWithAttachments(content, attachments);
+    const contextPrompt = resumedSessionId ? effectivePrompt : followupPrompt(previousMessages, effectivePrompt);
     const contextPrefix = this.dependencies.getContextPrompt(references);
     const prompt = contextPrefix ? `${contextPrefix}${contextPrompt}` : contextPrompt;
     const workspaceRoots = this.dependencies.resolveWorkspaceRoots(conversation);
@@ -547,6 +582,7 @@ export class RemoteTurnCoordinator {
     const [user, assistant] = this.dependencies.appendTurnMessages(
       {
         id: userMessageId, conversationId, role: "user", status: "sent", content,
+        ...(attachments.length > 0 ? { attachments } : {}),
         authorUsername: owner.username
       },
       {
@@ -574,6 +610,14 @@ export class RemoteTurnCoordinator {
       binary: member.cli.binary,
       extraArgs: member.cli.extraArgs,
       prompt,
+      ...(attachments.length > 0 ? {
+        promptAttachments: attachments.map((attachment) => ({
+          path: attachment.path,
+          kind: attachment.kind,
+          mimeType: attachment.mimeType,
+          name: attachment.name
+        }))
+      } : {}),
       cwd: conversation.cwd,
       workspaceRoots,
       toolSessionScope,
@@ -621,7 +665,8 @@ export class RemoteTurnCoordinator {
         if (agentTitle && this.applyAgentTitle(turn, agentTitle)) {
           turn.acceptsAgentTitle = false;
         } else {
-          const firstPrompt = previousMessages.find(message => message.role === "user" && message.content.trim())?.content ?? content;
+          const firstPrompt = previousMessages.find(message => message.role === "user" && message.content.trim())?.content
+            || (content.trim() ? content : attachments[0]?.name ?? "");
           const title = buildConversationTitle({ prompt: firstPrompt, fallback: conversation.title });
           if (!isInternalSkillAnnouncementTitle(title)) {
             const current = this.dependencies.requireOwnedConversation(conversationId);
@@ -663,6 +708,17 @@ export class RemoteTurnCoordinator {
     }
   }
 
+  private materializeItems(items: CliStreamItem[]): CliStreamItem[] {
+    if (items.length === 0) return items;
+    try {
+      return this.dependencies.materializeStreamItems
+        ? this.dependencies.materializeStreamItems(items)
+        : remoteAttachmentService.materializeStreamItemsInlineImages(items);
+    } catch {
+      return items;
+    }
+  }
+
   private acceptEvent(turn: ActiveTurn, event: CliEvent): void {
     // Runtime callbacks can arrive after a terminal event (for example, a
     // duplicate close notification). Once closing starts, the first terminal
@@ -671,14 +727,14 @@ export class RemoteTurnCoordinator {
     let emittedItems: CliStreamItem[] = [];
     let emittedDecision: DecisionSummary | undefined;
     if (event.type === "stdout") {
-      emittedItems = turn.parser.parseStdoutLine(event.content, turn.parseContext);
+      emittedItems = this.materializeItems(turn.parser.parseStdoutLine(event.content, turn.parseContext));
       turn.items = appendItems(turn.items, emittedItems);
     } else if (event.type === "stderr") {
       emittedItems = turn.parser.parseStderrLine?.(event.content, turn.parseContext) ??
         [{ kind: "command-output", content: event.content, stream: "stderr" }];
       turn.items = appendItems(turn.items, emittedItems);
     } else if (event.type === "items") {
-      emittedItems = event.items as unknown as CliStreamItem[];
+      emittedItems = this.materializeItems(event.items as unknown as CliStreamItem[]);
       turn.items = appendItems(turn.items, emittedItems);
       const session = [...event.items].reverse().find((item) => item.kind === "session");
       if (session?.kind === "session") turn.parseContext.sessionId = session.sessionId;
@@ -890,6 +946,17 @@ export class RemoteTurnCoordinator {
   }
 }
 
+function validAttachmentIds(value: unknown): value is readonly string[] | undefined {
+  if (value === undefined) return true;
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MESSAGE_ATTACHMENTS) return false;
+  const seen = new Set<string>();
+  for (const id of value) {
+    if (typeof id !== "string" || !REMOTE_ID_RE.test(id) || seen.has(id)) return false;
+    seen.add(id);
+  }
+  return true;
+}
+
 function toDecisionSummary(record: PendingDecisionRecord): DecisionSummary {
   return {
     decisionId: record.decisionId,
@@ -945,6 +1012,7 @@ const productionDependencies: TurnCoordinatorDependencies = {
   getContextReferences: listResolvedConversationContextPayloads,
   getContextPrompt: conversationContextPromptPrefix,
   getAdapterDefinition,
+  consumeAttachments: (attachmentIds) => remoteAttachmentService.consumeForSend(attachmentIds),
   listDesktopRuns: listActiveDesktopRuns,
   getDesktopRunConversationId,
   wasDesktopRunStopped,

@@ -1711,3 +1711,29 @@ func TestRegression_MultibyteRuneLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestAttachmentProtocolSupport(t *testing.T) {
+	validFrames := []string{
+		`{"v":1,"type":"rpc.request","id":"msg_att_send_1","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"conversation.send","params":{"conversationId":"conv_1","content":"","attachmentIds":["att_1","att_2"]}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_att_xfer_up","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","payload":{"method":"attachment.transfer","params":{"direction":"upload","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef","name":"shot.png","mimeType":"image/png","declaredSize":4096}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_att_xfer_dl","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","payload":{"method":"attachment.transfer","params":{"direction":"download","transferId":"xfer_2","transferToken":"tok_0123456789abcdef0123456789abcdef","attachmentId":"att_1"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_att_1","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"message.created","data":{"messageId":"m_1","conversationId":"c_1","role":"user","content":"","attachments":[{"attachmentId":"att_1","kind":"image","name":"shot.png","mimeType":"image/png","size":2048}],"createdAt":"2026-09-01T10:00:00.000Z"}}}`,
+	}
+	for _, raw := range validFrames {
+		if _, err := DecodeEnvelope([]byte(raw)); err != nil {
+			t.Fatalf("expected valid attachment frame, got error: %v\nframe: %s", err, raw)
+		}
+	}
+
+	invalidFrames := []string{
+		`{"v":1,"type":"event","id":"msg_ev_att_null","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"message.created","data":{"messageId":"m_1","conversationId":"c_1","role":"user","content":"hi","attachments":null,"createdAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_att_empty","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"message.created","data":{"messageId":"m_1","conversationId":"c_1","role":"user","content":"hi","attachments":[],"createdAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_att_bad_size","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"message.created","data":{"messageId":"m_1","conversationId":"c_1","role":"user","content":"hi","attachments":[{"attachmentId":"att_1","kind":"image","name":"shot.png","mimeType":"image/png","size":null}],"createdAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_att_extra","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"message.created","data":{"messageId":"m_1","conversationId":"c_1","role":"user","content":"hi","attachments":[{"attachmentId":"att_1","kind":"image","name":"shot.png","mimeType":"image/png","size":10,"path":"/tmp/a.png"}],"createdAt":"2026-09-01T10:00:00.000Z"}}}`,
+	}
+	for _, raw := range invalidFrames {
+		if _, err := DecodeEnvelope([]byte(raw)); err == nil {
+			t.Fatalf("expected invalid attachment frame to fail: %s", raw)
+		}
+	}
+}

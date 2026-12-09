@@ -1,5 +1,7 @@
+import type { AttachmentTransferParams, AttachmentTransferResult } from "@freebuddy/protocol/remote";
 import { RelayClient, validateRelayEndpoint, type RelayClientOptions } from "./relayClient.js";
 import { createReadonlyRemoteHost } from "./readonlyHost.js";
+import { remoteAttachmentService, type RemoteAttachmentService } from "./attachmentService.js";
 import { createHostChallengeResponder, type HostCredentialRecord, type SafeStoragePort } from "./credentials.js";
 import type { HostStatusSource, SnapshotRuntimeState } from "./snapshotService.js";
 import type { DevConversationSendHandler } from "./devConversationSend.js";
@@ -28,6 +30,7 @@ export class ReadOnlyRemoteService {
     isPackaged?: boolean;
     allowDevConversationSend?: boolean;
     runtimeState?: SnapshotRuntimeState;
+    attachmentService?: RemoteAttachmentService;
   }) {}
   get enabled(): boolean { return !!this.relay; }
   enable(options: Omit<RelayClientOptions, "enabled" | "onFrame">): void {
@@ -95,16 +98,26 @@ export class ReadOnlyRemoteService {
       writeDispatcher?: TurnWriteDispatcher;
       runtimeState?: SnapshotRuntimeState;
       announceHostStatusOnOnline?: boolean;
+      attachmentTransfer?: (params: AttachmentTransferParams) => Promise<AttachmentTransferResult>;
     }
   ): void {
     if (this.relay) return;
+    const attachmentService = this.input.attachmentService ?? remoteAttachmentService;
     const host = createReadonlyRemoteHost({
       hostId: this.input.hostId,
       status: this.input.status,
       allowEmptyDatabaseReadOnly: this.input.allowEmptyDatabaseReadOnly,
       devConversationSend: handlers?.devConversationSend,
       writeDispatcher: handlers?.writeDispatcher,
-      runtimeState: handlers?.runtimeState ?? this.input.runtimeState
+      runtimeState: handlers?.runtimeState ?? this.input.runtimeState,
+      attachmentService,
+      attachmentTransfer: handlers?.attachmentTransfer ?? (params =>
+        attachmentService.executeAttachmentTransfer({
+          relayEndpoint: options.endpoint,
+          development: Boolean(options.development?.enabled),
+          params,
+          rehydrate: () => host.snapshots.rehydrateAttachments()
+        }))
     });
     let relay: RelayClient;
     relay = new RelayClient({

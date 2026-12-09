@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { REMOTE_PROTOCOL_VERSION, type RemoteErrorCode, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame } from "@freebuddy/protocol/remote";
+import { REMOTE_PROTOCOL_VERSION, type AttachmentTransferParams, type AttachmentTransferResult, type RemoteErrorCode, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame } from "@freebuddy/protocol/remote";
 import { getCallerUserId } from "../cli/callerContext.js";
 import { subscribeEventBroadcaster } from "../eventBus.js";
 import type { RelayClient } from "./relayClient.js";
 import { AdminDispatcher } from "./adminDispatcher.js";
+import { remoteAttachmentService, type RemoteAttachmentService } from "./attachmentService.js";
 import { EventRingBuffer, type RemoteEventInput } from "./eventRingBuffer.js";
 import { SnapshotService, type HostStatusSource, type SnapshotRuntimeState } from "./snapshotService.js";
 import { truncateUtf8Bytes } from "./streamProjection.js";
@@ -129,10 +130,21 @@ export function createReadonlyRemoteHost(input: {
   devConversationSend?: DevConversationSendHandler;
   writeDispatcher?: TurnWriteDispatcher;
   runtimeState?: SnapshotRuntimeState;
+  attachmentService?: RemoteAttachmentService;
+  attachmentTransfer?: (params: AttachmentTransferParams) => Promise<AttachmentTransferResult>;
 }) {
   const ring = new EventRingBuffer(input.hostId);
-  const snapshots = new SnapshotService(input.status, () => ring.baseSeq(), Date.now, input.runtimeState);
-  const dispatcher = new AdminDispatcher(input.hostId, snapshots, Date.now, { allowEmptyDatabaseReadOnly: input.allowEmptyDatabaseReadOnly });
+  const snapshots = new SnapshotService(
+    input.status,
+    () => ring.baseSeq(),
+    Date.now,
+    input.runtimeState,
+    input.attachmentService ?? remoteAttachmentService
+  );
+  const dispatcher = new AdminDispatcher(input.hostId, snapshots, Date.now, {
+    allowEmptyDatabaseReadOnly: input.allowEmptyDatabaseReadOnly,
+    attachmentTransfer: input.attachmentTransfer
+  });
   return {
     onFrame: (frame: RemoteFrame, relay: RelayClient) => handleReadonlyRemoteFrame(frame, relay, dispatcher, ring, snapshots, input.devConversationSend, input.writeDispatcher),
     attachEvents: (relay: RelayClient) => {

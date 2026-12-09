@@ -11,7 +11,13 @@
  *    pure streaming text growth to ~15fps while flushing state transitions immediately.
  */
 
-import type { ChatDecisionView, ChatMessageView, ChatRunView } from "../../services/pageViews";
+import type {
+  ChatDecisionView,
+  ChatDraftAttachmentView,
+  ChatMessageAttachmentView,
+  ChatMessageView,
+  ChatRunView
+} from "../../services/pageViews";
 import type { ConnectionBanner } from "../../services/pageViews";
 import type { UsageGroupView, UsagePillView, UsageProviderView, UsageRowView } from "../../services/usageView";
 import type {
@@ -40,6 +46,8 @@ const SCALAR_KEYS = [
   "loadOlderEnabled",
   "readonlyNotice",
   "canSend",
+  "canAttach",
+  "attachmentPickerOpen",
   "draft",
   "sendPhase",
   "sendHint",
@@ -328,6 +336,56 @@ function sameDecisions(a: readonly ChatDecisionView[], b: readonly ChatDecisionV
   return true;
 }
 
+function sameMessageAttachments(
+  a: readonly ChatMessageAttachmentView[],
+  b: readonly ChatMessageAttachmentView[]
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.attachmentId !== right.attachmentId ||
+      left.kind !== right.kind ||
+      left.isImage !== right.isImage ||
+      left.name !== right.name ||
+      left.sizeLabel !== right.sizeLabel ||
+      left.badgeLabel !== right.badgeLabel ||
+      left.mediaUrl !== right.mediaUrl ||
+      left.renderUrl !== right.renderUrl ||
+      left.loadFailed !== right.loadFailed
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameDraftAttachments(
+  a: readonly ChatDraftAttachmentView[],
+  b: readonly ChatDraftAttachmentView[]
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (
+      left.localId !== right.localId ||
+      left.name !== right.name ||
+      left.sizeLabel !== right.sizeLabel ||
+      left.isImage !== right.isImage ||
+      left.previewUrl !== right.previewUrl ||
+      left.status !== right.status ||
+      left.statusLabel !== right.statusLabel
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function sameAgent(a: ChatMessageView["agent"], b: ChatMessageView["agent"]): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
@@ -411,6 +469,16 @@ function diffMessages(
     }
     if (!sameAgent(prevMsg.agent, nextMsg.agent)) {
       patch[`messages[${i}].agent`] = nextMsg.agent ?? null;
+      changed = true;
+    }
+    if ((prevMsg.hasBubble ?? true) !== (nextMsg.hasBubble ?? true)) {
+      patch[`messages[${i}].hasBubble`] = nextMsg.hasBubble ?? true;
+      changed = true;
+    }
+    if (!sameMessageAttachments(prevMsg.attachments, nextMsg.attachments)) {
+      patch[`messages[${i}].attachments`] = nextMsg.attachments;
+      patch[`messages[${i}].imageAttachments`] = nextMsg.imageAttachments ?? [];
+      patch[`messages[${i}].fileAttachments`] = nextMsg.fileAttachments ?? [];
       changed = true;
     }
     if (prevMsg.text !== nextMsg.text) {
@@ -497,6 +565,10 @@ export function diffChatPageData(
     patch.decisions = next.decisions;
     hasChanges = true;
   }
+  if (!sameDraftAttachments(prev.draftAttachments, next.draftAttachments)) {
+    patch.draftAttachments = next.draftAttachments;
+    hasChanges = true;
+  }
   if (diffMessages(prev.messages, next.messages, patch)) {
     hasChanges = true;
   }
@@ -517,6 +589,8 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
   }
   if (
     prev.draft !== next.draft ||
+    prev.canAttach !== next.canAttach ||
+    prev.attachmentPickerOpen !== next.attachmentPickerOpen ||
     prev.sendPhase !== next.sendPhase ||
     prev.sendHint !== next.sendHint ||
     prev.usageSheetOpen !== next.usageSheetOpen ||
@@ -525,6 +599,7 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     prev.error !== next.error ||
     prev.decisions.length !== next.decisions.length ||
     prev.messages.length !== next.messages.length ||
+    !sameDraftAttachments(prev.draftAttachments, next.draftAttachments) ||
     !sameBanner(prev.banner, next.banner) ||
     !sameModelPicker(prev.modelPicker, next.modelPicker) ||
     !sameUsagePill(prev.usagePill, next.usagePill) ||

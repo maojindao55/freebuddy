@@ -129,3 +129,22 @@ test("all attachment whitelists and the web picker accept Office extensions", ()
     );
   }
 });
+
+test("resolveManagedBufferAttachment accepts ZIP-backed OOXML payloads (.docx/.xlsx/.pptx) and blocks MIME spoofing", async () => {
+  const { resolveManagedBufferAttachment } = await loadManagedBufferValidation();
+  const pkZip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
+  for (const [ext, mime] of OFFICE_CASES.filter(([ext]) => ext.endsWith("x"))) {
+    assert.deepEqual(
+      resolveManagedBufferAttachment(`deliverable.${ext}`, mime, pkZip),
+      { extension: ext, mimeType: mime }
+    );
+    assert.deepEqual(
+      resolveManagedBufferAttachment(`deliverable.${ext}`, "application/octet-stream", pkZip),
+      { extension: ext, mimeType: mime }
+    );
+    assert.deepEqual(
+      resolveManagedBufferAttachment(`deliverable.${ext}`, "image/png", pkZip),
+      { reason: "unsupported_type" }
+    );
+  }
+});

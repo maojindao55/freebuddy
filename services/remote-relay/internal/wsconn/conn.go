@@ -44,9 +44,10 @@ type WSConn struct {
 	sendDisabled     atomic.Bool
 	revoked          atomic.Bool
 	suppressedTerm   atomic.Bool
-	bindingEpoch     atomic.Int64
-	hostAppVersion   atomic.Pointer[string]
-	hostDisplayName  atomic.Pointer[string]
+	bindingEpoch        atomic.Int64
+	hostAppVersion      atomic.Pointer[string]
+	hostDisplayName     atomic.Pointer[string]
+	supportsAttachments atomic.Bool
 	sessionExpiresAt atomic.Pointer[time.Time]
 	onExpired        atomic.Pointer[func()]
 	expiredOnce      sync.Once
@@ -166,6 +167,16 @@ func (c *WSConn) HostDisplayName() string {
 // SetHostDisplayName caches the latest display name observed on this host connection.
 func (c *WSConn) SetHostDisplayName(name string) {
 	c.hostDisplayName.Store(&name)
+}
+
+// SupportsAttachments reports whether this host advertised attachment capability (`att1`).
+func (c *WSConn) SupportsAttachments() bool {
+	return c.supportsAttachments.Load()
+}
+
+// SetSupportsAttachments marks whether this host supports attachment RPCs and streams.
+func (c *WSConn) SetSupportsAttachments(supported bool) {
+	c.supportsAttachments.Store(supported)
 }
 
 // BindingEpoch returns the host binding epoch bound to this connection, or 0 if unset.

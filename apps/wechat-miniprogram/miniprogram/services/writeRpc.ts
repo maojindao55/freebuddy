@@ -12,6 +12,7 @@
 
 import {
   getMethodSpec,
+  MAX_MESSAGE_ATTACHMENTS,
   type RemoteId,
   type RemoteMethodParamsMap,
   type RemoteMethodResultMap,
@@ -117,6 +118,7 @@ export function isValidRemoteId(value: unknown): value is RemoteId {
 export interface ConversationSendRequest {
   readonly conversationId: RemoteId;
   readonly content: string;
+  readonly attachmentIds?: readonly RemoteId[];
 }
 
 /** Fields the caller may keep: never the content, never a token. */
@@ -355,15 +357,38 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
         return Promise.resolve(refused("invalid_request", "会话 ID 无效"));
       }
       const content = request.content;
-      if (typeof content !== "string" || content.length === 0 || content.trim().length === 0) {
-        return Promise.resolve(refused("invalid_request", "请输入要发送的文本"));
+      if (typeof content !== "string") {
+        return Promise.resolve(refused("invalid_request", "消息格式无效"));
       }
       if (content.length > MAX_SEND_CONTENT_CHARS) {
         return Promise.resolve(refused("invalid_request", `消息过长（≤${MAX_SEND_CONTENT_CHARS} 字符）`));
       }
+      let attachmentIds: RemoteId[] | undefined;
+      if (request.attachmentIds !== undefined) {
+        if (!Array.isArray(request.attachmentIds) || request.attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
+          return Promise.resolve(refused("invalid_request", `单次最多发送 ${MAX_MESSAGE_ATTACHMENTS} 个附件`));
+        }
+        const seen = new Set<RemoteId>();
+        for (const attId of request.attachmentIds) {
+          if (!isValidRemoteId(attId) || seen.has(attId)) {
+            return Promise.resolve(refused("invalid_request", "附件 ID 无效或重复"));
+          }
+          seen.add(attId);
+        }
+        if (request.attachmentIds.length > 0) {
+          attachmentIds = [...request.attachmentIds];
+        }
+      }
+      if (content.trim().length === 0 && attachmentIds === undefined) {
+        return Promise.resolve(refused("invalid_request", "请输入要发送的文本"));
+      }
       return executeWrite(
         SEND_WRITE_METHOD,
-        { conversationId: request.conversationId, content },
+        {
+          conversationId: request.conversationId,
+          content,
+          ...(attachmentIds !== undefined ? { attachmentIds } : {})
+        },
         "当前环境未启用消息发送",
         (raw): ConversationSendAck | null => {
           if (raw === null || typeof raw !== "object") return null;

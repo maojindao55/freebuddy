@@ -17,16 +17,23 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 
 import type {
   ClientInfo,
+  DownloadFileOptions,
+  DownloadFileResult,
   LoginTicket,
   MiniProgramEnvVersion,
   NetworkStatus,
   RequestOptions,
   RequestResult,
   SocketTaskLike,
+  UploadFileOptions,
+  UploadFileResult,
   WechatApi
 } from "../../miniprogram/platform/wechatApi";
 import { createRealSocketTask } from "./realSocket";
@@ -152,6 +159,96 @@ export function createRealWechatApi(options: RealWechatApiOptions): RealWechatAp
       });
       const result = await postJson(request.url, request.data, request.header, request.timeout);
       return { statusCode: result.statusCode, data: result.data as T };
+    },
+
+    uploadFile(options: UploadFileOptions): Promise<UploadFileResult> {
+      httpProbes.push({
+        url: options.url,
+        method: "POST",
+        hasAuthorization:
+          typeof options.header?.Authorization === "string" && options.header.Authorization.length > 0
+      });
+      return new Promise((resolve, reject) => {
+        const target = new URL(options.url);
+        const fileBytes = readFileSync(options.filePath);
+        const boundary = `----FreeBuddyUpload${randomBytes(8).toString("hex")}`;
+        const fileName = basename(options.filePath) || "upload.bin";
+        const preamble = Buffer.from(
+          `--${boundary}\r\n` +
+            `Content-Disposition: form-data; name="${options.name}"; filename="${fileName}"\r\n` +
+            `Content-Type: application/octet-stream\r\n\r\n`,
+          "utf8"
+        );
+        const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, "utf8");
+        const body = Buffer.concat([preamble, fileBytes, epilogue]);
+        const req = httpRequest(
+          {
+            protocol: target.protocol,
+            hostname: target.hostname,
+            port: target.port,
+            path: `${target.pathname}${target.search}`,
+            method: "POST",
+            agent: false,
+            headers: {
+              ...(options.header ?? {}),
+              "Content-Type": `multipart/form-data; boundary=${boundary}`,
+              "Content-Length": String(body.byteLength)
+            }
+          },
+          (response) => {
+            const chunks: Buffer[] = [];
+            response.on("data", (chunk: Buffer) => chunks.push(chunk));
+            response.on("end", () => {
+              resolve({
+                statusCode: response.statusCode ?? 0,
+                data: Buffer.concat(chunks).toString("utf8")
+              });
+            });
+          }
+        );
+        req.setTimeout(options.timeout ?? 15_000, () => req.destroy(new Error("uploadFile timed out")));
+        req.on("error", reject);
+        req.end(body);
+      });
+    },
+
+    downloadFile(options: DownloadFileOptions): Promise<DownloadFileResult> {
+      httpProbes.push({
+        url: options.url,
+        method: "GET",
+        hasAuthorization:
+          typeof options.header?.Authorization === "string" && options.header.Authorization.length > 0
+      });
+      return new Promise((resolve, reject) => {
+        const target = new URL(options.url);
+        const req = httpRequest(
+          {
+            protocol: target.protocol,
+            hostname: target.hostname,
+            port: target.port,
+            path: `${target.pathname}${target.search}`,
+            method: "GET",
+            agent: false,
+            headers: options.header ? { ...options.header } : undefined
+          },
+          (response) => {
+            const chunks: Buffer[] = [];
+            response.on("data", (chunk: Buffer) => chunks.push(chunk));
+            response.on("end", () => {
+              const dir = mkdtempSync(join(tmpdir(), "fb-wx-dl-"));
+              const filePath = join(dir, "downloaded.bin");
+              writeFileSync(filePath, Buffer.concat(chunks));
+              resolve({
+                statusCode: response.statusCode ?? 0,
+                tempFilePath: filePath
+              });
+            });
+          }
+        );
+        req.setTimeout(options.timeout ?? 15_000, () => req.destroy(new Error("downloadFile timed out")));
+        req.on("error", reject);
+        req.end();
+      });
     },
 
     connectSocket({ url }): SocketTaskLike {

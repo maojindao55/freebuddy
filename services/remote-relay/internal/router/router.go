@@ -34,6 +34,7 @@ type PendingRPC struct {
 	Deadline     time.Time
 	CreatedAt    time.Time
 	Timer        *time.Timer
+	OnComplete   func(resp *protocol.RpcResponsePayload, errPayload *protocol.StructuredError)
 }
 
 // Router handles message routing between Admin and Host connections and manages RPC correlation.
@@ -211,6 +212,17 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 	if err := json.Unmarshal(env.Payload, &req); err != nil {
 		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeInvalidRequest, "invalid RPC request", false, nil))
 	}
+	if req.Method == "attachment.transfer" {
+		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeMethodNotAllowed, "attachment.transfer is reserved for Relay transfer coordination", false, nil))
+	}
+	if req.Method == "conversation.send" {
+		var sendParams struct {
+			AttachmentIDs []string `json:"attachmentIds"`
+		}
+		if json.Unmarshal(req.Params, &sendParams) == nil && len(sendParams.AttachmentIDs) > 0 && !hostConn.SupportsAttachments() {
+			return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeMethodNotAllowed, "this host does not support remote attachments", false, nil))
+		}
+	}
 	if gate, gated := versionGatedMethods[req.Method]; gated {
 		version := hostConn.HostAppVersion()
 		if version == "" {
@@ -312,8 +324,7 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 				slog.String("host_id", env.HostID),
 				slog.String("error", err.Error()),
 			)
-			errEnv := protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeHostOffline, "failed to send rpc to host", true, nil)
-			_ = p.AdminConn.SendEnvelope(errEnv)
+			notifyPendingError(p, env.ID, env.HostID, protocol.ErrCodeHostOffline, "failed to send rpc to host", true)
 		})
 		return nil
 	}
@@ -547,19 +558,27 @@ func (r *Router) handleHostRpcResponse(conn *wsconn.WSConn, env *protocol.Envelo
 		}
 
 		duration := time.Since(p.CreatedAt)
-		if err := p.AdminConn.SendEnvelope(env); err != nil {
-			r.logger.Debug("failed to send rpc response to admin",
-				slog.String("request_id", resp.RequestID),
-				slog.String("error", err.Error()),
-			)
+		if p.OnComplete != nil {
+			p.OnComplete(&resp, nil)
+		} else if p.AdminConn != nil {
+			if err := p.AdminConn.SendEnvelope(env); err != nil {
+				r.logger.Debug("failed to send rpc response to admin",
+					slog.String("request_id", resp.RequestID),
+					slog.String("error", err.Error()),
+				)
+			}
 		}
 
+		targetID := "relay_internal"
+		if p.AdminConn != nil {
+			targetID = p.AdminConn.ID()
+		}
 		r.auditLogger.Log(audit.Event{
 			ActorType:  audit.ActorTypeHost,
 			ActorID:    conn.ID(),
 			Action:     audit.ActionRpcCompleted,
 			TargetType: "admin",
-			TargetID:   p.AdminConn.ID(),
+			TargetID:   targetID,
 			Outcome:    "ok",
 			RequestID:  resp.RequestID,
 			Duration:   duration,
@@ -697,7 +716,21 @@ func (r *Router) handleHostError(conn *wsconn.WSConn, env *protocol.Envelope) er
 	if env.ID != "" {
 		if pRPC, found := r.claimPendingForHost(env.ID, conn.HostID(), conn); found {
 			r.completeClaimedPending(pRPC, func(p *PendingRPC) {
-				_ = p.AdminConn.SendEnvelope(env)
+				if p.OnComplete != nil {
+					var structured protocol.StructuredError
+					if err := json.Unmarshal(env.Payload, &structured); err != nil || structured.Code == "" {
+						structured = protocol.StructuredError{
+							Code:      protocol.ErrCodeInternalError,
+							Message:   "host reported an invalid error frame",
+							Retryable: false,
+						}
+					}
+					p.OnComplete(nil, &structured)
+					return
+				}
+				if p.AdminConn != nil {
+					_ = p.AdminConn.SendEnvelope(env)
+				}
 			})
 			return nil
 		}
@@ -717,20 +750,23 @@ func (r *Router) handleRPCTimeout(reqID string, expected *PendingRPC) {
 			slog.String("host_id", p.HostID),
 		)
 
+		targetID := "relay_internal"
+		if p.AdminConn != nil {
+			targetID = p.AdminConn.ID()
+		}
 		r.auditLogger.Log(audit.Event{
 			ActorType:  audit.ActorTypeSystem,
 			ActorID:    "relay",
 			Action:     audit.ActionRpcTimeout,
 			TargetType: "admin",
-			TargetID:   p.AdminConn.ID(),
+			TargetID:   targetID,
 			Outcome:    "error",
 			RequestID:  reqID,
 			ErrorCode:  protocol.ErrCodeRpcTimeout,
 			Duration:   time.Since(p.CreatedAt),
 		})
 
-		errEnv := protocol.NewErrorEnvelope(reqID, p.HostID, protocol.ErrCodeRpcTimeout, "rpc request timed out waiting for host response", true, nil)
-		_ = p.AdminConn.SendEnvelope(errEnv)
+		notifyPendingError(p, reqID, p.HostID, protocol.ErrCodeRpcTimeout, "rpc request timed out waiting for host response", true)
 	})
 }
 
@@ -777,8 +813,7 @@ func (r *Router) OnHostDisconnect(hostID string, conn *wsconn.WSConn) {
 				slog.String("host_id", hostID),
 			)
 
-			errEnv := protocol.NewErrorEnvelope(p.RequestID, hostID, protocol.ErrCodeHostOffline, "target host disconnected", true, nil)
-			_ = p.AdminConn.SendEnvelope(errEnv)
+			notifyPendingError(p, p.RequestID, hostID, protocol.ErrCodeHostOffline, "target host disconnected", true)
 		})
 	}
 }
@@ -839,7 +874,7 @@ func (r *Router) completeClaimedPending(pRPC *PendingRPC, normalFn func(*Pending
 			RequestID:  pRPC.RequestID,
 			ErrorCode:  protocol.ErrCodeInternalError,
 		})
-		_ = pRPC.AdminConn.SendEnvelope(protocol.NewErrorEnvelope(pRPC.RequestID, pRPC.HostID, protocol.ErrCodeInternalError, "host status unavailable", true, nil))
+		notifyPendingError(pRPC, pRPC.RequestID, pRPC.HostID, protocol.ErrCodeInternalError, "host status unavailable", true)
 		return
 	}
 	if invalidated {
@@ -864,7 +899,206 @@ func (r *Router) failPendingAsRevoked(pRPC *PendingRPC) {
 		RequestID:  pRPC.RequestID,
 		ErrorCode:  protocol.ErrCodeNotFound,
 	})
-	_ = pRPC.AdminConn.SendEnvelope(newHostRevokedRpcResponse(pRPC.RequestID, pRPC.HostID))
+	if pRPC.OnComplete != nil {
+		pRPC.OnComplete(&protocol.RpcResponsePayload{
+			RequestID: pRPC.RequestID,
+			Ok:        false,
+			Error: &protocol.StructuredError{
+				Code:      protocol.ErrCodeNotFound,
+				Message:   "Host is revoked",
+				Retryable: false,
+			},
+		}, nil)
+		return
+	}
+	if pRPC.AdminConn != nil {
+		_ = pRPC.AdminConn.SendEnvelope(newHostRevokedRpcResponse(pRPC.RequestID, pRPC.HostID))
+	}
+}
+
+func notifyPendingError(pRPC *PendingRPC, reqID, hostID, code, message string, retryable bool) {
+	if pRPC.OnComplete != nil {
+		pRPC.OnComplete(nil, &protocol.StructuredError{
+			Code:      code,
+			Message:   message,
+			Retryable: retryable,
+		})
+		return
+	}
+	if pRPC.AdminConn != nil {
+		_ = pRPC.AdminConn.SendEnvelope(protocol.NewErrorEnvelope(reqID, hostID, code, message, retryable, nil))
+	}
+}
+
+func (r *Router) adminHostStateForSubject(ctx context.Context, adminSubject, hostID string) (allowed, revoked bool, err error) {
+	if r.hostStore == nil {
+		return !r.cfg.WeChatPublicSignIn, false, nil
+	}
+	host, err := r.hostStore.GetHost(ctx, hostID)
+	if errors.Is(err, store.ErrHostNotFound) {
+		return !r.cfg.WeChatPublicSignIn, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return auth.CanAccessHost(r.cfg, adminSubject, host.OwnerSubject), host.RevokedAt != nil, nil
+}
+
+// CheckAdminHostOwnership verifies whether adminSubject owns hostID and that it is not revoked.
+func (r *Router) CheckAdminHostOwnership(ctx context.Context, adminSubject, hostID string) *protocol.StructuredError {
+	if err := protocol.ValidateRemoteID(hostID); err != nil {
+		return &protocol.StructuredError{Code: protocol.ErrCodeInvalidRequest, Message: "invalid hostId", Retryable: false}
+	}
+	allowed, revoked, err := r.adminHostStateForSubject(ctx, adminSubject, hostID)
+	if err != nil {
+		return &protocol.StructuredError{Code: protocol.ErrCodeInternalError, Message: "host status unavailable", Retryable: true}
+	}
+	if !allowed || revoked {
+		return &protocol.StructuredError{Code: protocol.ErrCodeNotFound, Message: "host not found", Retryable: false}
+	}
+	return nil
+}
+
+// CheckAdminHostAttachmentSupport checks ownership, non-revocation, online status, and attachment capability.
+func (r *Router) CheckAdminHostAttachmentSupport(ctx context.Context, adminSubject, hostID string) (*wsconn.WSConn, *protocol.StructuredError) {
+	if errStruct := r.CheckAdminHostOwnership(ctx, adminSubject, hostID); errStruct != nil {
+		return nil, errStruct
+	}
+	hostConn, online := r.registry.GetHost(hostID)
+	if !online {
+		if revoked, err := r.isHostRevoked(ctx, hostID); err != nil {
+			return nil, &protocol.StructuredError{Code: protocol.ErrCodeInternalError, Message: "host status unavailable", Retryable: true}
+		} else if revoked {
+			return nil, &protocol.StructuredError{Code: protocol.ErrCodeNotFound, Message: "Host is revoked", Retryable: false}
+		}
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeHostOffline, Message: "target host is offline", Retryable: true}
+	}
+	if !auth.CanAccessHost(r.cfg, adminSubject, hostConn.AccountSubject()) {
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeNotFound, Message: "host not found", Retryable: false}
+	}
+	if !hostConn.SupportsAttachments() {
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeMethodNotAllowed, Message: "this host does not support remote attachments", Retryable: false}
+	}
+	return hostConn, nil
+}
+
+// InvokeHostRPC dispatches an internal Relay-originated RPC request to a connected host and awaits its response.
+func (r *Router) InvokeHostRPC(
+	ctx context.Context,
+	adminSubject, hostID, method string,
+	params any,
+	timeout time.Duration,
+) (*protocol.RpcResponsePayload, *protocol.StructuredError) {
+	hostConn, accessErr := r.CheckAdminHostAttachmentSupport(ctx, adminSubject, hostID)
+	if accessErr != nil {
+		return nil, accessErr
+	}
+	rawParams, err := json.Marshal(params)
+	if err != nil {
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeInvalidRequest, Message: "invalid RPC parameters", Retryable: false}
+	}
+	if err := protocol.ValidateRPCRequestParams(method, rawParams); err != nil {
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeInvalidRequest, Message: err.Error(), Retryable: false}
+	}
+	reqID := protocol.GenerateMessageID()
+	payloadBytes, err := json.Marshal(protocol.RpcRequestPayload{
+		Method: method,
+		Params: rawParams,
+	})
+	if err != nil {
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeInternalError, Message: "failed to encode RPC payload", Retryable: false}
+	}
+	now := time.Now().UTC()
+	if timeout <= 0 {
+		timeout = r.cfg.RPCTimeout
+	}
+	if dl, hasDeadline := ctx.Deadline(); hasDeadline {
+		if rem := time.Until(dl); rem < timeout {
+			timeout = rem
+		}
+	}
+	if timeout <= 0 {
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeRpcTimeout, Message: "request timed out", Retryable: true}
+	}
+	env := &protocol.Envelope{
+		V:       protocol.ProtocolVersion,
+		Type:    protocol.FrameTypeRpcRequest,
+		ID:      reqID,
+		HostID:  hostID,
+		SentAt:  now.Format(time.RFC3339Nano),
+		Payload: payloadBytes,
+	}
+
+	type rpcOutcome struct {
+		resp *protocol.RpcResponsePayload
+		err  *protocol.StructuredError
+	}
+	doneCh := make(chan rpcOutcome, 1)
+	var once sync.Once
+	finish := func(resp *protocol.RpcResponsePayload, errPayload *protocol.StructuredError) {
+		once.Do(func() {
+			doneCh <- rpcOutcome{resp: resp, err: errPayload}
+		})
+	}
+
+	r.pendingMu.Lock()
+	if len(r.pending) >= maxPendingRPCs {
+		r.pendingMu.Unlock()
+		return nil, &protocol.StructuredError{Code: protocol.ErrCodeBackpressure, Message: "relay rpc capacity exceeded", Retryable: true}
+	}
+	pRPC := &PendingRPC{
+		RequestID:    reqID,
+		Method:       method,
+		AdminConn:    nil,
+		HostID:       hostID,
+		HostConn:     hostConn,
+		BindingEpoch: hostConn.BindingEpoch(),
+		Deadline:     now.Add(timeout),
+		CreatedAt:    now,
+		OnComplete:   finish,
+	}
+	afterFn := r.afterFunc
+	if afterFn == nil {
+		afterFn = time.AfterFunc
+	}
+	pRPC.Timer = afterFn(timeout, func() {
+		r.handleRPCTimeout(reqID, pRPC)
+	})
+	r.pending[reqID] = pRPC
+	r.pendingMu.Unlock()
+
+	if invalidated, err := r.isBindingInvalidated(ctx, hostID, pRPC.BindingEpoch); invalidated || err != nil {
+		if claimed, ok := r.claimPending(reqID, pRPC); ok {
+			if err != nil {
+				notifyPendingError(claimed, reqID, hostID, protocol.ErrCodeInternalError, "host status unavailable", true)
+			} else {
+				r.failPendingAsRevoked(claimed)
+			}
+		}
+		out := <-doneCh
+		return out.resp, out.err
+	}
+
+	if err := hostConn.SendEnvelope(env); err != nil {
+		if claimed, ok := r.claimPending(reqID, pRPC); ok {
+			r.completeClaimedPending(claimed, func(p *PendingRPC) {
+				notifyPendingError(p, reqID, hostID, protocol.ErrCodeHostOffline, "failed to send rpc to host", true)
+			})
+		}
+		out := <-doneCh
+		return out.resp, out.err
+	}
+
+	select {
+	case out := <-doneCh:
+		return out.resp, out.err
+	case <-ctx.Done():
+		if claimed, ok := r.claimPending(reqID, pRPC); ok {
+			notifyPendingError(claimed, reqID, hostID, protocol.ErrCodeRpcTimeout, "request cancelled or timed out", true)
+		}
+		out := <-doneCh
+		return out.resp, out.err
+	}
 }
 
 func (r *Router) isHostRevoked(ctx context.Context, hostID string) (bool, error) {
@@ -925,8 +1159,10 @@ func (r *Router) OnAdminDisconnect(conn *wsconn.WSConn) {
 	defer r.pendingMu.Unlock()
 
 	for reqID, pRPC := range r.pending {
-		if pRPC.AdminConn == conn {
-			pRPC.Timer.Stop()
+		if conn != nil && pRPC.AdminConn == conn {
+			if pRPC.Timer != nil {
+				pRPC.Timer.Stop()
+			}
 			delete(r.pending, reqID)
 		}
 	}

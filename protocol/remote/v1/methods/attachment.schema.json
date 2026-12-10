@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://freebuddy.dev/protocol/remote/v1/methods/attachment.schema.json",
+  "title": "attachment transfer method params and results",
+  "$defs": {
+    "attachment.transfer.params": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["direction", "transferId", "transferToken", "name"],
+          "properties": {
+            "direction": { "type": "string", "const": "upload" },
+            "transferId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+            "transferToken": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/OpaqueToken" },
+            "name": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+            "mimeType": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 128,
+              "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$"
+            },
+            "declaredSize": { "type": "integer", "minimum": 0, "maximum": 5242880 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["direction", "transferId", "transferToken", "attachmentId"],
+          "properties": {
+            "direction": { "type": "string", "const": "download" },
+            "transferId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+            "transferToken": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/OpaqueToken" },
+            "attachmentId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+            "variant": { "type": "string", "const": "thumb" }
+          }
+        }
+      ]
+    },
+    "attachment.transfer.result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["direction", "attachment"],
+          "properties": {
+            "direction": { "type": "string", "const": "upload" },
+            "attachment": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/MessageAttachment" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["direction", "streamed"],
+          "properties": {
+            "direction": { "type": "string", "const": "download" },
+            "streamed": { "type": "boolean", "const": true }
+          }
+        }
+      ]
+    }
+  }
+}

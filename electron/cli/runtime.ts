@@ -83,6 +83,16 @@ import {
 import { isolateRemoteCwdForCaller } from "./remoteWorkspaceAccess.js";
 import { clearSessionOwner } from "./sessionOwners.js";
 import { RunMetricsCollector } from "./runMetricsCollector.js";
+import { remoteAttachmentService } from "../remote/attachmentService.js";
+
+/** Persist agent inline base64 images to generated media so references survive snapshots. */
+function materializeInlineImages<T>(items: T[]): T[] {
+  try {
+    return remoteAttachmentService.materializeStreamItemsInlineImages(items);
+  } catch {
+    return items;
+  }
+}
 import { resolveAntigravitySession } from "./antigravitySessions.js";
 import { isAntigravityBridgeBinary } from "../shared/antigravity.js";
 
@@ -240,8 +250,9 @@ export async function cliRun(
     if (event.type === "error") metrics.error();
     if (event.type === "done") metrics.finish(event.exitCode === 0 ? "done" : "failed");
     if (event.type === "items") {
-      event = { ...event, items: event.items.map(item => item.kind === "usage"
-        ? { ...item, runId: args.sessionId } : item) };
+      const items = event.items.map(item => item.kind === "usage"
+        ? { ...item, runId: args.sessionId } : item);
+      event = { ...event, items: materializeInlineImages(items) };
     }
     send(event);
   };

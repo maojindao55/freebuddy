@@ -162,7 +162,8 @@
         "workflow.get",
         "delegation.list",
         "delegation.get",
-        "usage.summary"
+        "usage.summary",
+        "attachment.transfer"
       ]
     },
     "WriteMethodName": {
@@ -362,6 +363,27 @@
         "lastMessageAt": { "$ref": "#/$defs/Timestamp" }
       }
     },
+    "AttachmentKind": {
+      "type": "string",
+      "enum": ["image", "document", "code"]
+    },
+    "MessageAttachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attachmentId", "kind", "name", "mimeType", "size"],
+      "properties": {
+        "attachmentId": { "$ref": "#/$defs/RemoteId" },
+        "kind": { "$ref": "#/$defs/AttachmentKind" },
+        "name": { "$ref": "#/$defs/DisplayName" },
+        "mimeType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$"
+        },
+        "size": { "type": "integer", "minimum": 0, "maximum": 5242880 }
+      }
+    },
     "MessageSummary": {
       "type": "object",
       "additionalProperties": false,
@@ -372,6 +394,12 @@
         "role": { "$ref": "#/$defs/Role" },
         "content": { "$ref": "#/$defs/ChunkText" },
         "truncated": { "type": "boolean" },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": { "$ref": "#/$defs/MessageAttachment" }
+        },
         "createdAt": { "$ref": "#/$defs/Timestamp" },
         "runId": { "$ref": "#/$defs/RemoteId" }
       }

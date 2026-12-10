@@ -86,6 +86,12 @@ function compactStreamItem(item: unknown, maxString = MAX_STREAM_STRING_CHARS): 
   }
   if (kind === "content-block" && rec.blockType === "image" && typeof rec.data === "string") {
     if (rec.data.length > MAX_INLINE_IMAGE_BASE64) {
+      if (typeof rec.uri === "string" && rec.uri.trim().length > 0) {
+        // The host already materialized the image to a local file; keep the
+        // reference and drop only the oversized inline payload.
+        const { data: _omitted, ...rest } = rec;
+        return rest;
+      }
       return { kind: "raw", content: "… [inline image omitted from conversation snapshot: too large] …" };
     }
     // Base64 must remain complete; text truncation would persist a broken image.

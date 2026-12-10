@@ -86,6 +86,10 @@ Read methods may omit `idempotencyKey`. Write methods must send `idempotencyKey`
 
 `conversation.markRead` clears the unread state for the host owner's conversation on the desktop client and returns the host timestamp (`readAt`) at which it was acknowledged.
 
+`attachment.transfer` is a Relay-initiated read RPC used only to stream binary attachments between the host and Relay over ephemeral HTTP transfer endpoints (`direction: "upload"` or `"download"`). Admin WebSocket clients may not invoke `attachment.transfer` directly.
+
+`conversation.send` may include an optional `attachmentIds` array (1–10 opaque `RemoteId`s staged via HTTP upload). When `attachmentIds` is present, `content` may be empty. `MessageSummary` may include an optional `attachments` array (`MessageAttachment[]`) containing opaque `attachmentId`, `kind`, `name`, `mimeType`, and `size` metadata without host paths.
+
 `terminal.snapshot` is a **write** method. Envelope schema requires `idempotencyKey` and `expiresAt` on `rpc.request` frames whose `payload.method` is in `WriteMethodName`, including `terminal.snapshot`.
 
 Host write replay is keyed by authenticated admin identity (from the connection, not a wire field) plus `hostId` / `method` / `idempotencyKey`. A duplicate write must **not** execute again. The host returns either the original `rpc.response` result (`ok: true`, same `result`) or `ok: false` with `error.code: "duplicate_request"` and `retryable: false`. Both outcomes are frozen in [`fixtures/runtime/write-idempotency-replay.json`](./fixtures/runtime/write-idempotency-replay.json). A new `messageId` / `runId` (or any other mutated result) is a forbidden re-execution.

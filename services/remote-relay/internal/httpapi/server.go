@@ -66,6 +66,7 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	}
 	rtr.SetHostStore(pairingStore)
 	authService := auth.NewService(cfg, sessionStore, nil, logger, auditLogger)
+	transferManager := NewTransferManager()
 
 	mux := http.NewServeMux()
 
@@ -89,6 +90,11 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	mux.HandleFunc("/v1/hosts/owner-profile", HostOwnerProfileHandler(pairingStore, profileStore, cfg, logger))
 	mux.HandleFunc("/v1/wechat/media/", WeChatPendingMediaHandler(profileStore))
 	mux.HandleFunc("/v1/wechat/callback", WeChatCallbackHandler(profileStore, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/attachments/upload", AttachmentUploadHandler(transferManager, rtr, sessionStore, cfg, logger, auditLogger))
+	mux.HandleFunc("/v1/media/tickets", MediaTicketsHandler(transferManager, rtr, sessionStore, cfg))
+	mux.HandleFunc("/v1/media", MediaDownloadHandler(transferManager, rtr, logger))
+	mux.HandleFunc("/v1/transfers/upload", HostTransferUploadHandler(transferManager, logger))
+	mux.HandleFunc("/v1/transfers/download", HostTransferDownloadHandler(transferManager, logger))
 	mux.HandleFunc("/pair/v1", PairLandingHandler())
 	mux.HandleFunc("/pair/", PairLandingHandler())
 	if cfg.WeChatQRVerifyFilename != "" && cfg.WeChatQRVerifyContent != "" {

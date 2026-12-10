@@ -127,7 +127,7 @@ export function signHostChallenge(
       keyId: record.keyId,
       publicKey: record.publicKey,
       signature,
-      clientVersion: "0.9.10",
+      clientVersion: "0.9.10+att1",
       protocolVersion: REMOTE_PROTOCOL_VERSION
     }
   };

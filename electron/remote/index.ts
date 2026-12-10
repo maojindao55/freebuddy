@@ -1,3 +1,4 @@
+export * from "./attachmentService.js";
 export * from "./credentials.js";
 export * from "./hostStatusPublisher.js";
 export * from "./pairing.js";

@@ -162,6 +162,16 @@
       "events": []
     },
     {
+      "method": "attachment.transfer",
+      "kind": "read",
+      "timeoutMs": 60000,
+      "autoRetry": false,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/attachment.schema.json",
+      "events": []
+    },
+    {
       "method": "conversation.create",
       "kind": "write",
       "timeoutMs": 30000,

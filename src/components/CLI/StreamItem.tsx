@@ -952,10 +952,11 @@ function StreamContentBlock({
       const previewSrc = item.previewKey
         ? useImagePreviewStore.getState().byKey[item.previewKey]
         : undefined;
-      if (!item.data && !previewSrc) return null;
+      const uriSrc = !item.data && !previewSrc && item.uri ? resolveImageSrc(item.uri) : "";
       const src =
         previewSrc ??
-        dataUrlFromBase64(item.data!, item.mimeType ?? "image/png");
+        (item.data ? dataUrlFromBase64(item.data, item.mimeType ?? "image/png") : uriSrc);
+      if (!src) return null;
       return <MessageImage src={src} alt={item.title ?? item.name ?? ""} />;
     }
     case "audio": {

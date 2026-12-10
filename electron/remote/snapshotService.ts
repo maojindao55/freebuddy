@@ -10,7 +10,7 @@ import {
 import { getAdapterDefinition } from "../cli/adapters.js";
 import { BUTLERBUDDY_AGENT_ID } from "../cli/agentProfiles.js";
 import { listOverrides } from "../cli/store.js";
-import { listProjects, projectKeyFromCwd, type Project } from "../cli/projects.js";
+import { listProjects, projectKeyFromCwd, resolveWorkspaceRootsForConversation, type Project } from "../cli/projects.js";
 import { getTask, listTaskConversationIds, listTasks, readTaskLog, type CliTaskRow } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
@@ -19,6 +19,7 @@ import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresenta
 import { getMainWindowPresence } from "../uiPresence.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
 import { truncateUtf8Bytes } from "./streamProjection.js";
+import { remoteAttachmentService, type AttachmentProjectionContext, type RemoteAttachmentService } from "./attachmentService.js";
 
 const PAGE_MAX = 100;
 const MAX_MESSAGE_PAGE_BYTES = MAX_FRAME_BYTES - 8_192;
@@ -189,8 +190,13 @@ export function projectMessageContent(role: "user" | "assistant" | "system", sto
   return limitChunkText(parts.join("\n\n"));
 }
 
-function projectRemoteMessage(message: ConversationMessage): MessageSummary {
+function projectRemoteMessage(
+  message: ConversationMessage,
+  context?: AttachmentProjectionContext & { attachmentService?: RemoteAttachmentService }
+): MessageSummary {
   const projected = projectMessageContent(message.role, message.content);
+  const attachments = (context?.attachmentService ?? remoteAttachmentService)
+    .projectMessageAttachments(message, context);
   return {
     messageId: message.id,
     conversationId: message.conversationId,
@@ -198,6 +204,7 @@ function projectRemoteMessage(message: ConversationMessage): MessageSummary {
     ...(message.taskId && ID.test(message.taskId) ? { runId: message.taskId } : {}),
     content: projected.content,
     ...(projected.truncated ? { truncated: true } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
     createdAt: message.createdAt
   };
 }
@@ -234,7 +241,8 @@ export class SnapshotService {
     private readonly status: () => HostStatusSource,
     private readonly baseSeq: () => number,
     private readonly now: () => number = Date.now,
-    private readonly runtimeState?: SnapshotRuntimeState
+    private readonly runtimeState?: SnapshotRuntimeState,
+    private readonly attachmentService: RemoteAttachmentService = remoteAttachmentService
   ) {}
   snapshot(conversationLimit = 50): RemoteMethodResultMap["sync.snapshot"] {
     const activeRuns = (this.runtimeState?.activeRuns?.() ?? [])
@@ -367,13 +375,29 @@ export class SnapshotService {
     const folderMap = needsFolderLookup ? buildFolderToProjectIdMap(listProjects()) : undefined;
     return projectRemoteConversation(c, folderMap);
   }
+  private attachmentContextForConversation(conversation?: Conversation): AttachmentProjectionContext & { attachmentService: RemoteAttachmentService } {
+    const workspaceRoots = conversation ? resolveWorkspaceRootsForConversation(conversation) : [];
+    return {
+      ...(conversation?.cwd ? { cwd: conversation.cwd } : {}),
+      workspaceRoots,
+      attachmentService: this.attachmentService
+    };
+  }
   messages(conversationId: string) {
-    return listMessages(conversationId).map(projectRemoteMessage);
+    const conversation = getConversation(conversationId);
+    const context = this.attachmentContextForConversation(conversation);
+    return listMessages(conversationId).map(message => projectRemoteMessage(message, context));
+  }
+  rehydrateAttachments(): void {
+    for (const conversation of listConversations({ limit: PAGE_MAX })) {
+      this.messages(conversation.id);
+    }
   }
   messagePage(conversationId: string, cursor?: string, limit?: number): RemoteMethodResultMap["message.list"] | undefined {
     const conversation = getConversation(conversationId);
     if (!conversation) return undefined;
     const parsedCursor = parseMessageCursor(cursor);
+    const attachmentContext = this.attachmentContextForConversation(conversation);
     const size = Math.max(1, Math.min(PAGE_MAX, limit ?? 50));
     const { messages: candidates, hasMore: dbHasMore } = listMessagesPageBefore(conversationId, {
       limit: size,
@@ -397,7 +421,7 @@ export class SnapshotService {
     );
 
     for (const raw of candidates) {
-      const projected = projectRemoteMessage(raw);
+      const projected = projectRemoteMessage(raw, attachmentContext);
       let agentEntryBytes = 0;
       let authorPresentation: AgentPresentation | undefined;
       if (raw.role === "assistant" && ID.test(raw.id)) {

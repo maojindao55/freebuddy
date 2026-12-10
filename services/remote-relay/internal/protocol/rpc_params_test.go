@@ -28,6 +28,7 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"delegation.list":        `{"cursor":"next","limit":100}`,
 		"delegation.get":         `{"delegationId":"delegation_1"}`,
 		"usage.summary":          `{}`,
+		"attachment.transfer":    `{"direction":"download","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef","attachmentId":"att_1"}`,
 		"conversation.create":    `{"projectId":"project_1","title":"Title","agentId":"agent_1"}`,
 		"conversation.models":    `{"conversationId":"conversation_1"}`,
 		"conversation.digest":    `{"conversationId":"conversation_1"}`,
@@ -108,6 +109,12 @@ func TestValidateRPCRequestParams_RejectsSchemaViolations(t *testing.T) {
 		{"title too long", "conversation.rename", fmt.Sprintf(`{"conversationId":"conversation_1","title":%q}`, tooLongTitle)},
 		{"content empty", "conversation.send", `{"conversationId":"conversation_1","content":""}`},
 		{"content too long", "conversation.send", fmt.Sprintf(`{"conversationId":"conversation_1","content":%q}`, tooLongContent)},
+		{"attachmentIds empty array", "conversation.send", `{"conversationId":"conversation_1","content":"hi","attachmentIds":[]}`},
+		{"attachmentIds duplicate", "conversation.send", `{"conversationId":"conversation_1","content":"hi","attachmentIds":["att_1","att_1"]}`},
+		{"attachmentIds bad id", "conversation.send", `{"conversationId":"conversation_1","content":"hi","attachmentIds":["bad id"]}`},
+		{"attachment.transfer bad direction", "attachment.transfer", `{"direction":"sideways","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef"}`},
+		{"attachment.transfer upload with attachmentId", "attachment.transfer", `{"direction":"upload","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef","name":"a.png","attachmentId":"att_1"}`},
+		{"attachment.transfer download with name", "attachment.transfer", `{"direction":"download","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef","attachmentId":"att_1","name":"a.png"}`},
 		{"prompt empty", "delegation.start", `{"teamId":"team_1","conversationId":"conversation_1","prompt":""}`},
 		{"allow wrong type", "permission.respond", `{"decisionId":"decision_1","allow":"true"}`},
 		{"cols too small", "terminal.create", `{"projectId":"project_1","cols":19}`},
@@ -167,23 +174,44 @@ func TestRPCRequestParamSpecsMatchAuthority(t *testing.T) {
 		}
 		resolvedRaw := resolveSchemaRaw(t, raw, common)
 		node := decodeSchemaNode(t, resolvedRaw)
-		assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties")
+
+		if method.Method == "attachment.transfer" {
+			assertOnlySchemaKeys(t, resolvedRaw, "oneOf")
+			if len(node.OneOf) != len(attachmentTransferBranchSpecs) {
+				t.Fatalf("attachment.transfer.params oneOf branch count %d != %d", len(node.OneOf), len(attachmentTransferBranchSpecs))
+			}
+			for _, branchRaw := range node.OneOf {
+				branchNode := decodeSchemaNode(t, branchRaw)
+				assertOnlySchemaKeys(t, branchRaw, "type", "additionalProperties", "required", "properties")
+				if branchNode.Type != "object" || branchNode.AdditionalProperties == nil || *branchNode.AdditionalProperties {
+					t.Fatalf("attachment.transfer branch must be object with additionalProperties:false")
+				}
+				expected := objectSchemaToSpec(t, branchNode, common)
+				dirRule, ok := expected["direction"]
+				if !ok || dirRule.constVal == "" {
+					t.Fatalf("attachment.transfer branch missing direction const")
+				}
+				actual, ok := attachmentTransferBranchSpecs[dirRule.constVal]
+				if !ok {
+					t.Fatalf("Go binding missing attachment.transfer branch %q", dirRule.constVal)
+				}
+				if !reflect.DeepEqual(actual, expected) {
+					t.Fatalf("Go attachment.transfer branch %q drift\nactual: %#v\nexpected: %#v", dirRule.constVal, actual, expected)
+				}
+			}
+			continue
+		}
+
+		if method.Method == "conversation.send" {
+			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties", "anyOf")
+		} else {
+			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties")
+		}
 		if node.Type != "object" || node.AdditionalProperties == nil || *node.AdditionalProperties {
 			t.Fatalf("%s.params must be an object with additionalProperties:false", method.Method)
 		}
 
-		expected := make(map[string]rpcParamRule, len(node.Properties))
-		required := make(map[string]struct{}, len(node.Required))
-		for _, name := range node.Required {
-			required[name] = struct{}{}
-		}
-		for name, propertyRaw := range node.Properties {
-			resolvedPropertyRaw := resolveSchemaRaw(t, propertyRaw, common)
-			property := decodeSchemaNode(t, resolvedPropertyRaw)
-			assertOnlySchemaKeys(t, resolvedPropertyRaw, "type", "minLength", "maxLength", "pattern", "minimum", "maximum", "description")
-			_, isRequired := required[name]
-			expected[name] = schemaNodeToParamRule(t, name, property, isRequired)
-		}
+		expected := objectSchemaToSpec(t, node, common)
 
 		actual, ok := rpcRequestParamSpecs[method.Method]
 		if !ok {
@@ -216,11 +244,34 @@ type rpcSchemaNode struct {
 	AdditionalProperties *bool                      `json:"additionalProperties"`
 	Required             []string                   `json:"required"`
 	Properties           map[string]json.RawMessage `json:"properties"`
+	OneOf                []json.RawMessage          `json:"oneOf"`
+	Const                string                     `json:"const"`
 	MinLength            *int                       `json:"minLength"`
 	MaxLength            *int                       `json:"maxLength"`
 	Pattern              string                     `json:"pattern"`
 	Minimum              *int64                     `json:"minimum"`
 	Maximum              *int64                     `json:"maximum"`
+	MinItems             *int                       `json:"minItems"`
+	MaxItems             *int                       `json:"maxItems"`
+	UniqueItems          bool                       `json:"uniqueItems"`
+	Items                json.RawMessage            `json:"items"`
+}
+
+func objectSchemaToSpec(t *testing.T, node rpcSchemaNode, common rpcSchemaDocument) map[string]rpcParamRule {
+	t.Helper()
+	expected := make(map[string]rpcParamRule, len(node.Properties))
+	required := make(map[string]struct{}, len(node.Required))
+	for _, name := range node.Required {
+		required[name] = struct{}{}
+	}
+	for name, propertyRaw := range node.Properties {
+		resolvedPropertyRaw := resolveSchemaRaw(t, propertyRaw, common)
+		property := decodeSchemaNode(t, resolvedPropertyRaw)
+		assertOnlySchemaKeys(t, resolvedPropertyRaw, "type", "const", "minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "items", "description")
+		_, isRequired := required[name]
+		expected[name] = schemaNodeToParamRule(t, name, property, isRequired, common)
+	}
+	return expected
 }
 
 func loadSchemaDocument(t *testing.T, path string) rpcSchemaDocument {
@@ -264,10 +315,13 @@ func decodeSchemaNode(t *testing.T, raw json.RawMessage) rpcSchemaNode {
 	return node
 }
 
-func schemaNodeToParamRule(t *testing.T, name string, node rpcSchemaNode, required bool) rpcParamRule {
+func schemaNodeToParamRule(t *testing.T, name string, node rpcSchemaNode, required bool, common rpcSchemaDocument) rpcParamRule {
 	t.Helper()
 	switch node.Type {
 	case "string":
+		if node.Const != "" {
+			return constStringParam(required, node.Const)
+		}
 		if node.MinLength == nil || node.MaxLength == nil {
 			t.Fatalf("string param %s must define minLength and maxLength", name)
 		}
@@ -283,6 +337,22 @@ func schemaNodeToParamRule(t *testing.T, name string, node rpcSchemaNode, requir
 		return integerParam(required, *node.Minimum, *node.Maximum)
 	case "boolean":
 		return booleanParam(required)
+	case "array":
+		resolvedItems := resolveSchemaRaw(t, node.Items, common)
+		itemNode := decodeSchemaNode(t, resolvedItems)
+		if itemNode.Type != "string" || itemNode.Pattern != remoteIDPattern {
+			t.Fatalf("unsupported array item schema for %s", name)
+		}
+		if node.MinItems == nil || node.MaxItems == nil {
+			t.Fatalf("array param %s must define minItems and maxItems", name)
+		}
+		return rpcParamRule{
+			kind:        rpcParamRemoteIDArray,
+			required:    required,
+			minItems:    *node.MinItems,
+			maxItems:    *node.MaxItems,
+			uniqueItems: node.UniqueItems,
+		}
 	default:
 		t.Fatalf("unsupported authority param type %q for %s", node.Type, name)
 		return rpcParamRule{}

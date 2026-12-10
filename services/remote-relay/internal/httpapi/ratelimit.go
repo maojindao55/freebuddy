@@ -200,7 +200,7 @@ func NewRouteRateLimiter(cfg config.Config) *RouteRateLimiter {
 
 func (rl *RouteRateLimiter) selectLimiter(path string) (string, *IPRateLimiter) {
 	switch path {
-	case "/healthz", "/readyz":
+	case "/healthz", "/readyz", "/v1/transfers/upload", "/v1/transfers/download":
 		return "", nil
 	case "/v1/pairings/start":
 		return "pairing_start", rl.pairingStart

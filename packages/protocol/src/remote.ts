@@ -3,6 +3,9 @@ export const MAX_FRAME_BYTES = 262_144;
 export const MAX_CHUNK_BYTES = 32_768;
 export const DEFAULT_READ_TIMEOUT_MS = 15_000;
 export const DEFAULT_WRITE_TIMEOUT_MS = 30_000;
+export const DEFAULT_TRANSFER_TIMEOUT_MS = 60_000;
+export const MAX_ATTACHMENT_BYTES = 5_242_880;
+export const MAX_MESSAGE_ATTACHMENTS = 10;
 export const CHALLENGE_TTL_MS = 60_000;
 export const HOST_AUTH_CANONICAL_PREFIX = "freebuddy-remote-host-auth-v1";
 export const PAIRING_START_CANONICAL_PREFIX = "freebuddy-remote-pairing-start-v1";
@@ -77,7 +80,8 @@ export const READ_REMOTE_METHODS = [
   "workflow.get",
   "delegation.list",
   "delegation.get",
-  "usage.summary"
+  "usage.summary",
+  "attachment.transfer"
 ] as const;
 
 export const WRITE_REMOTE_METHODS = [
@@ -215,12 +219,23 @@ export interface ConversationDigestSummary {
   updatedAt: RemoteTimestamp;
 }
 
+export type AttachmentKind = "image" | "document" | "code";
+
+export interface MessageAttachment {
+  attachmentId: RemoteId;
+  kind: AttachmentKind;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface MessageSummary {
   messageId: RemoteId;
   conversationId: RemoteId;
   role: "user" | "assistant" | "system";
   content: string;
   truncated?: boolean;
+  attachments?: MessageAttachment[];
   createdAt: RemoteTimestamp;
   runId?: RemoteId;
 }
@@ -427,6 +442,33 @@ export type RemoteStreamItem =
   | { kind: "error"; message: string; terminal?: boolean }
   | { kind: "done"; exitCode?: number };
 
+export type AttachmentTransferParams =
+  | {
+      direction: "upload";
+      transferId: RemoteId;
+      transferToken: string;
+      name: string;
+      mimeType?: string;
+      declaredSize?: number;
+    }
+  | {
+      direction: "download";
+      transferId: RemoteId;
+      transferToken: string;
+      attachmentId: RemoteId;
+      variant?: "thumb";
+    };
+
+export type AttachmentTransferResult =
+  | {
+      direction: "upload";
+      attachment: MessageAttachment;
+    }
+  | {
+      direction: "download";
+      streamed: true;
+    };
+
 export interface RemoteMethodParamsMap {
   "host.status": Record<string, never>;
   "sync.snapshot": { conversationLimit?: number };
@@ -444,12 +486,13 @@ export interface RemoteMethodParamsMap {
   "delegation.list": RemotePageParams;
   "delegation.get": { delegationId: RemoteId };
   "usage.summary": Record<string, never>;
+  "attachment.transfer": AttachmentTransferParams;
   "conversation.create": { projectId: RemoteId; title?: string; agentId?: RemoteId };
   "conversation.setModel": { conversationId: RemoteId; modelId: RemoteId };
   "conversation.rename": { conversationId: RemoteId; title: string };
   "conversation.archive": { conversationId: RemoteId };
   "conversation.delete": { conversationId: RemoteId };
-  "conversation.send": { conversationId: RemoteId; content: string };
+  "conversation.send": { conversationId: RemoteId; content: string; attachmentIds?: RemoteId[] };
   "conversation.markRead": { conversationId: RemoteId };
   "run.stop": { runId: RemoteId };
   "permission.respond": { decisionId: RemoteId; allow: boolean };
@@ -482,6 +525,7 @@ export interface RemoteMethodResultMap {
   "delegation.list": RemotePageResult<DelegationSummary>;
   "delegation.get": DelegationSummary;
   "usage.summary": UsageSummary;
+  "attachment.transfer": AttachmentTransferResult;
   "conversation.create": {
     conversationId: RemoteId;
     projectId: RemoteId;
@@ -557,6 +601,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "delegation.list": [],
   "delegation.get": [],
   "usage.summary": [],
+  "attachment.transfer": [],
   "conversation.create": ["conversation.created"],
   "conversation.setModel": ["conversation.updated"],
   "conversation.rename": ["conversation.updated"],
@@ -591,10 +636,12 @@ export const REMOTE_METHOD_SPECS: { [K in RemoteMethod]: RemoteMethodSpec<K> } =
       const spec = {
         method,
         kind: write ? "write" : "read",
-        timeoutMs: write || method === "conversation.models" || method === "usage.summary"
-          ? DEFAULT_WRITE_TIMEOUT_MS
-          : DEFAULT_READ_TIMEOUT_MS,
-        autoRetry: !write,
+        timeoutMs: method === "attachment.transfer"
+          ? DEFAULT_TRANSFER_TIMEOUT_MS
+          : write || method === "conversation.models" || method === "usage.summary"
+            ? DEFAULT_WRITE_TIMEOUT_MS
+            : DEFAULT_READ_TIMEOUT_MS,
+        autoRetry: !write && method !== "attachment.transfer",
         idempotencyRequired: write,
         expiresAtRequired: write,
         events: METHOD_EVENT_MAP[method]

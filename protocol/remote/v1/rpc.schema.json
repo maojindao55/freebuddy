@@ -327,6 +327,25 @@
           "if": {
             "properties": {
               "method": {
+                "const": "attachment.transfer"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/attachment.schema.json#/$defs/attachment.transfer.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
                 "const": "conversation.create"
               }
             },

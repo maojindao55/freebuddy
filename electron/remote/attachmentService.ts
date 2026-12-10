@@ -188,6 +188,24 @@ const CODE_EXTENSIONS = new Set([
   "sh"
 ]);
 
+const ASSISTANT_DELIVERABLE_EXTENSIONS = new Set([
+  ...Object.keys(IMAGE_MIME),
+  "md",
+  "pdf",
+  "csv",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "ppt",
+  "pptx",
+  "zip",
+  "tar",
+  "gz",
+  "7z",
+  "rar"
+]);
+
 export class RemoteAttachmentInvalidError extends Error {
   constructor(message = "Invalid attachment transfer request") {
     super(message);
@@ -421,6 +439,8 @@ interface RawAttachmentCandidate {
   minMtimeMs?: number;
   /** Never treat a user's own top-level managed upload as an agent deliverable. */
   excludeUserUploads?: boolean;
+  /** True for candidates inferred from assistant content/tool output rather than explicit message.attachments. */
+  deliverableOnly?: boolean;
 }
 
 interface MaterializedInlineImage {
@@ -1413,10 +1433,13 @@ export class RemoteAttachmentService {
 
     if (message.role === "assistant" && typeof message.content === "string" && message.content.trim()) {
       const createdAtMs = Date.parse(message.createdAt);
-      rawCandidates.push(...collectAssistantDeliverableCandidates(message.content, context?.cwd, {
+      const deliverableCandidates = collectAssistantDeliverableCandidates(message.content, context?.cwd, {
         freshCutoffMs: Number.isFinite(createdAtMs) ? createdAtMs - 5_000 : undefined,
         materialize: (input) => this.materializeInlineImageBase64(input)
-      }));
+      });
+      for (const candidate of deliverableCandidates) {
+        rawCandidates.push({ ...candidate, deliverableOnly: true });
+      }
     }
 
     const projected: MessageAttachment[] = [];
@@ -1442,6 +1465,7 @@ export class RemoteAttachmentService {
       const ext = (candidate.extension || path.extname(realPath).slice(1)).toLowerCase();
       const classified = classifyAttachmentExtension(ext);
       if (!classified) continue;
+      if (candidate.deliverableOnly && !ASSISTANT_DELIVERABLE_EXTENSIONS.has(ext)) continue;
 
       if (!this.canServePath(realPath, roots)) continue;
 

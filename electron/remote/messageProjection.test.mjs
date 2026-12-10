@@ -997,3 +997,128 @@ test("SnapshotService projects Phase 2 agent-generated images (backticks, bare p
   assert.ok(inlineAtt);
   assert.deepEqual(readFileSync(attService.resolveForDownload(inlineAtt.attachmentId).realPath), inlinePngBytes);
 });
+
+test("SnapshotService excludes code/config/log files from assistant deliverables while preserving user code uploads and md/pdf/image deliverables", async (t) => {
+  const workspaceDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-code-filter-ws-"));
+  const managedDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-code-filter-managed-"));
+  t.after(() => {
+    rmSync(workspaceDir, { recursive: true, force: true });
+    rmSync(managedDir, { recursive: true, force: true });
+  });
+
+  const wavEncoderPath = path.join(workspaceDir, "wavEncoder.ts");
+  const voiceButtonPath = path.join(workspaceDir, "VoiceInputButton.tsx");
+  const stylesPath = path.join(workspaceDir, "styles.css");
+  const zhJsonPath = path.join(workspaceDir, "zh-CN.json");
+  const debugLogPath = path.join(workspaceDir, "debug.log");
+  const notesTxtPath = path.join(workspaceDir, "notes.txt");
+  const reportMdPath = path.join(workspaceDir, "report.md");
+  const summaryPdfPath = path.join(workspaceDir, "summary.pdf");
+  const diagramSvgPath = path.join(workspaceDir, "diagram.svg");
+
+  writeFileSync(wavEncoderPath, "export function encode() {}");
+  writeFileSync(voiceButtonPath, "export const VoiceInputButton = () => null;");
+  writeFileSync(stylesPath, "body { color: #000; }");
+  writeFileSync(zhJsonPath, "{\"hello\": \"世界\"}");
+  writeFileSync(debugLogPath, "ok\n");
+  writeFileSync(notesTxtPath, "internal notes");
+  writeFileSync(reportMdPath, "# Report\n\nSummary.\n");
+  writeFileSync(summaryPdfPath, "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n");
+  writeFileSync(diagramSvgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>');
+
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  t.after(() => {
+    database.close();
+    setDbForTest(null);
+  });
+
+  const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
+  const project = createProject({ name: "CodeFilter", folders: [workspaceDir], primaryPath: workspaceDir });
+  createConversation({
+    id: "conv_code_filter",
+    title: "Code Filter",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    cwd: workspaceDir,
+    projectId: project.id,
+    ownerId: user.id
+  });
+
+  const attService = new RemoteAttachmentService({ managedDir });
+  const stagedUserCode = attService.stageUploadedBuffer({
+    name: "app.ts",
+    mimeType: "application/octet-stream",
+    data: Buffer.from("console.log('hi');", "utf8")
+  });
+  const stagedUserJson = attService.stageUploadedBuffer({
+    name: "zh-CN.json",
+    mimeType: "application/json",
+    data: Buffer.from("{\"k\":1}", "utf8")
+  });
+  const consumedUserAtts = attService.consumeForSend([stagedUserCode.attachmentId, stagedUserJson.attachmentId]);
+
+  appendMessage({
+    id: "msg_user_code",
+    conversationId: "conv_code_filter",
+    role: "user",
+    status: "sent",
+    content: "Please check these",
+    attachments: consumedUserAtts
+  });
+
+  appendMessage({
+    id: "msg_asst_code_and_deliverables",
+    conversationId: "conv_code_filter",
+    role: "assistant",
+    status: "done",
+    content: JSON.stringify([
+      { kind: "file-edit", path: wavEncoderPath, action: "update" },
+      { kind: "file-edit", path: voiceButtonPath, action: "create" },
+      { kind: "file-edit", path: stylesPath, action: "update" },
+      { kind: "file-edit", path: zhJsonPath, action: "update" },
+      { kind: "file-edit", path: debugLogPath, action: "create" },
+      { kind: "file-edit", path: notesTxtPath, action: "create" },
+      { kind: "file-edit", path: reportMdPath, action: "create" },
+      { kind: "file-edit", path: summaryPdfPath, action: "create" },
+      { kind: "file-edit", path: diagramSvgPath, action: "create" },
+      {
+        kind: "text",
+        role: "assistant",
+        content: [
+          `Updated [wavEncoder.ts](${wavEncoderPath}), [VoiceInputButton.tsx](${voiceButtonPath}),`,
+          `[styles.css](${stylesPath}), [zh-CN.json](${zhJsonPath}), [debug.log](${debugLogPath}), [notes.txt](${notesTxtPath}).`,
+          `Deliverables: [report.md](${reportMdPath}), [summary.pdf](${summaryPdfPath}), [diagram.svg](${diagramSvgPath}).`
+        ].join("\n")
+      }
+    ])
+  });
+
+  const snapshots = new SnapshotService(status, () => 0, Date.now, undefined, attService);
+  const page = snapshots.messagePage("conv_code_filter");
+  assert.ok(page);
+  assert.equal(validateMessagePage(page), true, JSON.stringify(validateMessagePage.errors));
+
+  const userSummary = page.items.find(m => m.messageId === "msg_user_code");
+  assert.ok(userSummary);
+  assert.deepEqual(
+    userSummary.attachments?.map(a => ({ kind: a.kind, name: a.name })),
+    [
+      { kind: "code", name: "app.ts" },
+      { kind: "document", name: "zh-CN.json" }
+    ]
+  );
+
+  const asstSummary = page.items.find(m => m.messageId === "msg_asst_code_and_deliverables");
+  assert.ok(asstSummary);
+  assert.deepEqual(
+    asstSummary.attachments?.map(a => ({ kind: a.kind, name: a.name })),
+    [
+      { kind: "document", name: "report.md" },
+      { kind: "document", name: "summary.pdf" },
+      { kind: "image", name: "diagram.svg" }
+    ]
+  );
+});

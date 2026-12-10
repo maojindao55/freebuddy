@@ -218,6 +218,48 @@ const cli = {
     model?: string;
     minUserTurns?: number;
   }) => ipcRenderer.invoke("cli:setConversationDigestConfig", patch),
+  getDailyWorkBrief: (localDate?: string) =>
+    ipcRenderer.invoke("cli:getDailyWorkBrief", localDate),
+  listDailyWorkBriefs: (limit?: number) =>
+    ipcRenderer.invoke("cli:listDailyWorkBriefs", limit),
+  generateDailyWorkBrief: (args?: { localDate?: string; force?: boolean }) =>
+    ipcRenderer.invoke("cli:generateDailyWorkBrief", args),
+  resolveDailyWorkBriefJump: (args: {
+    conversationId?: string;
+    topicId?: string;
+    startMessageId?: string;
+  }) => ipcRenderer.invoke("cli:resolveDailyWorkBriefJump", args),
+  getDailyWorkBriefConfig: () =>
+    ipcRenderer.invoke("cli:getDailyWorkBriefConfig"),
+  setDailyWorkBriefConfig: (patch: {
+    enabled?: boolean;
+    scope?: "yesterday" | "today";
+    timeLocal?: string;
+    notify?: boolean;
+  }) => ipcRenderer.invoke("cli:setDailyWorkBriefConfig", patch),
+  onDailyWorkBriefChanged: (
+    cb: (event: {
+      localDate: string;
+      status: string;
+      source: string;
+      updatedAt: string;
+    }) => void
+  ): (() => void) => {
+    const channel = "dailyWorkBrief://changed";
+    const handler = (
+      _e: IpcRendererEvent,
+      payload: {
+        localDate: string;
+        status: string;
+        source: string;
+        updatedAt: string;
+      }
+    ) => {
+      if (payload?.localDate) cb(payload);
+    };
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.off(channel, handler);
+  },
   getConversation: (id: string) => ipcRenderer.invoke("cli:getConversation", id),
   createConversation: (input: unknown) =>
     ipcRenderer.invoke("cli:createConversation", input),
@@ -584,16 +626,18 @@ const window = {
       view: string;
       teamId?: string;
       create?: boolean;
+      date?: string;
     }) => void
   ): () => void {
     const handler = (
       _e: IpcRendererEvent,
-      payload: { view?: string; teamId?: string; create?: boolean }
+      payload: { view?: string; teamId?: string; create?: boolean; date?: string }
     ) =>
       cb({
         view: payload?.view ?? "chat",
         teamId: payload?.teamId,
-        create: payload?.create === true
+        create: payload?.create === true,
+        ...(typeof payload?.date === "string" ? { date: payload.date } : {})
       });
     ipcRenderer.on("freebuddy://open-view", handler);
     return () => ipcRenderer.off("freebuddy://open-view", handler);

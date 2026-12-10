@@ -31652,6 +31652,458 @@ button.ghost:focus-visible,
   color: var(--fb-brand);
 }
 
+.daily-brief-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+  color: var(--fb-text-primary);
+}
+
+.daily-brief-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.daily-brief-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.daily-brief-title-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fb-brand) 12%, transparent);
+  color: var(--fb-brand);
+}
+
+.daily-brief-title h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.daily-brief-title p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.daily-brief-date-input,
+.daily-brief-btn,
+.daily-brief-setting select,
+.daily-brief-setting input[type="time"] {
+  height: 32px;
+  border: 1px solid var(--fb-border);
+  border-radius: 8px;
+  background: var(--fb-panel-bg);
+  color: var(--fb-text-primary);
+  font-size: 12.5px;
+}
+
+.daily-brief-date-input,
+.daily-brief-setting select,
+.daily-brief-setting input[type="time"] {
+  padding: 0 8px;
+}
+
+.daily-brief-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+
+.daily-brief-btn:hover:not(:disabled),
+.daily-brief-btn.is-active {
+  background: var(--fb-hover);
+}
+
+.daily-brief-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.daily-brief-btn.primary {
+  border-color: var(--fb-brand);
+  background: var(--fb-brand);
+  color: #ffffff;
+}
+
+.daily-brief-btn.primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fb-brand) 88%, #000000);
+}
+
+.daily-brief-settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--fb-border);
+  border-radius: 12px;
+  background: var(--fb-panel-soft);
+}
+
+.daily-brief-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.daily-brief-provider {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-provider.is-ready {
+  color: var(--fb-brand);
+}
+
+.daily-brief-body {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 16px;
+  flex: 1;
+  min-height: 0;
+}
+
+.daily-brief-dates {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: calc(100vh - 220px);
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.daily-brief-date {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.daily-brief-date:hover {
+  background: var(--fb-hover);
+}
+
+.daily-brief-date.active {
+  background: color-mix(in srgb, var(--fb-brand) 12%, transparent);
+}
+
+.daily-brief-date-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.daily-brief-date-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fb-warning);
+}
+
+.daily-brief-date small {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--fb-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.daily-brief-date.is-error small {
+  color: var(--fb-danger);
+}
+
+.daily-brief-dates-empty {
+  margin: 8px 10px;
+  font-size: 12px;
+  color: var(--fb-text-tertiary);
+}
+
+.daily-brief-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--fb-border);
+  border-radius: 12px;
+  background: var(--fb-panel-bg);
+}
+
+.daily-brief-detail-date {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-detail-date span {
+  color: var(--fb-text-tertiary);
+  font-weight: 400;
+}
+
+.daily-brief-hero h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.daily-brief-hero p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.daily-brief-metrics > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--fb-panel-soft);
+  font-size: 12px;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-metrics strong {
+  font-size: 13px;
+  color: var(--fb-text-primary);
+}
+
+.daily-brief-warning,
+.daily-brief-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.daily-brief-warning {
+  background: var(--fb-bg-warning-subtle);
+  color: var(--fb-warning);
+}
+
+.daily-brief-warning svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.daily-brief-error {
+  background: color-mix(in srgb, var(--fb-danger) 10%, transparent);
+  color: var(--fb-danger);
+}
+
+.daily-brief-section h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-section h4 span {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--fb-panel-soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.daily-brief-section ul {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.daily-brief-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  width: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.daily-brief-entry:hover:not(:disabled) {
+  background: var(--fb-hover);
+}
+
+.daily-brief-entry:disabled {
+  cursor: default;
+}
+
+.daily-brief-entry-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-entry-body strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fb-text-primary);
+}
+
+.daily-brief-entry-next {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--fb-brand);
+}
+
+.daily-brief-entry-next svg {
+  flex: 0 0 auto;
+  transform: translateY(1px);
+}
+
+.daily-brief-entry-meta {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--fb-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.daily-brief-entry-go {
+  margin-top: 2px;
+  color: var(--fb-text-tertiary);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.daily-brief-entry:hover .daily-brief-entry-go {
+  opacity: 1;
+}
+
+.daily-brief-kind {
+  margin-top: 1px;
+  padding: 3px 7px;
+  border: 1px solid var(--fb-border);
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--fb-text-secondary);
+  white-space: nowrap;
+}
+
+.daily-brief-kind-done {
+  border-color: color-mix(in srgb, var(--fb-brand) 40%, transparent);
+  color: var(--fb-brand);
+}
+
+.daily-brief-kind-progress {
+  border-color: color-mix(in srgb, var(--fb-warning) 40%, transparent);
+  color: var(--fb-warning);
+}
+
+.daily-brief-kind-blocked {
+  border-color: color-mix(in srgb, var(--fb-danger) 40%, transparent);
+  color: var(--fb-danger);
+}
+
+.daily-brief-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 24px 0;
+}
+
+.daily-brief-placeholder p,
+.daily-brief-placeholder-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--fb-text-secondary);
+}
+
+.daily-brief-footnote {
+  margin: auto 0 0;
+  padding-top: 8px;
+  font-size: 11.5px;
+  color: var(--fb-text-tertiary);
+}
+
+@media (max-width: 760px) {
+  .daily-brief-body {
+    grid-template-columns: 1fr;
+  }
+
+  .daily-brief-dates {
+    flex-direction: row;
+    max-height: none;
+    overflow-x: auto;
+  }
+
+  .daily-brief-date {
+    width: auto;
+    min-width: 120px;
+  }
+}
+
 .msg[data-message-id]:focus {
   outline: none;
 }

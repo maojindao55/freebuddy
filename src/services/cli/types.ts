@@ -1130,3 +1130,17 @@ export interface ConversationDigestChangedEvent {
   source: ConversationDigestSource;
   updatedAt: string;
 }
+
+export type {
+  DailyWorkBrief,
+  DailyWorkBriefChangedEvent,
+  DailyWorkBriefConfig,
+  DailyWorkBriefConfigState,
+  DailyWorkBriefItem,
+  DailyWorkBriefItemKind,
+  DailyWorkBriefMetrics,
+  DailyWorkBriefScope,
+  DailyWorkBriefSource,
+  DailyWorkBriefStatus,
+  DailyWorkBriefWarning
+} from "../../../electron/shared/dailyWorkBriefTypes";

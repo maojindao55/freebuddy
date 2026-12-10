@@ -38,6 +38,12 @@ import {
   scheduleConversationDigest,
   shutdownConversationDigest
 } from "./cli/conversationDigest.js";
+import {
+  bindDailyWorkBriefDesktopNotify,
+  bindDailyWorkBriefNotifier,
+  startDailyWorkBriefScheduler,
+  shutdownDailyWorkBrief
+} from "./cli/dailyWorkBrief.js";
 import { broadcastEvent } from "./eventBus.js";
 import { bindDelegationRunFinishedNotifier } from "./cli/delegationRuns.js";
 import { applyOwnerBackfill } from "./cli/ownerBackfill.js";
@@ -1868,6 +1874,11 @@ function shutdownAppServices(): Promise<void> {
         /* digest scheduler may not have started */
       }
       try {
+        shutdownDailyWorkBrief();
+      } catch {
+        /* daily brief scheduler may not have started */
+      }
+      try {
         await shutdownCliProcesses();
       } catch {
         /* agent runtime may not have started */
@@ -2396,6 +2407,43 @@ async function bootstrap(): Promise<void> {
       safeSendToWebContents(win.webContents, "conversationDigest://changed", event);
     }
   });
+  bindDailyWorkBriefNotifier((event) => {
+    const windows = BrowserWindow.getAllWindows();
+    if (windows.length === 0) {
+      broadcastEvent("dailyWorkBrief://changed", event);
+      return;
+    }
+    for (const win of windows) {
+      safeSendToWebContents(win.webContents, "dailyWorkBrief://changed", event);
+    }
+  });
+  bindDailyWorkBriefDesktopNotify((payload) => {
+    const win = mainWindow;
+    if (!win || win.isDestroyed()) return;
+    try {
+      const notification = new Notification({
+        title: payload.title,
+        body: payload.body,
+        silent: true,
+        icon: loadAppIcon()
+      });
+      notification.on("click", () => {
+        if (!win || win.isDestroyed()) return;
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.moveTop();
+        win.focus();
+        safeSendToWebContents(win.webContents, "freebuddy://open-view", {
+          view: "dailyBrief",
+          date: payload.localDate
+        });
+      });
+      notification.show();
+    } catch {
+      // Notifications are best-effort.
+    }
+  });
+  startDailyWorkBriefScheduler();
   bindDelegationRunFinishedNotifier((event) => {
     for (const win of BrowserWindow.getAllWindows()) {
       safeSendToWebContents(win.webContents, "delegation://finished", event);

@@ -42,6 +42,7 @@ import { CliInstallPanelHost } from "./components/Settings/CliInstallPanelHost";
 import { ScheduledTasksTab } from "./components/Settings/ScheduledTasksTab";
 import { WorkflowTeamsTab } from "./components/Settings/WorkflowTeamsTab";
 import { FreebiePage } from "./components/Freebie/FreebiePage";
+import { DailyBriefPage } from "./components/DailyBrief/DailyBriefPage";
 import { useCliAccountsStore } from "./store/cliAccountsStore";
 import { useCliExecutorStore } from "./store/cliExecutorStore";
 import { useAuthenticationStore } from "./store/authenticationStore";
@@ -137,6 +138,10 @@ function App() {
     key: number;
     teamId?: string;
     create?: boolean;
+  }>({ key: 0 });
+  const [dailyBriefRequest, setDailyBriefRequest] = useState<{
+    key: number;
+    date?: string;
   }>({ key: 0 });
 
   const isElectron =
@@ -974,6 +979,11 @@ function App() {
     setWorkspaceView("freebie");
     void setActive(undefined);
   };
+  const openDailyBrief = () => {
+    setSettingsOpen(false);
+    setWorkspaceView("dailyBrief");
+    void setActive(undefined);
+  };
   const openWorkspaceTool = (
     tool: PinnableSidebarNavId,
     teamRequest?: { teamId?: string; create?: boolean }
@@ -982,6 +992,8 @@ function App() {
     if (pinned) {
       if (tool === "todos") {
         openTodos();
+      } else if (tool === "dailyBrief") {
+        openDailyBrief();
       } else if (tool === "scheduledTasks") {
         openScheduledTasks();
       } else if (tool === "workflowTeams") {
@@ -1030,6 +1042,14 @@ function App() {
       }
       if (payload.view === "freebie") {
         openWorkspaceTool("freebie");
+        return;
+      }
+      if (payload.view === "dailyBrief") {
+        setDailyBriefRequest((current) => ({
+          key: current.key + 1,
+          date: payload.date
+        }));
+        openWorkspaceTool("dailyBrief");
         return;
       }
       if (payload.view === "usage") {
@@ -1229,6 +1249,8 @@ function App() {
         ? t("workflow.teamList")
         : workspaceView === "freebie"
           ? t("freebie.title")
+        : workspaceView === "dailyBrief"
+          ? t("dailyBrief.title")
         : activeConversation
           ? conversationVisibleTitle(
               activeConversation,
@@ -1337,6 +1359,7 @@ function App() {
               onOpenScheduledTasks={openScheduledTasks}
               onOpenTeams={() => openWorkflowTeams()}
               onOpenFreebie={openFreebie}
+              onOpenDailyBrief={openDailyBrief}
               onUnpinItem={(id) => void setSidebarNavPinned(id, false)}
               onCustomizeSidebar={() => openSettings("general")}
             />
@@ -1528,13 +1551,16 @@ function App() {
               activeTab={settingsInitialTab}
               onTabChange={setSettingsInitialTab}
               onClose={() => setSettingsOpen(false)}
-              onOpenConversation={(id) => void openPanelConversation(id)}
+              onOpenConversation={(id, messageId) =>
+                void openConversationAtMessage(id, messageId)
+              }
               onOpenFile={(conversationId, messageId, path) =>
                 void openPanelFile(conversationId, messageId, path)
               }
               onOpenAllConversations={openConversationPanel}
               onNewConversation={(options) => void startNewTask(options)}
               teamPageRequest={teamPageRequest}
+              dailyBriefRequest={dailyBriefRequest}
             />
           ) : workspaceView === "conversationBoard" ? (
             <ConversationTaskPanel
@@ -1582,6 +1608,17 @@ function App() {
                 onOpenAgentSettings={() => openSettings("cli")}
               />
             </section>
+          ) : workspaceView === "dailyBrief" ? (
+            <section className="workspace-tool-page">
+              <div className="workspace-tool-page-inner">
+                <DailyBriefPage
+                  request={dailyBriefRequest}
+                  onOpenConversation={(id, messageId) =>
+                    void openConversationAtMessage(id, messageId)
+                  }
+                />
+              </div>
+            </section>
           ) : (
             <ChatView
               onOpenAgentSettings={() => openSettings("cli")}
@@ -1613,6 +1650,7 @@ function App() {
         onClose={() => setCommandPaletteOpen(false)}
         onNewTask={startNewTask}
         onOpenTodos={() => openWorkspaceTool("todos")}
+        onOpenDailyBrief={() => openWorkspaceTool("dailyBrief")}
         onOpenScheduledTasks={() => openWorkspaceTool("scheduledTasks")}
         onOpenTeams={() => openWorkspaceTool("workflowTeams")}
         onOpenFreebie={() => openWorkspaceTool("freebie")}

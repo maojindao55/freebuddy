@@ -306,16 +306,20 @@ function isModelNotFound404(detail: string): boolean {
   }
 }
 
-function formatUpstreamHttpError(status: number, rawBody: string): string {
+function formatUpstreamHttpError(
+  status: number,
+  rawBody: string,
+  prefix = "Digest"
+): string {
   const trimmed = rawBody.trim();
-  if (!trimmed) return `Digest upstream HTTP ${status}`;
+  if (!trimmed) return `${prefix} upstream HTTP ${status}`;
   if (/^<!doctype|^<html|^<head|^<body/i.test(trimmed) || trimmed.startsWith("<")) {
     const titleMatch = trimmed.match(/<title>([^<]+)<\/title>/i);
     const title = titleMatch?.[1]?.replace(/\s+/g, " ").trim();
-    return `Digest upstream HTTP ${status}${title ? `: ${title}` : ""}`;
+    return `${prefix} upstream HTTP ${status}${title ? `: ${title}` : ""}`;
   }
   const clean = trimmed.replace(/\s+/g, " ").slice(0, 180);
-  return `Digest upstream HTTP ${status}${clean ? `: ${clean}` : ""}`;
+  return `${prefix} upstream HTTP ${status}${clean ? `: ${clean}` : ""}`;
 }
 
 function resolveAnthropicMaxTokens(
@@ -634,33 +638,38 @@ export function parseDigestJson(raw: string): DigestLlmResult {
   };
 }
 
-/** Single-shot stateless LLM call for incremental conversation requirement digesting. */
-export async function callDigestLlm(input: {
+/**
+ * Single-shot JSON completion against a resolved BYOK provider.
+ * Shared by conversation digest and daily work brief. When an endpoint answers
+ * with non-JSON prose, the next candidate endpoint is tried before giving up.
+ */
+export async function callProviderJson<T>(input: {
   resolved: ResolvedDigestProvider;
-  conversationTitle: string;
-  existingOverallSummary?: string;
-  existingTopics: ConversationTopic[];
-  newTurns: DigestTurnInput[];
+  systemPrompt: string;
+  userPrompt: string;
+  parse: (rawText: string) => T;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
-}): Promise<DigestLlmResult> {
-  const { resolved, signal, fetchImpl = fetch } = input;
+  errorPrefix?: string;
+}): Promise<T> {
+  const {
+    resolved,
+    systemPrompt,
+    userPrompt,
+    parse,
+    signal,
+    fetchImpl = fetch,
+    errorPrefix = "Digest"
+  } = input;
   if (signal?.aborted) {
-    const abortErr = new Error("Digest aborted");
+    const abortErr = new Error(`${errorPrefix} aborted`);
     abortErr.name = "AbortError";
     throw abortErr;
   }
 
-  const { systemPrompt, userPrompt } = buildDigestPrompts({
-    conversationTitle: input.conversationTitle,
-    existingOverallSummary: input.existingOverallSummary,
-    existingTopics: input.existingTopics,
-    newTurns: input.newTurns
-  });
-
   const attempts = buildEndpointAttempts(resolved);
   if (attempts.length === 0) {
-    throw new Error("Digest upstream URL is empty.");
+    throw new Error(`${errorPrefix} upstream URL is empty.`);
   }
 
   const idleMs = timeoutMsOverride ?? LLM_IDLE_TIMEOUT_MS;
@@ -723,7 +732,9 @@ export async function callDigestLlm(input: {
         ) {
           continue;
         }
-        throw new Error(formatUpstreamHttpError(res.status, rawDetail));
+        throw new Error(
+          formatUpstreamHttpError(res.status, rawDetail, errorPrefix)
+        );
       }
       const { text: rawText, finishReason } = await readResponseText(
         res,
@@ -736,13 +747,13 @@ export async function callDigestLlm(input: {
         }
         if (finishReason === "length" || finishReason === "max_output_tokens") {
           throw new Error(
-            `Digest upstream truncated output before completing JSON (finish_reason=${finishReason}).`
+            `${errorPrefix} upstream truncated output before completing JSON (finish_reason=${finishReason}).`
           );
         }
-        throw new Error("Digest upstream returned empty text.");
+        throw new Error(`${errorPrefix} upstream returned empty text.`);
       }
       try {
-        return parseDigestJson(rawText);
+        return parse(rawText);
       } catch (parseErr) {
         if (hasMoreAttempts && !rawText.includes("{")) {
           continue;
@@ -750,19 +761,23 @@ export async function callDigestLlm(input: {
         throw parseErr;
       }
     }
-    throw new Error("Digest upstream request exhausted all endpoint attempts.");
+    throw new Error(
+      `${errorPrefix} upstream request exhausted all endpoint attempts.`
+    );
   } catch (err) {
     if (signal?.aborted) {
       if (err instanceof Error && err.name === "AbortError") {
         throw err;
       }
-      const abortErr = new Error("Digest aborted");
+      const abortErr = new Error(`${errorPrefix} aborted`);
       abortErr.name = "AbortError";
       throw abortErr;
     }
     if (timedOut) {
       const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-      throw new Error(`Digest upstream timed out after ${elapsedSec}s.`);
+      throw new Error(
+        `${errorPrefix} upstream timed out after ${elapsedSec}s.`
+      );
     }
     throw err;
   } finally {
@@ -770,4 +785,32 @@ export async function callDigestLlm(input: {
     clearTimeout(totalTimer);
     signal?.removeEventListener("abort", onAbort);
   }
+}
+
+/** Single-shot stateless LLM call for incremental conversation requirement digesting. */
+export async function callDigestLlm(input: {
+  resolved: ResolvedDigestProvider;
+  conversationTitle: string;
+  existingOverallSummary?: string;
+  existingTopics: ConversationTopic[];
+  newTurns: DigestTurnInput[];
+  signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
+}): Promise<DigestLlmResult> {
+  const { systemPrompt, userPrompt } = buildDigestPrompts({
+    conversationTitle: input.conversationTitle,
+    existingOverallSummary: input.existingOverallSummary,
+    existingTopics: input.existingTopics,
+    newTurns: input.newTurns
+  });
+
+  return callProviderJson({
+    resolved: input.resolved,
+    systemPrompt,
+    userPrompt,
+    parse: parseDigestJson,
+    signal: input.signal,
+    fetchImpl: input.fetchImpl,
+    errorPrefix: "Digest"
+  });
 }

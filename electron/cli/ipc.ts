@@ -34,6 +34,14 @@ import {
   searchConversationTopics,
   setConversationDigestConfig
 } from "./conversationDigest.js";
+import {
+  generateDailyWorkBrief,
+  getDailyWorkBrief,
+  getDailyWorkBriefConfigState,
+  listDailyWorkBriefs,
+  resolveDailyWorkBriefJump,
+  setDailyWorkBriefConfig
+} from "./dailyWorkBrief.js";
 import { listMessageFileEdits, readMessageFileEdit, readFileEditBlob, readFileEditSnapshot, readTurnFileSnapshotForHandoff } from "./fileEditBlobs.js";
 import { cliCheck, cliCheckUpdates, prepareCliUpgrade, verifyCliUpgrade, cliInstall, cliInstallStream, listRuntimes } from "./check.js";
 import type { CliRuntimeUpdateRequest, CliUpgradePlan } from "../shared/cliRuntimeUpdate.js";
@@ -1536,6 +1544,47 @@ export function registerCliIpc() {
         minUserTurns?: number;
       }
     ) => setConversationDigestConfig(patch ?? {})
+  );
+  registerHandler("cli:getDailyWorkBrief", (_e, localDate?: string) =>
+    getDailyWorkBrief(localDate)
+  );
+  registerHandler("cli:listDailyWorkBriefs", (_e, limit?: number) =>
+    listDailyWorkBriefs(limit)
+  );
+  registerHandler(
+    "cli:resolveDailyWorkBriefJump",
+    (
+      _e,
+      args?: {
+        conversationId?: string;
+        topicId?: string;
+        startMessageId?: string;
+      }
+    ) => resolveDailyWorkBriefJump(args ?? {})
+  );
+  registerHandler(
+    "cli:generateDailyWorkBrief",
+    (_e, args?: { localDate?: string; force?: boolean }) =>
+      generateDailyWorkBrief({
+        localDate: args?.localDate,
+        force: args?.force === true,
+        trigger: "manual"
+      })
+  );
+  registerHandler("cli:getDailyWorkBriefConfig", () =>
+    getDailyWorkBriefConfigState()
+  );
+  registerHandler(
+    "cli:setDailyWorkBriefConfig",
+    (
+      _e,
+      patch: {
+        enabled?: boolean;
+        scope?: "yesterday" | "today";
+        timeLocal?: string;
+        notify?: boolean;
+      }
+    ) => setDailyWorkBriefConfig(patch ?? {})
   );
   registerHandler("cli:getConversation", (_e, id: string) =>
     requireOwnedConversation(id)

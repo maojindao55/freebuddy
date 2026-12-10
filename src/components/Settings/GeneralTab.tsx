@@ -2,6 +2,7 @@ import {
   AlarmClock,
   AlertCircle,
   AppWindow,
+  CalendarCheck,
   Check,
   ChevronDown,
   ChevronUp,
@@ -44,6 +45,7 @@ const SIDEBAR_SHORTCUT_ICON: Record<
   ComponentType<{ size?: number | string; strokeWidth?: number }>
 > = {
   todos: ListTodo,
+  dailyBrief: CalendarCheck,
   scheduledTasks: AlarmClock,
   workflowTeams: UsersRound,
   freebie: Gift

@@ -41,6 +41,7 @@ export function ConversationCommandPalette({
   onClose,
   onNewTask,
   onOpenTodos,
+  onOpenDailyBrief,
   onOpenScheduledTasks,
   onOpenTeams,
   onOpenFreebie,
@@ -53,6 +54,7 @@ export function ConversationCommandPalette({
   onClose: () => void;
   onNewTask: (options?: { cwd?: string }) => void;
   onOpenTodos?: () => void;
+  onOpenDailyBrief?: () => void;
   onOpenScheduledTasks: () => void;
   onOpenTeams?: () => void;
   onOpenFreebie?: () => void;
@@ -115,6 +117,18 @@ export function ConversationCommandPalette({
             }
           ]
         : []),
+      ...(onOpenDailyBrief
+        ? [
+            {
+              id: "dailyBrief",
+              label: t("sidebar.dailyBrief"),
+              run: () => {
+                onOpenDailyBrief();
+                onClose();
+              }
+            }
+          ]
+        : []),
       {
         id: "scheduled",
         label: t("sidebar.scheduledTasks"),
@@ -171,6 +185,7 @@ export function ConversationCommandPalette({
     onClose,
     onNewTask,
     onOpenTodos,
+    onOpenDailyBrief,
     onOpenScheduledTasks,
     onOpenTeams,
     onOpenFreebie,

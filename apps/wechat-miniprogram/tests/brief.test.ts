@@ -21,6 +21,7 @@ import {
   buildBriefPageView,
   buildHomeBriefCardView,
   formatRemoteBriefMarkdown,
+  formatRemoteBriefPlainText,
   localDateKeyFromMs,
   shiftBriefDate,
   sortBriefFollowUpItems
@@ -201,6 +202,8 @@ describe("briefView & Markdown serializer", () => {
     assert.equal(regenPage.viewMode, "ready");
     assert.equal(regenPage.isRegenerating, true);
     assert.equal(regenPage.canCopy, true);
+    assert.equal(regenPage.metricsLine, "3 个会话 · 15 次请求 · 6 个文件改动");
+    assert.equal(regenPage.hasFootprint, true);
     assert.equal(regenPage.followUpItems[0]?.kind, "blocked");
 
     const markdown = formatRemoteBriefMarkdown(detail, today);
@@ -208,6 +211,14 @@ describe("briefView & Markdown serializer", () => {
     assert.match(markdown, /### 待跟进/);
     assert.ok(markdown.indexOf("[受阻]") < markdown.indexOf("[进行中]"));
     assert.match(markdown, /### 已完成/);
+
+    const plain = formatRemoteBriefPlainText(detail, today);
+    assert.match(plain, /^【每日工作简报】昨天（2026-12-10）/);
+    assert.equal(/(^|\n)[#>]|(\*\*)/.test(plain), false);
+    assert.ok(plain.indexOf("1. [受阻]") < plain.indexOf("2. [进行中]"));
+    assert.match(plain, /→ 下一步：联系管理员更新配置/);
+    assert.match(plain, /• 完成接口文档校对 — 确认字段定义一致。/);
+    assert.match(plain, /— 3 个会话 · 15 次请求 · 6 个文件改动/);
   });
 
   test("hides Home card when unsupported or offline without cache", () => {
@@ -532,10 +543,16 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
     controller.pickDate(shiftBriefDate(today, 2));
     assert.ok(runtime.toasts.some((t) => t.includes("未来")));
 
-    // Copy Markdown copies sorted brief text.
-    await controller.copyMarkdown();
+    // Copy plain text & Copy Markdown copy sorted brief text.
+    await controller.copyPlainText();
     assert.equal(runtime.copiedTexts.length, 1);
-    assert.match(runtime.copiedTexts[0]!, /# 昨天/);
+    assert.match(runtime.copiedTexts[0]!, /^【每日工作简报】昨天/);
+    assert.equal(runtime.toasts.at(-1), "已复制日报");
+
+    await controller.copyMarkdown();
+    assert.equal(runtime.copiedTexts.length, 2);
+    assert.match(runtime.copiedTexts[1]!, /# 昨天/);
+    assert.equal(runtime.toasts.at(-1), "已复制 Markdown");
 
     // Switch to today (no brief yet -> idle), then generate!
     controller.selectDate(today);

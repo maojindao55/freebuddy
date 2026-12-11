@@ -349,14 +349,14 @@
     data-date="{{brief.localDate}}"
     bindtap="onOpenBrief"
   >
-    <view class="card-head brief-card__head">
+    <view class="brief-card__masthead">
       <view class="brief-card__title-wrap">
-        <text class="section-title">每日工作简报</text>
+        <text class="brief-card__eyebrow mono">DAILY BRIEF</text>
         <text class="brief-date-chip" wx:if="{{brief.dateLabel}}">{{brief.dateLabel}}</text>
         <text class="brief-cache-chip" wx:if="{{brief.offlineCached}}">离线缓存</text>
       </view>
       <view class="brief-card__more">
-        <text>详情</text>
+        <text>阅读简报</text>
         <view class="icon-chevron icon-chevron--right" />
       </view>
     </view>
@@ -379,7 +379,7 @@
       </view>
       <view class="brief-preview-list" wx:if="{{brief.previewItems.length}}">
         <view
-          class="brief-preview-item {{item.canJump ? 'row--tap' : ''}}"
+          class="brief-preview-item brief-preview-item--{{item.kind}} {{item.canJump ? 'row--tap' : ''}}"
           hover-class="{{item.canJump ? 'row--hover' : 'none'}}"
           wx:for="{{brief.previewItems}}"
           wx:key="itemId"

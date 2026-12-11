@@ -7,6 +7,7 @@ import type { AdminConnection } from "../../services/adminConnection";
 import {
   buildBriefPageView,
   formatRemoteBriefMarkdown,
+  formatRemoteBriefPlainText,
   localDateKeyFromMs,
   type BriefPageView
 } from "../../services/briefView";
@@ -33,6 +34,7 @@ export interface BriefController {
   refresh(): Promise<void>;
   selectDate(localDate: unknown): void;
   pickDate(localDate: unknown): void;
+  copyPlainText(): Promise<void>;
   copyMarkdown(): Promise<void>;
   generate(): Promise<void>;
   openItem(conversationId: unknown, messageId?: unknown): void;
@@ -166,6 +168,21 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
     pickDate(localDate) {
       if (!started) return;
       setActiveDate(localDate);
+    },
+
+    async copyPlainText() {
+      if (!started) return;
+      const view = build();
+      const detail = briefFlow.getState().details[view.activeDate];
+      if (!view.canCopy || !detail) {
+        return;
+      }
+      const text = formatRemoteBriefPlainText(detail, todayDate());
+      const copied = runtime.copyText ? await runtime.copyText(text) : false;
+      runtime.showToast({
+        title: copied ? "已复制日报" : "复制失败，请稍后重试",
+        icon: copied ? "success" : "none"
+      });
     },
 
     async copyMarkdown() {

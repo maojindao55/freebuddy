@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   FileCode2,
+  FileText,
   Loader2,
   RefreshCw,
   SlidersHorizontal
@@ -24,6 +25,7 @@ import { copyToClipboard } from "@/utils/clipboard";
 import {
   buildDateNavEntries,
   formatBriefMarkdown,
+  formatBriefPlainText,
   sortFollowUpItems
 } from "./briefHelpers";
 
@@ -69,7 +71,9 @@ export function DailyBriefPage({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pendingDates, setPendingDates] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copiedFormat, setCopiedFormat] = useState<"text" | "markdown" | null>(
+    null
+  );
   const [warningDetailOpen, setWarningDetailOpen] = useState(false);
   const [todayKey, setTodayKey] = useState(() => localDateKey(new Date()));
   const yesterdayKey = shiftDateKey(todayKey, -1);
@@ -133,7 +137,7 @@ export function DailyBriefPage({
   useEffect(() => {
     setActionError("");
     setWarningDetailOpen(false);
-    setCopied(false);
+    setCopiedFormat(null);
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
@@ -253,7 +257,7 @@ export function DailyBriefPage({
     }
   };
 
-  const handleCopyMarkdown = async () => {
+  const copyBriefFormat = async (format: "text" | "markdown") => {
     if (!brief || !canCopy) return;
     setActionError("");
     const m = brief.metrics;
@@ -272,21 +276,33 @@ export function DailyBriefPage({
           .filter(Boolean)
           .join(" · ")
       : "";
-    const markdown = formatBriefMarkdown(brief, {
-      dateLabel: formatDateLabel(brief.localDate),
+    const dateLabel = formatDateLabel(brief.localDate);
+    const sharedLabels = {
+      dateLabel,
       followUpSection: t("dailyBrief.followUpSection"),
       doneSection: t("dailyBrief.doneSection"),
-      kindLabel: (kind) => t(`dailyBrief.kind.${kind}`),
-      nextStep: (next) => t("dailyBrief.nextStep", { next }),
+      kindLabel: (kind: DailyWorkBriefItem["kind"]) =>
+        t(`dailyBrief.kind.${kind}`),
+      nextStep: (next: string) => t("dailyBrief.nextStep", { next }),
       metricsLine
-    });
+    };
+    const serialized =
+      format === "text"
+        ? formatBriefPlainText(brief, {
+            ...sharedLabels,
+            plainHeader: t("dailyBrief.plainHeader", {
+              date: dateLabel,
+              iso: brief.localDate
+            })
+          })
+        : formatBriefMarkdown(brief, sharedLabels);
     try {
-      await copyToClipboard(markdown);
+      await copyToClipboard(serialized);
       if (!mountedRef.current) return;
-      setCopied(true);
+      setCopiedFormat(format);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
-        if (mountedRef.current) setCopied(false);
+        if (mountedRef.current) setCopiedFormat(null);
         copyTimerRef.current = null;
       }, COPY_RESET_MS);
     } catch {
@@ -295,6 +311,9 @@ export function DailyBriefPage({
       }
     }
   };
+
+  const handleCopyPlainText = () => copyBriefFormat("text");
+  const handleCopyMarkdown = () => copyBriefFormat("markdown");
 
   const followUpItems = useMemo(
     () => sortFollowUpItems(brief?.items ?? []),
@@ -353,7 +372,10 @@ export function DailyBriefPage({
         ? t("dailyBrief.regenerate")
         : t("dailyBrief.generate");
 
-  const renderItem = (item: DailyWorkBriefItem) => {
+  const renderItem = (
+    item: DailyWorkBriefItem,
+    variant: "followup" | "done"
+  ) => {
     const canJump = Boolean(item.conversationId || item.topicId);
     const visibleFiles = item.files.slice(0, VISIBLE_FILES_LIMIT);
     const extraFiles = item.files.length - visibleFiles.length;
@@ -368,7 +390,7 @@ export function DailyBriefPage({
     return (
       <li key={item.id}>
         <article
-          className={`daily-brief-entry${canJump ? " is-clickable" : ""}`}
+          className={`daily-brief-entry is-${variant} is-${item.kind}${canJump ? " is-clickable" : ""}`}
           onClick={
             canJump
               ? (event) => {
@@ -381,19 +403,22 @@ export function DailyBriefPage({
         >
           <div className="daily-brief-entry-main">
             <div className="daily-brief-entry-head">
-              <span
-                className={`daily-brief-kind-dot is-${item.kind}`}
-                aria-hidden="true"
-              />
+              {variant === "done" ? (
+                <span className="daily-brief-done-mark" aria-hidden="true">
+                  <Check size={13} strokeWidth={2.4} />
+                </span>
+              ) : null}
               <strong>{item.title}</strong>
-              <span className={`daily-brief-kind daily-brief-kind-${item.kind}`}>
-                {t(`dailyBrief.kind.${item.kind}`)}
-              </span>
+              {variant === "followup" ? (
+                <span className={`daily-brief-kind daily-brief-kind-${item.kind}`}>
+                  {t(`dailyBrief.kind.${item.kind}`)}
+                </span>
+              ) : null}
             </div>
             {item.detail ? (
               <p className="daily-brief-entry-detail">{item.detail}</p>
             ) : null}
-            {item.next ? (
+            {variant === "followup" && item.next ? (
               <p className="daily-brief-entry-next">
                 <ArrowRight size={12} aria-hidden="true" />
                 <span>{t("dailyBrief.nextStep", { next: item.next })}</span>
@@ -406,7 +431,7 @@ export function DailyBriefPage({
                     className="daily-brief-entry-files"
                     title={item.files.join("\n")}
                   >
-                    <FileCode2 size={12} aria-hidden="true" />
+                    <FileCode2 size={11} aria-hidden="true" />
                     <span>{filesText}</span>
                   </span>
                 ) : null}
@@ -422,7 +447,7 @@ export function DailyBriefPage({
               aria-label={t("dailyBrief.openItem")}
               title={t("dailyBrief.openItem")}
             >
-              <ChevronRight size={16} aria-hidden="true" />
+              <ChevronRight size={15} aria-hidden="true" />
             </button>
           ) : null}
         </article>
@@ -545,6 +570,14 @@ export function DailyBriefPage({
     }
 
     const metrics = brief.metrics;
+    const hasTokens = Boolean(
+      metrics && (metrics.inputTokens > 0 || metrics.outputTokens > 0)
+    );
+    const hasColophonStats = Boolean(
+      metrics && (hasTokens || metrics.agents.length > 0)
+    );
+    let sectionIndex = 0;
+
     return (
       <>
         {isRunning ? (
@@ -558,44 +591,32 @@ export function DailyBriefPage({
           {brief.headline || brief.summary ? (
             <div className="daily-brief-hero">
               {brief.headline ? <h3>{brief.headline}</h3> : null}
-              {brief.summary ? <p>{brief.summary}</p> : null}
+              {brief.summary ? (
+                <p className="daily-brief-lead">{brief.summary}</p>
+              ) : null}
             </div>
           ) : null}
 
           {metrics ? (
-            <div className="daily-brief-metrics-group">
-              <div className="daily-brief-metrics">
-                <span>
-                  <strong>{metrics.conversationCount}</strong>
-                  {t("dailyBrief.metricConversations")}
-                </span>
-                <span>
-                  <strong>{metrics.requestCount}</strong>
-                  {t("dailyBrief.metricRequests")}
-                </span>
-                <span>
-                  <strong>{metrics.fileCount}</strong>
-                  {t("dailyBrief.metricFiles")}
-                </span>
-                {metrics.inputTokens > 0 || metrics.outputTokens > 0 ? (
-                  <span title={t("dailyBrief.metricTokensHint")}>
-                    {t("dailyBrief.metricTokens", {
-                      input: formatTokens(metrics.inputTokens),
-                      output: formatTokens(metrics.outputTokens)
-                    })}
-                  </span>
-                ) : null}
-              </div>
-              {metrics.agents.length > 0 ? (
-                <div className="daily-brief-metrics-agents">
-                  {metrics.agents.map((agent) => (
-                    <span key={agent.name} className="daily-brief-agent-pill">
-                      <span>{agent.name}</span>
-                      <strong>{agent.requestCount}</strong>
-                    </span>
-                  ))}
-                </div>
-              ) : null}
+            <div className="daily-brief-byline">
+              <span>
+                <strong>{metrics.conversationCount}</strong>{" "}
+                {t("dailyBrief.metricConversations")}
+              </span>
+              <span className="daily-brief-byline-sep" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                <strong>{metrics.requestCount}</strong>{" "}
+                {t("dailyBrief.metricRequests")}
+              </span>
+              <span className="daily-brief-byline-sep" aria-hidden="true">
+                ·
+              </span>
+              <span>
+                <strong>{metrics.fileCount}</strong>{" "}
+                {t("dailyBrief.metricFiles")}
+              </span>
             </div>
           ) : null}
 
@@ -661,33 +682,81 @@ export function DailyBriefPage({
           {followUpItems.length > 0 ? (
             <section className="daily-brief-section">
               <h4>
-                {t("dailyBrief.followUpSection")}
-                <span>{followUpItems.length}</span>
+                <span className="daily-brief-section-num">
+                  {String(++sectionIndex).padStart(2, "0")}
+                </span>
+                <span className="daily-brief-section-title">
+                  {t("dailyBrief.followUpSection")}
+                </span>
+                <span className="daily-brief-section-count">
+                  {followUpItems.length}
+                </span>
               </h4>
-              <ul>{followUpItems.map(renderItem)}</ul>
+              <ul className="daily-brief-list is-followup">
+                {followUpItems.map((item) => renderItem(item, "followup"))}
+              </ul>
             </section>
           ) : null}
 
           {doneItems.length > 0 ? (
             <section className="daily-brief-section">
               <h4>
-                {t("dailyBrief.doneSection")}
-                <span>{doneItems.length}</span>
+                <span className="daily-brief-section-num">
+                  {String(++sectionIndex).padStart(2, "0")}
+                </span>
+                <span className="daily-brief-section-title">
+                  {t("dailyBrief.doneSection")}
+                </span>
+                <span className="daily-brief-section-count">
+                  {doneItems.length}
+                </span>
               </h4>
-              <ul>{doneItems.map(renderItem)}</ul>
+              <ul className="daily-brief-list is-done">
+                {doneItems.map((item) => renderItem(item, "done"))}
+              </ul>
             </section>
           ) : null}
         </div>
 
-        <p className="daily-brief-footnote">
-          {brief.source === "llm"
-            ? t("dailyBrief.sourceLlm")
-            : t("dailyBrief.sourceRule")}
-          {" · "}
-          {t("dailyBrief.updatedAt", {
-            time: formatUpdatedTime(brief.updatedAt)
-          })}
-        </p>
+        <footer className="daily-brief-colophon">
+          {hasColophonStats && metrics ? (
+            <div className="daily-brief-colophon-row">
+              <span className="daily-brief-colophon-label">
+                {t("dailyBrief.colophon")}
+              </span>
+              {metrics.agents.length > 0 ? (
+                <div className="daily-brief-metrics-agents">
+                  {metrics.agents.map((agent) => (
+                    <span key={agent.name} className="daily-brief-agent-pill">
+                      <span>{agent.name}</span>
+                      <strong>{agent.requestCount}</strong>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              {hasTokens ? (
+                <span
+                  className="daily-brief-colophon-tokens"
+                  title={t("dailyBrief.metricTokensHint")}
+                >
+                  {t("dailyBrief.metricTokens", {
+                    input: formatTokens(metrics.inputTokens),
+                    output: formatTokens(metrics.outputTokens)
+                  })}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          <p className="daily-brief-footnote">
+            {brief.source === "llm"
+              ? t("dailyBrief.sourceLlm")
+              : t("dailyBrief.sourceRule")}
+            {" · "}
+            {t("dailyBrief.updatedAt", {
+              time: formatUpdatedTime(brief.updatedAt)
+            })}
+          </p>
+        </footer>
       </>
     );
   };
@@ -955,30 +1024,64 @@ export function DailyBriefPage({
           ) : null}
         </nav>
         <main className="daily-brief-detail">
-          <div className="daily-brief-detail-top">
-            <div className="daily-brief-detail-date">
-              {formatDateLabel(activeDate)}
-              <span>{activeDate}</span>
-            </div>
-            {canCopy ? (
-              <button
-                type="button"
-                className={`daily-brief-copy-btn${copied ? " is-copied" : ""}`}
-                onClick={() => void handleCopyMarkdown()}
-              >
-                {copied ? (
-                  <Check size={13} aria-hidden="true" />
-                ) : (
-                  <Copy size={13} aria-hidden="true" />
-                )}
-                <span>
-                  {copied
-                    ? t("dailyBrief.copied")
-                    : t("dailyBrief.copyMarkdown")}
+          <header className="daily-brief-masthead">
+            <div className="daily-brief-detail-top">
+              <div className="daily-brief-detail-eyebrow-row">
+                <span className="daily-brief-eyebrow">
+                  {t("dailyBrief.eyebrow")}
                 </span>
-              </button>
-            ) : null}
-          </div>
+                {canCopy && brief ? (
+                  <span className="daily-brief-source-tag">
+                    {brief.source === "llm"
+                      ? t("dailyBrief.sourceLlm")
+                      : t("dailyBrief.sourceRule")}
+                  </span>
+                ) : null}
+              </div>
+              {canCopy ? (
+                <div className="daily-brief-copy-group">
+                  <button
+                    type="button"
+                    className={`daily-brief-copy-btn is-primary${copiedFormat === "text" ? " is-copied" : ""}`}
+                    onClick={() => void handleCopyPlainText()}
+                  >
+                    {copiedFormat === "text" ? (
+                      <Check size={13} aria-hidden="true" />
+                    ) : (
+                      <FileText size={13} aria-hidden="true" />
+                    )}
+                    <span>
+                      {copiedFormat === "text"
+                        ? t("dailyBrief.copied")
+                        : t("dailyBrief.copyText")}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`daily-brief-copy-btn${copiedFormat === "markdown" ? " is-copied" : ""}`}
+                    onClick={() => void handleCopyMarkdown()}
+                  >
+                    {copiedFormat === "markdown" ? (
+                      <Check size={13} aria-hidden="true" />
+                    ) : (
+                      <Copy size={13} aria-hidden="true" />
+                    )}
+                    <span>
+                      {copiedFormat === "markdown"
+                        ? t("dailyBrief.copied")
+                        : t("dailyBrief.copyMarkdown")}
+                    </span>
+                  </button>
+                </div>
+              ) : null}
+            </div>
+            <div className="daily-brief-detail-date">
+              <span className="daily-brief-detail-date-main">
+                {formatDateLabel(activeDate)}
+              </span>
+              <span className="daily-brief-detail-date-iso">{activeDate}</span>
+            </div>
+          </header>
           {renderDetail()}
         </main>
       </div>

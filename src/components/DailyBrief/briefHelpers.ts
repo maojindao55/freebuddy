@@ -115,3 +115,55 @@ export function formatBriefMarkdown(
 
   return lines.join("\n");
 }
+
+export interface DailyBriefPlainTextLabels extends DailyBriefMarkdownLabels {
+  plainHeader: string;
+}
+
+/**
+ * Serialize a daily brief into chat-friendly plain text without Markdown punctuation.
+ */
+export function formatBriefPlainText(
+  brief: DailyWorkBrief,
+  labels: DailyBriefPlainTextLabels
+): string {
+  const lines: string[] = [labels.plainHeader];
+  if (brief.headline) {
+    lines.push(brief.headline);
+  }
+  if (brief.summary) {
+    lines.push("", brief.summary);
+  }
+
+  const followUp = sortFollowUpItems(brief.items);
+  if (followUp.length > 0) {
+    lines.push("", labels.followUpSection);
+    followUp.forEach((item, index) => {
+      lines.push(
+        `${index + 1}. [${labels.kindLabel(item.kind)}] ${item.title}`
+      );
+      if (item.detail) {
+        lines.push(`   ${item.detail}`);
+      }
+      if (item.next) {
+        lines.push(`   → ${labels.nextStep(item.next)}`);
+      }
+    });
+  }
+
+  const done = brief.items.filter((item) => item.kind === "done");
+  if (done.length > 0) {
+    lines.push("", labels.doneSection);
+    for (const item of done) {
+      lines.push(
+        item.detail ? `• ${item.title} — ${item.detail}` : `• ${item.title}`
+      );
+    }
+  }
+
+  if (labels.metricsLine) {
+    lines.push("", `— ${labels.metricsLine}`);
+  }
+
+  return lines.join("\n");
+}

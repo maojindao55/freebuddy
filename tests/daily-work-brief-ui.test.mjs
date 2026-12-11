@@ -169,6 +169,27 @@ test("briefHelpers formatBriefMarkdown emits structured Markdown with sorted fol
   assert.match(md, /  - styles\.css · UI polish · Codex/);
   assert.match(md, /### Done\n\n- \*\*\[Done\] Auth redirect fix\*\*/);
   assert.match(md, /  - auth\.ts, login\.tsx · Auth · Claude/);
+
+  const plain = helpers.formatBriefPlainText(brief, {
+    plainHeader: "Daily Work Brief · Yesterday (2026-04-10)",
+    dateLabel: "Yesterday",
+    followUpSection: "Follow up",
+    doneSection: "Done",
+    kindLabel: (kind) =>
+      kind === "done" ? "Done" : kind === "blocked" ? "Blocked" : "In progress",
+    nextStep: (next) => `Next: ${next}`,
+    metricsLine: "2 conversations · 4 requests"
+  });
+
+  assert.match(plain, /^Daily Work Brief · Yesterday \(2026-04-10\)/);
+  assert.equal(/(^|\n)[#>]|(\*\*)/.test(plain), false);
+  assert.ok(
+    plain.indexOf("1. [Blocked] CI runner") <
+      plain.indexOf("2. [In progress] Polish styles")
+  );
+  assert.match(plain, /   → Next: Inspect runner logs/);
+  assert.match(plain, /• Auth redirect fix — Stopped infinite loop/);
+  assert.match(plain, /— 2 conversations · 4 requests$/);
 });
 
 test("DailyBriefPage covers all status states, interactions, and settings links", () => {
@@ -186,6 +207,10 @@ test("DailyBriefPage covers all status states, interactions, and settings links"
   assert.match(page, /brief\.status === "empty"/);
   assert.match(page, /daily-brief-empty-card/);
   assert.match(page, /handleCopyMarkdown/);
+  assert.match(page, /handleCopyPlainText/);
+  assert.match(page, /formatBriefPlainText/);
+  assert.match(page, /daily-brief-masthead/);
+  assert.match(page, /daily-brief-colophon/);
   assert.match(page, /copyToClipboard/);
   assert.match(page, /onOpenDigestSettings/);
   assert.match(page, /disabled=\{!config\.enabled\}/);
@@ -227,8 +252,12 @@ test("en and zh-CN locales document daily brief in sidebar shortcuts and expose 
     "generateToday",
     "generateYesterday",
     "copyMarkdown",
+    "copyText",
     "copied",
     "copyFailed",
+    "eyebrow",
+    "colophon",
+    "plainHeader",
     "configureProvider",
     "changeProvider",
     "warningLlmFailedSummary",

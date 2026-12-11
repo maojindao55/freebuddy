@@ -436,8 +436,18 @@
   font-size: 23rpx !important;
 }
 
-.brief-card__head {
-  margin-bottom: 12rpx;
+.brief-card {
+  border-top: 6rpx solid var(--brand);
+}
+
+.brief-card__masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  padding-bottom: 14rpx;
+  margin-bottom: 14rpx;
+  border-bottom: 1rpx solid var(--border-subtle);
 }
 
 .brief-card__title-wrap {
@@ -445,6 +455,13 @@
   align-items: center;
   gap: 10rpx;
   min-width: 0;
+}
+
+.brief-card__eyebrow {
+  font-size: 20rpx;
+  font-weight: 700;
+  letter-spacing: 1.2rpx;
+  color: var(--brand-text);
 }
 
 .brief-date-chip,
@@ -457,9 +474,9 @@
 }
 
 .brief-date-chip {
-  color: var(--brand-text);
-  background: var(--brand-bg);
-  border: 1rpx solid var(--brand-border);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border-subtle);
 }
 
 .brief-cache-chip {
@@ -473,25 +490,26 @@
   align-items: center;
   gap: 6rpx;
   font-size: 22rpx;
-  color: var(--text-muted);
+  font-weight: 500;
+  color: var(--brand-text);
   flex-shrink: 0;
 }
 
 .brief-card__headline {
-  font-size: 28rpx;
-  font-weight: 600;
-  line-height: 1.45;
+  font-size: 31rpx;
+  font-weight: 700;
+  line-height: 1.42;
   color: var(--text-primary);
 }
 
 .brief-card__empty-title {
-  font-size: 26rpx;
-  font-weight: 500;
+  font-size: 27rpx;
+  font-weight: 600;
   color: var(--text-secondary);
 }
 
 .brief-card__meta {
-  margin-top: 6rpx;
+  margin-top: 8rpx;
   font-size: 22rpx;
   color: var(--text-muted);
   line-height: 1.4;
@@ -524,17 +542,26 @@
   border-top: 1rpx solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 12rpx;
+  gap: 10rpx;
 }
 
 .brief-preview-item {
   display: flex;
   align-items: flex-start;
   gap: 12rpx;
-  padding: 14rpx 16rpx;
-  border-radius: 16rpx;
+  padding: 12rpx 14rpx 12rpx 18rpx;
+  border-radius: 14rpx;
   background: var(--bg-surface);
   border: 1rpx solid var(--border-subtle);
+}
+
+.brief-preview-item--blocked {
+  border-left: 6rpx solid var(--danger);
+  background: var(--danger-bg-subtle);
+}
+
+.brief-preview-item--progress {
+  border-left: 6rpx solid var(--warn);
 }
 
 .brief-kind-pill {
@@ -549,13 +576,13 @@
 
 .brief-kind-pill--blocked {
   color: var(--danger-text);
-  background: var(--danger-bg-subtle);
+  background: var(--bg-card);
   border: 1rpx solid var(--danger-border);
 }
 
 .brief-kind-pill--progress {
   color: var(--warn-callout-text);
-  background: var(--warn-bg-subtle);
+  background: var(--bg-card);
   border: 1rpx solid var(--warn-border);
 }
 

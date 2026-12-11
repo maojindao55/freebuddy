@@ -50,7 +50,9 @@ Page({
     headline: "",
     summary: "",
     metrics: [],
+    metricsLine: "",
     tokenHint: "",
+    hasFootprint: false,
     agents: [],
     warningText: "",
     errorText: "",
@@ -105,6 +107,10 @@ Page({
 
   onPickDate(event: InputEventLike) {
     this.controller?.pickDate(event?.detail?.value);
+  },
+
+  onCopyPlainText() {
+    void this.controller?.copyPlainText();
   },
 
   onCopyMarkdown() {

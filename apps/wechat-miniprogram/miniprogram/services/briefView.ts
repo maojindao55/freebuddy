@@ -118,7 +118,9 @@ export interface BriefPageView {
   readonly headline: string;
   readonly summary: string;
   readonly metrics: readonly { readonly value: string; readonly label: string }[];
+  readonly metricsLine: string;
   readonly tokenHint: string;
+  readonly hasFootprint: boolean;
   readonly agents: readonly DailyBriefAgentStat[];
   readonly warningText: string;
   readonly errorText: string;
@@ -417,11 +419,14 @@ export function buildBriefPageView(
         { value: String(detail.metrics.fileCount), label: "个文件改动" }
       ]
     : [];
+  const metricsLine = metrics.map((item) => `${item.value} ${item.label}`).join(" · ");
 
   const tokenHint =
     detail && (detail.metrics.inputTokens > 0 || detail.metrics.outputTokens > 0)
       ? `Token 输入 ${formatBriefTokens(detail.metrics.inputTokens)} · 输出 ${formatBriefTokens(detail.metrics.outputTokens)}`
       : "";
+  const agents = detail?.metrics.agents ?? [];
+  const hasFootprint = Boolean(tokenHint || agents.length > 0);
 
   const warningText =
     detail?.warning === "no_provider"
@@ -458,8 +463,10 @@ export function buildBriefPageView(
     headline: detail?.headline ?? summary?.headline ?? "",
     summary: detail?.summary ?? "",
     metrics,
+    metricsLine,
     tokenHint,
-    agents: detail?.metrics.agents ?? [],
+    hasFootprint,
+    agents,
     warningText,
     errorText,
     followUpItems,
@@ -521,6 +528,56 @@ export function formatRemoteBriefMarkdown(detail: DailyBriefDetail, todayDate: s
     for (const item of done) {
       lines.push(...formatMarkdownItem(item));
     }
+  }
+
+  return lines.join("\n");
+}
+
+export function formatRemoteBriefPlainText(
+  detail: DailyBriefDetail,
+  todayDate: string
+): string {
+  const dateLabel = formatBriefDateLabel(detail.localDate, todayDate);
+  const lines: string[] = [`【每日工作简报】${dateLabel}（${detail.localDate}）`];
+  if (detail.headline) {
+    lines.push(detail.headline);
+  }
+  if (detail.summary) {
+    lines.push("", detail.summary);
+  }
+
+  const followUp = sortBriefFollowUpItems(detail.items);
+  if (followUp.length > 0) {
+    lines.push("", "待跟进");
+    followUp.forEach((item, index) => {
+      lines.push(`${index + 1}. [${KIND_LABELS[item.kind]}] ${item.title}`);
+      if (item.detail) {
+        lines.push(`   ${item.detail}`);
+      }
+      if (item.next) {
+        lines.push(`   → 下一步：${item.next}`);
+      }
+    });
+  }
+
+  const done = detail.items.filter((item) => item.kind === "done");
+  if (done.length > 0) {
+    lines.push("", "已完成");
+    for (const item of done) {
+      lines.push(item.detail ? `• ${item.title} — ${item.detail}` : `• ${item.title}`);
+    }
+  }
+
+  const metricParts = [
+    `${detail.metrics.conversationCount} 个会话`,
+    `${detail.metrics.requestCount} 次请求`,
+    `${detail.metrics.fileCount} 个文件改动`,
+    detail.metrics.inputTokens > 0 || detail.metrics.outputTokens > 0
+      ? `Token 输入 ${formatBriefTokens(detail.metrics.inputTokens)} · 输出 ${formatBriefTokens(detail.metrics.outputTokens)}`
+      : ""
+  ].filter(Boolean);
+  if (metricParts.length > 0) {
+    lines.push("", `— ${metricParts.join(" · ")}`);
   }
 
   return lines.join("\n");

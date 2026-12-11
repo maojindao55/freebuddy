@@ -954,10 +954,21 @@ function maybeNotify(brief: DailyWorkBrief): DailyWorkBrief {
   if (brief.notifiedAt || brief.status !== "ready") return brief;
   if (!getDailyWorkBriefConfig().notify || !desktopNotify) return brief;
   const chinese = isChinese();
+  const today = todayKey();
+  const yesterday = shiftLocalDate(today, -1);
+  const title = chinese
+    ? brief.localDate === today
+      ? "今日工作简报"
+      : brief.localDate === yesterday
+        ? "昨日工作简报"
+        : `${brief.localDate} 工作简报`
+    : brief.localDate === today
+      ? "Today's work brief"
+      : brief.localDate === yesterday
+        ? "Yesterday's work brief"
+        : `Work brief · ${brief.localDate}`;
   desktopNotify({
-    title: chinese
-      ? `${brief.localDate === todayKey() ? "今日" : brief.localDate} 工作简报`
-      : `Work brief · ${brief.localDate}`,
+    title,
     body: brief.headline || brief.summary,
     localDate: brief.localDate
   });

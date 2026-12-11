@@ -258,6 +258,39 @@ test("scheduled runs notify once; manual runs never notify", async (t) => {
   assert.equal(notifications.length, 1);
 });
 
+test("desktop notifications use friendly Today/Yesterday titles in both languages", async (t) => {
+  const f = await fixture(t);
+  if (!f) return;
+
+  const settingsMod = await import("../dist-electron/cli/settings.js");
+  const today = "2026-04-09";
+  f.setDailyWorkBriefNowForTest(() => f.msAt(today, 9));
+
+  f.insertConv("conv-y", { title: "Yesterday work" });
+  f.insertMsg("u1", "conv-y", "user", f.at(DAY, 2));
+  f.insertTopic("topic-y", "conv-y", "Yesterday item", { start: "u1" });
+
+  f.insertConv("conv-t", { title: "Today work" });
+  f.insertMsg("u2", "conv-t", "user", f.at(today, 2));
+  f.insertTopic("topic-t", "conv-t", "Today item", { start: "u2" });
+
+  const notifications = [];
+  f.bindDailyWorkBriefDesktopNotify((payload) => notifications.push(payload));
+
+  settingsMod.setSetting("language", "en");
+  await f.generateDailyWorkBrief({ localDate: DAY, force: true, trigger: "schedule" });
+  await f.generateDailyWorkBrief({ localDate: today, force: true, trigger: "schedule" });
+  assert.equal(notifications[0].title, "Yesterday's work brief");
+  assert.equal(notifications[1].title, "Today's work brief");
+
+  f.db.prepare("UPDATE daily_work_briefs SET notified_at = NULL").run();
+  settingsMod.setSetting("language", "zh-CN");
+  await f.generateDailyWorkBrief({ localDate: DAY, force: true, trigger: "schedule" });
+  await f.generateDailyWorkBrief({ localDate: today, force: true, trigger: "schedule" });
+  assert.equal(notifications[2].title, "昨日工作简报");
+  assert.equal(notifications[3].title, "今日工作简报");
+});
+
 test("scheduler targets the right date for each scope and refreshes partial briefs", async (t) => {
   const f = await fixture(t);
   if (!f) return;

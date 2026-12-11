@@ -121,7 +121,7 @@ export function ConversationCommandPalette({
         ? [
             {
               id: "dailyBrief",
-              label: t("sidebar.dailyBrief"),
+              label: t("dailyBrief.title"),
               run: () => {
                 onOpenDailyBrief();
                 onClose();

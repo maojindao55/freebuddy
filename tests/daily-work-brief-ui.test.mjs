@@ -1,0 +1,251 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import ts from "typescript";
+
+const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
+const loadTs = async (path) => {
+  const output = ts.transpileModule(read(path), {
+    compilerOptions: {
+      module: ts.ModuleKind.ES2022,
+      target: ts.ScriptTarget.ES2022
+    }
+  }).outputText;
+  return import(
+    `data:text/javascript;base64,${Buffer.from(output).toString("base64")}`
+  );
+};
+
+function makeBrief(localDate, overrides = {}) {
+  return {
+    id: `brief-${localDate}`,
+    ownerId: "",
+    localDate,
+    status: "ready",
+    source: "llm",
+    headline: `Headline ${localDate}`,
+    summary: `Summary ${localDate}`,
+    items: [],
+    metrics: {
+      requestCount: 1,
+      conversationCount: 1,
+      fileCount: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      agents: []
+    },
+    conversationCount: 1,
+    createdAt: `${localDate}T09:00:00.000Z`,
+    updatedAt: `${localDate}T09:00:00.000Z`,
+    ...overrides
+  };
+}
+
+test("briefHelpers sortFollowUpItems puts blocked items before in-progress items", async () => {
+  const helpers = await loadTs("../src/components/DailyBrief/briefHelpers.ts");
+  const items = [
+    { id: "1", kind: "done", title: "Shipped", detail: "", files: [] },
+    { id: "2", kind: "progress", title: "WIP one", detail: "", files: [] },
+    { id: "3", kind: "blocked", title: "Blocked one", detail: "", files: [] },
+    { id: "4", kind: "progress", title: "WIP two", detail: "", files: [] },
+    { id: "5", kind: "blocked", title: "Blocked two", detail: "", files: [] }
+  ];
+  const sorted = helpers.sortFollowUpItems(items);
+  assert.deepEqual(
+    sorted.map((item) => item.id),
+    ["3", "5", "2", "4"]
+  );
+});
+
+test("briefHelpers buildDateNavEntries avoids initial flicker and keeps descending chronological order", async () => {
+  const helpers = await loadTs("../src/components/DailyBrief/briefHelpers.ts");
+
+  assert.deepEqual(
+    helpers.buildDateNavEntries([], "2026-04-10", {
+      loaded: false,
+      isActiveRunning: false
+    }),
+    []
+  );
+
+  assert.deepEqual(
+    helpers.buildDateNavEntries([], "2026-04-10", {
+      loaded: true,
+      isActiveRunning: false
+    }),
+    []
+  );
+
+  assert.deepEqual(
+    helpers
+      .buildDateNavEntries([], "2026-04-10", {
+        loaded: true,
+        isActiveRunning: true
+      })
+      .map((entry) => entry.localDate),
+    ["2026-04-10"]
+  );
+
+  const history = [makeBrief("2026-04-10"), makeBrief("2026-04-08")];
+  assert.deepEqual(
+    helpers
+      .buildDateNavEntries(history, "2026-04-09", {
+        loaded: true,
+        isActiveRunning: false
+      })
+      .map((entry) => [entry.localDate, entry.brief !== null]),
+    [
+      ["2026-04-10", true],
+      ["2026-04-09", false],
+      ["2026-04-08", true]
+    ]
+  );
+
+  assert.deepEqual(
+    helpers
+      .buildDateNavEntries(history, "2026-04-05", {
+        loaded: true,
+        isActiveRunning: false
+      })
+      .map((entry) => entry.localDate),
+    ["2026-04-10", "2026-04-08", "2026-04-05"]
+  );
+});
+
+test("briefHelpers formatBriefMarkdown emits structured Markdown with sorted follow-ups", async () => {
+  const helpers = await loadTs("../src/components/DailyBrief/briefHelpers.ts");
+  const brief = makeBrief("2026-04-10", {
+    headline: "Fixed auth flow",
+    summary: "Resolved login redirects and queued tests.",
+    items: [
+      {
+        id: "p1",
+        kind: "progress",
+        title: "Polish styles",
+        detail: "Pending dark theme check",
+        next: "Verify contrast",
+        conversationTitle: "UI polish",
+        agentName: "Codex",
+        files: ["styles.css"]
+      },
+      {
+        id: "b1",
+        kind: "blocked",
+        title: "CI runner",
+        detail: "Failing on macOS timeout",
+        next: "Inspect runner logs",
+        files: []
+      },
+      {
+        id: "d1",
+        kind: "done",
+        title: "Auth redirect fix",
+        detail: "Stopped infinite loop",
+        conversationTitle: "Auth",
+        agentName: "Claude",
+        files: ["auth.ts", "login.tsx"]
+      }
+    ]
+  });
+
+  const md = helpers.formatBriefMarkdown(brief, {
+    dateLabel: "Yesterday",
+    followUpSection: "Follow up",
+    doneSection: "Done",
+    kindLabel: (kind) =>
+      kind === "done" ? "Done" : kind === "blocked" ? "Blocked" : "In progress",
+    nextStep: (next) => `Next: ${next}`,
+    metricsLine: "2 conversations · 4 requests"
+  });
+
+  assert.match(md, /^# Yesterday \(2026-04-10\)/);
+  assert.match(md, /## Fixed auth flow/);
+  assert.match(md, /> 2 conversations · 4 requests/);
+  assert.match(md, /### Follow up\n\n- \*\*\[Blocked\] CI runner\*\*/);
+  assert.ok(
+    md.indexOf("[Blocked] CI runner") < md.indexOf("[In progress] Polish styles")
+  );
+  assert.match(md, /  - Next: Inspect runner logs/);
+  assert.match(md, /  - styles\.css · UI polish · Codex/);
+  assert.match(md, /### Done\n\n- \*\*\[Done\] Auth redirect fix\*\*/);
+  assert.match(md, /  - auth\.ts, login\.tsx · Auth · Claude/);
+});
+
+test("DailyBriefPage covers all status states, interactions, and settings links", () => {
+  const page = read("../src/components/DailyBrief/DailyBriefPage.tsx");
+  const general = read("../src/components/Settings/GeneralTab.tsx");
+  const settings = read("../src/components/Settings/SettingsModal.tsx");
+  const app = read("../src/App.tsx");
+  const palette = read("../src/components/CLI/ConversationCommandPalette.tsx");
+
+  assert.match(page, /if \(!loaded\)/);
+  assert.match(page, /daily-brief-updating-banner/);
+  assert.match(page, /is-updating/);
+  assert.match(page, /brief\.status === "error"/);
+  assert.match(page, /daily-brief-error-card/);
+  assert.match(page, /brief\.status === "empty"/);
+  assert.match(page, /daily-brief-empty-card/);
+  assert.match(page, /handleCopyMarkdown/);
+  assert.match(page, /copyToClipboard/);
+  assert.match(page, /onOpenDigestSettings/);
+  assert.match(page, /disabled=\{!config\.enabled\}/);
+  assert.match(page, /dailyBrief\.conversationMissing/);
+  assert.match(page, /<article/);
+  assert.match(page, /window\.getSelection\(\)\?\.toString\(\)\.trim\(\)/);
+
+  assert.match(general, /id="conversation-digest-settings"/);
+  assert.match(general, /focusSection/);
+  assert.match(settings, /onOpenDigestSettings=\{openDigestSettings\}/);
+  assert.match(settings, /generalSectionRequest/);
+  assert.match(app, /daily-brief-workspace-page/);
+  assert.match(app, /onOpenDigestSettings=\{openDigestSettings\}/);
+  assert.match(palette, /label:\s*t\("dailyBrief\.title"\)/);
+});
+
+test("styles.css supports dark controls, container queries, layered surfaces, and focus rings", () => {
+  const css = read("../styles.css");
+  assert.match(css, /\[data-theme="dark"\][\s\S]*?color-scheme:\s*dark;/);
+  assert.match(css, /\.daily-brief-workspace-page\s*\{/);
+  assert.match(css, /@container\s+daily-brief\s*\(max-width:\s*680px\)/);
+  assert.match(css, /\.daily-brief-btn:focus-visible/);
+  assert.match(css, /\.daily-brief-entry-go:focus-visible/);
+});
+
+test("en and zh-CN locales document daily brief in sidebar shortcuts and expose all UI keys", () => {
+  const en = JSON.parse(read("../src/locales/en.json"));
+  const zh = JSON.parse(read("../src/locales/zh-CN.json"));
+
+  assert.match(en.general.sidebarShortcutsDescription, /daily brief/i);
+  assert.match(zh.general.sidebarShortcutsDescription, /简报/);
+
+  const requiredKeys = [
+    "loading",
+    "regenerating",
+    "retry",
+    "prevDay",
+    "nextDay",
+    "generateToday",
+    "generateYesterday",
+    "copyMarkdown",
+    "copied",
+    "copyFailed",
+    "configureProvider",
+    "changeProvider",
+    "warningLlmFailedSummary",
+    "showDetails",
+    "hideDetails",
+    "generateFailedTitle",
+    "conversationMissing",
+    "saveConfigFailed",
+    "settingsUnavailable",
+    "checkedAt",
+    "moreFiles"
+  ];
+  for (const key of requiredKeys) {
+    assert.ok(en.dailyBrief?.[key], `en missing dailyBrief.${key}`);
+    assert.ok(zh.dailyBrief?.[key], `zh-CN missing dailyBrief.${key}`);
+  }
+  assert.ok(en.dailyBrief?.followUpCount_one);
+  assert.ok(en.dailyBrief?.followUpCount_other);
+  assert.ok(zh.dailyBrief?.followUpCount);
+});

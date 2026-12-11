@@ -143,6 +143,9 @@ function App() {
     key: number;
     date?: string;
   }>({ key: 0 });
+  const [generalSectionRequest, setGeneralSectionRequest] = useState<
+    { key: number; id: string } | undefined
+  >(undefined);
 
   const isElectron =
     Boolean(window.freebuddy?.cli) || navigator.userAgent.includes("Electron");
@@ -696,6 +699,13 @@ function App() {
   const openSettings = (tab: SettingsTab = "cli") => {
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
+  };
+  const openDigestSettings = () => {
+    setGeneralSectionRequest((current) => ({
+      key: (current?.key ?? 0) + 1,
+      id: "conversation-digest-settings"
+    }));
+    openSettings("general");
   };
 
   const showUpdateCapsule =
@@ -1561,6 +1571,7 @@ function App() {
               onNewConversation={(options) => void startNewTask(options)}
               teamPageRequest={teamPageRequest}
               dailyBriefRequest={dailyBriefRequest}
+              generalSectionRequest={generalSectionRequest}
             />
           ) : workspaceView === "conversationBoard" ? (
             <ConversationTaskPanel
@@ -1609,13 +1620,14 @@ function App() {
               />
             </section>
           ) : workspaceView === "dailyBrief" ? (
-            <section className="workspace-tool-page">
+            <section className="workspace-tool-page daily-brief-workspace-page">
               <div className="workspace-tool-page-inner">
                 <DailyBriefPage
                   request={dailyBriefRequest}
                   onOpenConversation={(id, messageId) =>
                     void openConversationAtMessage(id, messageId)
                   }
+                  onOpenDigestSettings={openDigestSettings}
                 />
               </div>
             </section>

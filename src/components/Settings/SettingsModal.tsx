@@ -99,6 +99,7 @@ export interface SettingsWorkspaceHandlers {
   onNewConversation?: (options?: { agentId?: string }) => void;
   teamPageRequest?: { key: number; teamId?: string; create?: boolean };
   dailyBriefRequest?: { key: number; date?: string };
+  generalSectionRequest?: { key: number; id: string };
 }
 
 interface SettingsSurfaceProps extends SettingsWorkspaceHandlers {
@@ -214,6 +215,7 @@ function SettingsContent({
   onNewConversation,
   teamPageRequest,
   dailyBriefRequest,
+  generalSectionRequest,
   surface = "modal",
   showHeader = true,
   showNav = true
@@ -231,6 +233,15 @@ function SettingsContent({
   const toggleSidebarNavPinned = useSettingsStore((s) => s.toggleSidebarNavPinned);
   const [internalActiveTab, setInternalActiveTab] = useState<SettingsTab>(initialTab);
   const activeTab = controlledActiveTab ?? internalActiveTab;
+  const [activeGeneralSection, setActiveGeneralSection] = useState(
+    generalSectionRequest
+  );
+
+  useEffect(() => {
+    if (generalSectionRequest) {
+      setActiveGeneralSection(generalSectionRequest);
+    }
+  }, [generalSectionRequest]);
 
   const hiddenTabs = useMemo<SettingsTab[]>(() => {
     const hidden: SettingsTab[] = [];
@@ -247,6 +258,14 @@ function SettingsContent({
   const handleTabChange = (tab: SettingsTab) => {
     onTabChange?.(tab);
     if (!controlledActiveTab) setInternalActiveTab(tab);
+  };
+
+  const openDigestSettings = () => {
+    setActiveGeneralSection((current) => ({
+      key: (current?.key ?? 0) + 1,
+      id: "conversation-digest-settings"
+    }));
+    handleTabChange("general");
   };
 
   const handleOpenConversation = (
@@ -291,6 +310,7 @@ function SettingsContent({
               <DailyBriefPage
                 request={dailyBriefRequest}
                 onOpenConversation={handleOpenConversation}
+                onOpenDigestSettings={openDigestSettings}
               />
             </div>
           </div>
@@ -332,7 +352,9 @@ function SettingsContent({
           </div>
         </SettingsTabErrorBoundary>
       )}
-      {activeTab === "general" && <GeneralTab />}
+      {activeTab === "general" && (
+        <GeneralTab focusSection={activeGeneralSection} />
+      )}
       {activeTab === "cli" && (
         <SettingsTabErrorBoundary>
           <CLIAdaptersTab />

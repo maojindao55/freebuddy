@@ -134,6 +134,7 @@ describe("W5 typed write seam", () => {
   test("allowlists conversation writes and turn controls", () => {
     assert.deepEqual([...CONVERSATION_WRITE_ALLOWLIST].sort(), [
       "authentication.respond",
+      "brief.generate",
       "conversation.create",
       "conversation.markRead",
       "conversation.send",
@@ -152,7 +153,8 @@ describe("W5 typed write seam", () => {
       await writes.markConversationRead({ conversationId: CONVERSATION }),
       await writes.stopRun({ runId: RUN }),
       await writes.respondPermission({ decisionId: DECISION, allow: true }),
-      await writes.respondAuthentication({ decisionId: DECISION, allow: false })
+      await writes.respondAuthentication({ decisionId: DECISION, allow: false }),
+      await writes.generateDailyBrief({ localDate: "2026-12-10" })
     ];
     for (const outcome of outcomes) {
       assert.equal(outcome.ok, false);
@@ -345,6 +347,7 @@ function actionFixture() {
     setConversationModel: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     sendText: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     markConversationRead: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    generateDailyBrief: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     stopRun(request) {
       stopCalls.push(request);
       return pendingStop.promise;

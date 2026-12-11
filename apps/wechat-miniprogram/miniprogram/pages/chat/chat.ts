@@ -13,7 +13,7 @@ import {
   type ScrollToBottomOptions
 } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
-import { readConversationId, ROUTES } from "../../services/pageViews";
+import { readConversationId, readMessageId, ROUTES } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createChatDataFlusher, type ChatDataFlusher } from "./chatPatch";
 import {
@@ -337,6 +337,7 @@ Page({
     const session = getAppSession();
     this.controller = createChatController({
       connection: session.connection,
+      initialMessageId: readMessageId(query),
       isWechatAdmin: () => session.auth.getState().mode === "wechat",
       isDemo: () => session.auth.getState().mode === "demo",
       runtime: chatRuntime,

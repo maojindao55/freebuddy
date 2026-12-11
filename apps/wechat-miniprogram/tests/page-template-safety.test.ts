@@ -74,6 +74,7 @@ describe("declared pages are complete", () => {
     assert.equal(PAGES[0], "pages/index/index");
     for (const expected of [
       "pages/home/home",
+      "pages/brief/brief",
       "pages/pairing/pairing",
       "pages/conversations/conversations",
       "pages/settings/settings",
@@ -126,6 +127,10 @@ describe("declared pages are complete", () => {
     assert.ok(homeWxml.includes("computer-current-"), "概览页选电脑弹窗应使用当前电脑图标");
     assert.ok(homeWxml.includes("computer-switch-"), "概览页选电脑弹窗应使用切换电脑图标");
     assert.ok(homeWxml.includes("usage-card__error"), "概览页用量卡片应支持展示读取失败提示");
+    assert.ok(
+      homeWxml.indexOf("brief-card") < homeWxml.indexOf("usage-card"),
+      "概览页每日工作简报卡片应位于 Agent 用量卡片之上"
+    );
     assert.ok(
       homeWxml.indexOf("usage-card") < homeWxml.indexOf("idle-card"),
       "概览页 Agent 用量卡片应位于空闲提示之上"
@@ -185,6 +190,14 @@ describe("declared pages are complete", () => {
 
     const pairingWxml = read(join(MP_ROOT, "pages", "pairing", "pairing.wxml"));
     assert.ok(pairingWxml.includes("onStartDemo"), "扫码配对页应提供体验演示模式入口");
+
+    const briefWxml = read(join(MP_ROOT, "pages", "brief", "brief.wxml"));
+    for (const arrow of ["›", "▸", "▾", "▴"]) {
+      assert.ok(!briefWxml.includes(arrow), `简报页不得使用粗糙文本箭头字符 ${arrow}`);
+    }
+    const generateBtnMatch = briefWxml.match(/<button\b[^>]*bindtap="onGenerateBrief"[^>]*>/);
+    assert.ok(generateBtnMatch, "简报页应提供生成简报按钮");
+    assert.match(generateBtnMatch[0], /wx:if="\{\{canGenerate\}\}"/, "生成简报按钮必须受 canGenerate 门控");
   });
 });
 
@@ -281,6 +294,7 @@ describe("no fake login, socket or HTTP from the page surface", () => {
     const forbidden = [
       "conversation.send",
       "run.stop",
+      "brief.generate",
       "terminal.",
       "decision.respond",
       "permission.respond",

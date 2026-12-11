@@ -8,7 +8,8 @@ export const TURN_WRITE_METHODS = [
   "conversation.markRead",
   "run.stop",
   "permission.respond",
-  "authentication.respond"
+  "authentication.respond",
+  "brief.generate"
 ] as const;
 
 export type TurnWriteMethod = (typeof TURN_WRITE_METHODS)[number];
@@ -35,6 +36,7 @@ function loadValidators() {
   const conversationSchema = addSchema("methods/conversation.schema.json");
   const runSchema = addSchema("methods/run.schema.json");
   const decisionSchema = addSchema("methods/decision.schema.json");
+  const briefSchema = addSchema("methods/brief.schema.json");
   return {
     "conversation.create": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.create.params` }),
     "conversation.setModel": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.setModel.params` }),
@@ -42,7 +44,8 @@ function loadValidators() {
     "conversation.markRead": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.markRead.params` }),
     "run.stop": ajv.compile({ $ref: `${runSchema}#/$defs/run.stop.params` }),
     "permission.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/permission.respond.params` }),
-    "authentication.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/authentication.respond.params` })
+    "authentication.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/authentication.respond.params` }),
+    "brief.generate": ajv.compile({ $ref: `${briefSchema}#/$defs/brief.generate.params` })
   };
 }
 

@@ -683,6 +683,63 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "brief.list"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/brief.schema.json#/$defs/brief.list.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "brief.get"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/brief.schema.json#/$defs/brief.get.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "brief.generate"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/brief.schema.json#/$defs/brief.generate.params"
+              }
+            }
+          }
         }
       ]
     },

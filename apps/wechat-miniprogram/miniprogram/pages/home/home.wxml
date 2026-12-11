@@ -343,6 +343,62 @@
     </view>
   </view>
 
+  <view
+    class="card brief-card"
+    wx:if="{{brief.visible}}"
+    data-date="{{brief.localDate}}"
+    bindtap="onOpenBrief"
+  >
+    <view class="card-head brief-card__head">
+      <view class="brief-card__title-wrap">
+        <text class="section-title">每日工作简报</text>
+        <text class="brief-date-chip" wx:if="{{brief.dateLabel}}">{{brief.dateLabel}}</text>
+        <text class="brief-cache-chip" wx:if="{{brief.offlineCached}}">离线缓存</text>
+      </view>
+      <view class="brief-card__more">
+        <text>详情</text>
+        <view class="icon-chevron icon-chevron--right" />
+      </view>
+    </view>
+
+    <view class="brief-card__skeleton" wx:if="{{brief.loading}}">
+      <view class="brief-skeleton-line brief-skeleton-line--wide" />
+      <view class="brief-skeleton-line brief-skeleton-line--narrow" />
+    </view>
+
+    <block wx:elif="{{brief.empty}}">
+      <view class="brief-card__empty-title">{{brief.headline}}</view>
+      <view class="brief-card__meta">{{brief.summaryStats}}</view>
+    </block>
+
+    <block wx:else>
+      <view class="brief-card__headline">{{brief.headline}}</view>
+      <view class="brief-card__meta" wx:if="{{brief.summaryStats || brief.cachedHint}}">
+        <text wx:if="{{brief.summaryStats}}">{{brief.summaryStats}}</text>
+        <text class="brief-card__cache-time" wx:if="{{brief.offlineCached && brief.cachedHint}}">{{brief.summaryStats ? ' · ' : ''}}{{brief.cachedHint}}</text>
+      </view>
+      <view class="brief-preview-list" wx:if="{{brief.previewItems.length}}">
+        <view
+          class="brief-preview-item {{item.canJump ? 'row--tap' : ''}}"
+          hover-class="{{item.canJump ? 'row--hover' : 'none'}}"
+          wx:for="{{brief.previewItems}}"
+          wx:key="itemId"
+          data-conversation="{{item.conversationId}}"
+          data-message="{{item.startMessageId}}"
+          catchtap="onOpenBriefItem"
+        >
+          <view class="brief-kind-pill brief-kind-pill--{{item.kind}}">{{item.kindLabel}}</view>
+          <view class="brief-preview-item__body">
+            <view class="brief-preview-item__title">{{item.title}}</view>
+            <view class="brief-preview-item__next" wx:if="{{item.next}}">{{item.next}}</view>
+            <view class="brief-preview-item__meta" wx:elif="{{item.meta}}">{{item.meta}}</view>
+          </view>
+          <view class="icon-chevron icon-chevron--right brief-preview-item__arrow" wx:if="{{item.canJump}}" />
+        </view>
+      </view>
+    </block>
+  </view>
+
   <view class="card usage-card" wx:if="{{usage.visible}}">
     <view class="card-head">
       <text class="section-title">Agent 用量</text>

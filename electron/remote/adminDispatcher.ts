@@ -5,6 +5,7 @@ import { REMOTE_PROTOCOL_VERSION, READ_REMOTE_METHODS, isRemoteMethod, type Remo
 import { SnapshotService } from "./snapshotService.js";
 import { listConversationModels } from "./conversationModels.js";
 import { readRemoteConversationDigest } from "./conversationDigest.js";
+import { readRemoteDailyBrief, readRemoteDailyBriefList } from "./dailyWorkBrief.js";
 import { readUsageSummary } from "./usageSummary.js";
 
 type ErrorCode = "invalid_request" | "method_not_allowed" | "not_found" | "internal_error";
@@ -13,6 +14,7 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 const only = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 const page = (value: unknown) => object(value) && (value.cursor === undefined || typeof value.cursor === "string") && (value.limit === undefined || typeof value.limit === "number" && Number.isInteger(value.limit) && value.limit >= 1 && value.limit <= 100);
 const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+const localDate = (value: unknown): value is string => typeof value === "string" && /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(value);
 
 /** D4 has no write descriptors. The protocol's terminal.snapshot is deliberately rejected as write. */
 export class AdminDispatcher {
@@ -24,6 +26,8 @@ export class AdminDispatcher {
       allowEmptyDatabaseReadOnly?: boolean;
       readUsageSummary?: () => Promise<RemoteMethodResultMap["usage.summary"]>;
       readConversationDigest?: (conversationId: string) => RemoteMethodResultMap["conversation.digest"] | undefined;
+      readDailyBriefList?: (limit?: number) => RemoteMethodResultMap["brief.list"];
+      readDailyBrief?: (localDate?: string) => RemoteMethodResultMap["brief.get"];
     } = {}
   ) {}
   async dispatch(frame: RemoteFrame): Promise<RpcResponseFrame | undefined> {
@@ -53,6 +57,8 @@ export class AdminDispatcher {
   private validParams(method: RemoteMethod, params: unknown): boolean {
     if (!object(params)) return false;
     if (method === "host.status" || method === "usage.summary") return only(params, []);
+    if (method === "brief.list") return only(params, ["limit"]) && (params.limit === undefined || typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit >= 1 && params.limit <= 30);
+    if (method === "brief.get") return only(params, ["localDate"]) && (params.localDate === undefined || localDate(params.localDate));
     if (method === "sync.snapshot") return only(params, ["conversationLimit"]) && (params.conversationLimit === undefined || typeof params.conversationLimit === "number" && Number.isInteger(params.conversationLimit) && params.conversationLimit >= 1 && params.conversationLimit <= 100);
     if (["project.list", "workflow.list", "delegation.list"].includes(method)) return page(params) && only(params, ["cursor", "limit"]);
     if (method === "agent.list" || method === "conversation.list" || method === "task.list") return page(params) && only(params, method === "task.list" ? ["cursor", "limit", "projectId", "conversationId"] : ["cursor", "limit", "projectId"]) && Object.values(params).every(v => v === undefined || typeof v === "string" || Number.isInteger(v));
@@ -114,6 +120,8 @@ export class AdminDispatcher {
       case "delegation.list": return this.snapshots.paged(this.snapshots.delegations(), params.cursor as string | undefined, params.limit as number | undefined);
       case "delegation.get": { const result = this.snapshots.delegation(params.delegationId as string); if (!result) throw new NotFound(); return result; }
       case "usage.summary": return (this.options.readUsageSummary ?? readUsageSummary)();
+      case "brief.list": return (this.options.readDailyBriefList ?? readRemoteDailyBriefList)(params.limit as number | undefined);
+      case "brief.get": return (this.options.readDailyBrief ?? readRemoteDailyBrief)(params.localDate as string | undefined);
       default: throw new NotFound();
     }
   }

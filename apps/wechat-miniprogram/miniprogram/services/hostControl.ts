@@ -635,6 +635,7 @@ export function createHostControl(options: HostControlOptions): HostControl {
           computersLoading = false;
           computersError = "";
           computers = computers.filter((item) => item.hostId !== hostId);
+          connection.brief.clearHostCache(hostId);
           revokeNotice = `已删除「${displayName}」。请重新扫码配对以恢复连接。`;
           if (connection.getHostId() === hostId) {
             connection.setHostId(null);

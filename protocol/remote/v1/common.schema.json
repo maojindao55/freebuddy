@@ -162,7 +162,9 @@
         "workflow.get",
         "delegation.list",
         "delegation.get",
-        "usage.summary"
+        "usage.summary",
+        "brief.list",
+        "brief.get"
       ]
     },
     "WriteMethodName": {
@@ -186,7 +188,8 @@
         "terminal.input",
         "terminal.resize",
         "terminal.snapshot",
-        "terminal.close"
+        "terminal.close",
+        "brief.generate"
       ]
     },
     "MethodName": {

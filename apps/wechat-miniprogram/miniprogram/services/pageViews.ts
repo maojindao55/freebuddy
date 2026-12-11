@@ -36,6 +36,7 @@ export const ROUTES = {
   login: "/pages/index/index",
   pairing: "/pages/pairing/pairing",
   home: "/pages/home/home",
+  brief: "/pages/brief/brief",
   conversations: "/pages/conversations/conversations",
   settings: "/pages/settings/settings",
   computers: "/pages/computers/computers",
@@ -45,21 +46,29 @@ export const ROUTES = {
 export type RouteName = keyof typeof ROUTES;
 
 export const MAX_ROUTE_ID_CHARS = 128;
+const BRIEF_DATE_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 
 export function routeTo(name: RouteName): string {
   return ROUTES[name];
 }
 
-export function chatRoute(conversationId: RemoteId): string {
-  return `${ROUTES.chat}?conversationId=${encodeURIComponent(conversationId)}`;
+export function briefRoute(localDate?: string): string {
+  if (typeof localDate === "string" && BRIEF_DATE_PATTERN.test(localDate)) {
+    return `${ROUTES.brief}?date=${encodeURIComponent(localDate)}`;
+  }
+  return ROUTES.brief;
 }
 
-/**
- * Reads the conversation id out of a page query. Bounded and type-checked, so a hand-typed or
- * truncated query cannot become an RPC parameter the protocol would reject anyway.
- */
-export function readConversationId(query: Record<string, unknown> | undefined): RemoteId | null {
-  const raw = query?.conversationId;
+export function chatRoute(conversationId: RemoteId, messageId?: RemoteId): string {
+  const base = `${ROUTES.chat}?conversationId=${encodeURIComponent(conversationId)}`;
+  if (typeof messageId === "string" && messageId.length > 0 && messageId.length <= MAX_ROUTE_ID_CHARS) {
+    return `${base}&messageId=${encodeURIComponent(messageId)}`;
+  }
+  return base;
+}
+
+function readBoundedQueryId(query: Record<string, unknown> | undefined, key: string): RemoteId | null {
+  const raw = query?.[key];
   if (typeof raw !== "string" || raw.length === 0) {
     return null;
   }
@@ -77,6 +86,25 @@ export function readConversationId(query: Record<string, unknown> | undefined): 
     return null;
   }
   return value;
+}
+
+/**
+ * Reads the conversation id out of a page query. Bounded and type-checked, so a hand-typed or
+ * truncated query cannot become an RPC parameter the protocol would reject anyway.
+ */
+export function readConversationId(query: Record<string, unknown> | undefined): RemoteId | null {
+  return readBoundedQueryId(query, "conversationId");
+}
+
+/** Reads an optional message anchor id from a chat deep-link query. */
+export function readMessageId(query: Record<string, unknown> | undefined): RemoteId | null {
+  return readBoundedQueryId(query, "messageId");
+}
+
+/** Reads an optional YYYY-MM-DD localDate from a daily brief page query. */
+export function readBriefDate(query: Record<string, unknown> | undefined): string | null {
+  const value = readBoundedQueryId(query, "date");
+  return value && BRIEF_DATE_PATTERN.test(value) ? value : null;
 }
 
 /** True when the transport can actually carry a read right now. */

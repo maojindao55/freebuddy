@@ -45,6 +45,11 @@ import { createSendFlow, type SendFlow } from "./sendFlow";
 import { createUsageFlow, type UsageFlow } from "./usageFlow";
 import { createDigestFlow, type DigestFlow } from "./digestFlow";
 import {
+  createBriefFlow,
+  type BriefCacheStorage,
+  type BriefFlow
+} from "./briefFlow";
+import {
   CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
   isValidRemoteId,
@@ -114,6 +119,8 @@ export interface AdminConnectionOptions {
   readonly resumeStorage?: ResumeCursorStorage;
   readonly maxPending?: number;
   readonly handlers?: RelaySocketHandlers;
+  /** Optional persistent offline cache for daily work briefs (WeChat session only). */
+  readonly briefCache?: BriefCacheStorage;
   /** Secure entropy for write idempotency keys. Absent means writes are refused locally. */
   readonly entropy?: SecureEntropy;
   /** Environment/credential gate supplied by the App; combined with online + selected host here. */
@@ -173,6 +180,8 @@ export interface AdminConnection {
   readonly usage: UsageFlow;
   /** App-owned per-conversation digest cache for Chat. */
   readonly digest: DigestFlow;
+  /** App-owned daily work brief cache shared by Home and Brief. */
+  readonly brief: BriefFlow;
   /** Full write gate, including online + selected host. */
   canWrite(): boolean;
   /** Marks a conversation read locally and best-effort syncs the read state to the host. */
@@ -441,6 +450,14 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     getHostId: () => hostTarget.getHostId(),
     isOnline: () => socket.getSnapshot().status === "online"
   });
+  const brief = createBriefFlow({
+    reads,
+    writes,
+    getHostId: () => hostTarget.getHostId(),
+    isOnline: () => socket.getSnapshot().status === "online",
+    scheduler: options.scheduler,
+    cache: options.briefCache
+  });
   const queuedRemoteReadIds = new Set<RemoteId>();
   const pendingRemoteReadIds = new Set<RemoteId>();
   const inFlightRemoteReadIds = new Set<RemoteId>();
@@ -622,6 +639,9 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       creations.reset();
       usage.reset();
       digest.reset();
+      if (previous !== target.hostId) {
+        brief.onHostChanged(target.hostId);
+      }
       clearRemoteReadSyncState();
       // Establish the new host's baseline now, while the transport is still usable.
       if (target.hostId !== null) {
@@ -673,6 +693,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       creations.reset();
       usage.reset();
       digest.reset();
+      brief.clearAll();
       clearRemoteReadSyncState();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
       state.clearAll();
@@ -753,6 +774,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       creations.reset();
       usage.reset();
       digest.reset();
+      brief.dispose();
       clearRemoteReadSyncState();
       eventListeners.clear();
       snapshotListeners.clear();
@@ -781,6 +803,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     actions,
     usage,
     digest,
+    brief,
     canWrite: canWriteNow,
     markConversationRead(conversationId, readOptions) {
       stores.conversations.markRead(conversationId);

@@ -856,6 +856,84 @@ func TestE2E_ConversationDigest_LegacyHostCompat(t *testing.T) {
 	}
 }
 
+func TestE2E_DailyBrief_LegacyHostCompat(t *testing.T) {
+	for _, version := range []string{"0.11.8", "0.11.9"} {
+		t.Run(version, func(t *testing.T) {
+			ts, _, _ := setupE2ETLSServer(t, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			host := connectAndAuthHost(t, ctx, ts, testDevHostID, testDevHostToken)
+			defer host.CloseNow()
+			admin := connectAndAuthAdmin(t, ctx, ts, testDevAdminToken)
+			defer admin.CloseNow()
+
+			request := func(id, method, paramsJSON string, write bool) {
+				t.Helper()
+				now := time.Now().UTC()
+				env := &protocol.Envelope{
+					V: protocol.ProtocolVersion, Type: protocol.FrameTypeRpcRequest, ID: id,
+					HostID: testDevHostID, SentAt: now.Format(time.RFC3339Nano),
+					Payload: json.RawMessage(fmt.Sprintf(`{"method":%q,"params":%s}`, method, paramsJSON)),
+				}
+				if write {
+					env.ExpiresAt = now.Add(time.Minute).Format(time.RFC3339Nano)
+					env.IdempotencyKey = "idem_brief_" + id + "_aaaaaaaaaaaa"
+				}
+				if err := sendJSONEnvelope(ctx, admin, env); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(ws *websocket.Conn, id, frameType string) *protocol.Envelope {
+				t.Helper()
+				frame, err := readJSONEnvelope(ctx, ws)
+				if err != nil || frame.ID != id || frame.Type != frameType {
+					t.Fatalf("expected %s %s, got %v (%v)", frameType, id, frame, err)
+				}
+				return frame
+			}
+			reject := func(id, code string, retryable bool) {
+				t.Helper()
+				var failure protocol.StructuredError
+				frame := read(admin, id, protocol.FrameTypeError)
+				if err := json.Unmarshal(frame.Payload, &failure); err != nil || failure.Code != code || failure.Retryable != retryable {
+					t.Fatalf("expected %s (retryable=%v), got %+v (%v)", code, retryable, failure, err)
+				}
+			}
+
+			request("req_brief_unknown", "brief.list", `{}`, false)
+			reject("req_brief_unknown", protocol.ErrCodeConflict, true)
+			request("req_status", "host.status", `{}`, false)
+			read(host, "req_status", protocol.FrameTypeRpcRequest)
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			if err := sendJSONEnvelope(ctx, host, &protocol.Envelope{
+				V: protocol.ProtocolVersion, Type: protocol.FrameTypeRpcResponse, ID: "msg_status",
+				HostID: testDevHostID, SentAt: now,
+				Payload: json.RawMessage(fmt.Sprintf(`{"requestId":"req_status","ok":true,"result":{"hostId":%q,"online":true,"appVersion":%q,"protocolVersion":1,"serverTime":%q}}`, testDevHostID, version, now)),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read(admin, "msg_status", protocol.FrameTypeRpcResponse)
+
+			if version == "0.11.9" {
+				request("req_brief_list", "brief.list", `{"limit":10}`, false)
+				read(host, "req_brief_list", protocol.FrameTypeRpcRequest)
+				request("req_brief_get", "brief.get", `{"localDate":"2026-12-10"}`, false)
+				read(host, "req_brief_get", protocol.FrameTypeRpcRequest)
+				request("req_brief_gen", "brief.generate", `{"localDate":"2026-12-10","force":true}`, true)
+				read(host, "req_brief_gen", protocol.FrameTypeRpcRequest)
+				return
+			}
+
+			request("req_brief_list", "brief.list", `{}`, false)
+			reject("req_brief_list", protocol.ErrCodeMethodNotAllowed, false)
+			request("req_brief_get", "brief.get", `{}`, false)
+			reject("req_brief_get", protocol.ErrCodeMethodNotAllowed, false)
+			request("req_brief_gen", "brief.generate", `{"localDate":"2026-12-10"}`, true)
+			reject("req_brief_gen", protocol.ErrCodeMethodNotAllowed, false)
+		})
+	}
+}
+
 func TestE2E_InvalidRPCParams_NotForwarded(t *testing.T) {
 	ts, _, _ := setupE2ETLSServer(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

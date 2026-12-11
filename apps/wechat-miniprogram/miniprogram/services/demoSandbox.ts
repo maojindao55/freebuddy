@@ -27,6 +27,8 @@ import {
   type ConversationModel,
   type ConversationSummary,
   type ConversationUnreadInfo,
+  type DailyBriefDetail,
+  type DailyBriefListItem,
   type DecisionSummary,
   type EventFrame,
   type HostStatus,
@@ -55,6 +57,7 @@ import type {
 } from "../platform/wechatApi";
 import type { Scheduler } from "../utils/scheduler";
 import { createDefaultScheduler } from "../utils/scheduler";
+import { localDateKeyFromMs, shiftBriefDate } from "./briefView";
 import type { AdminCredential } from "./adminConnection";
 import type { AuthSession, AuthState, LoginOutcome, LogoutOutcome } from "./authSession";
 import { createWechatEntropy, type SecureEntropy } from "./writeRpc";
@@ -455,6 +458,160 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
   const idempotencyResults = new Map<string, unknown>();
   const pendingStreams = new Map<RemoteId, PendingStream>();
   const activeTimers = new Set<unknown>();
+  const demoBriefs = new Map<string, DailyBriefDetail>();
+  let demoBriefsSeeded = false;
+
+  function ensureDemoBriefsSeeded(): void {
+    if (demoBriefsSeeded) {
+      return;
+    }
+    demoBriefsSeeded = true;
+    const todayDate = localDateKeyFromMs(now());
+    const yesterdayDate = shiftBriefDate(todayDate, -1);
+    demoBriefs.set(yesterdayDate, {
+      localDate: yesterdayDate,
+      status: "ready",
+      source: "llm",
+      headline: "推进移动端安全区适配，并排查本地健康检查超时",
+      summary: "昨日共推进 3 项核心任务，其中 1 项受阻待排查依赖日志，安全区适配与发布清单已基本收尾。",
+      items: [
+        {
+          itemId: "brief-demo-blocked-1",
+          kind: "blocked",
+          title: "排查本地健康检查超时日志",
+          detail: "本地健康检查偶发超时，需检查守护进程端口占用与启动时序。",
+          next: "查看守护进程端口日志并核对超时阈值",
+          conversationId: "conv-api",
+          conversationTitle: "排查本地健康检查超时日志",
+          agentName: "Qoder",
+          startMessageId: "msg-demo-5",
+          files: ["healthcheck.ts", "relay.go"]
+        },
+        {
+          itemId: "brief-demo-progress-1",
+          kind: "progress",
+          title: "整理移动端安全区适配说明",
+          detail: "已完成底部安全区计算与键盘避让策略，等待真机回归核对。",
+          next: "在 iOS 与 Android 真机验证输入框贴底间距",
+          conversationId: "conv-css",
+          conversationTitle: "整理移动端安全区适配说明",
+          agentName: "Qoder",
+          topicId: "topic-demo-css-4",
+          startMessageId: "msg-demo-3d",
+          files: ["chat.wxss", "app.wxss"]
+        },
+        {
+          itemId: "brief-demo-done-1",
+          kind: "done",
+          title: "修复底部安全区样式回退",
+          detail: "统一 env(safe-area-inset-bottom) 样式变量与回退规则。",
+          conversationId: "conv-css",
+          conversationTitle: "整理移动端安全区适配说明",
+          agentName: "Qoder",
+          startMessageId: "msg-demo-3",
+          files: ["app.wxss"]
+        },
+        {
+          itemId: "brief-demo-done-2",
+          kind: "done",
+          title: "生成本机发布检查清单",
+          detail: "梳理构建产物校验、协议同步与预检脚本项。",
+          conversationId: "conv-docs",
+          conversationTitle: "生成本机发布检查清单",
+          agentName: "CodeBuddy",
+          startMessageId: "msg-demo-7",
+          files: ["release-checklist.md"]
+        }
+      ],
+      metrics: {
+        requestCount: 18,
+        conversationCount: 3,
+        fileCount: 4,
+        inputTokens: 148200,
+        outputTokens: 29640,
+        agents: [
+          { name: "CodeBuddy", requestCount: 10 },
+          { name: "Qoder", requestCount: 8 }
+        ]
+      },
+      updatedAt: new Date(now() - 18 * 60 * 60_000).toISOString()
+    });
+  }
+
+  function toDemoBriefListItem(detail: DailyBriefDetail): DailyBriefListItem {
+    const followUpCount = detail.items.filter((item) => item.kind !== "done").length;
+    const blockedCount = detail.items.filter((item) => item.kind === "blocked").length;
+    return {
+      localDate: detail.localDate,
+      status: detail.status,
+      source: detail.source,
+      headline: detail.headline,
+      followUpCount,
+      blockedCount,
+      conversationCount: detail.metrics.conversationCount,
+      updatedAt: detail.updatedAt
+    };
+  }
+
+  function buildDemoGeneratedBrief(localDate: string): DailyBriefDetail {
+    return {
+      localDate,
+      status: "ready",
+      source: "llm",
+      headline: "核对构建依赖校验，并持续跟进健康检查与安全区验证",
+      summary: "今日共处理 3 组会话任务，构建依赖校验已完成，健康检查排查仍需优先处理。",
+      items: [
+        {
+          itemId: `brief-demo-${localDate}-1`,
+          kind: "blocked",
+          title: "确认本地健康检查超时复现路径",
+          detail: "仍需复现守护进程端口占用的超时窗口并保存堆栈。",
+          next: "打开对应会话查看最新健康检查输出",
+          conversationId: "conv-api",
+          conversationTitle: "排查本地健康检查超时日志",
+          agentName: "Qoder",
+          startMessageId: "msg-demo-6",
+          files: ["healthcheck.ts"]
+        },
+        {
+          itemId: `brief-demo-${localDate}-2`,
+          kind: "progress",
+          title: "真机核对移动端底部安全区表现",
+          detail: "已整理键盘弹起避让说明，准备复测刘海屏设备。",
+          next: "补充真机截图后合入主分支",
+          conversationId: "conv-css",
+          conversationTitle: "整理移动端安全区适配说明",
+          agentName: "Qoder",
+          topicId: "topic-demo-css-4",
+          startMessageId: "msg-demo-4d",
+          files: ["chat.wxss"]
+        },
+        {
+          itemId: `brief-demo-${localDate}-3`,
+          kind: "done",
+          title: "核对发布构建与依赖校验",
+          detail: "完成构建脚本与依赖版本一致性校验，产物可正常生成。",
+          conversationId: "conv-build",
+          conversationTitle: "核对发布构建与依赖校验",
+          agentName: "CodeBuddy",
+          startMessageId: "msg-demo-1",
+          files: ["package.json", "tsconfig.json"]
+        }
+      ],
+      metrics: {
+        requestCount: 14,
+        conversationCount: 3,
+        fileCount: 3,
+        inputTokens: 96400,
+        outputTokens: 18520,
+        agents: [
+          { name: "CodeBuddy", requestCount: 8 },
+          { name: "Qoder", requestCount: 6 }
+        ]
+      },
+      updatedAt: isoNow()
+    };
+  }
 
   interface LiveSocket {
     emit(frame: RemoteFrame): void;
@@ -859,6 +1016,99 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
           return;
         }
         emitRpcOk(reqId, buildDemoDigest(conversationId, conv.updatedAt));
+        return;
+      }
+
+      case "brief.list": {
+        ensureDemoBriefsSeeded();
+        const rawLimit = (params as { limit?: unknown } | undefined)?.limit;
+        const limit =
+          typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 30
+            ? rawLimit
+            : 7;
+        const items = Array.from(demoBriefs.values())
+          .sort((a, b) => b.localDate.localeCompare(a.localDate))
+          .slice(0, limit)
+          .map(toDemoBriefListItem);
+        emitRpcOk(reqId, { items });
+        return;
+      }
+
+      case "brief.get": {
+        ensureDemoBriefsSeeded();
+        const rawDate = (params as { localDate?: unknown } | undefined)?.localDate;
+        if (rawDate !== undefined) {
+          if (
+            typeof rawDate !== "string" ||
+            !/^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(rawDate)
+          ) {
+            emitRpcError(reqId, "invalid_request", "日期格式无效");
+            return;
+          }
+          emitRpcOk(reqId, { brief: demoBriefs.get(rawDate) ?? null });
+          return;
+        }
+        const latest = Array.from(demoBriefs.values()).sort((a, b) =>
+          b.localDate.localeCompare(a.localDate)
+        )[0];
+        emitRpcOk(reqId, { brief: latest ?? null });
+        return;
+      }
+
+      case "brief.generate": {
+        ensureDemoBriefsSeeded();
+        const p = (params ?? {}) as { localDate?: unknown; force?: unknown };
+        if (
+          typeof p.localDate !== "string" ||
+          !/^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(p.localDate)
+        ) {
+          emitRpcError(reqId, "invalid_request", "日期格式无效");
+          return;
+        }
+        const localDate = p.localDate;
+        const force = p.force === true;
+        const existing = demoBriefs.get(localDate);
+        if (existing?.status === "running") {
+          const result: RemoteMethodResultMap["brief.generate"] = { localDate, status: "running" };
+          if (idemKey !== null) idempotencyResults.set(idemKey, result);
+          emitRpcOk(reqId, result);
+          return;
+        }
+        if (existing && (existing.status === "ready" || existing.status === "empty") && !force) {
+          const result: RemoteMethodResultMap["brief.generate"] = {
+            localDate,
+            status: existing.status
+          };
+          if (idemKey !== null) idempotencyResults.set(idemKey, result);
+          emitRpcOk(reqId, result);
+          return;
+        }
+        demoBriefs.set(localDate, {
+          localDate,
+          status: "running",
+          source: "rule",
+          headline: existing?.headline ?? "",
+          summary: existing?.summary ?? "",
+          items: existing?.items ?? [],
+          metrics: existing?.metrics ?? {
+            requestCount: 0,
+            conversationCount: 0,
+            fileCount: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            agents: []
+          },
+          updatedAt: isoNow()
+        });
+        let timerHandle: unknown = null;
+        timerHandle = setTimeout(() => {
+          activeTimers.delete(timerHandle);
+          demoBriefs.set(localDate, buildDemoGeneratedBrief(localDate));
+        }, 600);
+        activeTimers.add(timerHandle);
+        const result: RemoteMethodResultMap["brief.generate"] = { localDate, status: "running" };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
         return;
       }
 

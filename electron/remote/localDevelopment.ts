@@ -11,7 +11,7 @@ import { ensureOwnerUser, getOwnerUser, listUsers, type RemoteUser } from "../cl
 export { SettingsCredentialStore };
 export const DEV_DESKTOP_REMOTE_HOST_ID = "host_dev_desktop";
 export const DEV_DESKTOP_REMOTE_ENDPOINT = "ws://127.0.0.1:29082/v1/ws/host";
-export const DEV_REMOTE_CAPABILITY_APP_VERSION = "0.11.8";
+export const DEV_REMOTE_CAPABILITY_APP_VERSION = "0.11.9";
 
 function parseSemverTriplet(version: string): [number, number, number] | null {
   const trimmed = version.trim().replace(/^v/, "");

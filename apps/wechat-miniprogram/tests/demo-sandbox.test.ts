@@ -12,6 +12,8 @@ import { DEMO_HOST_ID, DEMO_HOST_DISPLAY_NAME, DEMO_LOGIN_REFUSED } from "../min
 import { createHomeController, type HomePageData } from "../miniprogram/pages/home/controller";
 import { createSettingsController, type SettingsPageData } from "../miniprogram/pages/settings/controller";
 import { createChatController, type ChatPageData } from "../miniprogram/pages/chat/controller";
+import { createBriefController, type BriefPageData } from "../miniprogram/pages/brief/controller";
+import { localDateKeyFromMs, shiftBriefDate } from "../miniprogram/services/briefView";
 import { ROUTES } from "../miniprogram/services/pageViews";
 import { resetWechatApi, setWechatApi } from "../miniprogram/platform/wechatApiProvider";
 import type { WechatApi } from "../miniprogram/platform/wechatApi";
@@ -217,7 +219,7 @@ describe("public interactive Demo Sandbox", () => {
   });
 
   test("home, settings and chat controllers surface demo labels and exit cleanly", async () => {
-    const { api } = createZeroIoApi();
+    const { api, calls } = createZeroIoApi();
     setWechatApi(api);
     const demo = activateDemoSession();
     await waitUntil(() => demo.connection.stores.host.getState().host !== null);
@@ -233,6 +235,8 @@ describe("public interactive Demo Sandbox", () => {
       api: demo.api,
       environment: demo.environment,
       preloadConversations: true,
+      loadUsage: true,
+      loadBrief: true,
       setData: (data) => {
         homeBox.data = data;
       }
@@ -313,6 +317,38 @@ describe("public interactive Demo Sandbox", () => {
     assert.ok(cssBox.data?.digestRail.ticks.length === 4);
     assert.equal(cssBox.data?.digestSheet.sourceLabel, "Butler 整理");
     cssChat.stop();
+
+    await waitUntil(() => (homeBox.data?.brief.visible ?? false) && !homeBox.data?.brief.loading && !homeBox.data?.brief.empty);
+    const todayDate = localDateKeyFromMs();
+    const yesterdayDate = shiftBriefDate(todayDate, -1);
+    assert.equal(homeBox.data?.brief.localDate, yesterdayDate);
+    assert.equal(homeBox.data?.brief.offlineCached, false);
+    assert.ok((homeBox.data?.brief.previewItems.length ?? 0) >= 1);
+
+    const briefBox: { data: BriefPageData | null } = { data: null };
+    const briefRt = createMockRuntime();
+    const brief = createBriefController({
+      connection: demo.connection,
+      runtime: briefRt.runtime,
+      initialDate: yesterdayDate,
+      setData: (data) => {
+        briefBox.data = data;
+      }
+    });
+    brief.start();
+    await waitUntil(() => briefBox.data?.viewMode === "ready" && briefBox.data?.activeDate === yesterdayDate);
+    assert.ok((briefBox.data?.followUpItems.length ?? 0) >= 2);
+    assert.equal(briefBox.data?.followUpItems[0]?.kind, "blocked");
+
+    brief.selectDate(todayDate);
+    await waitUntil(() => briefBox.data?.activeDate === todayDate && briefBox.data?.viewMode === "idle");
+    assert.equal(briefBox.data?.canGenerate, true);
+    await brief.generate();
+    await waitUntil(() => briefBox.data?.activeDate === todayDate && briefBox.data?.viewMode === "ready");
+    assert.ok((briefBox.data?.followUpItems.length ?? 0) >= 1);
+    assert.equal(calls.setStorage, 0);
+    assert.equal(calls.removeStorage, 0);
+    brief.stop();
 
     chat.stop();
     settings.stop();

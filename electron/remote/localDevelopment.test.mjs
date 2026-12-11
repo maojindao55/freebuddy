@@ -246,9 +246,9 @@ test("DEV desktop bootstrap does not replace a disabled owner or promote an exis
 });
 
 test("dev remote appVersion defaults to capability floor and honors explicit overrides", () => {
-  assert.equal(DEV_REMOTE_CAPABILITY_APP_VERSION, "0.11.8");
-  assert.equal(resolveDevRemoteAppVersion(undefined, "0.11.7"), "0.11.8");
-  assert.equal(resolveDevRemoteAppVersion(undefined, "0.11.9"), "0.11.9");
+  assert.equal(DEV_REMOTE_CAPABILITY_APP_VERSION, "0.11.9");
+  assert.equal(resolveDevRemoteAppVersion(undefined, "0.11.7"), "0.11.9");
+  assert.equal(resolveDevRemoteAppVersion(undefined, "0.11.10"), "0.11.10");
   assert.equal(resolveDevRemoteAppVersion("0.11.7", "0.11.7"), "0.11.7");
   assert.equal(resolveDevRemoteAppVersion(" 0.11.8 ", "0.11.7"), "0.11.8");
 });
@@ -329,11 +329,11 @@ test("captured dev startup configs keep initial appVersion across later process.
   assert.ok(readOnlyDowngraded.readOnly);
   assert.ok(readOnlyUpgraded.readOnly);
 
-  assert.equal(getCapturedDevRemoteAppVersion(devDefault.devDesktop, "0.11.7"), "0.11.8");
+  assert.equal(getCapturedDevRemoteAppVersion(devDefault.devDesktop, "0.11.7"), "0.11.9");
   assert.equal(getCapturedDevRemoteAppVersion(devDowngraded.devDesktop, "0.11.7"), "0.11.7");
   assert.equal(getCapturedDevRemoteAppVersion(devUpgraded.devDesktop, "0.11.7"), "0.11.8");
 
-  assert.equal(getCapturedDevRemoteAppVersion(readOnlyDefault.readOnly, "0.11.7"), "0.11.8");
+  assert.equal(getCapturedDevRemoteAppVersion(readOnlyDefault.readOnly, "0.11.7"), "0.11.9");
   assert.equal(getCapturedDevRemoteAppVersion(readOnlyDowngraded.readOnly, "0.11.7"), "0.11.7");
   assert.equal(getCapturedDevRemoteAppVersion(readOnlyUpgraded.readOnly, "0.11.7"), "0.11.8");
 });

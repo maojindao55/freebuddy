@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"unicode/utf8"
 )
@@ -29,7 +30,12 @@ type rpcParamRule struct {
 	maxBytes  int
 }
 
-const remoteIDPattern = `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`
+const (
+	remoteIDPattern  = `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`
+	localDatePattern = `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`
+)
+
+var localDateRegex = regexp.MustCompile(localDatePattern)
 
 func stringParam(required bool, minLength, maxLength int) rpcParamRule {
 	return rpcParamRule{kind: rpcParamString, required: required, minLength: minLength, maxLength: maxLength}
@@ -37,6 +43,10 @@ func stringParam(required bool, minLength, maxLength int) rpcParamRule {
 
 func remoteIDParam(required bool) rpcParamRule {
 	return rpcParamRule{kind: rpcParamString, required: required, minLength: 1, maxLength: 128, pattern: remoteIDPattern}
+}
+
+func localDateParam(required bool) rpcParamRule {
+	return rpcParamRule{kind: rpcParamString, required: required, minLength: 10, maxLength: 10, pattern: localDatePattern}
 }
 
 func integerParam(required bool, minimum, maximum int64) rpcParamRule {
@@ -106,6 +116,16 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 		"delegationId": remoteIDParam(true),
 	},
 	"usage.summary": {},
+	"brief.list": {
+		"limit": integerParam(false, 1, 30),
+	},
+	"brief.get": {
+		"localDate": localDateParam(false),
+	},
+	"brief.generate": {
+		"localDate": localDateParam(true),
+		"force":     booleanParam(false),
+	},
 	"conversation.create": {
 		"projectId": remoteIDParam(true),
 		"title":     stringParam(false, 1, 200),
@@ -236,6 +256,9 @@ func validateRPCParamValue(name string, raw json.RawMessage, rule rpcParamRule) 
 		}
 		if rule.pattern == remoteIDPattern && !remoteIDRegex.MatchString(value) {
 			return fmt.Errorf("field %q does not match RemoteId", name)
+		}
+		if rule.pattern == localDatePattern && !localDateRegex.MatchString(value) {
+			return fmt.Errorf("field %q does not match YYYY-MM-DD", name)
 		}
 		if rule.maxBytes > 0 && len([]byte(value)) > rule.maxBytes {
 			return fmt.Errorf("field %q UTF-8 byte length %d exceeds %d", name, len([]byte(value)), rule.maxBytes)

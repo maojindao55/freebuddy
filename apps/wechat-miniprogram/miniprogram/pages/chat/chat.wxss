@@ -513,24 +513,46 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8rpx;
-  margin-top: 12rpx;
+  gap: 4rpx;
+  margin-top: 6rpx;
 }
 
 .msg__expand {
-  margin: 0;
-  padding: 6rpx 20rpx;
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 10rpx 16rpx 10rpx 0;
   font-size: 24rpx;
   font-weight: 500;
-  line-height: 1.5;
-  color: var(--brand-text);
-  background: var(--brand-bg-subtle);
-  border: 1rpx solid var(--brand-border);
-  border-radius: 999rpx;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  transition: opacity 120ms ease;
 }
 
-.msg__expand::after {
-  border: none;
+.msg__expand--expanded {
+  color: var(--text-muted);
+}
+
+.msg--user .msg__expand {
+  color: var(--brand-text);
+}
+
+.msg__expand--hover {
+  opacity: 0.55;
+}
+
+.msg__expand-chevron {
+  width: 9rpx;
+  height: 9rpx;
+  border-right-width: 2rpx;
+  border-bottom-width: 2rpx;
+  opacity: 0.72;
+  transform: translateY(-2rpx) rotate(45deg);
+  transition: transform 160ms ease;
+}
+
+.msg__expand-chevron--up {
+  transform: translateY(2rpx) rotate(-135deg);
 }
 
 .msg__truncated {

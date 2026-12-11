@@ -163,12 +163,19 @@
           </view>
         </view>
         <view class="msg__footer" wx:if="{{item.expandable || item.clippedByClient || item.truncated}}">
-          <button
+          <view
             wx:if="{{item.expandable}}"
-            class="msg__expand"
+            class="msg__expand {{item.collapsed ? '' : 'msg__expand--expanded'}}"
+            hover-class="msg__expand--hover"
+            hover-stay-time="80"
+            role="button"
+            aria-label="{{item.expandLabel}}"
             data-id="{{item.id}}"
             bindtap="onToggleMessageExpand"
-          >{{item.expandLabel}}</button>
+          >
+            <text>{{item.expandLabel}}</text>
+            <view class="icon-chevron msg__expand-chevron {{item.collapsed ? '' : 'msg__expand-chevron--up'}}" aria-hidden="true" />
+          </view>
           <text class="msg__truncated" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
           <text class="msg__truncated" wx:elif="{{item.clippedByClient}}">内容过长，仅展示前 20,000 字</text>
         </view>

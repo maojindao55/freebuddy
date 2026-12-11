@@ -11532,28 +11532,26 @@ button.new-task-context-control {
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 1px solid var(--fb-border);
+  border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--fb-text-secondary);
   line-height: 0;
   cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-.voice-mic-btn:hover:not(:disabled, .recording),
+.voice-mic-btn:hover:not(:disabled),
 .scheduled-send-trigger:hover:not(:disabled, .open) {
-  color: var(--fb-brand);
-  border-color: var(--fb-brand);
-  background: var(--fb-brand-glow);
+  color: var(--fb-text-primary);
+  background: var(--fb-hover);
 }
 
 .scheduled-send-trigger.open {
   color: var(--fb-link);
-  border-color: var(--fb-brand);
   background: var(--fb-brand-glow);
 }
 

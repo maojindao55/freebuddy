@@ -15,6 +15,7 @@ export interface SpeechRecorderOptions {
   deviceId?: string;
   signal?: AbortSignal;
   onElapsed?: (elapsedMs: number) => void;
+  onLevel?: (rms: number) => void;
   onAutoStop?: () => void;
 }
 
@@ -53,12 +54,14 @@ export class SpeechRecorder {
   private stream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
+  private analyserNode: AnalyserNode | null = null;
   private pcmNode: AudioWorkletNode | ScriptProcessorNode | null = null;
   private muteGainNode: GainNode | null = null;
   private mediaRecorder: MediaRecorder | null = null;
   private recordedMimeType = "";
   private encodedChunks: Blob[] = [];
   private elapsedTimer: number | null = null;
+  private levelTimer: number | null = null;
   private pcmChunks: Float32Array[] = [];
   private pcmSampleCount = 0;
   private sampleRate = 48000;
@@ -138,6 +141,14 @@ export class SpeechRecorder {
         this.attachPcmCapture(audioContext, stream, worklet);
       }
 
+      if (
+        options.onLevel &&
+        typeof audioContext.createAnalyser === "function" &&
+        typeof audioContext.createMediaStreamSource === "function"
+      ) {
+        this.attachLevelMeter(audioContext, stream, options.onLevel);
+      }
+
       this.elapsedTimer = window.setInterval(() => {
         if (!this.active) return;
         const elapsedMs = Date.now() - this.startedAt;
@@ -180,7 +191,7 @@ export class SpeechRecorder {
     stream: MediaStream,
     worklet: AudioWorkletNode | null
   ): void {
-    const sourceNode = audioContext.createMediaStreamSource(stream);
+    const sourceNode = this.sourceNode ?? audioContext.createMediaStreamSource(stream);
     const muteGainNode = audioContext.createGain();
     muteGainNode.gain.value = 0;
     let pcmNode: AudioWorkletNode | ScriptProcessorNode;
@@ -207,6 +218,25 @@ export class SpeechRecorder {
     sourceNode.connect(pcmNode);
     pcmNode.connect(muteGainNode);
     muteGainNode.connect(audioContext.destination);
+  }
+
+  private attachLevelMeter(
+    audioContext: AudioContext,
+    stream: MediaStream,
+    onLevel: (rms: number) => void
+  ): void {
+    const sourceNode = this.sourceNode ?? audioContext.createMediaStreamSource(stream);
+    this.sourceNode = sourceNode;
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+    sourceNode.connect(analyser);
+    this.analyserNode = analyser;
+    const samples = new Float32Array(analyser.fftSize);
+    this.levelTimer = window.setInterval(() => {
+      if (!this.active || !this.analyserNode) return;
+      this.analyserNode.getFloatTimeDomainData(samples);
+      onLevel(computeRmsLevel(samples));
+    }, 75);
   }
 
   private readPcm(fromSample = 0): Float32Array {
@@ -316,6 +346,10 @@ export class SpeechRecorder {
       window.clearInterval(this.elapsedTimer);
       this.elapsedTimer = null;
     }
+    if (this.levelTimer !== null) {
+      window.clearInterval(this.levelTimer);
+      this.levelTimer = null;
+    }
   }
 
   private teardownNodes(): void {
@@ -333,6 +367,14 @@ export class SpeechRecorder {
         // ignore disconnect errors during cleanup
       }
       this.pcmNode = null;
+    }
+    if (this.analyserNode) {
+      try {
+        this.analyserNode.disconnect();
+      } catch {
+        // ignore disconnect errors during cleanup
+      }
+      this.analyserNode = null;
     }
     if (this.sourceNode) {
       try {

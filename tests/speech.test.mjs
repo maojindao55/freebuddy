@@ -164,6 +164,15 @@ test("wavEncoder encodes valid 16-bit mono PCM WAV, downsamples, and computes RM
   assert.equal(wavMod.computePeakLevel(new Float32Array([0, -0.25, 0.75, 0.1])), 0.75);
   assert.equal(wavMod.computePeakLevel(new Float32Array(0)), 0);
 
+  assert.equal(wavMod.normalizeWaveformLevel(0), 0);
+  assert.equal(wavMod.normalizeWaveformLevel(0.005), 0);
+  assert.equal(wavMod.normalizeWaveformLevel(Number.NaN), 0);
+  assert.equal(wavMod.normalizeWaveformLevel(-0.1), 0);
+  const midLevel = wavMod.normalizeWaveformLevel(0.05);
+  assert.ok(midLevel > 0 && midLevel < 1, `expected 0 < ${midLevel} < 1`);
+  assert.equal(wavMod.normalizeWaveformLevel(0.5), 1);
+  assert.equal(wavMod.normalizeWaveformLevel(1), 1);
+
   // Stereo input where left channel is completely dead/silent and right channel has audio
   const mixedSilentLeft = wavMod.mixChannelsToMono([
     new Float32Array([0, 0, 0, 0]),
@@ -286,6 +295,114 @@ test("voice recorder previews only new audio, then flushes while releasing the m
   abort.abort();
   await assert.rejects(pending, { name: "AbortError" });
   assert.equal(track.stopped, true);
+});
+
+test("voice recorder streams live RMS levels from AnalyserNode and cleans up on stop/cancel", async (t) => {
+  const wavUrl = transpiledTsUrl(readRepoFile("../src/services/speech/wavEncoder.ts"));
+  const recorderSource = readRepoFile("../src/services/speech/recorder.ts")
+    .replace('"./wavEncoder"', JSON.stringify(wavUrl));
+  const { SpeechRecorder } = await import(transpiledTsUrl(recorderSource));
+
+  let nextTimerId = 1;
+  const intervals = new Map();
+  const clearedIntervals = [];
+  let sourceConnectCount = 0;
+  let analyserDisconnectCount = 0;
+  let fillAmplitude = 0.25;
+
+  class FakeAudioContext {
+    sampleRate = 16000;
+    state = "running";
+    createMediaStreamSource() {
+      return {
+        channelCount: 1,
+        connect() { sourceConnectCount += 1; },
+        disconnect() {},
+      };
+    }
+    createAnalyser() {
+      return {
+        fftSize: 1024,
+        getFloatTimeDomainData(buf) {
+          buf.fill(fillAmplitude);
+        },
+        disconnect() { analyserDisconnectCount += 1; },
+      };
+    }
+    createScriptProcessor() {
+      return {
+        onaudioprocess: null,
+        connect() {},
+        disconnect() {},
+      };
+    }
+    createGain() {
+      return {
+        gain: { value: 0 },
+        connect() {},
+        disconnect() {},
+      };
+    }
+    async close() {
+      this.state = "closed";
+    }
+  }
+
+  const stream = { getTracks: () => [{ stop() {} }] };
+  const globals = {
+    navigator: { mediaDevices: { getUserMedia: async () => stream } },
+    window: {
+      AudioContext: FakeAudioContext,
+      setInterval(fn, ms) {
+        const id = nextTimerId++;
+        intervals.set(id, { fn, ms });
+        return id;
+      },
+      clearInterval(id) {
+        clearedIntervals.push(id);
+        intervals.delete(id);
+      },
+      setTimeout,
+      clearTimeout,
+    },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else delete globalThis[key];
+    });
+  }
+
+  const levels = [];
+  const recorder = new SpeechRecorder();
+  t.after(() => recorder.cancel());
+  await recorder.start({ onLevel: (rms) => levels.push(rms) });
+  assert.ok(sourceConnectCount >= 2);
+  assert.equal(intervals.size, 2);
+
+  for (const { fn } of intervals.values()) fn();
+  assert.equal(levels.length, 1);
+  assert.ok(Math.abs(levels[0] - 0.25) < 1e-6);
+
+  fillAmplitude = 0.05;
+  for (const { fn } of intervals.values()) fn();
+  assert.equal(levels.length, 2);
+  assert.ok(Math.abs(levels[1] - 0.05) < 1e-6);
+
+  await recorder.stop();
+  assert.equal(intervals.size, 0);
+  assert.equal(clearedIntervals.length, 2);
+  assert.equal(analyserDisconnectCount, 1);
+
+  const recorderTwo = new SpeechRecorder();
+  t.after(() => recorderTwo.cancel());
+  await recorderTwo.start({ onLevel: () => {} });
+  assert.equal(intervals.size, 2);
+  recorderTwo.cancel();
+  assert.equal(intervals.size, 0);
+  assert.equal(analyserDisconnectCount, 2);
 });
 
 test("speechText strips code blocks & markdown, chunks long text, and builds silent WAV", async () => {
@@ -918,4 +1035,55 @@ test("macOS entitlements, electron-builder Info.plist, and i18n speech keys stay
     collectKeys(zh.speech).sort(),
     "en.json and zh-CN.json speech keys must match"
   );
+});
+
+test("voice input uses click-to-record inline pill, waveform, and borderless toolbar icons", () => {
+  const voiceButtonSource = readRepoFile("../src/components/CLI/VoiceInputButton.tsx");
+  const voiceCssSource = readRepoFile("../src/components/CLI/VoiceControls.css");
+  const stylesSource = readRepoFile("../styles.css");
+  const en = JSON.parse(readRepoFile("../src/locales/en.json"));
+  const zh = JSON.parse(readRepoFile("../src/locales/zh-CN.json"));
+
+  for (const token of [
+    "voice-recording-pill",
+    "voice-waveform",
+    "voice-wave-bar",
+    "voice-pill-cancel",
+    "voice-pill-confirm",
+    "onClick={() => void startRecording()}",
+    "closeSession(session, true)",
+    "void finishRecording(session)",
+    "Escape",
+  ]) {
+    assert.ok(voiceButtonSource.includes(token), `VoiceInputButton.tsx missing ${token}`);
+  }
+  assert.doesNotMatch(voiceButtonSource, /setPointerCapture|releaseOnBlur/);
+
+  for (const selector of [
+    ".voice-recording-pill",
+    ".voice-waveform",
+    ".voice-wave-bar",
+    ".composer-tail:has(.voice-recording-pill) .scheduled-send",
+    ".new-task-toolbar-tail:has(.voice-recording-pill) .scheduled-send",
+  ]) {
+    assert.ok(voiceCssSource.includes(selector), `VoiceControls.css missing ${selector}`);
+  }
+
+  assert.match(
+    stylesSource,
+    /\.voice-mic-btn,\s*\.scheduled-send-trigger\s*\{[^}]*border:\s*0;/m
+  );
+
+  for (const key of [
+    "voiceInput",
+    "recordingVoiceInput",
+    "cancelVoiceInput",
+    "confirmVoiceInput",
+    "recordingTooShort",
+  ]) {
+    assert.equal(typeof en.speech[key], "string", `missing en.speech.${key}`);
+    assert.equal(typeof zh.speech[key], "string", `missing zh.speech.${key}`);
+  }
+  assert.equal("releaseVoiceInput" in en.speech, false);
+  assert.equal("releaseVoiceInput" in zh.speech, false);
 });

@@ -5,15 +5,151 @@
   position: relative;
 }
 
-.voice-mic-btn {
-  touch-action: none;
+.voice-recording-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-primary);
+  flex: 0 0 auto;
   user-select: none;
+  animation: voicePillIn 0.14s ease-out;
 }
 
-.voice-mic-btn.recording {
-  color: var(--fb-danger);
-  border-color: var(--fb-danger);
-  background: var(--fb-danger-subtle);
+[data-theme="dark"] .voice-recording-pill {
+  border-color: var(--fb-border-strong);
+}
+
+@keyframes voicePillIn {
+  from {
+    opacity: 0.6;
+    transform: scaleX(0.92);
+    transform-origin: right center;
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+    transform-origin: right center;
+  }
+}
+
+.voice-pill-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fb-text-secondary);
+  line-height: 0;
+  cursor: pointer;
+  flex: 0 0 22px;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.voice-pill-btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--fb-text-primary);
+}
+
+[data-theme="dark"] .voice-pill-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--fb-text-primary);
+}
+
+.voice-pill-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.voice-pill-btn:focus-visible {
+  outline: 2px solid var(--fb-brand);
+  outline-offset: 1px;
+}
+
+.voice-pill-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.voice-waveform {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 2px;
+}
+
+.voice-wave-bar {
+  width: 2px;
+  min-height: 2.5px;
+  max-height: 16px;
+  border-radius: 999px;
+  background: var(--fb-text-secondary);
+  flex: 0 0 2px;
+  transition: height 0.075s ease-out, opacity 0.15s ease;
+}
+
+.voice-recording-pill.starting .voice-wave-bar,
+.voice-recording-pill.transcribing .voice-wave-bar {
+  opacity: 0.45;
+}
+
+.voice-recording-pill.starting .voice-waveform {
+  animation: voiceWavePulse 1.1s ease-in-out infinite;
+}
+
+@keyframes voiceWavePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.composer-tail:has(.voice-recording-pill) .scheduled-send,
+.new-task-toolbar-tail:has(.voice-recording-pill) .scheduled-send {
+  display: none;
+}
+
+.chat-composer-mini .voice-mic-btn {
+  width: 28px;
+  height: 28px;
+}
+
+.chat-composer-mini .voice-mic-btn > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.chat-composer-mini .voice-recording-pill {
+  height: 28px;
+  padding: 0 4px;
+  gap: 4px;
+}
+
+.chat-composer-mini .voice-wave-bar:nth-child(n + 13) {
+  display: none;
+}
+
+@container composer (max-width: 440px) {
+  .voice-recording-pill {
+    gap: 4px;
+    padding: 0 4px;
+  }
+
+  .voice-wave-bar:nth-child(n + 13) {
+    display: none;
+  }
 }
 
 .chat-composer:has(.voice-error-popover),
@@ -24,7 +160,7 @@
 .voice-error-popover {
   position: absolute;
   bottom: calc(100% + 8px);
-  left: 0;
+  right: 0;
   z-index: 80;
   display: inline-flex;
   align-items: center;

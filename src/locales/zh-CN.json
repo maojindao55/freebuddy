@@ -3237,11 +3237,13 @@
         "name": "OpenAI 兼容语音"
       }
     },
-    "voiceInput": "按住说话，松手结束",
-    "releaseVoiceInput": "正在录音，松手结束，按 Esc 取消",
+    "voiceInput": "语音输入",
+    "recordingVoiceInput": "正在录音，点击确认结束，按 Esc 取消",
+    "cancelVoiceInput": "取消语音输入",
+    "confirmVoiceInput": "完成语音输入",
     "transcribing": "正在识别语音…",
     "micDenied": "请在系统设置中允许 FreeBuddy 访问麦克风",
-    "recordingTooShort": "录音时间太短，请按住麦克风说话",
+    "recordingTooShort": "录音时间太短，请重试",
     "emptyTranscript": "未识别到有效语音内容",
     "readAloud": "朗读",
     "synthesizing": "正在合成语音…",

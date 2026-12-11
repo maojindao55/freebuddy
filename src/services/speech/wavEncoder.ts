@@ -132,6 +132,11 @@ export function computePeakLevel(samples: Float32Array): number {
   return Math.min(1, peak);
 }
 
+export function normalizeWaveformLevel(rms: number, noiseFloor = 0.008): number {
+  if (!Number.isFinite(rms) || rms <= noiseFloor) return 0;
+  return Math.min(1, Math.pow((rms - noiseFloor) * 10, 0.72));
+}
+
 /**
  * Downmixes multi-channel Float32 buffers to mono while ignoring completely
  * silent dead channels when at least one active channel carries signal.

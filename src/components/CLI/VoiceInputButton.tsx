@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { LoaderCircle, Mic, X } from "lucide-react";
+import { Check, LoaderCircle, Mic, X } from "lucide-react";
 import { nanoid } from "nanoid";
 import { speechClient } from "@/services/speech/client";
 import { SpeechRecorder } from "@/services/speech/recorder";
+import { normalizeWaveformLevel } from "@/services/speech/wavEncoder";
 import { useSpeechProviderReady, useSpeechStore } from "@/store/speechStore";
 import "./VoiceControls.css";
 
@@ -12,12 +13,14 @@ const PREVIEW_INTERVAL_MS = 1200;
 const PREVIEW_RETRY_MS = 2400;
 const MIN_PREVIEW_AUDIO_MS = 600;
 const MIN_SIGNAL_PEAK = 0.001;
+const WAVE_BAR_COUNT = 18;
+const WAVE_MIN_HEIGHT_PX = 2.5;
+const WAVE_MAX_HEIGHT_PX = 16;
+const EMPTY_WAVE_LEVELS: readonly number[] = Array.from({ length: WAVE_BAR_COUNT }, () => 0);
 
-type VoiceHold = { pointerId: number } | { key: string };
 type VoicePhase = "idle" | "starting" | "recording" | "transcribing";
 
 interface VoiceSession {
-  hold: VoiceHold;
   provider: string;
   recorder: SpeechRecorder;
   abort: AbortController;
@@ -78,6 +81,7 @@ export function VoiceInputButton({
   const transcribe = useSpeechStore((s) => s.transcribe);
 
   const [phase, setPhase] = useState<VoicePhase>("idle");
+  const [levels, setLevels] = useState<readonly number[]>(EMPTY_WAVE_LEVELS);
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef<VoiceSession | null>(null);
   const draftRef = useRef(draft);
@@ -115,6 +119,7 @@ export function VoiceInputButton({
       draftRef.current = session.originalDraft;
       onDraft(session.originalDraft);
     }
+    setLevels(EMPTY_WAVE_LEVELS);
     setPhase("idle");
   }, [onDraft]);
 
@@ -234,25 +239,18 @@ export function VoiceInputButton({
       event.stopPropagation();
       closeSession(session, true);
     };
-    const releaseOnBlur = () => {
-      const session = sessionRef.current;
-      if (session) void finishRecording(session);
-    };
     if (phase === "idle") return;
     window.addEventListener("keydown", cancelOnEscape, true);
-    window.addEventListener("blur", releaseOnBlur);
     return () => {
       window.removeEventListener("keydown", cancelOnEscape, true);
-      window.removeEventListener("blur", releaseOnBlur);
     };
-  }, [closeSession, finishRecording, phase]);
+  }, [closeSession, phase]);
 
-  const startRecording = async (hold: VoiceHold) => {
+  const startRecording = async () => {
     if (!activeAsrProvider || !asrReady || disabled || sessionRef.current) return;
     const originalDraft = draftRef.current;
     const textarea = textareaRef.current;
     const session: VoiceSession = {
-      hold,
       provider: activeAsrProvider,
       recorder: new SpeechRecorder(),
       abort: new AbortController(),
@@ -268,6 +266,7 @@ export function VoiceInputButton({
       requestIds: new Set(),
     };
     sessionRef.current = session;
+    setLevels(EMPTY_WAVE_LEVELS);
     setError(null);
     setPhase("starting");
 
@@ -292,6 +291,11 @@ export function VoiceInputButton({
         signal: session.abort.signal,
         deviceId: asrInputDeviceId,
         onElapsed: (elapsedMs) => void updatePreview(session, elapsedMs),
+        onLevel: (rms) => {
+          if (sessionRef.current !== session || session.finishing) return;
+          const normalized = normalizeWaveformLevel(rms);
+          setLevels((prev) => [normalized, ...prev.slice(0, WAVE_BAR_COUNT - 1)]);
+        },
         onAutoStop: () => void finishRecording(session),
       });
       if (sessionRef.current === session) setPhase("recording");
@@ -303,13 +307,6 @@ export function VoiceInputButton({
     }
   };
 
-  const releasePointer = (pointerId: number) => {
-    const session = sessionRef.current;
-    if (session && "pointerId" in session.hold && session.hold.pointerId === pointerId) {
-      void finishRecording(session);
-    }
-  };
-
   if (!available || (!asrReady && phase === "idle")) return null;
 
   const isRecording = phase === "recording";
@@ -317,46 +314,68 @@ export function VoiceInputButton({
   const busy = phase === "starting" || isTranscribing;
   return (
     <div className="voice-input-wrap">
-      <button
-        type="button"
-        className={`voice-mic-btn${isRecording ? " recording" : ""}`}
-        disabled={disabled && phase === "idle"}
-        title={t(isRecording ? "speech.releaseVoiceInput" : isTranscribing ? "speech.transcribing" : "speech.voiceInput")}
-        aria-label={t("speech.voiceInput")}
-        aria-pressed={isRecording}
-        aria-busy={busy}
-        onPointerDown={(event) => {
-          if (event.button !== 0 || !event.isPrimary || disabled || sessionRef.current) return;
-          event.preventDefault();
-          event.currentTarget.setPointerCapture(event.pointerId);
-          void startRecording({ pointerId: event.pointerId });
-        }}
-        onPointerUp={(event) => releasePointer(event.pointerId)}
-        onPointerCancel={(event) => releasePointer(event.pointerId)}
-        onLostPointerCapture={(event) => releasePointer(event.pointerId)}
-        onContextMenu={(event) => event.preventDefault()}
-        onKeyDown={(event) => {
-          if (event.key !== " " && event.key !== "Enter") return;
-          event.preventDefault();
-          if (!event.repeat) void startRecording({ key: event.key });
-        }}
-        onKeyUp={(event) => {
-          const session = sessionRef.current;
-          if (session && "key" in session.hold && session.hold.key === event.key) {
-            event.preventDefault();
-            void finishRecording(session);
-          }
-        }}
-        onBlur={() => {
-          const session = sessionRef.current;
-          if (session && "key" in session.hold) void finishRecording(session);
-        }}
-      >
-        {busy ? <LoaderCircle className="spin" aria-hidden="true" /> :
-          <Mic strokeWidth={1.8} aria-hidden="true" />}
-      </button>
+      {phase === "idle" ? (
+        <button
+          type="button"
+          className="voice-mic-btn"
+          disabled={disabled}
+          title={t("speech.voiceInput")}
+          aria-label={t("speech.voiceInput")}
+          onClick={() => void startRecording()}
+        >
+          <Mic strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      ) : (
+        <div
+          className={`voice-recording-pill ${phase}`}
+          role="group"
+          aria-label={t(isTranscribing ? "speech.transcribing" : "speech.recordingVoiceInput")}
+          aria-busy={busy}
+        >
+          <button
+            type="button"
+            className="voice-pill-btn voice-pill-cancel"
+            title={t("speech.cancelVoiceInput")}
+            aria-label={t("speech.cancelVoiceInput")}
+            onClick={() => {
+              const session = sessionRef.current;
+              if (session) closeSession(session, true);
+            }}
+          >
+            <X strokeWidth={2} aria-hidden="true" />
+          </button>
+          <div className="voice-waveform" aria-hidden="true">
+            {levels.map((level, index) => (
+              <span
+                key={index}
+                className="voice-wave-bar"
+                style={{
+                  height: `${(WAVE_MIN_HEIGHT_PX + level * (WAVE_MAX_HEIGHT_PX - WAVE_MIN_HEIGHT_PX)).toFixed(1)}px`,
+                }}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            className="voice-pill-btn voice-pill-confirm"
+            disabled={!isRecording}
+            title={t(isTranscribing ? "speech.transcribing" : "speech.confirmVoiceInput")}
+            aria-label={t(isTranscribing ? "speech.transcribing" : "speech.confirmVoiceInput")}
+            onClick={() => {
+              const session = sessionRef.current;
+              if (session) void finishRecording(session);
+            }}
+          >
+            {busy ? (
+              <LoaderCircle className="spin" strokeWidth={2} aria-hidden="true" />
+            ) : (
+              <Check strokeWidth={2.2} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      )}
       <span className="sr-only" role="status">
-        {isRecording ? t("speech.releaseVoiceInput") : isTranscribing ? t("speech.transcribing") : ""}
+        {isRecording ? t("speech.recordingVoiceInput") : isTranscribing ? t("speech.transcribing") : ""}
       </span>
       {error && (
         <div className="voice-error-popover" role="alert">

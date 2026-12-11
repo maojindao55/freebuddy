@@ -3252,11 +3252,13 @@
         "name": "OpenAI-compatible Audio"
       }
     },
-    "voiceInput": "Hold to talk, release to stop",
-    "releaseVoiceInput": "Recording. Release to stop or press Escape to cancel.",
+    "voiceInput": "Voice input",
+    "recordingVoiceInput": "Recording. Click check to finish or Esc to cancel.",
+    "cancelVoiceInput": "Cancel voice input",
+    "confirmVoiceInput": "Finish voice input",
     "transcribing": "Transcribing speech…",
     "micDenied": "Please allow microphone access for FreeBuddy in System Settings",
-    "recordingTooShort": "Recording was too short. Hold the microphone button while speaking.",
+    "recordingTooShort": "Recording was too short. Please try speaking again.",
     "emptyTranscript": "No speech was recognized",
     "readAloud": "Read aloud",
     "synthesizing": "Synthesizing speech…",

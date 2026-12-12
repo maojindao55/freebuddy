@@ -1,7 +1,7 @@
 {
   "name": "freebuddy",
   "productName": "FreeBuddy",
-  "version": "0.11.10",
+  "version": "0.11.11",
   "private": true,
   "description": "A cross-platform desktop Agent Workbench for orchestrating ACP agents, tasks, context, MCP tools, and multi-agent teams.",
   "main": "dist-electron/main.js",

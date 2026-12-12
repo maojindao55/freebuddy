@@ -1,12 +1,15 @@
+import { Dropdown } from "antd";
 import {
   AlertTriangle,
   CalendarCheck,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Copy,
+  ChevronUp,
   FileCode2,
   FileText,
+  ListTodo,
   Loader2,
   RefreshCw,
   SlidersHorizontal
@@ -14,6 +17,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cliClient } from "@/services/cli/client";
+import { useConversationStore } from "@/store/conversationStore";
 import type {
   DailyWorkBrief,
   DailyWorkBriefConfig,
@@ -25,12 +29,16 @@ import {
   buildDateNavEntries,
   formatBriefMarkdown,
   formatBriefPlainText,
-  sortFollowUpItems
+  sortFollowUpItems,
+  type DailyBriefRequest,
+  type OpenBriefConversation
 } from "./briefHelpers";
 
 const LIST_LIMIT = 60;
 const VISIBLE_FILES_LIMIT = 3;
+const DONE_PREVIEW_LIMIT = 3;
 const COPY_RESET_MS = 2000;
+type CopyFormat = "short" | "full" | "markdown";
 
 function localDateKey(date: Date): string {
   const y = date.getFullYear();
@@ -54,11 +62,18 @@ export function DailyBriefPage({
   onOpenConversation,
   onOpenDigestSettings
 }: {
-  request?: { key: number; date?: string };
-  onOpenConversation: (conversationId: string, messageId?: string) => void;
+  request?: DailyBriefRequest;
+  onOpenConversation: OpenBriefConversation;
   onOpenDigestSettings?: () => void;
 }) {
   const { t, i18n } = useTranslation();
+  const conversations = useConversationStore((state) => state.conversations);
+  const setConversationTodo = useConversationStore((state) => state.setConversationTodo);
+  const pendingTodos = useRef(new Set<string>());
+  const [savingTodos, setSavingTodos] = useState<ReadonlySet<string>>(() => new Set());
+  const [todoError, setTodoError] = useState<string | null>(null);
+  const restore = useRef(request?.restore);
+  const [doneExpanded, setDoneExpanded] = useState(restore.current?.doneExpanded ?? false);
   const [briefs, setBriefs] = useState<DailyWorkBrief[]>([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyFailed, setHistoryFailed] = useState(false);
@@ -73,19 +88,19 @@ export function DailyBriefPage({
   const [configState, setConfigState] =
     useState<DailyWorkBriefConfigState | null>(null);
   const [configLoaded, setConfigLoaded] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(restore.current?.settingsOpen ?? false);
   const [pendingDates, setPendingDates] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState("");
   const [missingItem, setMissingItem] = useState<string | null>(null);
-  const [copiedFormat, setCopiedFormat] = useState<"text" | "markdown" | null>(
-    null
-  );
-  const [warningDetailOpen, setWarningDetailOpen] = useState(false);
+  const [copiedFormat, setCopiedFormat] = useState<CopyFormat | null>(null);
+  const [warningDetailOpen, setWarningDetailOpen] = useState(restore.current?.warningExpanded ?? false);
   const [todayKey, setTodayKey] = useState(() => localDateKey(new Date()));
   const yesterdayKey = shiftDateKey(todayKey, -1);
   const mountedRef = useRef(true);
   const historyRequest = useRef(0);
   const pageRef = useRef<HTMLDivElement>(null);
+  const returnItemRef = useRef<HTMLElement>(null);
+  const scrollContainer = () => pageRef.current?.closest(".workspace-tool-page, .settings-tab-scroll");
   const activeButtonRef = useRef<HTMLButtonElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -176,18 +191,37 @@ export function DailyBriefPage({
   }, [activeDate, briefs, historyLoaded, historyFailed, listed, pending]);
 
   useLayoutEffect(() => {
+    if (activeDateRef.current !== activeDate) {
+      restore.current = undefined;
+      setDoneExpanded(false);
+      setWarningDetailOpen(false);
+      setTodoError(null);
+    }
     activeDateRef.current = activeDate;
-    pageRef.current?.closest(".workspace-tool-page, .settings-tab-scroll")?.scrollTo({ top: 0 });
+    scrollContainer()?.scrollTo({ top: 0 });
   }, [activeDate]);
 
   useLayoutEffect(() => {
     activeButtonRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeDate, historyLoaded]);
 
+  useLayoutEffect(() => {
+    const position = restore.current;
+    if (!position || position.date !== activeDate || !loaded || !brief) return;
+    if (settingsOpen && !configLoaded) return;
+    restore.current = undefined;
+    scrollContainer()?.scrollTo({ top: position.scrollTop });
+    const item = returnItemRef.current;
+    if (item) {
+      item.scrollIntoView({ block: "nearest" });
+      item.querySelector<HTMLButtonElement>(".daily-brief-entry-go")?.focus({ preventScroll: true });
+      item.classList.add("is-returned");
+    }
+  }, [activeDate, loaded, brief, settingsOpen, configLoaded]);
+
   useEffect(() => {
     setActionError("");
     setMissingItem(null);
-    setWarningDetailOpen(false);
     setCopiedFormat(null);
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
@@ -206,10 +240,11 @@ export function DailyBriefPage({
   );
 
   const formatDateLabel = useCallback(
-    (key: string) => {
+    (key: string, withYear = false) => {
       if (key === todayKey) return t("dailyBrief.today");
       if (key === yesterdayKey) return t("dailyBrief.yesterday");
       return new Intl.DateTimeFormat(i18n.language, {
+        year: withYear ? "numeric" : undefined,
         month: "short",
         day: "numeric",
         weekday: "short"
@@ -279,38 +314,73 @@ export function DailyBriefPage({
     }
   };
 
+  // A saved brief can link to a conversation beyond the recent list.
+  const ensureConversation = async (id: string) => {
+    const find = () => useConversationStore.getState().conversations.find((c) => c.id === id);
+    const current = find();
+    if (current) return current;
+    await useConversationStore.getState().refreshList(id);
+    return find();
+  };
+
   const openItem = async (item: DailyWorkBriefItem) => {
     if (!item.conversationId && !item.topicId) return;
     setMissingItem(null);
-    const hasResolver =
-      typeof window.freebuddy?.cli?.resolveDailyWorkBriefJump === "function";
-    if (hasResolver) {
+    let target = item.conversationId
+      ? { conversationId: item.conversationId, messageId: item.startMessageId }
+      : null;
+    if (typeof window.freebuddy?.cli?.resolveDailyWorkBriefJump === "function") {
       try {
         const jump = await cliClient.resolveDailyWorkBriefJump({
           conversationId: item.conversationId,
           topicId: item.topicId,
           startMessageId: item.startMessageId
         });
-        if (!mountedRef.current || activeDateRef.current !== activeDate) return;
-        if (jump?.conversationId) {
-          onOpenConversation(jump.conversationId, jump.messageId);
-          return;
-        }
-        setMissingItem(item.id);
-        return;
+        target = jump ? { conversationId: jump.conversationId, messageId: jump.messageId } : null;
       } catch {
-        // Fall through to the stored reference on transient transport errors.
+        // Fall back to the stored reference on transient transport errors.
       }
     }
     if (!mountedRef.current || activeDateRef.current !== activeDate) return;
-    if (item.conversationId) {
-      onOpenConversation(item.conversationId, item.startMessageId);
+    const conversation = target && await ensureConversation(target.conversationId).catch(() => null);
+    if (!mountedRef.current || activeDateRef.current !== activeDate) return;
+    if (!target || !conversation || conversation.archived) {
+      setMissingItem(item.id);
       return;
     }
-    setMissingItem(item.id);
+    onOpenConversation(target.conversationId, target.messageId, {
+      date: activeDate,
+      itemId: item.id,
+      scrollTop: scrollContainer()?.scrollTop ?? 0,
+      doneExpanded,
+      warningExpanded: warningDetailOpen,
+      settingsOpen
+    });
   };
 
-  const copyBriefFormat = async (format: "text" | "markdown") => {
+  const toggleTodo = async (itemId: string, conversationId: string, todo: boolean) => {
+    if (pendingTodos.current.has(conversationId)) return;
+    pendingTodos.current.add(conversationId);
+    setSavingTodos(new Set(pendingTodos.current));
+    setTodoError(null);
+    try {
+      const conversation = await ensureConversation(conversationId);
+      if (!mountedRef.current || activeDateRef.current !== activeDate) return;
+      if (!conversation || conversation.archived) {
+        setMissingItem(itemId);
+        return;
+      }
+      if (Boolean(conversation.todo) === todo) return;
+      await setConversationTodo(conversationId, todo);
+    } catch {
+      if (mountedRef.current && activeDateRef.current === activeDate) setTodoError(itemId);
+    } finally {
+      pendingTodos.current.delete(conversationId);
+      if (mountedRef.current) setSavingTodos(new Set(pendingTodos.current));
+    }
+  };
+
+  const copyBriefFormat = async (format: CopyFormat) => {
     if (!brief || !canCopy) return;
     setActionError("");
     const m = brief.metrics;
@@ -340,14 +410,14 @@ export function DailyBriefPage({
       metricsLine
     };
     const serialized =
-      format === "text"
+      format !== "markdown"
         ? formatBriefPlainText(brief, {
             ...sharedLabels,
             plainHeader: t("dailyBrief.plainHeader", {
               date: dateLabel,
               iso: brief.localDate
             })
-          })
+          }, format)
         : formatBriefMarkdown(brief, sharedLabels);
     try {
       await copyToClipboard(serialized);
@@ -365,7 +435,7 @@ export function DailyBriefPage({
     }
   };
 
-  const handleCopyPlainText = () => copyBriefFormat("text");
+  const handleCopyPlainText = () => copyBriefFormat("short");
   const handleCopyMarkdown = () => copyBriefFormat("markdown");
 
   const followUpItems = useMemo(
@@ -420,6 +490,11 @@ export function DailyBriefPage({
     variant: "followup" | "done"
   ) => {
     const canJump = Boolean(item.conversationId || item.topicId);
+    const todoId = variant === "followup" && missingItem !== item.id ? item.conversationId : undefined;
+    const conversation = todoId ? conversations.find((entry) => entry.id === todoId) : undefined;
+    const inTodo = Boolean(conversation?.todo);
+    const savingTodo = Boolean(todoId && savingTodos.has(todoId));
+    const TodoIcon = savingTodo ? Loader2 : inTodo ? Check : ListTodo;
     const visibleFiles = item.files.slice(0, VISIBLE_FILES_LIMIT);
     const extraFiles = item.files.length - visibleFiles.length;
     const filesText =
@@ -433,6 +508,7 @@ export function DailyBriefPage({
     return (
       <li key={item.id}>
         <article
+          ref={item.id === restore.current?.itemId ? returnItemRef : null}
           className={`daily-brief-entry is-${variant} is-${item.kind}${canJump ? " is-clickable" : ""}`}
           onClick={
             canJump
@@ -486,17 +562,36 @@ export function DailyBriefPage({
                 {t("dailyBrief.conversationMissing")}
               </p>
             ) : null}
+            {todoError === item.id ? (
+              <p className="daily-brief-entry-error" role="alert">{t("dailyBrief.todoFailed")}</p>
+            ) : null}
           </div>
           {canJump ? (
-            <button
-              type="button"
-              className="daily-brief-entry-go"
-              onClick={() => void openItem(item)}
-              aria-label={t("dailyBrief.openItemLabel", { title: item.title })}
-            >
-              {t("dailyBrief.openItem")}
-              <ChevronRight size={13} aria-hidden="true" />
-            </button>
+            <div className="daily-brief-entry-actions">
+              {todoId && !conversation?.archived ? (
+                <button
+                  type="button"
+                  className="daily-brief-todo"
+                  aria-pressed={inTodo}
+                  aria-label={t("dailyBrief.todoLabel", { title: conversation?.title || item.conversationTitle || item.title })}
+                  title={t(inTodo ? "conversations.unmarkTodo" : "dailyBrief.addConversation")}
+                  disabled={savingTodo}
+                  onClick={() => void toggleTodo(item.id, todoId, !inTodo)}
+                >
+                  <TodoIcon size={14} className={savingTodo ? "spin" : undefined} aria-hidden="true" />
+                  {t(inTodo ? "dailyBrief.inTodo" : "dailyBrief.addTodo")}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="daily-brief-entry-go"
+                onClick={() => void openItem(item)}
+                aria-label={t("dailyBrief.openItemLabel", { title: item.title })}
+              >
+                {t("dailyBrief.openItem")}
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
+            </div>
           ) : null}
         </article>
       </li>
@@ -751,8 +846,22 @@ export function DailyBriefPage({
                 </span>
               </h4>
               <ul className="daily-brief-list is-done">
-                {doneItems.map((item) => renderItem(item, "done"))}
+                {(doneExpanded ? doneItems : doneItems.slice(0, DONE_PREVIEW_LIMIT))
+                  .map((item) => renderItem(item, "done"))}
               </ul>
+              {doneItems.length > DONE_PREVIEW_LIMIT ? (
+                <button
+                  type="button"
+                  className="daily-brief-toggle-done"
+                  aria-expanded={doneExpanded}
+                  onClick={() => setDoneExpanded((open) => !open)}
+                >
+                  {doneExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  {doneExpanded
+                    ? t("dailyBrief.collapseDone")
+                    : t("dailyBrief.showMoreDone", { count: doneItems.length - DONE_PREVIEW_LIMIT })}
+                </button>
+              ) : null}
             </section>
           ) : null}
         </div>
@@ -787,10 +896,6 @@ export function DailyBriefPage({
             </div>
           ) : null}
           <p className="daily-brief-footnote">
-            {brief.source === "llm"
-              ? t("dailyBrief.sourceLlm")
-              : t("dailyBrief.sourceRule")}
-            {" · "}
             {t("dailyBrief.updatedAt", {
               time: formatUpdatedTime(brief.updatedAt)
             })}
@@ -1066,62 +1171,61 @@ export function DailyBriefPage({
         </nav>
         <main className="daily-brief-detail">
           <header className="daily-brief-masthead">
-            <div className="daily-brief-detail-top">
-              <div className="daily-brief-detail-eyebrow-row">
-                <span className="daily-brief-eyebrow">
-                  {t("dailyBrief.eyebrow")}
+            <div className="daily-brief-detail-date">
+              <time className="daily-brief-detail-date-main" dateTime={activeDate}>
+                {formatDateLabel(activeDate, true)}
+              </time>
+              {activeDate === todayKey || activeDate === yesterdayKey ? (
+                <time className="daily-brief-detail-date-iso" dateTime={activeDate}>{activeDate}</time>
+              ) : null}
+              {canCopy && brief ? (
+                <span className="daily-brief-source-tag">
+                  {t(brief.source === "llm" ? "dailyBrief.sourceLlm" : "dailyBrief.sourceRule")}
                 </span>
-                {canCopy && brief ? (
-                  <span className="daily-brief-source-tag">
-                    {brief.source === "llm"
-                      ? t("dailyBrief.sourceLlm")
-                      : t("dailyBrief.sourceRule")}
-                  </span>
-                ) : null}
-              </div>
-              {canCopy ? (
-                <div className="daily-brief-copy-group">
-                  <button
-                    type="button"
-                    className={`daily-brief-copy-btn is-primary${copiedFormat === "text" ? " is-copied" : ""}`}
-                    onClick={() => void handleCopyPlainText()}
-                  >
-                    {copiedFormat === "text" ? (
-                      <Check size={13} aria-hidden="true" />
-                    ) : (
-                      <FileText size={13} aria-hidden="true" />
-                    )}
-                    <span>
-                      {copiedFormat === "text"
-                        ? t("dailyBrief.copied")
-                        : t(isRunning ? "dailyBrief.copyPrevious" : "dailyBrief.copyText")}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`daily-brief-copy-btn${copiedFormat === "markdown" ? " is-copied" : ""}`}
-                    onClick={() => void handleCopyMarkdown()}
-                  >
-                    {copiedFormat === "markdown" ? (
-                      <Check size={13} aria-hidden="true" />
-                    ) : (
-                      <Copy size={13} aria-hidden="true" />
-                    )}
-                    <span>
-                      {copiedFormat === "markdown"
-                        ? t("dailyBrief.copied")
-                        : t(isRunning ? "dailyBrief.copyPreviousMarkdown" : "dailyBrief.copyMarkdown")}
-                    </span>
-                  </button>
-                </div>
               ) : null}
             </div>
-            <div className="daily-brief-detail-date">
-              <span className="daily-brief-detail-date-main">
-                {formatDateLabel(activeDate)}
-              </span>
-              <span className="daily-brief-detail-date-iso">{activeDate}</span>
-            </div>
+            {canCopy ? (
+              <div className="daily-brief-copy-group">
+                <button
+                  type="button"
+                  className={`daily-brief-copy-btn is-primary${copiedFormat ? " is-copied" : ""}`}
+                  onClick={() => void handleCopyPlainText()}
+                >
+                  {copiedFormat ? <Check size={14} /> : <FileText size={14} />}
+                  <span aria-live="polite">
+                    {copiedFormat
+                      ? t("dailyBrief.copied")
+                      : t(isRunning ? "dailyBrief.copyPrevious" : "dailyBrief.copyText")}
+                  </span>
+                </button>
+                <Dropdown
+                  trigger={["click"]}
+                  placement="bottomRight"
+                  autoFocus
+                  menu={{
+                    items: [
+                      { key: "short", label: t(isRunning ? "dailyBrief.copyPrevious" : "dailyBrief.copyText") },
+                      { key: "full", label: t(isRunning ? "dailyBrief.copyPreviousFull" : "dailyBrief.copyFull") },
+                      { key: "markdown", label: t(isRunning ? "dailyBrief.copyPreviousMarkdown" : "dailyBrief.copyMarkdown") }
+                    ],
+                    onClick: ({ key }) => {
+                      if (key === "markdown") void handleCopyMarkdown();
+                      else if (key === "short" || key === "full") void copyBriefFormat(key);
+                    }
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="daily-brief-copy-btn is-menu"
+                    aria-haspopup="menu"
+                    title={t("dailyBrief.copyOptions")}
+                    aria-label={t("dailyBrief.copyOptions")}
+                  >
+                    <ChevronDown size={14} />
+                  </button>
+                </Dropdown>
+              </div>
+            ) : null}
           </header>
           {readFailed ? (
             <div className="daily-brief-error" role="alert">

@@ -12,6 +12,7 @@ import type {
 import type { BriefState } from "./briefFlow";
 
 const WEEKDAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+const DONE_PREVIEW_LIMIT = 3;
 const KIND_ORDER: Record<DailyBriefItemKind, number> = {
   blocked: 0,
   progress: 1,
@@ -127,6 +128,10 @@ export interface BriefPageView {
   readonly errorText: string;
   readonly followUpItems: readonly BriefItemView[];
   readonly doneItems: readonly BriefItemView[];
+  readonly doneCount: number;
+  readonly extraDoneCount: number;
+  readonly doneExpanded: boolean;
+  readonly hasSources: boolean;
   readonly sourceLabel: string;
   readonly updatedText: string;
 }
@@ -154,7 +159,8 @@ export function formatBriefDateLabel(localDate: string, todayDate: string): stri
   if (localDate === yesterdayDate) return "昨天";
   const [y, m, d] = localDate.split("-").map(Number);
   const weekday = WEEKDAY_NAMES[new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay()];
-  return `${m}月${d}日 ${weekday}`;
+  const year = localDate.slice(0, 4) === todayDate.slice(0, 4) ? "" : `${y}年`;
+  return `${year}${m}月${d}日 ${weekday}`;
 }
 
 function shortDateLabel(localDate: string, todayDate: string): string {
@@ -320,6 +326,7 @@ export function buildBriefPageView(
   state: BriefState,
   context: {
     readonly activeDate: string;
+    readonly doneExpanded?: boolean;
     readonly todayDate: string;
     readonly isOnline: boolean;
     readonly canWrite: boolean;
@@ -444,6 +451,8 @@ export function buildBriefPageView(
   const doneItems = detail
     ? detail.items.filter((item) => item.kind === "done").map(toBriefItemView)
     : [];
+  const extraDoneCount = Math.max(0, doneItems.length - DONE_PREVIEW_LIMIT);
+  const doneExpanded = extraDoneCount > 0 && context.doneExpanded === true;
 
   const errorText = readFailed
     ? detailError || "未能读取简报正文，请重新加载。"
@@ -475,7 +484,11 @@ export function buildBriefPageView(
     warningText,
     errorText,
     followUpItems,
-    doneItems,
+    doneItems: doneExpanded ? doneItems : doneItems.slice(0, DONE_PREVIEW_LIMIT),
+    doneCount: doneItems.length,
+    extraDoneCount,
+    doneExpanded,
+    hasSources: hasFootprint || [...followUpItems, ...doneItems].some((item) => item.filesText || item.metaText),
     sourceLabel: detail ? (detail.source === "llm" ? "AI 汇总" : "规则汇总") : "",
     updatedText: detail ? formatBriefUpdatedTime(detail.updatedAt) : ""
   };
@@ -540,14 +553,16 @@ export function formatRemoteBriefMarkdown(detail: DailyBriefDetail, todayDate: s
 
 export function formatRemoteBriefPlainText(
   detail: DailyBriefDetail,
-  todayDate: string
+  todayDate: string,
+  mode: "short" | "full" = "full"
 ): string {
+  const short = mode === "short";
   const dateLabel = formatBriefDateLabel(detail.localDate, todayDate);
   const lines: string[] = [`【每日工作简报】${dateLabel}（${detail.localDate}）`];
   if (detail.headline) {
     lines.push(detail.headline);
   }
-  if (detail.summary) {
+  if (detail.summary && (!short || !detail.headline || !detail.items.length)) {
     lines.push("", detail.summary);
   }
 
@@ -556,7 +571,7 @@ export function formatRemoteBriefPlainText(
     lines.push("", "待跟进");
     followUp.forEach((item, index) => {
       lines.push(`${index + 1}. [${KIND_LABELS[item.kind]}] ${item.title}`);
-      if (item.detail) {
+      if (item.detail && (!short || !item.next)) {
         lines.push(`   ${item.detail}`);
       }
       if (item.next) {
@@ -569,9 +584,11 @@ export function formatRemoteBriefPlainText(
   if (done.length > 0) {
     lines.push("", "已完成");
     for (const item of done) {
-      lines.push(item.detail ? `• ${item.title} — ${item.detail}` : `• ${item.title}`);
+      lines.push(!short && item.detail ? `• ${item.title} — ${item.detail}` : `• ${item.title}`);
     }
   }
+
+  if (short) return lines.join("\n");
 
   const metricParts = [
     `${detail.metrics.conversationCount} 个会话`,

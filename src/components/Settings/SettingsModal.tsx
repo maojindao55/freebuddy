@@ -36,6 +36,7 @@ import { McpServersTab } from "./McpServersTab";
 import { TodoConversationsPanel } from "@/components/CLI/TodoConversationsPanel";
 import { FreebiePage } from "@/components/Freebie/FreebiePage";
 import { DailyBriefPage } from "@/components/DailyBrief/DailyBriefPage";
+import type { DailyBriefRequest, OpenBriefConversation } from "@/components/DailyBrief/briefHelpers";
 import {
   isPinnableSidebarNavId,
   type PinnableSidebarNavId
@@ -93,12 +94,12 @@ const TAB_GROUPS: { groupKey: string; items: SettingsTab[] }[] = [
 ];
 
 export interface SettingsWorkspaceHandlers {
-  onOpenConversation?: (conversationId: string, messageId?: string) => void;
+  onOpenConversation?: OpenBriefConversation;
   onOpenFile?: (conversationId: string, messageId: string, path: string) => void;
   onOpenAllConversations?: () => void;
   onNewConversation?: (options?: { agentId?: string }) => void;
   teamPageRequest?: { key: number; teamId?: string; create?: boolean };
-  dailyBriefRequest?: { key: number; date?: string };
+  dailyBriefRequest?: DailyBriefRequest;
   generalSectionRequest?: { key: number; id: string };
 }
 
@@ -268,12 +269,9 @@ function SettingsContent({
     handleTabChange("general");
   };
 
-  const handleOpenConversation = (
-    conversationId: string,
-    messageId?: string
-  ) => {
+  const handleOpenConversation: OpenBriefConversation = (conversationId, messageId, position) => {
     if (onOpenConversation) {
-      onOpenConversation(conversationId, messageId);
+      onOpenConversation(conversationId, messageId, position);
       return;
     }
     onClose();

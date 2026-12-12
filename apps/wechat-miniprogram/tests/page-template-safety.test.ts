@@ -203,7 +203,11 @@ describe("declared pages are complete", () => {
     assert.ok(briefWxml.includes("当前为只读模式"));
     const masthead = briefWxml.slice(0, briefWxml.indexOf('class="brief-state-body"'));
     assert.ok(masthead.includes('bindtap="onCopyPlainText"'));
+    assert.ok(masthead.includes('bindtap="onCopyFullText"'));
     assert.ok(masthead.includes('bindtap="onCopyMarkdown"'));
+    assert.ok(briefWxml.includes('bindtap="onToggleDone"'));
+    assert.ok(briefWxml.includes('bindtap="onToggleSources"'));
+    assert.match(briefWxml, /wx:if="{{sourcesExpanded && hasFootprint}}"/);
   });
 });
 

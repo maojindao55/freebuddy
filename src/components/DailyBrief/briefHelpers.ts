@@ -9,6 +9,27 @@ export interface DailyBriefDateNavEntry {
   brief: DailyWorkBrief | null;
 }
 
+export interface BriefReadingPosition {
+  date: string;
+  itemId: string;
+  scrollTop: number;
+  doneExpanded: boolean;
+  warningExpanded: boolean;
+  settingsOpen: boolean;
+}
+
+export interface DailyBriefRequest {
+  key: number;
+  date?: string;
+  restore?: BriefReadingPosition;
+}
+
+export type OpenBriefConversation = (
+  conversationId: string,
+  messageId?: string,
+  position?: BriefReadingPosition
+) => void;
+
 export interface DailyBriefMarkdownLabels {
   dateLabel: string;
   followUpSection: string;
@@ -126,13 +147,15 @@ export interface DailyBriefPlainTextLabels extends DailyBriefMarkdownLabels {
  */
 export function formatBriefPlainText(
   brief: DailyWorkBrief,
-  labels: DailyBriefPlainTextLabels
+  labels: DailyBriefPlainTextLabels,
+  mode: "full" | "short" = "full"
 ): string {
+  const short = mode === "short";
   const lines: string[] = [labels.plainHeader];
   if (brief.headline) {
     lines.push(brief.headline);
   }
-  if (brief.summary) {
+  if (brief.summary && (!short || !brief.headline || !brief.items.length)) {
     lines.push("", brief.summary);
   }
 
@@ -143,7 +166,7 @@ export function formatBriefPlainText(
       lines.push(
         `${index + 1}. [${labels.kindLabel(item.kind)}] ${item.title}`
       );
-      if (item.detail) {
+      if (item.detail && (!short || !item.next)) {
         lines.push(`   ${item.detail}`);
       }
       if (item.next) {
@@ -157,12 +180,12 @@ export function formatBriefPlainText(
     lines.push("", labels.doneSection);
     for (const item of done) {
       lines.push(
-        item.detail ? `• ${item.title} — ${item.detail}` : `• ${item.title}`
+        !short && item.detail ? `• ${item.title} — ${item.detail}` : `• ${item.title}`
       );
     }
   }
 
-  if (labels.metricsLine) {
+  if (!short && labels.metricsLine) {
     lines.push("", `— ${labels.metricsLine}`);
   }
 

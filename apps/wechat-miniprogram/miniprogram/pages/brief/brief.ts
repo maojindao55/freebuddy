@@ -59,6 +59,12 @@ Page({
     errorText: "",
     followUpItems: [],
     doneItems: [],
+    doneCount: 0,
+    extraDoneCount: 0,
+    doneExpanded: false,
+    hasSources: false,
+    sourcesExpanded: false,
+    returnedItemId: "",
     sourceLabel: "",
     updatedText: ""
   } as PageData,
@@ -114,6 +120,18 @@ Page({
     void this.controller?.copyPlainText();
   },
 
+  onCopyFullText() {
+    void this.controller?.copyPlainText("full");
+  },
+
+  onToggleDone() {
+    this.controller?.toggleDone();
+  },
+
+  onToggleSources() {
+    this.controller?.toggleSources();
+  },
+
   onCopyMarkdown() {
     void this.controller?.copyMarkdown();
   },
@@ -128,6 +146,6 @@ Page({
 
   onOpenItem(event: DatasetEventLike) {
     const dataset = event?.currentTarget?.dataset ?? {};
-    this.controller?.openItem(dataset.conversation, dataset.message);
+    this.controller?.openItem(dataset.conversation, dataset.message, dataset.item);
   }
 });

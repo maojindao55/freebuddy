@@ -20,6 +20,7 @@ import {
 import {
   buildBriefPageView,
   buildHomeBriefCardView,
+  formatBriefDateLabel,
   formatRemoteBriefMarkdown,
   formatRemoteBriefPlainText,
   localDateKeyFromMs,
@@ -156,6 +157,12 @@ describe("brief routes & query parsers", () => {
 });
 
 describe("briefView & Markdown serializer", () => {
+  test("historical dates distinguish years without duplicating the current year", () => {
+    assert.equal(formatBriefDateLabel("2025-12-11", "2026-12-12"), "2025年12月11日 周四");
+    assert.equal(formatBriefDateLabel("2026-12-10", "2026-12-12"), "12月10日 周四");
+    assert.equal(formatBriefDateLabel("2025-12-31", "2026-01-01"), "昨天");
+  });
+
   test("orders blocked before progress, builds Home preview, and formats Markdown", () => {
     const today = "2026-12-11";
     const yesterday = shiftBriefDate(today, -1);
@@ -221,6 +228,10 @@ describe("briefView & Markdown serializer", () => {
     assert.match(plain, /→ 下一步：联系管理员更新配置/);
     assert.match(plain, /• 完成接口文档校对 — 确认字段定义一致。/);
     assert.match(plain, /— 3 个会话 · 15 次请求 · 6 个文件改动/);
+    const short = formatRemoteBriefPlainText(detail, today, "short");
+    assert.match(short, /→ 下一步：联系管理员更新配置/);
+    assert.match(short, /• 完成接口文档校对$/);
+    assert.doesNotMatch(short, /Token|次请求|确认字段定义一致|CodeBuddy|preflight.ts/);
   });
 
   test("hides Home card when unsupported or offline without cache", () => {
@@ -582,6 +593,56 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
     home.stop();
   });
 
+  test("folding only changes presentation and returning from a chat restores the exact item", async () => {
+    const h = createPageHarness({ canWrite: () => false });
+    await h.boot(7);
+    const runtime = createRecordingPageRuntime();
+    const today = localDateKeyFromMs();
+    const detail = makeDetail(today, {
+      items: Array.from({ length: 5 }, (_, i) => ({
+        itemId: `fix-${i}`, kind: "done", title: `修复 ${i}`, detail: "实现说明",
+        conversationId: "conv-fix", startMessageId: `msg-${i}`, files: ["file.ts"]
+      }))
+    });
+    let page!: BriefPageData;
+    const controller = createBriefController({
+      connection: h.connection, runtime, setData: (data) => { page = data; }
+    });
+    controller.start();
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, h.requests("brief.list").at(-1)!.id as string, {
+      items: [makeListItem(today)]
+    }));
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, h.requests("brief.get").at(-1)!.id as string, { brief: detail }));
+    await settle();
+    assert.equal(page.doneItems.length, 3);
+    assert.equal(page.doneCount, 5);
+    assert.equal(page.extraDoneCount, 2);
+    assert.equal(page.sourcesExpanded, false);
+    await controller.copyPlainText();
+    await controller.copyPlainText("full");
+    await controller.copyMarkdown();
+    assert.match(runtime.copiedTexts[0]!, /修复 4$/);
+    assert.match(runtime.copiedTexts[1]!, /修复 4 — 实现说明/);
+    assert.match(runtime.copiedTexts[2]!, /修复 4.*实现说明/);
+    controller.toggleDone();
+    controller.toggleSources();
+    assert.equal(page.doneItems.length, 5);
+    controller.openItem("conv-fix", "msg-4", "fix-4");
+    assert.equal(runtime.navigations.at(-1), chatRoute("conv-fix", "msg-4"));
+    controller.stop();
+    controller.start();
+    assert.equal(page.doneExpanded, true);
+    assert.equal(page.sourcesExpanded, true);
+    assert.equal(page.returnedItemId, "fix-4");
+    controller.toggleDone();
+    assert.equal(page.doneItems.length, 3);
+    controller.selectDate(shiftBriefDate(today, -1));
+    assert.equal(page.sourcesExpanded, false);
+    assert.equal(page.returnedItemId, "");
+    assert.equal(h.requests("brief.generate").length, 0);
+    controller.stop();
+  });
+
   test("BriefController selects dates, copies Markdown, triggers write-gated brief.generate, handles errors, and deep-links items", async () => {
     const h = createPageHarness({
       canWrite: () => true,
@@ -629,7 +690,8 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
     await controller.copyPlainText();
     assert.equal(runtime.copiedTexts.length, 1);
     assert.match(runtime.copiedTexts[0]!, /^【每日工作简报】昨天/);
-    assert.equal(runtime.toasts.at(-1), "已复制日报");
+    assert.equal(runtime.toasts.at(-1), "已复制精简日报");
+    assert.doesNotMatch(runtime.copiedTexts[0]!, /Token|次请求/);
 
     await controller.copyMarkdown();
     assert.equal(runtime.copiedTexts.length, 2);

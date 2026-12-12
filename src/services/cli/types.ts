@@ -808,6 +808,8 @@ export interface ListConversationsArgs {
   archived?: boolean;
   agentId?: string;
   limit?: number;
+  includeTodos?: boolean;
+  includeId?: string;
 }
 
 export interface AppendMessageInput {

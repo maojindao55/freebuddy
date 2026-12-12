@@ -56,9 +56,9 @@
     <view class="brief-sheet">
       <view class="brief-masthead">
         <view class="brief-masthead__top">
-          <view class="brief-masthead__eyebrow">
-            <text class="brief-eyebrow mono">DAILY BRIEF · {{activeDate}}</text>
-            <text class="brief-source-chip" wx:if="{{canCopy && sourceLabel}}">{{sourceLabel}}</text>
+          <view class="brief-masthead__date">
+            <text>{{activeDateLabel}}</text>
+            <text class="brief-date-iso mono" wx:if="{{activeDate === todayDate || activeDate === yesterdayDate}}">{{activeDate}}</text>
           </view>
           <button
             class="btn btn--ghost btn--sm brief-gen-btn"
@@ -72,19 +72,21 @@
             bindtap="onReloadBrief"
           >重新加载</button>
         </view>
-        <view class="brief-masthead__actions">
-          <view class="brief-masthead__date">{{activeDateLabel}}</view>
-          <view class="brief-copy-bar" wx:if="{{canCopy}}">
-            <button
-              class="btn btn--secondary btn--sm brief-copy-btn brief-copy-btn--primary"
-              bindtap="onCopyPlainText"
-            >{{isRegenerating ? '复制上一版' : '复制日报'}}</button>
-            <button
-              class="btn btn--ghost btn--sm brief-copy-btn"
-              aria-label="{{isRegenerating ? '复制上一版 Markdown' : '复制 Markdown'}}"
-              bindtap="onCopyMarkdown"
-            >Markdown</button>
-          </view>
+        <view class="brief-copy-bar" wx:if="{{canCopy}}">
+          <button
+            class="btn btn--secondary btn--sm brief-copy-btn brief-copy-btn--primary"
+            bindtap="onCopyPlainText"
+          >{{isRegenerating ? '复制上一版' : '复制精简日报'}}</button>
+          <button
+            class="btn btn--ghost btn--sm brief-copy-btn"
+            aria-label="{{isRegenerating ? '复制上一版完整简报' : '复制完整简报'}}"
+            bindtap="onCopyFullText"
+          >完整简报</button>
+          <button
+            class="btn btn--ghost btn--sm brief-copy-btn"
+            aria-label="{{isRegenerating ? '复制上一版 Markdown' : '复制 Markdown'}}"
+            bindtap="onCopyMarkdown"
+          >Markdown</button>
         </view>
         <view class="callout callout--warn brief-offline-banner" wx:if="{{offlineHint}}">{{offlineHint}}</view>
         <view class="callout callout--warn brief-offline-banner" wx:if="{{canReload && viewMode !== 'error'}}">
@@ -142,7 +144,14 @@
         <view class="brief-lead-headline" wx:if="{{headline}}">{{headline}}</view>
         <view class="brief-lead-summary" wx:if="{{summary}}">{{summary}}</view>
 
-        <view class="brief-byline mono" wx:if="{{metricsLine}}">{{metricsLine}}</view>
+        <view class="brief-byline">
+          <text>{{metricsLine}}</text>
+          <button
+            wx:if="{{hasSources}}"
+            class="btn btn--ghost btn--sm brief-sources"
+            bindtap="onToggleSources"
+          >{{sourcesExpanded ? '收起来源' : '显示来源'}}</button>
+        </view>
 
         <view class="callout callout--warn brief-warning" wx:if="{{warningText}}">
           <text>{{warningText}}</text>
@@ -157,10 +166,11 @@
           </view>
           <view class="brief-followup-list">
             <view
-              class="brief-followup-item brief-followup-item--{{item.kind}} {{item.canJump ? 'row--tap' : ''}}"
+              class="brief-followup-item {{item.canJump ? 'row--tap' : ''}} {{returnedItemId === item.itemId ? 'brief-returned' : ''}}"
               hover-class="{{item.canJump ? 'row--hover' : 'none'}}"
               wx:for="{{followUpItems}}"
               wx:key="itemId"
+              data-item="{{item.itemId}}"
               data-conversation="{{item.conversationId}}"
               data-message="{{item.startMessageId}}"
               bindtap="onOpenItem"
@@ -172,7 +182,7 @@
               </view>
               <view class="brief-item__detail" wx:if="{{item.detail}}">{{item.detail}}</view>
               <view class="brief-item__next" wx:if="{{item.next}}">下一步：{{item.next}}</view>
-              <view class="brief-item__footer" wx:if="{{item.filesText || item.metaText}}">
+              <view class="brief-item__footer" wx:if="{{sourcesExpanded && (item.filesText || item.metaText)}}">
                 <text class="brief-item__files mono" wx:if="{{item.filesText}}">{{item.filesText}}</text>
                 <text class="brief-item__meta" wx:if="{{item.metaText}}">{{item.metaText}}</text>
               </view>
@@ -184,15 +194,16 @@
           <view class="brief-sec__head">
             <text class="brief-sec__num mono">{{followUpItems.length ? '02' : '01'}}</text>
             <text class="brief-sec__title">已完成</text>
-            <text class="brief-sec__count mono">{{doneItems.length}}</text>
+            <text class="brief-sec__count mono">{{doneCount}}</text>
             <view class="brief-sec__rule" />
           </view>
           <view class="brief-done-list">
             <view
-              class="brief-done-item {{item.canJump ? 'row--tap' : ''}}"
+              class="brief-done-item {{item.canJump ? 'row--tap' : ''}} {{returnedItemId === item.itemId ? 'brief-returned' : ''}}"
               hover-class="{{item.canJump ? 'row--hover' : 'none'}}"
               wx:for="{{doneItems}}"
               wx:key="itemId"
+              data-item="{{item.itemId}}"
               data-conversation="{{item.conversationId}}"
               data-message="{{item.startMessageId}}"
               bindtap="onOpenItem"
@@ -202,19 +213,24 @@
                 <view class="brief-item__title">{{item.title}}</view>
                 <text class="brief-item__link" wx:if="{{item.canJump}}">查看会话</text>
               </view>
-              <view class="brief-done-item__body" wx:if="{{item.detail || item.filesText || item.metaText}}">
+              <view class="brief-done-item__body" wx:if="{{item.detail || (sourcesExpanded && (item.filesText || item.metaText))}}">
                 <view class="brief-item__detail" wx:if="{{item.detail}}">{{item.detail}}</view>
-                <view class="brief-item__footer" wx:if="{{item.filesText || item.metaText}}">
+                <view class="brief-item__footer" wx:if="{{sourcesExpanded && (item.filesText || item.metaText)}}">
                   <text class="brief-item__files mono" wx:if="{{item.filesText}}">{{item.filesText}}</text>
                   <text class="brief-item__meta" wx:if="{{item.metaText}}">{{item.metaText}}</text>
                 </view>
               </view>
             </view>
           </view>
+          <button
+            wx:if="{{extraDoneCount}}"
+            class="btn btn--secondary btn--sm brief-toggle-done"
+            bindtap="onToggleDone"
+          >{{doneExpanded ? '收起已完成事项' : '展开其余 ' + extraDoneCount + ' 项'}}</button>
         </view>
 
         <view class="brief-colophon">
-          <view class="brief-colophon__row" wx:if="{{hasFootprint}}">
+          <view class="brief-colophon__row" wx:if="{{sourcesExpanded && hasFootprint}}">
             <view class="brief-agent-chips" wx:if="{{agents.length}}">
               <view class="brief-agent-chip" wx:for="{{agents}}" wx:key="name">
                 <text>{{item.name}}</text>

@@ -207,6 +207,34 @@ test("briefHelpers formatBriefMarkdown emits structured Markdown with sorted fol
   assert.match(plain, /— 2 conversations · 4 requests$/);
 });
 
+test("short reports keep all outcomes and next steps without technical metadata", async () => {
+  const { formatBriefPlainText } = await loadTs("../src/components/DailyBrief/briefHelpers.ts");
+  const labels = {
+    plainHeader: "Report 2026-12-08",
+    followUpSection: "Pending",
+    doneSection: "Done",
+    kindLabel: (kind) => kind,
+    nextStep: (next) => `Next: ${next}`,
+    metricsLine: "100 Tokens"
+  };
+  const brief = makeBrief("2026-12-08", {
+    items: [
+      { kind: "progress", title: "Trial", detail: "Waiting for review" },
+      { kind: "blocked", title: "Login", detail: "Network error", next: "Check DNS" },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        kind: "done", title: `Fix ${i}`, detail: "Implementation", files: ["auth.ts"]
+      }))
+    ]
+  });
+  const short = formatBriefPlainText(brief, labels, "short");
+  assert.match(short, /1\. \[blocked\] Login\n   → Next: Check DNS/);
+  assert.match(short, /Waiting for review/);
+  assert.match(short, /• Fix 4$/);
+  assert.doesNotMatch(short, /Implementation|auth.ts|Tokens|Summary|Network error/);
+  assert.match(formatBriefPlainText(brief, labels, "full"), /Fix 4 — Implementation/);
+  assert.match(formatBriefPlainText({ ...brief, items: [] }, labels, "short"), /Summary/);
+});
+
 test("DailyBriefPage covers all status states, interactions, and settings links", () => {
   const page = read("../src/components/DailyBrief/DailyBriefPage.tsx");
   const general = read("../src/components/Settings/GeneralTab.tsx");
@@ -226,6 +254,12 @@ test("DailyBriefPage covers all status states, interactions, and settings links"
   assert.match(page, /daily-brief-empty-card/);
   assert.match(page, /handleCopyMarkdown/);
   assert.match(page, /handleCopyPlainText/);
+  assert.match(page, /setConversationTodo\(conversationId, todo\)/);
+  assert.match(page, /aria-pressed=\{inTodo\}/);
+  assert.match(page, /doneItems.slice\(0, DONE_PREVIEW_LIMIT\)/);
+  assert.match(page, /scrollTo\(\{ top: position.scrollTop \}\)/);
+  assert.match(app, /briefReturn\?\.conversationId === activeConversation\.id/);
+  assert.match(settings, /onOpenConversation\(conversationId, messageId, position\)/);
   assert.match(page, /formatBriefPlainText/);
   assert.match(page, /daily-brief-masthead/);
   assert.match(page, /daily-brief-colophon/);
@@ -281,7 +315,16 @@ test("en and zh-CN locales document daily brief in sidebar shortcuts and expose 
     "copyText",
     "copied",
     "copyFailed",
-    "eyebrow",
+    "copyFull",
+    "copyPreviousFull",
+    "copyOptions",
+    "back",
+    "addTodo",
+    "inTodo",
+    "addConversation",
+    "todoLabel",
+    "todoFailed",
+    "collapseDone",
     "colophon",
     "plainHeader",
     "configureProvider",
@@ -303,4 +346,6 @@ test("en and zh-CN locales document daily brief in sidebar shortcuts and expose 
   assert.ok(en.dailyBrief?.followUpCount_one);
   assert.ok(en.dailyBrief?.followUpCount_other);
   assert.ok(zh.dailyBrief?.followUpCount);
+  assert.ok(en.dailyBrief?.showMoreDone_one && en.dailyBrief?.showMoreDone_other);
+  assert.ok(zh.dailyBrief?.showMoreDone);
 });

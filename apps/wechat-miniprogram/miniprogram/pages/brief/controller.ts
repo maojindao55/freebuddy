@@ -17,6 +17,8 @@ const BRIEF_DATE_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/
 
 export interface BriefPageData extends BriefPageView {
   readonly banner: ConnectionBanner;
+  readonly sourcesExpanded: boolean;
+  readonly returnedItemId: string;
 }
 
 export interface BriefControllerOptions {
@@ -35,10 +37,12 @@ export interface BriefController {
   reloadDetail(): Promise<void>;
   selectDate(localDate: unknown): void;
   pickDate(localDate: unknown): void;
-  copyPlainText(): Promise<void>;
+  toggleDone(): void;
+  toggleSources(): void;
+  copyPlainText(mode?: "short" | "full"): Promise<void>;
   copyMarkdown(): Promise<void>;
   generate(): Promise<void>;
-  openItem(conversationId: unknown, messageId?: unknown): void;
+  openItem(conversationId: unknown, messageId?: unknown, itemId?: unknown): void;
   reconnect(): void;
 }
 
@@ -55,6 +59,17 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       : initialToday;
 
   let started = false;
+  let doneExpanded = false;
+  let sourcesExpanded = false;
+  let openedItemId = "";
+  let returnedItemId = "";
+  let readingHost = connection.getHostId();
+  function resetReadingState(): void {
+    doneExpanded = false;
+    sourcesExpanded = false;
+    openedItemId = "";
+    returnedItemId = "";
+  }
   let lastStatus = connection.stores.connection.getState().status;
   let unsubscribeBrief: (() => void) | null = null;
   let unsubscribeConnection: (() => void) | null = null;
@@ -66,20 +81,28 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
 
   function build(): BriefPageData {
     const connState = connection.stores.connection.getState();
-    const hasHost = connection.getHostId() !== null;
+    const hostId = connection.getHostId();
+    if (readingHost !== hostId) {
+      readingHost = hostId;
+      resetReadingState();
+    }
     const today = todayDate();
     if (activeDate > today) {
       activeDate = today;
+      resetReadingState();
     }
     const pageView = buildBriefPageView(briefFlow.getState(), {
       activeDate,
       todayDate: today,
       isOnline: connState.status === "online",
       canWrite: connection.canWrite(),
-      hasHost
+      hasHost: hostId !== null,
+      doneExpanded
     });
     return {
       ...pageView,
+      sourcesExpanded,
+      returnedItemId,
       banner: buildConnectionBanner(connState)
     };
   }
@@ -111,6 +134,7 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       return;
     }
     activeDate = rawDate;
+    resetReadingState();
     if (connection.stores.connection.getState().status === "online") {
       void briefFlow.refreshDetail(activeDate);
     }
@@ -133,6 +157,8 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
         return;
       }
       started = true;
+      returnedItemId = openedItemId;
+      openedItemId = "";
       lastStatus = connection.stores.connection.getState().status;
       unsubscribeBrief = briefFlow.subscribe(render);
       unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
@@ -177,17 +203,29 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       setActiveDate(localDate);
     },
 
-    async copyPlainText() {
+    toggleDone() {
+      if (!started || !build().extraDoneCount) return;
+      doneExpanded = !doneExpanded;
+      render();
+    },
+
+    toggleSources() {
+      if (!started || !build().hasSources) return;
+      sourcesExpanded = !sourcesExpanded;
+      render();
+    },
+
+    async copyPlainText(mode = "short") {
       if (!started) return;
       const view = build();
       const detail = briefFlow.getState().details[view.activeDate];
       if (!view.canCopy || !detail) {
         return;
       }
-      const text = formatRemoteBriefPlainText(detail, todayDate());
+      const text = formatRemoteBriefPlainText(detail, todayDate(), mode);
       const copied = runtime.copyText ? await runtime.copyText(text) : false;
       runtime.showToast({
-        title: copied ? "已复制日报" : "复制失败，请稍后重试",
+        title: copied ? (mode === "full" ? "已复制完整简报" : "已复制精简日报") : "复制失败，请稍后重试",
         icon: copied ? "success" : "none"
       });
     },
@@ -222,25 +260,22 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       render();
     },
 
-    openItem(conversationId, messageId) {
+    openItem(conversationId, messageId, itemId) {
       if (!started || typeof conversationId !== "string" || conversationId.length === 0) {
         return;
       }
       const view = build();
       const allItems = [...view.followUpItems, ...view.doneItems];
-      const item =
-        (typeof messageId === "string" && messageId.length > 0
-          ? allItems.find(
-              (entry) =>
-                entry.canJump &&
-                entry.conversationId === conversationId &&
-                entry.startMessageId === messageId
-            )
-          : undefined) ??
-        allItems.find((entry) => entry.canJump && entry.conversationId === conversationId);
+      const item = allItems.find((entry) =>
+        entry.canJump && entry.conversationId === conversationId &&
+        (itemId ? entry.itemId === itemId : !messageId || entry.startMessageId === messageId)
+      );
       if (!item) {
         return;
       }
+      openedItemId = item.itemId;
+      returnedItemId = "";
+      render();
       connection.markConversationRead(item.conversationId);
       runtime.navigateTo(chatRoute(item.conversationId, item.startMessageId || undefined));
     },

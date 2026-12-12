@@ -22,6 +22,7 @@ var ReadMethods = map[string]struct{}{
 	"usage.summary":       {},
 	"brief.list":          {},
 	"brief.get":           {},
+	"attachment.transfer": {},
 }
 
 // WriteMethods defines the frozen set of write (state-mutating) v1 methods.

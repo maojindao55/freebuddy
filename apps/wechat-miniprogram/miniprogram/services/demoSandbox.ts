@@ -15,6 +15,7 @@
  */
 
 import {
+  MAX_ATTACHMENT_BYTES,
   MAX_CHUNK_BYTES,
   MAX_FRAME_BYTES,
   REMOTE_PROTOCOL_VERSION,
@@ -32,6 +33,7 @@ import {
   type DecisionSummary,
   type EventFrame,
   type HostStatus,
+  type MessageAttachment,
   type MessageSummary,
   type PongFrame,
   type ProjectSummary,
@@ -49,6 +51,7 @@ import {
   type TaskSummary
 } from "../protocol/remote.generated";
 import type {
+  PickedLocalFile,
   SocketCloseEvent,
   SocketErrorEvent,
   SocketMessageEvent,
@@ -59,6 +62,7 @@ import type { Scheduler } from "../utils/scheduler";
 import { createDefaultScheduler } from "../utils/scheduler";
 import { localDateKeyFromMs, shiftBriefDate } from "./briefView";
 import type { AdminCredential } from "./adminConnection";
+import { kindFromFileName, mimeFromFileName, type AttachmentClient } from "./attachmentClient";
 import type { AuthSession, AuthState, LoginOutcome, LogoutOutcome } from "./authSession";
 import { createWechatEntropy, type SecureEntropy } from "./writeRpc";
 
@@ -95,6 +99,8 @@ export interface DemoSandboxOptions {
 export interface DemoSandboxHost {
   readonly hostId: RemoteId;
   createSocket(url: string): SocketTaskLike;
+  stageAttachment(file: PickedLocalFile): MessageAttachment;
+  attachmentPath(attachmentId: RemoteId): string | null;
   dispose(): void;
 }
 
@@ -213,11 +219,17 @@ function isoOffset(baseMs: number, deltaMinutes: number): string {
   return new Date(baseMs + deltaMinutes * 60_000).toISOString();
 }
 
-function buildDemoReplyChunks(prompt: string): readonly string[] {
+function buildDemoReplyChunks(prompt: string, attachments: readonly MessageAttachment[] = []): readonly string[] {
   const trimmed = prompt.trim();
   const preview = trimmed.length > 36 ? `${trimmed.slice(0, 36)}…` : trimmed;
+  const attachmentSummary = attachments.length > 0
+    ? `与 ${attachments.length} 个附件（${attachments.map((item) => item.name).join("、")}）`
+    : "";
+  const header = preview
+    ? `已在示例电脑工作区收到指令：「${preview}」${attachmentSummary ? `（附带${attachmentSummary}）` : ""}。\n\n`
+    : `已在示例电脑工作区收到${attachmentSummary || "附件"}。\n\n`;
   return [
-    `已在示例电脑工作区收到指令：「${preview}」。\n\n`,
+    header,
     `### 本机状态核对（演示沙箱）\n- 工作区分支：\`main\`（无未解决冲突）\n- 类型检查与本地服务状态：正常\n\n`,
     `已完成模拟执行与结果整理。你可以继续发送消息、点击右上角切换示例模型，`,
     `或前往「我的」随时退出演示模式并扫码连接你的真实电脑。`
@@ -236,6 +248,8 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
   let runCounter = 2;
   let msgCounter = 20;
   let convCounter = 5;
+  let attCounter = 1;
+  const stagedAttachments = new Map<RemoteId, { readonly attachment: MessageAttachment; readonly path: string }>();
 
   const projects: ProjectSummary[] = [
     { projectId: "proj-web", name: "freebuddy-web", updatedAt: isoOffset(baseMs, -2) },
@@ -1236,10 +1250,19 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
       }
 
       case "conversation.send": {
-        const p = params as { conversationId: RemoteId; content: string };
+        const p = params as { conversationId: RemoteId; content: string; attachmentIds?: RemoteId[] };
         if (!conversations.some((item) => item.conversationId === p.conversationId)) {
           emitRpcError(reqId, "not_found", "演示会话不存在");
           return;
+        }
+        const resolvedAttachments: MessageAttachment[] = [];
+        for (const attId of p.attachmentIds ?? []) {
+          const entry = stagedAttachments.get(attId);
+          if (!entry) {
+            emitRpcError(reqId, "not_found", "演示附件不存在或已过期");
+            return;
+          }
+          resolvedAttachments.push(entry.attachment);
         }
         const sentAt = isoNow();
         const messageId: RemoteId = `msg-demo-${msgCounter++}`;
@@ -1249,6 +1272,7 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
           conversationId: p.conversationId,
           role: "user",
           content: p.content,
+          ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
           createdAt: sentAt
         };
         const list = messagesByConversation[p.conversationId] ?? [];
@@ -1265,7 +1289,7 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
         emitRpcOk(reqId, result);
         emitEvent("message.created", userMessage);
         if (updated) emitEvent("conversation.updated", updated);
-        startStreamReply(p.conversationId, runId, buildDemoReplyChunks(p.content));
+        startStreamReply(p.conversationId, runId, buildDemoReplyChunks(p.content, resolvedAttachments));
         return;
       }
 
@@ -1345,6 +1369,23 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
 
   return {
     hostId: DEMO_HOST_ID,
+
+    stageAttachment(file: PickedLocalFile): MessageAttachment {
+      const attachmentId: RemoteId = `att-demo-${attCounter++}`;
+      const attachment: MessageAttachment = {
+        attachmentId,
+        kind: kindFromFileName(file.name),
+        name: file.name.trim() || attachmentId,
+        mimeType: file.mimeType?.trim() || mimeFromFileName(file.name),
+        size: Math.max(0, Math.floor(file.size))
+      };
+      stagedAttachments.set(attachmentId, { attachment, path: file.path });
+      return attachment;
+    },
+
+    attachmentPath(attachmentId: RemoteId): string | null {
+      return stagedAttachments.get(attachmentId)?.path ?? null;
+    },
 
     createSocket(_url: string): SocketTaskLike {
       let openHandler: (() => void) | null = null;
@@ -1465,6 +1506,74 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
       }
       activeTimers.clear();
       pendingStreams.clear();
+      stagedAttachments.clear();
+    }
+  };
+}
+
+export function createDemoAttachmentClient(api: WechatApi, host: DemoSandboxHost): AttachmentClient {
+  const listeners = new Set<() => void>();
+  return {
+    async upload({ file }) {
+      if (file.mimeType?.startsWith("video/")) {
+        return { ok: false, code: "invalid_request", message: "暂不支持视频文件，请选择图片或文档" };
+      }
+      if (!file.path || file.size > MAX_ATTACHMENT_BYTES) {
+        return { ok: false, code: "invalid_request", message: "单个文件不能超过 5 MB" };
+      }
+      const attachment = host.stageAttachment(file);
+      return { ok: true, attachment };
+    },
+    mediaUrl(_hostId, attachmentId) {
+      return host.attachmentPath(attachmentId) ?? "";
+    },
+    imageSrc(_hostId, attachmentId) {
+      return { src: host.attachmentPath(attachmentId) ?? "", failed: false };
+    },
+    ensureTickets() {},
+    ensureImagePreviews() {},
+    retryImagePreview() {},
+    invalidateImagePreview() {},
+    async downloadToTempFile(_hostId, attachment) {
+      const localPath = host.attachmentPath(attachment.attachmentId);
+      if (!localPath) {
+        return { ok: false, message: "演示模式暂不支持下载示例附件，请连接真实电脑体验" };
+      }
+      return { ok: true, tempFilePath: localPath };
+    },
+    async openAttachment(hostId, attachment) {
+      const pathRes = await this.downloadToTempFile(hostId, attachment);
+      if (!pathRes.ok) return pathRes;
+      if (typeof api.openDocument === "function") {
+        const ext = attachment.name.split(".").pop()?.toLowerCase();
+        if (ext && ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"].includes(ext)) {
+          await api.openDocument({ filePath: pathRes.tempFilePath, fileType: ext, showMenu: true });
+          return { ok: true };
+        }
+      }
+      if (typeof api.shareFileMessage === "function") {
+        await api.shareFileMessage({ filePath: pathRes.tempFilePath, fileName: attachment.name });
+        return { ok: true };
+      }
+      return { ok: false, message: "当前微信环境暂不支持打开此类文件" };
+    },
+    async forwardAttachment(hostId, attachment) {
+      const pathRes = await this.downloadToTempFile(hostId, attachment);
+      if (!pathRes.ok) return pathRes;
+      if (typeof api.shareFileMessage === "function") {
+        await api.shareFileMessage({ filePath: pathRes.tempFilePath, fileName: attachment.name });
+        return { ok: true };
+      }
+      return { ok: false, message: "当前微信基础库版本暂不支持转发文件" };
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    clear() {
+      listeners.clear();
     }
   };
 }

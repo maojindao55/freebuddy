@@ -17,28 +17,39 @@ const (
 	rpcParamString rpcParamKind = iota + 1
 	rpcParamInteger
 	rpcParamBoolean
+	rpcParamRemoteIDArray
 )
 
 type rpcParamRule struct {
-	kind      rpcParamKind
-	required  bool
-	minLength int
-	maxLength int
-	pattern   string
-	minimum   int64
-	maximum   int64
-	maxBytes  int
+	kind        rpcParamKind
+	required    bool
+	minLength   int
+	maxLength   int
+	pattern     string
+	constVal    string
+	minimum     int64
+	maximum     int64
+	maxBytes    int
+	minItems    int
+	maxItems    int
+	uniqueItems bool
 }
 
 const (
-	remoteIDPattern  = `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`
-	localDatePattern = `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`
+	remoteIDPattern    = `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`
+	localDatePattern   = `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`
+	opaqueTokenPattern = `^[A-Za-z0-9._~-]+$`
+	mimeTypePattern    = `^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$`
 )
 
 var localDateRegex = regexp.MustCompile(localDatePattern)
 
 func stringParam(required bool, minLength, maxLength int) rpcParamRule {
 	return rpcParamRule{kind: rpcParamString, required: required, minLength: minLength, maxLength: maxLength}
+}
+
+func constStringParam(required bool, val string) rpcParamRule {
+	return rpcParamRule{kind: rpcParamString, required: required, constVal: val}
 }
 
 func remoteIDParam(required bool) rpcParamRule {
@@ -49,12 +60,24 @@ func localDateParam(required bool) rpcParamRule {
 	return rpcParamRule{kind: rpcParamString, required: required, minLength: 10, maxLength: 10, pattern: localDatePattern}
 }
 
+func opaqueTokenParam(required bool) rpcParamRule {
+	return rpcParamRule{kind: rpcParamString, required: required, minLength: 32, maxLength: 512, pattern: opaqueTokenPattern}
+}
+
+func mimeTypeParam(required bool) rpcParamRule {
+	return rpcParamRule{kind: rpcParamString, required: required, minLength: 3, maxLength: 128, pattern: mimeTypePattern}
+}
+
 func integerParam(required bool, minimum, maximum int64) rpcParamRule {
 	return rpcParamRule{kind: rpcParamInteger, required: required, minimum: minimum, maximum: maximum}
 }
 
 func booleanParam(required bool) rpcParamRule {
 	return rpcParamRule{kind: rpcParamBoolean, required: required}
+}
+
+func remoteIDArrayParam(required bool, minItems, maxItems int) rpcParamRule {
+	return rpcParamRule{kind: rpcParamRemoteIDArray, required: required, minItems: minItems, maxItems: maxItems, uniqueItems: true}
 }
 
 var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
@@ -126,6 +149,7 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 		"localDate": localDateParam(true),
 		"force":     booleanParam(false),
 	},
+	"attachment.transfer": nil,
 	"conversation.create": {
 		"projectId": remoteIDParam(true),
 		"title":     stringParam(false, 1, 200),
@@ -147,7 +171,8 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 	},
 	"conversation.send": {
 		"conversationId": remoteIDParam(true),
-		"content":        stringParam(true, 1, 32768),
+		"content":        stringParam(true, 0, 32768),
+		"attachmentIds":  remoteIDArrayParam(false, 1, MaxMessageAttachments),
 	},
 	"conversation.markRead": {
 		"conversationId": remoteIDParam(true),
@@ -200,6 +225,24 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 	},
 }
 
+var attachmentTransferBranchSpecs = map[string]map[string]rpcParamRule{
+	"upload": {
+		"direction":     constStringParam(true, "upload"),
+		"transferId":    remoteIDParam(true),
+		"transferToken": opaqueTokenParam(true),
+		"name":          stringParam(true, 1, 120),
+		"mimeType":      mimeTypeParam(false),
+		"declaredSize":  integerParam(false, 0, MaxAttachmentBytes),
+	},
+	"download": {
+		"direction":     constStringParam(true, "download"),
+		"transferId":    remoteIDParam(true),
+		"transferToken": opaqueTokenParam(true),
+		"attachmentId":  remoteIDParam(true),
+		"variant":       constStringParam(false, "thumb"),
+	},
+}
+
 // ValidateRPCRequestParams validates rpc.request params against the frozen v1 method schemas.
 func ValidateRPCRequestParams(method string, raw json.RawMessage) error {
 	spec, ok := rpcRequestParamSpecs[method]
@@ -218,6 +261,22 @@ func ValidateRPCRequestParams(method string, raw json.RawMessage) error {
 	}
 	if params == nil {
 		return errors.New("rpc.request params must be a non-null JSON object")
+	}
+
+	if method == "attachment.transfer" {
+		rawDir, ok := params["direction"]
+		if !ok || bytes.Equal(bytes.TrimSpace(rawDir), []byte("null")) {
+			return errors.New(`rpc.request params for "attachment.transfer" missing required field "direction"`)
+		}
+		var dir string
+		if err := json.Unmarshal(rawDir, &dir); err != nil {
+			return errors.New(`invalid rpc.request params for "attachment.transfer": field "direction" must be a string`)
+		}
+		branchSpec, ok := attachmentTransferBranchSpecs[dir]
+		if !ok {
+			return fmt.Errorf(`invalid rpc.request params for "attachment.transfer": unsupported direction %q`, dir)
+		}
+		spec = branchSpec
 	}
 
 	for name, rule := range spec {
@@ -240,6 +299,18 @@ func ValidateRPCRequestParams(method string, raw json.RawMessage) error {
 		}
 	}
 
+	if method == "conversation.send" {
+		var content string
+		if err := json.Unmarshal(params["content"], &content); err != nil {
+			return errors.New(`invalid rpc.request params for "conversation.send": field "content" must be a string`)
+		}
+		if utf8.RuneCountInString(content) == 0 {
+			if _, hasAttachments := params["attachmentIds"]; !hasAttachments {
+				return errors.New(`invalid rpc.request params for "conversation.send": content or attachmentIds must be non-empty`)
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -250,18 +321,64 @@ func validateRPCParamValue(name string, raw json.RawMessage, rule rpcParamRule) 
 		if err := json.Unmarshal(raw, &value); err != nil {
 			return fmt.Errorf("field %q must be a string", name)
 		}
+		if rule.constVal != "" {
+			if value != rule.constVal {
+				return fmt.Errorf("field %q must equal %q", name, rule.constVal)
+			}
+			return nil
+		}
 		length := utf8.RuneCountInString(value)
 		if length < rule.minLength || length > rule.maxLength {
 			return fmt.Errorf("field %q length %d out of bounds [%d, %d]", name, length, rule.minLength, rule.maxLength)
 		}
-		if rule.pattern == remoteIDPattern && !remoteIDRegex.MatchString(value) {
-			return fmt.Errorf("field %q does not match RemoteId", name)
+		switch rule.pattern {
+		case remoteIDPattern:
+			if !remoteIDRegex.MatchString(value) {
+				return fmt.Errorf("field %q does not match RemoteId", name)
+			}
+		case opaqueTokenPattern:
+			if !opaqueTokenRegex.MatchString(value) {
+				return fmt.Errorf("field %q does not match OpaqueToken", name)
+			}
+		case mimeTypePattern:
+			if !mimeTypeRegex.MatchString(value) {
+				return fmt.Errorf("field %q does not match mimeType pattern", name)
+			}
 		}
 		if rule.pattern == localDatePattern && !localDateRegex.MatchString(value) {
 			return fmt.Errorf("field %q does not match YYYY-MM-DD", name)
 		}
 		if rule.maxBytes > 0 && len([]byte(value)) > rule.maxBytes {
 			return fmt.Errorf("field %q UTF-8 byte length %d exceeds %d", name, len([]byte(value)), rule.maxBytes)
+		}
+		return nil
+
+	case rpcParamRemoteIDArray:
+		var items []json.RawMessage
+		if err := unmarshalStrict(raw, &items); err != nil || items == nil {
+			return fmt.Errorf("field %q must be an array", name)
+		}
+		if len(items) < rule.minItems || len(items) > rule.maxItems {
+			return fmt.Errorf("field %q length %d out of bounds [%d, %d]", name, len(items), rule.minItems, rule.maxItems)
+		}
+		seen := make(map[string]struct{}, len(items))
+		for idx, itemRaw := range items {
+			if bytes.Equal(bytes.TrimSpace(itemRaw), []byte("null")) {
+				return fmt.Errorf("field %q[%d] must not be null", name, idx)
+			}
+			var item string
+			if err := json.Unmarshal(itemRaw, &item); err != nil {
+				return fmt.Errorf("field %q[%d] must be a string", name, idx)
+			}
+			if err := ValidateRemoteID(item); err != nil {
+				return fmt.Errorf("field %q[%d] invalid RemoteId: %w", name, idx, err)
+			}
+			if rule.uniqueItems {
+				if _, dup := seen[item]; dup {
+					return fmt.Errorf("field %q contains duplicate RemoteId %q", name, item)
+				}
+				seen[item] = struct{}{}
+			}
 		}
 		return nil
 

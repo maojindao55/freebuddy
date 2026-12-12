@@ -24,6 +24,7 @@ var (
 	ed25519PublicKeyRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 	ed25519SignatureRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{86}$`)
 	opaqueTokenRegex      = regexp.MustCompile(`^[A-Za-z0-9._~-]{32,512}$`)
+	mimeTypeRegex         = regexp.MustCompile(`^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$`)
 )
 
 // ValidateRemoteID validates standard remote ID strings.
@@ -219,6 +220,52 @@ func ValidateConversationSummary(c ConversationSummary) error {
 	return nil
 }
 
+// IsValidAttachmentKind reports whether kind is a valid MessageAttachment kind.
+func IsValidAttachmentKind(kind string) bool {
+	return kind == "image" || kind == "document" || kind == "code"
+}
+
+// ValidateMessageAttachment validates a single MessageAttachment entry.
+func ValidateMessageAttachment(a MessageAttachment) error {
+	if err := ValidateRemoteID(a.AttachmentID); err != nil {
+		return fmt.Errorf("invalid attachmentId: %w", err)
+	}
+	if !IsValidAttachmentKind(a.Kind) {
+		return fmt.Errorf("invalid attachment kind %q", a.Kind)
+	}
+	if nameLen := utf8.RuneCountInString(a.Name); nameLen < 1 || nameLen > 120 {
+		return fmt.Errorf("attachment name length %d out of bounds (1-120)", nameLen)
+	}
+	if len(a.MimeType) < 3 || len(a.MimeType) > 128 || !mimeTypeRegex.MatchString(a.MimeType) {
+		return fmt.Errorf("invalid attachment mimeType %q", a.MimeType)
+	}
+	if a.Size < 0 || a.Size > MaxAttachmentBytes {
+		return fmt.Errorf("attachment size %d out of bounds [0, %d]", a.Size, MaxAttachmentBytes)
+	}
+	return nil
+}
+
+// ValidateMediaTicketsRequest validates POST /v1/media/tickets JSON bodies.
+func (r *MediaTicketsRequest) Validate() error {
+	if err := ValidateRemoteID(r.HostID); err != nil {
+		return fmt.Errorf("invalid hostId: %w", err)
+	}
+	if len(r.AttachmentIDs) < 1 || len(r.AttachmentIDs) > MaxTicketBatchSize {
+		return fmt.Errorf("attachmentIds count %d out of bounds [1, %d]", len(r.AttachmentIDs), MaxTicketBatchSize)
+	}
+	seen := make(map[string]struct{}, len(r.AttachmentIDs))
+	for _, id := range r.AttachmentIDs {
+		if err := ValidateRemoteID(id); err != nil {
+			return fmt.Errorf("invalid attachmentId: %w", err)
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("duplicate attachmentId %q", id)
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
+}
+
 // ValidateMessageSummary validates MessageSummary fields and constraints.
 func ValidateMessageSummary(m MessageSummary) error {
 	if err := ValidateRemoteID(m.MessageID); err != nil {
@@ -232,6 +279,16 @@ func ValidateMessageSummary(m MessageSummary) error {
 	}
 	if int64(len([]byte(m.Content))) > MaxAllowedChunkBytes {
 		return fmt.Errorf("message summary content byte length %d exceeds max %d", len([]byte(m.Content)), MaxAllowedChunkBytes)
+	}
+	if m.Attachments != nil {
+		if len(m.Attachments) < 1 || len(m.Attachments) > MaxMessageAttachments {
+			return fmt.Errorf("message summary attachments count %d out of bounds [1, %d]", len(m.Attachments), MaxMessageAttachments)
+		}
+		for _, att := range m.Attachments {
+			if err := ValidateMessageAttachment(att); err != nil {
+				return fmt.Errorf("invalid message summary attachment: %w", err)
+			}
+		}
 	}
 	if err := ValidateTimestamp(m.CreatedAt); err != nil {
 		return fmt.Errorf("invalid message summary createdAt: %w", err)
@@ -576,9 +633,37 @@ func unmarshalMessageSummary(data []byte) (*MessageSummary, error) {
 	if rawRunID, ok := raw["runId"]; ok && string(rawRunID) == "null" {
 		return nil, errors.New("message summary runId must not be null")
 	}
+	if rawAttachments, ok := raw["attachments"]; ok {
+		if string(rawAttachments) == "null" {
+			return nil, errors.New("message summary attachments must not be null")
+		}
+		var attRawList []json.RawMessage
+		if err := unmarshalStrict(rawAttachments, &attRawList); err != nil {
+			return nil, fmt.Errorf("invalid message summary attachments: %w", err)
+		}
+		for _, elem := range attRawList {
+			var attMap map[string]json.RawMessage
+			if err := unmarshalStrict(elem, &attMap); err != nil || attMap == nil {
+				return nil, errors.New("message summary attachment must be a JSON object")
+			}
+			for _, req := range []string{"attachmentId", "kind", "name", "mimeType", "size"} {
+				v, present := attMap[req]
+				if !present || string(v) == "null" {
+					return nil, fmt.Errorf("message summary attachment field %q missing or null", req)
+				}
+			}
+			for k := range attMap {
+				switch k {
+				case "attachmentId", "kind", "name", "mimeType", "size":
+				default:
+					return nil, fmt.Errorf("unknown field %q in message summary attachment", k)
+				}
+			}
+		}
+	}
 	for k := range raw {
 		switch k {
-		case "messageId", "conversationId", "role", "content", "truncated", "createdAt", "runId":
+		case "messageId", "conversationId", "role", "content", "truncated", "attachments", "createdAt", "runId":
 			// allowed
 		default:
 			return nil, fmt.Errorf("unknown field %q in message summary", k)

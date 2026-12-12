@@ -234,16 +234,17 @@ describe("templates have no HTML or scheme execution surface", () => {
 
   test("the chat composer swaps send for stop behind the write gate", () => {
     const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
-    for (const token of ["<textarea", "终端", "terminal", "<web-view", "<rich-text"]) {
+    for (const token of ["终端", "terminal", "<web-view", "<rich-text"]) {
       assert.ok(!wxml.includes(token), `chat.wxml 不得包含 ${token}`);
     }
     const composer = wxml.match(/<view class="composer" wx:if="\{\{canSend\}\}">([\s\S]*?)<\/view>/)?.[1];
     assert.ok(composer);
-    assert.match(composer, /<input\s[^>]*type="text"/);
+    assert.match(composer, /<textarea\s[^>]*auto-height="\{\{!composerScrollable\}\}"[^>]*confirm-type="send"[^>]*bindconfirm="onSend"/);
     assert.doesNotMatch(composer, /onOpenModelPicker/);
     assert.match(composer, /<button\s[^>]*wx:if="\{\{activeRun.isRunning\}\}"[^>]*disabled="\{\{!activeRun.canStop\}\}"[^>]*bindtap="onStopRun"/);
-    assert.match(composer, /<button\s[^>]*wx:else[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
-    assert.equal((wxml.match(/<input\b/g) ?? []).length, 1);
+    assert.match(composer, /<button\s[^>]*wx:elif="\{\{draftAttachments\.length\}\}"[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
+    assert.equal((wxml.match(/<textarea\b/g) ?? []).length, 1);
+    assert.equal((wxml.match(/<input\b/g) ?? []).length, 0);
     assert.equal((wxml.match(/bindtap="onSend"/g) ?? []).length, 1);
     assert.equal((wxml.match(/bindtap="onStopRun"/g) ?? []).length, 1);
     assert.ok(wxml.includes("加载更早消息"));

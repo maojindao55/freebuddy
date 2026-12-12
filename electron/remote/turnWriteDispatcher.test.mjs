@@ -327,3 +327,56 @@ test("createReadonlyRemoteHost routes all 4 M5 writes when writeDispatcher is at
   assert.equal(sent[0].payload.error.code, "method_not_allowed");
   assert.equal(typeof ReadOnlyRemoteService.prototype.enableDevelopmentWrites, "function");
 });
+
+test("TurnWriteDispatcher passes attachmentIds to coordinator and maps attachment_not_found to not_found", async (t) => {
+  const database = new Database(":memory:");
+  installHostIdempotencySchema(database);
+  t.after(() => database.close());
+
+  const { runs, stops, resolved, messages } = setupCoordinator();
+  void stops; void resolved;
+  const startedArgs = [];
+  const coordinatorWithAttachments = {
+    activeRuns: () => [],
+    pendingDecisions: () => [],
+    getRunContext: () => ({ conversationId: conversation.id, agentId: member.id, workspaceRoots: ["/workspace/demo-repo"], lastEmittedItems: [] }),
+    getDecisionSummary: () => undefined,
+    wasStopped: () => false,
+    getRunConversationId: () => conversation.id,
+    start(convId, content, sink, attachmentIds) {
+      startedArgs.push({ convId, content, attachmentIds });
+      if (attachmentIds?.includes("att_missing")) {
+        throw new Error("attachment_not_found");
+      }
+      runs.push({ sink });
+      messages.push({ id: "msg_att_u", role: "user", content });
+      return { conversationId: convId, messageId: "msg_att_u", runId: "run_att_1" };
+    }
+  };
+  const dispatch = createTurnWriteDispatcher({
+    database,
+    hostId: HOST_ID,
+    authenticatedAdminId: ADMIN_ID,
+    coordinator: coordinatorWithAttachments,
+    notifyMessagesChanged: () => {},
+    notifyConversationsChanged: () => {}
+  });
+
+  const missingRes = await dispatch(
+    requestFrame("conversation.send", { conversationId: conversation.id, content: "", attachmentIds: ["att_missing"] }, "idem_send_att_miss_000001"),
+    () => {}
+  );
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.error.code, "not_found");
+
+  const okRes = await dispatch(
+    requestFrame("conversation.send", { conversationId: conversation.id, content: "", attachmentIds: ["att_valid_01"] }, "idem_send_att_ok_0000001"),
+    () => {}
+  );
+  assert.equal(okRes.ok, true);
+  assert.deepEqual(startedArgs[1], {
+    convId: conversation.id,
+    content: "",
+    attachmentIds: ["att_valid_01"]
+  });
+});

@@ -18,13 +18,16 @@ import type { RunStoreState, TrackedDecision, TrackedRun } from "../stores/runSt
 import type {
   AgentPresentation,
   AgentSummary,
+  AttachmentKind,
   ConversationUnreadKind,
+  MessageAttachment,
   MessageSummary,
   ProjectSummary,
   RemoteId
 } from "../protocol/remote.generated";
+import { MAX_MESSAGE_ATTACHMENTS } from "../protocol/remote.generated";
 import type { ConnectionStatus } from "../services/relaySocket";
-import type { SendPhase, SendState } from "../services/sendFlow";
+import type { DraftAttachmentItem, SendPhase, SendState } from "../services/sendFlow";
 import type { DecisionActionState, StopActionState } from "../services/actionFlow";
 import { compareConversationsByActivity, conversationActivityTimestamp } from "../utils/order";
 import { formatClock, formatConversationClock, previewText, shortId, type Tone } from "../utils/view";
@@ -904,6 +907,28 @@ interface ChatAgentView {
   readonly iconSrc: string;
 }
 
+export interface ChatMessageAttachmentView {
+  readonly attachmentId: string;
+  readonly kind: AttachmentKind;
+  readonly isImage: boolean;
+  readonly name: string;
+  readonly sizeLabel: string;
+  readonly badgeLabel: string;
+  readonly mediaUrl: string;
+  readonly renderUrl: string;
+  readonly loadFailed: boolean;
+}
+
+export interface ChatDraftAttachmentView {
+  readonly localId: string;
+  readonly name: string;
+  readonly sizeLabel: string;
+  readonly isImage: boolean;
+  readonly previewUrl: string;
+  readonly status: "uploading" | "ready" | "error";
+  readonly statusLabel: string;
+}
+
 export interface ChatMessageView {
   readonly id: string;
   readonly renderKey: string;
@@ -913,6 +938,10 @@ export interface ChatMessageView {
   readonly agent?: ChatAgentView;
   readonly text: string;
   readonly blocks: readonly MarkdownBlock[];
+  readonly attachments: readonly ChatMessageAttachmentView[];
+  readonly imageAttachments?: readonly ChatMessageAttachmentView[];
+  readonly fileAttachments?: readonly ChatMessageAttachmentView[];
+  readonly hasBubble?: boolean;
   readonly running?: boolean;
   readonly waiting?: boolean;
   readonly truncated: boolean;
@@ -940,6 +969,10 @@ export interface ChatView {
   readonly readonlyNotice: string;
   /** True only when the local-DEV write gate, an online socket and a selected host all agree. */
   readonly canSend: boolean;
+  /** True when the user can attach additional images or files to the current draft. */
+  readonly canAttach: boolean;
+  /** Draft attachments staged before sending. */
+  readonly draftAttachments: readonly ChatDraftAttachmentView[];
   /** The current plain-text draft, owned by the App so it survives page navigation. */
   readonly draft: string;
   /** The one supported write's phase, or null when nothing has been typed or sent. */
@@ -993,12 +1026,15 @@ export interface ChatRuntimeContext {
   readonly expandedMessageIds?: ReadonlySet<string>;
   readonly isWechatAdmin?: boolean;
   readonly isDemo?: boolean;
+  readonly resolveMediaUrl?: (attachmentId: RemoteId) => string;
+  readonly resolveImagePreview?: (attachmentId: RemoteId) => { readonly src: string; readonly failed: boolean };
 }
 
 export interface ChatSendContext {
   readonly enabled: boolean;
   readonly draft: string;
   readonly state: SendState | null;
+  readonly draftAttachments?: readonly DraftAttachmentItem[];
 }
 
 /**
@@ -1117,8 +1153,100 @@ export function roleLabelOf(role: MessageSummary["role"]): string {
   }
 }
 
-export const DEV_SEND_NOTICE = "本地 DEV 直连：可发送纯文本；消息与运行结果以服务端为准。";
-export const ADMIN_CHAT_NOTICE = "微信管理员控制：可发送纯文本、停止运行并响应审批；结果以主机确认为准。";
+export const DEV_SEND_NOTICE = "本地 DEV 直连：可发送消息、图片与文件；运行结果以服务端为准。";
+export const ADMIN_CHAT_NOTICE = "微信管理员控制：可发送消息、图片与文件，停止运行并响应审批；结果以主机确认为准。";
+
+function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function attachmentExtensionOf(name: string): string {
+  const base = name.replace(/\\/g, "/").split("/").pop() ?? name;
+  const idx = base.lastIndexOf(".");
+  if (idx <= 0 || idx === base.length - 1) return "";
+  return base.slice(idx + 1).toLowerCase();
+}
+
+function isImageExtensionOrMime(name: string, mimeType?: string): boolean {
+  if (mimeType && mimeType.toLowerCase().startsWith("image/")) return true;
+  const ext = attachmentExtensionOf(name);
+  return ext === "png" || ext === "jpg" || ext === "jpeg" || ext === "webp" || ext === "gif" || ext === "bmp" || ext === "svg";
+}
+
+const MAX_MARKDOWN_CACHE_ENTRIES = 256;
+const markdownBlockCache = new Map<string, readonly MarkdownBlock[]>();
+
+function parseMarkdownCached(text: string): readonly MarkdownBlock[] {
+  if (!text) return [];
+  const cached = markdownBlockCache.get(text);
+  if (cached !== undefined) {
+    markdownBlockCache.delete(text);
+    markdownBlockCache.set(text, cached);
+    return cached;
+  }
+  const parsed = parseMarkdown(text);
+  markdownBlockCache.set(text, parsed);
+  while (markdownBlockCache.size > MAX_MARKDOWN_CACHE_ENTRIES) {
+    const oldest = markdownBlockCache.keys().next().value;
+    if (oldest === undefined) break;
+    markdownBlockCache.delete(oldest);
+  }
+  return parsed;
+}
+
+function buildMessageAttachmentViews(
+  attachments: readonly MessageAttachment[] | undefined,
+  resolveMediaUrl?: (attachmentId: RemoteId) => string,
+  resolveImagePreview?: (attachmentId: RemoteId) => { readonly src: string; readonly failed: boolean }
+): readonly ChatMessageAttachmentView[] {
+  if (!attachments || attachments.length === 0) return [];
+  return attachments.map((att) => {
+    const ext = attachmentExtensionOf(att.name).toUpperCase();
+    const badgeLabel = ext && ext.length <= 4 ? ext : att.kind === "code" ? "CODE" : "FILE";
+    const mediaUrl = resolveMediaUrl ? resolveMediaUrl(att.attachmentId) : "";
+    const preview = att.kind === "image" && resolveImagePreview
+      ? resolveImagePreview(att.attachmentId)
+      : { src: mediaUrl, failed: false };
+    return {
+      attachmentId: att.attachmentId,
+      kind: att.kind,
+      isImage: att.kind === "image",
+      name: renderMessageText(att.name, 120) || "附件",
+      sizeLabel: formatAttachmentSize(att.size),
+      badgeLabel,
+      mediaUrl,
+      renderUrl: preview.src,
+      loadFailed: preview.failed
+    };
+  });
+}
+
+function buildDraftAttachmentViews(items: readonly DraftAttachmentItem[] | undefined): readonly ChatDraftAttachmentView[] {
+  if (!items || items.length === 0) return [];
+  return items.map((item) => {
+    const isImage = item.attachment
+      ? item.attachment.kind === "image"
+      : isImageExtensionOrMime(item.name, item.mimeType);
+    const statusLabel =
+      item.status === "uploading"
+        ? "上传中…"
+        : item.status === "error"
+          ? renderMessageText(item.errorMessage, 60) || "上传失败"
+          : formatAttachmentSize(item.size);
+    return {
+      localId: item.localId,
+      name: renderMessageText(item.name, 120) || "附件",
+      sizeLabel: formatAttachmentSize(item.size),
+      isImage,
+      previewUrl: isImage ? item.localPath : "",
+      status: item.status,
+      statusLabel
+    };
+  });
+}
 
 function runStatusLabel(status: TrackedRun["status"]): string {
   switch (status) {
@@ -1257,11 +1385,14 @@ export function buildChatView(
       run.items.some(item => item.kind === "text" && item.role === "assistant" && item.messageId === message.messageId))
   );
   const storedText = renderMessageText(storedReply?.content);
-  const hasStoredReply = storedText.trim().length > 0 || storedReply?.truncated === true;
-  const liveText = run && (run.status === "running" || !hasStoredReply) ? streamedReplyText(run) : "";
+  const hasStoredText = storedText.trim().length > 0 || storedReply?.truncated === true;
+  // A reply that consists only of agent-generated images is still a stored reply.
+  const hasStoredAttachments = (storedReply?.attachments?.length ?? 0) > 0;
+  const hasStoredReply = hasStoredText || hasStoredAttachments;
+  const liveText = run && (run.status === "running" || !hasStoredText) ? streamedReplyText(run) : "";
   // On reconnect the stream may contain only a suffix. Keep the stored prefix unless the
   // stream clearly extends it. The run ID, not the text, determines which bubble to update.
-  const replyText = !hasStoredReply || liveText.startsWith(storedText) ? liveText : storedText;
+  const replyText = !hasStoredText || liveText.startsWith(storedText) ? liveText : storedText;
   const waitingForReply = run?.status === "running" && !hasStoredReply && !replyText.trim();
   const waitingForStart = run?.status !== "running" && send?.state?.phase === "sending" &&
     (run?.runId ?? null) === send.state.previousRunId;
@@ -1275,11 +1406,16 @@ export function buildChatView(
 
   const preparedItems = thread.items.map((message) => {
     const cleanFull = message === storedReply ? replyCleanFull : cleanMessageText(message.content);
+    const attachments = buildMessageAttachmentViews(
+      message.attachments,
+      runtime?.resolveMediaUrl,
+      runtime?.resolveImagePreview
+    );
     const waiting = message === storedReply && waitingForReply;
     const truncated = message.truncated === true;
     const isRunning = message === storedReply && run?.status === "running";
-    const visible = !(message.role === "assistant" && !waiting && !truncated && !cleanFull.trim());
-    return { message, cleanFull, waiting, truncated, isRunning, visible };
+    const visible = !(message.role === "assistant" && !waiting && !truncated && !cleanFull.trim() && attachments.length === 0);
+    return { message, cleanFull, attachments, waiting, truncated, isRunning, visible };
   });
   let lastVisibleIndex = -1;
   for (let i = preparedItems.length - 1; i >= 0; i -= 1) {
@@ -1293,7 +1429,7 @@ export function buildChatView(
   const claimedRunKeys = new Set<string>();
   const messages: ChatMessageView[] = [];
   for (let idx = 0; idx < preparedItems.length; idx += 1) {
-    const { message, cleanFull, waiting, truncated, isRunning, visible } = preparedItems[idx];
+    const { message, cleanFull, attachments, waiting, truncated, isRunning, visible } = preparedItems[idx];
     if (!visible) {
       continue;
     }
@@ -1352,6 +1488,16 @@ export function buildChatView(
         renderKey = candidate;
       }
     }
+    const imageAttachments = attachments.filter((att) => att.isImage);
+    const fileAttachments = attachments.filter((att) => !att.isImage);
+    const hasBubble = Boolean(
+      waiting ||
+      text.trim().length > 0 ||
+      fileAttachments.length > 0 ||
+      truncated ||
+      expandable ||
+      clippedByClient
+    );
     messages.push({
       id: message.messageId,
       renderKey,
@@ -1360,7 +1506,11 @@ export function buildChatView(
       roleLabel: agent?.name ?? roleLabelOf(message.role),
       ...(agent ? { agent } : {}),
       text,
-      blocks: parseMarkdown(text),
+      blocks: parseMarkdownCached(text),
+      attachments,
+      imageAttachments,
+      fileAttachments,
+      hasBubble,
       running: isRunning,
       waiting,
       truncated,
@@ -1383,7 +1533,11 @@ export function buildChatView(
       roleLabel: agent.name,
       agent,
       text: replyText,
-      blocks: parseMarkdown(replyText),
+      blocks: parseMarkdownCached(replyText),
+      attachments: [],
+      imageAttachments: [],
+      fileAttachments: [],
+      hasBubble: true,
       running: run.status === "running",
       waiting: waitingForReply,
       truncated: false,
@@ -1406,6 +1560,10 @@ export function buildChatView(
       agent,
       text: "",
       blocks: [],
+      attachments: [],
+      imageAttachments: [],
+      fileAttachments: [],
+      hasBubble: true,
       running: true,
       waiting: true,
       truncated: false,
@@ -1419,6 +1577,13 @@ export function buildChatView(
   const activeRun = run && runtime
     ? buildRunView(run, runtime.stopState, writable, replyMessageId, !hasStoredReply && replyText.length > 0, waitingForReply)
     : null;
+  const rawDraftAttachments = send?.draftAttachments ?? [];
+  const draftAttachments = buildDraftAttachmentViews(rawDraftAttachments);
+  const sendLocked =
+    send?.state?.phase === "sending" || send?.state?.phase === "unknown";
+  const hasAttachmentPending = rawDraftAttachments.some((item) => item.status !== "ready");
+  const hasReadyAttachment = rawDraftAttachments.some((item) => item.status === "ready");
+  const hasDraftText = (send?.draft ?? "").trim().length > 0;
 
   return {
     banner,
@@ -1438,6 +1603,12 @@ export function buildChatView(
       ? (isDemo ? DEMO_CHAT_NOTICE : isAdmin ? ADMIN_CHAT_NOTICE : DEV_SEND_NOTICE)
       : READ_ONLY_NOTICE,
     canSend: send?.enabled === true,
+    canAttach:
+      writable &&
+      run?.status !== "running" &&
+      !sendLocked &&
+      rawDraftAttachments.length < MAX_MESSAGE_ATTACHMENTS,
+    draftAttachments,
     // Plain text only: the draft is bound as text, never interpreted as markup or a scheme.
     draft: send?.draft ?? "",
     sendPhase: send?.state?.phase ?? null,
@@ -1445,9 +1616,9 @@ export function buildChatView(
     canSubmit:
       send?.enabled === true &&
       run?.status !== "running" &&
-      (send.state?.phase === undefined ||
-        (send.state.phase !== "sending" && send.state.phase !== "unknown")) &&
-      (send.draft ?? "").trim().length > 0,
+      !sendLocked &&
+      !hasAttachmentPending &&
+      (hasDraftText || hasReadyAttachment),
     modeLabel: send?.enabled === true && !isAdmin ? (isDemo ? "演示模式" : "本地 DEV") : "",
     activeRun,
     decisions: runtime === undefined ? [] : buildDecisionViews(runtime, writable)

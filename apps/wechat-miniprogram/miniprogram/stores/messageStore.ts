@@ -142,7 +142,8 @@ export function createMessageStore(): MessageStore {
           merged.push(candidate);
         } else if (
           isNewerTimestamp(candidate.createdAt, merged[index].createdAt) ||
-          (merged[index].content.length === 0 && candidate.content.length > 0)
+          (merged[index].content.length === 0 && candidate.content.length > 0) ||
+          ((merged[index].attachments?.length ?? 0) === 0 && (candidate.attachments?.length ?? 0) > 0)
         ) {
           // A message we already hold came back from a page. `message.updated` is the live,
           // authoritative channel and `createdAt` never changes for an existing message, so the

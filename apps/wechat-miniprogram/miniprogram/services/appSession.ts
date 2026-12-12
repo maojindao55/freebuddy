@@ -45,9 +45,11 @@ import { createDefaultScheduler, nextIdFactory, type IdFactory, type Scheduler }
 import { createDevConnectController, type DevConnectController } from "./devConnect";
 import { createWechatEntropy, type SecureEntropy } from "./writeRpc";
 import { createAuthSession, type AuthSession } from "./authSession";
+import { createAttachmentClient, type AttachmentClient } from "./attachmentClient";
 import { createOperatorTokenSession, getOperatorTokenSession, type OperatorTokenSession } from "./adminSession";
 import { createDevDesktopAuth } from "./devDesktopSession";
 import {
+  createDemoAttachmentClient,
   createDemoAuth,
   createDemoEntropy,
   createDemoSandboxHost,
@@ -93,6 +95,8 @@ export interface AppSessionOptions {
   readonly createSocket?: (url: string) => SocketTaskLike;
   /** Optional write-entropy seam (used by the local in-memory Demo Sandbox). */
   readonly entropy?: SecureEntropy;
+  /** Optional attachment client override (used by Demo Sandbox or tests). */
+  readonly attachments?: AttachmentClient;
 }
 
 export interface AppSession {
@@ -173,6 +177,13 @@ export function createAppSession(options: AppSessionOptions): AppSession {
       tokenSession: devTokenSession,
       // The transport never learns where a token came from: it asks this credential.
       credential: auth.credential,
+      attachments:
+        options.attachments ??
+        createAttachmentClient({
+          api,
+          httpBaseUrl: auth.httpBaseUrl,
+          credential: auth.credential
+        }),
       hostTarget,
       lockHostId: options.lockTarget === true,
       // The legacy DEV panel can send only through the explicitly selected send fixture.
@@ -495,6 +506,7 @@ export function activateDemoSession(): AppSession {
     resumeStorage: createMemoryResumeCursorStorage(),
     createSocket: (url) => host.createSocket(url),
     entropy: createDemoEntropy(api),
+    attachments: createDemoAttachmentClient(api, host),
     canWrite: () => true,
     lockTarget: true,
     lockedHostId: DEMO_HOST_ID

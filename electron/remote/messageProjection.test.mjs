@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, mkdtempSync, utimesSync, writeFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -9,6 +10,7 @@ import { MAX_FRAME_BYTES } from "@freebuddy/protocol/remote";
 import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
 import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
 import { projectMessageContent, SnapshotService } from "../../dist-electron/remote/snapshotService.js";
+import { RemoteAttachmentService } from "../../dist-electron/remote/attachmentService.js";
 import { createTurnWriteDispatcher } from "../../dist-electron/remote/turnWriteDispatcher.js";
 import { appendMessage, bindConversationReadNotifier, createConversation } from "../../dist-electron/cli/conversations.js";
 import { insertTask } from "../../dist-electron/cli/runtimeShared.js";
@@ -739,4 +741,384 @@ test("message.list paginates newest-first with stable keyset cursors across conc
     database.close();
     setDbForTest(null);
   }
+});
+
+test("SnapshotService projects user attachments and assistant workspace deliverables without leaking host paths, and rehydrates on cold start", async (t) => {
+  const workspaceDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-att-proj-"));
+  const outsideDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-att-out-"));
+  t.after(() => {
+    rmSync(workspaceDir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  });
+
+  const chartPath = path.join(workspaceDir, "chart.png");
+  const reportPath = path.join(workspaceDir, "summary.md");
+  const deletedPath = path.join(workspaceDir, "deleted.txt");
+  const outsideDocPath = path.join(outsideDir, "secret.txt");
+  writeFileSync(chartPath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]));
+  writeFileSync(reportPath, "# Report\n\nAll good.\n");
+  writeFileSync(deletedPath, "should not appear");
+  writeFileSync(outsideDocPath, "outside secret");
+
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  t.after(() => {
+    database.close();
+    setDbForTest(null);
+  });
+
+  const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
+  const project = createProject({ name: "Workspace", folders: [workspaceDir], primaryPath: workspaceDir });
+  createConversation({
+    id: "conv_att_proj",
+    title: "Attachment Projection",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    cwd: workspaceDir,
+    projectId: project.id,
+    ownerId: user.id
+  });
+
+  const attService = new RemoteAttachmentService({ managedDir: workspaceDir });
+  const stagedUser = attService.stageUploadedBuffer({
+    name: "upload.png",
+    mimeType: "image/png",
+    data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01])
+  });
+  const [consumedUser] = attService.consumeForSend([stagedUser.attachmentId]);
+
+  appendMessage({
+    id: "msg_att_user",
+    conversationId: "conv_att_proj",
+    role: "user",
+    status: "sent",
+    content: "",
+    attachments: [consumedUser]
+  });
+  appendMessage({
+    id: "msg_att_assistant",
+    conversationId: "conv_att_proj",
+    role: "assistant",
+    status: "done",
+    content: JSON.stringify([
+      {
+        kind: "text",
+        role: "assistant",
+        content: `Rendered ![Chart](chart.png) and wrote [Summary](${reportPath}) and tried [Outside](${outsideDocPath}).`
+      },
+      { kind: "file-edit", path: deletedPath, action: "delete" }
+    ])
+  });
+
+  const snapshots = new SnapshotService(status, () => 0, Date.now, undefined, attService);
+  const page = snapshots.messagePage("conv_att_proj");
+  assert.ok(page);
+  assert.equal(validateMessagePage(page), true, JSON.stringify(validateMessagePage.errors));
+
+  const userSummary = page.items.find(m => m.messageId === "msg_att_user");
+  assert.ok(userSummary?.attachments?.length === 1);
+  assert.equal(userSummary.attachments[0].kind, "image");
+  assert.match(userSummary.attachments[0].attachmentId, /^att_[A-Za-z0-9_-]{32}$/);
+  assert.equal(JSON.stringify(userSummary).includes(workspaceDir), false);
+
+  const assistantSummary = page.items.find(m => m.messageId === "msg_att_assistant");
+  assert.ok(assistantSummary);
+  assert.equal(JSON.stringify(assistantSummary).includes(workspaceDir), false);
+  assert.equal(JSON.stringify(assistantSummary).includes(outsideDir), false);
+  assert.deepEqual(
+    assistantSummary.attachments?.map(a => ({ kind: a.kind, name: a.name })),
+    [
+      { kind: "image", name: "Chart" },
+      { kind: "document", name: "Summary" }
+    ]
+  );
+
+  // Cold restart: a brand-new RemoteAttachmentService + SnapshotService resolves via rehydrateAttachments()
+  const coldAttService = new RemoteAttachmentService({ managedDir: workspaceDir });
+  const coldSnapshots = new SnapshotService(status, () => 0, Date.now, undefined, coldAttService);
+  assert.throws(() => coldAttService.resolveForDownload(assistantSummary.attachments[1].attachmentId));
+  const resolved = coldAttService.resolveForDownload(assistantSummary.attachments[1].attachmentId, () => {
+    coldSnapshots.rehydrateAttachments();
+  });
+  assert.equal(resolved.realPath, realpathSync(reportPath));
+  assert.equal(resolved.mimeType, "text/markdown");
+});
+
+test("SnapshotService projects Phase 2 agent-generated images (backticks, bare paths, SVG, fresh tool outputs, inline content-blocks) while excluding read_file and stale images", async (t) => {
+  const workspaceDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-gen-ws-"));
+  const managedDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-gen-managed-"));
+  const tempMediaDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-gen-tmp-"));
+  t.after(() => {
+    rmSync(workspaceDir, { recursive: true, force: true });
+    rmSync(managedDir, { recursive: true, force: true });
+    rmSync(tempMediaDir, { recursive: true, force: true });
+  });
+
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const makePng = (tag) => Buffer.concat([pngHeader, Buffer.from(tag, "utf8")]);
+
+  mkdirSync(path.join(workspaceDir, "charts"), { recursive: true });
+  mkdirSync(path.join(workspaceDir, "diagrams"), { recursive: true });
+
+  const backtickPngPath = path.join(workspaceDir, "charts", "revenue.png");
+  const svgPath = path.join(workspaceDir, "diagrams", "flow.svg");
+  const bareTempPlotPath = path.join(tempMediaDir, "plot.png");
+  const freshToolImgPath = path.join(tempMediaDir, "fresh_render.png");
+  const staleRepoImgPath = path.join(workspaceDir, "old_logo.png");
+
+  writeFileSync(backtickPngPath, makePng("revenue-chart"));
+  writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+  writeFileSync(bareTempPlotPath, makePng("bare-plot"));
+  writeFileSync(freshToolImgPath, makePng("fresh-tool"));
+  writeFileSync(staleRepoImgPath, makePng("stale-logo"));
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+  utimesSync(staleRepoImgPath, twoHoursAgo, twoHoursAgo);
+
+  const inlinePngBytes = makePng("inline-content-block-png");
+
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  t.after(() => {
+    database.close();
+    setDbForTest(null);
+  });
+
+  const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
+  const project = createProject({ name: "GenWorkspace", folders: [workspaceDir], primaryPath: workspaceDir });
+  createConversation({
+    id: "conv_gen_img",
+    title: "Generated Images",
+    agentId: "agent_gen",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    cwd: workspaceDir,
+    projectId: project.id,
+    ownerId: user.id
+  });
+
+  const attService = new RemoteAttachmentService({ managedDir });
+  // Simulate a fresh user-uploaded image stored in top-level managedDir
+  const stagedUser = attService.stageUploadedBuffer({
+    name: "user_photo.png",
+    mimeType: "image/png",
+    data: makePng("user-snow-photo")
+  });
+  const [userUpload] = attService.consumeForSend([stagedUser.attachmentId]);
+
+  appendMessage({
+    id: "msg_gen_asst",
+    conversationId: "conv_gen_img",
+    role: "assistant",
+    status: "done",
+    content: JSON.stringify([
+      // read_file inspecting the user's fresh upload MUST NOT re-attach it
+      {
+        kind: "tool-call",
+        id: "tc_read_1",
+        tool: "read_file",
+        toolKind: "read",
+        input: { Path: userUpload.path },
+        output: `Read image ${userUpload.path}`,
+        toolOutputs: [
+          { kind: "content-block", blockType: "image", mimeType: "image/png", data: makePng("echoed-user-photo").toString("base64") }
+        ]
+      },
+      {
+        kind: "tool-result",
+        id: "tc_read_1",
+        tool: "read_file",
+        content: `Loaded ${userUpload.path}`
+      },
+      // Non-read execute tool producing a fresh image while mentioning an old logo + user upload
+      {
+        kind: "tool-call",
+        id: "tc_exec_1",
+        tool: "run_command",
+        toolKind: "execute",
+        input: { CommandLine: `python render.py ${userUpload.path} ${staleRepoImgPath} -o ${freshToolImgPath}` },
+        output: `Wrote ${freshToolImgPath} (referenced old ${staleRepoImgPath})`
+      },
+      // File-edit creating an SVG diagram
+      {
+        kind: "file-edit",
+        path: "diagrams/flow.svg",
+        action: "create"
+      },
+      // Inline base64 content-block emitted by MCP / ACP tool
+      {
+        kind: "content-block",
+        blockType: "image",
+        mimeType: "image/png",
+        data: inlinePngBytes.toString("base64")
+      },
+      // Assistant text referencing backtick workspace-relative PNG + bare temp PNG + web URL (ignored)
+      {
+        kind: "text",
+        role: "assistant",
+        content: `已生成图表 \`charts/revenue.png\` 和 ${bareTempPlotPath}（参考 https://example.com/tmp/ignore.png）。`
+      }
+    ])
+  });
+
+  const snapshots = new SnapshotService(status, () => 0, Date.now, undefined, attService);
+  const page = snapshots.messagePage("conv_gen_img");
+  assert.ok(page);
+  assert.equal(validateMessagePage(page), true, JSON.stringify(validateMessagePage.errors));
+
+  const asst = page.items.find(m => m.messageId === "msg_gen_asst");
+  assert.ok(asst);
+  // Zero host path leakage in projected text or attachment metadata
+  assert.equal(JSON.stringify(asst).includes(workspaceDir), false);
+  assert.equal(JSON.stringify(asst).includes(managedDir), false);
+  assert.equal(JSON.stringify(asst).includes(tempMediaDir), false);
+  assert.match(asst.content, /\[local-path\]/);
+
+  const attachments = asst.attachments ?? [];
+  assert.equal(attachments.length, 5, JSON.stringify(attachments));
+  assert.equal(attachments.every(a => a.kind === "image"), true);
+
+  // Verify the exact 5 expected files were projected (excluding userUpload & staleRepoImgPath)
+  const resolvedPaths = new Set(attachments.map(a => attService.resolveForDownload(a.attachmentId).realPath));
+  assert.equal(resolvedPaths.has(realpathSync(backtickPngPath)), true);
+  assert.equal(resolvedPaths.has(realpathSync(svgPath)), true);
+  assert.equal(resolvedPaths.has(realpathSync(bareTempPlotPath)), true);
+  assert.equal(resolvedPaths.has(realpathSync(freshToolImgPath)), true);
+  assert.equal(resolvedPaths.has(realpathSync(userUpload.path)), false);
+  assert.equal(resolvedPaths.has(realpathSync(staleRepoImgPath)), false);
+
+  const svgAtt = attachments.find(a => a.name === "flow.svg");
+  assert.ok(svgAtt);
+  assert.equal(svgAtt.mimeType, "image/svg+xml");
+
+  const inlineAtt = attachments.find(a => a.name.startsWith("gen-") && a.name.endsWith(".png"));
+  assert.ok(inlineAtt);
+  assert.deepEqual(readFileSync(attService.resolveForDownload(inlineAtt.attachmentId).realPath), inlinePngBytes);
+});
+
+test("SnapshotService excludes code/config/log files from assistant deliverables while preserving user code uploads and md/pdf/image deliverables", async (t) => {
+  const workspaceDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-code-filter-ws-"));
+  const managedDir = mkdtempSync(path.join(os.tmpdir(), "freebuddy-code-filter-managed-"));
+  t.after(() => {
+    rmSync(workspaceDir, { recursive: true, force: true });
+    rmSync(managedDir, { recursive: true, force: true });
+  });
+
+  const wavEncoderPath = path.join(workspaceDir, "wavEncoder.ts");
+  const voiceButtonPath = path.join(workspaceDir, "VoiceInputButton.tsx");
+  const stylesPath = path.join(workspaceDir, "styles.css");
+  const zhJsonPath = path.join(workspaceDir, "zh-CN.json");
+  const debugLogPath = path.join(workspaceDir, "debug.log");
+  const notesTxtPath = path.join(workspaceDir, "notes.txt");
+  const reportMdPath = path.join(workspaceDir, "report.md");
+  const summaryPdfPath = path.join(workspaceDir, "summary.pdf");
+  const diagramSvgPath = path.join(workspaceDir, "diagram.svg");
+
+  writeFileSync(wavEncoderPath, "export function encode() {}");
+  writeFileSync(voiceButtonPath, "export const VoiceInputButton = () => null;");
+  writeFileSync(stylesPath, "body { color: #000; }");
+  writeFileSync(zhJsonPath, "{\"hello\": \"世界\"}");
+  writeFileSync(debugLogPath, "ok\n");
+  writeFileSync(notesTxtPath, "internal notes");
+  writeFileSync(reportMdPath, "# Report\n\nSummary.\n");
+  writeFileSync(summaryPdfPath, "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n");
+  writeFileSync(diagramSvgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>');
+
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  t.after(() => {
+    database.close();
+    setDbForTest(null);
+  });
+
+  const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
+  const project = createProject({ name: "CodeFilter", folders: [workspaceDir], primaryPath: workspaceDir });
+  createConversation({
+    id: "conv_code_filter",
+    title: "Code Filter",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    cwd: workspaceDir,
+    projectId: project.id,
+    ownerId: user.id
+  });
+
+  const attService = new RemoteAttachmentService({ managedDir });
+  const stagedUserCode = attService.stageUploadedBuffer({
+    name: "app.ts",
+    mimeType: "application/octet-stream",
+    data: Buffer.from("console.log('hi');", "utf8")
+  });
+  const stagedUserJson = attService.stageUploadedBuffer({
+    name: "zh-CN.json",
+    mimeType: "application/json",
+    data: Buffer.from("{\"k\":1}", "utf8")
+  });
+  const consumedUserAtts = attService.consumeForSend([stagedUserCode.attachmentId, stagedUserJson.attachmentId]);
+
+  appendMessage({
+    id: "msg_user_code",
+    conversationId: "conv_code_filter",
+    role: "user",
+    status: "sent",
+    content: "Please check these",
+    attachments: consumedUserAtts
+  });
+
+  appendMessage({
+    id: "msg_asst_code_and_deliverables",
+    conversationId: "conv_code_filter",
+    role: "assistant",
+    status: "done",
+    content: JSON.stringify([
+      { kind: "file-edit", path: wavEncoderPath, action: "update" },
+      { kind: "file-edit", path: voiceButtonPath, action: "create" },
+      { kind: "file-edit", path: stylesPath, action: "update" },
+      { kind: "file-edit", path: zhJsonPath, action: "update" },
+      { kind: "file-edit", path: debugLogPath, action: "create" },
+      { kind: "file-edit", path: notesTxtPath, action: "create" },
+      { kind: "file-edit", path: reportMdPath, action: "create" },
+      { kind: "file-edit", path: summaryPdfPath, action: "create" },
+      { kind: "file-edit", path: diagramSvgPath, action: "create" },
+      {
+        kind: "text",
+        role: "assistant",
+        content: [
+          `Updated [wavEncoder.ts](${wavEncoderPath}), [VoiceInputButton.tsx](${voiceButtonPath}),`,
+          `[styles.css](${stylesPath}), [zh-CN.json](${zhJsonPath}), [debug.log](${debugLogPath}), [notes.txt](${notesTxtPath}).`,
+          `Deliverables: [report.md](${reportMdPath}), [summary.pdf](${summaryPdfPath}), [diagram.svg](${diagramSvgPath}).`
+        ].join("\n")
+      }
+    ])
+  });
+
+  const snapshots = new SnapshotService(status, () => 0, Date.now, undefined, attService);
+  const page = snapshots.messagePage("conv_code_filter");
+  assert.ok(page);
+  assert.equal(validateMessagePage(page), true, JSON.stringify(validateMessagePage.errors));
+
+  const userSummary = page.items.find(m => m.messageId === "msg_user_code");
+  assert.ok(userSummary);
+  assert.deepEqual(
+    userSummary.attachments?.map(a => ({ kind: a.kind, name: a.name })),
+    [
+      { kind: "code", name: "app.ts" },
+      { kind: "document", name: "zh-CN.json" }
+    ]
+  );
+
+  const asstSummary = page.items.find(m => m.messageId === "msg_asst_code_and_deliverables");
+  assert.ok(asstSummary);
+  assert.deepEqual(
+    asstSummary.attachments?.map(a => ({ kind: a.kind, name: a.name })),
+    [
+      { kind: "document", name: "report.md" },
+      { kind: "document", name: "summary.pdf" },
+      { kind: "image", name: "diagram.svg" }
+    ]
+  );
 });

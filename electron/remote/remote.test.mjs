@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import { createPrivateKey, createPublicKey, verify } from "node:crypto";
@@ -8,6 +11,10 @@ import {
   RemoteCredentialsUnavailableError,
   RelayClient,
   ReadOnlyRemoteService,
+  RemoteAttachmentInvalidError,
+  RemoteAttachmentNotFoundError,
+  RemoteAttachmentService,
+  parseSvgDimensions,
   HostStatusPublisher,
   buildHostStatusChangedFrame,
   cancelPairing,
@@ -1133,4 +1140,390 @@ test("paired read-only service publishes host.status.changed with displayName on
   assert.equal(statusEvent.payload.data.hostId, credentials.hostId);
   assert.equal(statusEvent.payload.data.displayName, "mac-book-dev");
   service.disable();
+});
+
+test("RelayClient advertises att1 capability and replies method_not_allowed to unknown post-auth RPC without closing", () => {
+  const keys = JSON.parse(fs.readFileSync("protocol/remote/v1/fixtures/signing/keys.json", "utf8"));
+  const credentials = {
+    hostId: "host_att_cap_01",
+    keyId: "key_att_cap_01",
+    publicKey: keys.publicKeyRawBase64url,
+    encryptedPrivateKey: Buffer.from(keys.privateKeyPkcs8DerBase64).toString("base64")
+  };
+  let capturedHeaders;
+  const socket = new FakeSocket();
+  const client = new RelayClient({
+    endpoint: "wss://relay.example/v1/ws/host",
+    enabled: true,
+    trustedHostId: credentials.hostId,
+    webSocketFactory: (_url, wsOpts) => {
+      capturedHeaders = wsOpts.headers;
+      return socket;
+    },
+    onChallenge: challenge => ({
+      v: 1,
+      type: "host.auth",
+      id: "msg_auth_att",
+      hostId: credentials.hostId,
+      sentAt: challenge.issuedAt,
+      payload: {
+        hostId: credentials.hostId,
+        keyId: credentials.keyId,
+        publicKey: credentials.publicKey,
+        signature: "b",
+        clientVersion: "0.9.10+att1",
+        protocolVersion: 1
+      }
+    })
+  });
+  client.start();
+  assert.equal(capturedHeaders?.["X-FreeBuddy-Capabilities"], "att1");
+  socket.emit("open");
+  const now = new Date().toISOString();
+  socket.emit("message", Buffer.from(JSON.stringify({
+    v: 1, type: "challenge", id: "msg_ch", sentAt: now,
+    payload: { connectionId: "conn_att", challenge: "a".repeat(43), issuedAt: now, expiresAt: new Date(Date.now() + 60_000).toISOString() }
+  })));
+  socket.emit("message", Buffer.from(JSON.stringify({
+    v: 1, type: "auth.ok", id: "msg_ok", sentAt: now,
+    payload: {
+      connectionId: "conn_att", role: "host", hostId: credentials.hostId, serverTime: now,
+      limits: { maxFrameBytes: 262144, maxChunkBytes: 32768, maxConcurrentRpcs: 8, rpcReadTimeoutMs: 15000, rpcWriteTimeoutMs: 30000, heartbeatIntervalMs: 30000, challengeTtlMs: 60000 }
+    }
+  })));
+  assert.equal(client.getStatus().state, "online");
+
+  // Unknown future RPC method after auth must receive method_not_allowed rpc.response instead of failClosed
+  socket.emit("message", Buffer.from(JSON.stringify({
+    v: 1, type: "rpc.request", id: "req_future_1", hostId: credentials.hostId, sentAt: now,
+    payload: { method: "future.method", params: {} }
+  })));
+  assert.equal(client.getStatus().state, "online");
+  const resp = socket.sent.find(f => f.type === "rpc.response" && f.payload?.requestId === "req_future_1");
+  assert.ok(resp);
+  assert.equal(resp.payload.ok, false);
+  assert.equal(resp.payload.error.code, "method_not_allowed");
+  client.stop();
+});
+
+test("RemoteAttachmentService streams upload and download transfers over Relay transfer endpoints", async (t) => {
+  const managedDir = fs.mkdtempSync(path.join(os.tmpdir(), "freebuddy-att-svc-"));
+  t.after(() => fs.rmSync(managedDir, { recursive: true, force: true }));
+  const service = new RemoteAttachmentService({ managedDir });
+
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02]);
+  let receivedDownload = { bytes: Buffer.alloc(0), headers: {} };
+
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/v1/transfers/upload") {
+      assert.equal(req.headers["x-transfer-id"], "xfer_up_1");
+      assert.equal(req.headers["x-transfer-token"], "tok_up_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(pngBytes);
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/transfers/download") {
+      assert.equal(req.headers["x-transfer-id"], "xfer_down_1");
+      assert.equal(req.headers["x-transfer-token"], "tok_down_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+      const chunks = [];
+      req.on("data", chunk => chunks.push(chunk));
+      req.on("end", () => {
+        receivedDownload = { bytes: Buffer.concat(chunks), headers: req.headers };
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const port = server.address().port;
+  const endpoint = `ws://127.0.0.1:${port}/v1/ws/host`;
+
+  const uploadRes = await service.executeAttachmentTransfer({
+    relayEndpoint: endpoint,
+    development: true,
+    params: {
+      direction: "upload",
+      transferId: "xfer_up_1",
+      transferToken: "tok_up_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      name: "photo.png",
+      mimeType: "image/png",
+      declaredSize: pngBytes.byteLength
+    }
+  });
+  assert.equal(uploadRes.direction, "upload");
+  assert.equal(uploadRes.attachment.kind, "image");
+  assert.equal(uploadRes.attachment.mimeType, "image/png");
+  assert.equal(uploadRes.attachment.size, pngBytes.byteLength);
+
+  const downRes = await service.executeAttachmentTransfer({
+    relayEndpoint: endpoint,
+    development: true,
+    params: {
+      direction: "download",
+      transferId: "xfer_down_1",
+      transferToken: "tok_down_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      attachmentId: uploadRes.attachment.attachmentId
+    }
+  });
+  assert.deepEqual(downRes, { direction: "download", streamed: true });
+  assert.deepEqual(receivedDownload.bytes, pngBytes);
+  assert.equal(receivedDownload.headers["content-type"], "image/png");
+  assert.equal(receivedDownload.headers["x-content-length"], String(pngBytes.byteLength));
+
+  await assert.rejects(
+    () => service.executeAttachmentTransfer({
+      relayEndpoint: endpoint,
+      development: true,
+      params: {
+        direction: "download",
+        transferId: "xfer_down_2",
+        transferToken: "tok_down_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        attachmentId: "att_does_not_exist"
+      }
+    }),
+    RemoteAttachmentNotFoundError
+  );
+
+  assert.throws(
+    () => service.stageUploadedBuffer({ name: "fake.png", mimeType: "image/png", data: Buffer.from("not-a-png") }),
+    RemoteAttachmentInvalidError
+  );
+
+  // Remote attachment limit is 5 MiB
+  assert.throws(
+    () => service.stageUploadedBuffer({
+      name: "oversize.png",
+      mimeType: "image/png",
+      data: Buffer.concat([pngBytes, Buffer.alloc(5 * 1024 * 1024)])
+    }),
+    /5 MiB/
+  );
+
+  // Extensionless chat images and compressed PNG->JPG uploads normalize cleanly
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const normalizedPng = service.stageUploadedBuffer({
+    name: "screenshot.png",
+    mimeType: "image/png",
+    data: jpgBytes
+  });
+  assert.equal(normalizedPng.kind, "image");
+  assert.equal(normalizedPng.name, "screenshot.jpg");
+  assert.equal(normalizedPng.mimeType, "image/jpeg");
+
+  const normalizedChat = service.stageUploadedBuffer({
+    name: "mmexport171234",
+    mimeType: "application/octet-stream",
+    data: jpgBytes
+  });
+  assert.equal(normalizedChat.kind, "image");
+  assert.equal(normalizedChat.name, "mmexport171234.jpg");
+  assert.equal(normalizedChat.mimeType, "image/jpeg");
+
+  assert.throws(
+    () => service.stageUploadedBuffer({ name: "fake.pdf", mimeType: "application/octet-stream", data: jpgBytes }),
+    RemoteAttachmentInvalidError
+  );
+  assert.throws(
+    () => service.stageUploadedBuffer({ name: "photo.jpg", mimeType: "text/html", data: jpgBytes }),
+    RemoteAttachmentInvalidError
+  );
+});
+
+test("RemoteAttachmentService rasterizes SVG downloads to cached PNG for Mini Program inline display", async (t) => {
+  assert.deepEqual(
+    parseSvgDimensions('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"></svg>'),
+    { width: 1280, height: 720 }
+  );
+  assert.deepEqual(
+    parseSvgDimensions('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2560 1280"></svg>'),
+    { width: 1280, height: 640 }
+  );
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "freebuddy-svg-ws-"));
+  const managedDir = fs.mkdtempSync(path.join(os.tmpdir(), "freebuddy-svg-managed-"));
+  t.after(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(managedDir, { recursive: true, force: true });
+  });
+
+  const svgPath = path.join(workDir, "simple-anime-snow.svg");
+  fs.writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="#1b2a5e"/></svg>');
+  const renderedPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xde, 0xad, 0xbe, 0xef]);
+
+  let rasterCalls = 0;
+  const service = new RemoteAttachmentService({
+    managedDir,
+    rasterizeSvg: async () => {
+      rasterCalls += 1;
+      return { data: renderedPng, ext: "png", mimeType: "image/png" };
+    }
+  });
+
+  const projected = service.projectMessageAttachments(
+    {
+      id: "m_svg_1",
+      conversationId: "c_svg_1",
+      role: "assistant",
+      status: "done",
+      content: JSON.stringify([{ kind: "text", role: "assistant", content: svgPath }]),
+      createdAt: new Date().toISOString()
+    },
+    { cwd: workDir, workspaceRoots: [workDir] }
+  );
+  assert.equal(projected.length, 1);
+  assert.equal(projected[0].kind, "image");
+  assert.equal(projected[0].mimeType, "image/svg+xml");
+
+  const downloads = [];
+  const server = http.createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/v1/transfers/download") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        downloads.push({ headers: req.headers, bytes: Buffer.concat(chunks) });
+        res.writeHead(200);
+        res.end("ok");
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const endpoint = `ws://127.0.0.1:${port}/v1/ws/host`;
+
+  await service.executeAttachmentTransfer({
+    relayEndpoint: endpoint,
+    development: true,
+    params: {
+      direction: "download",
+      transferId: "xfer_svg_1",
+      transferToken: "tok_svg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      attachmentId: projected[0].attachmentId
+    }
+  });
+  await service.executeAttachmentTransfer({
+    relayEndpoint: endpoint,
+    development: true,
+    params: {
+      direction: "download",
+      transferId: "xfer_svg_2",
+      transferToken: "tok_svg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      attachmentId: projected[0].attachmentId
+    }
+  });
+
+  // Second download hits the SHA-256 disk cache without re-rasterizing.
+  assert.equal(rasterCalls, 1);
+  assert.equal(downloads.length, 2);
+  for (const dl of downloads) {
+    assert.equal(dl.headers["content-type"], "image/png");
+    assert.equal(dl.headers["x-file-name"], encodeURIComponent("simple-anime-snow.png"));
+    assert.deepEqual(dl.bytes, renderedPng);
+  }
+});
+
+test("RemoteAttachmentService streams cached thumbnails for variant=thumb and originals otherwise", async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-thumb-work-"));
+  const managedDir = fs.mkdtempSync(path.join(os.tmpdir(), "fb-thumb-managed-"));
+  t.after(() => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(managedDir, { recursive: true, force: true });
+  });
+
+  // > 48 KB PNG payload so thumbnailing activates
+  const bigPng = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.alloc(64 * 1024, 0x42)
+  ]);
+  const thumbJpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const imgPath = path.join(workDir, "hero.png");
+  fs.writeFileSync(imgPath, bigPng);
+
+  let thumbCalls = 0;
+  const service = new RemoteAttachmentService({
+    managedDir,
+    createThumbnail: async () => {
+      thumbCalls += 1;
+      return { data: thumbJpg, ext: "jpg", mimeType: "image/jpeg" };
+    }
+  });
+  const projected = service.projectMessageAttachments(
+    {
+      id: "m_big_png",
+      role: "assistant",
+      status: "done",
+      content: JSON.stringify([{ kind: "text", role: "assistant", content: imgPath }]),
+      createdAt: new Date().toISOString()
+    },
+    { cwd: workDir, workspaceRoots: [workDir] }
+  );
+  assert.equal(projected.length, 1);
+
+  const downloads = [];
+  const server = http.createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/v1/transfers/download") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        downloads.push({ headers: req.headers, bytes: Buffer.concat(chunks) });
+        res.writeHead(200);
+        res.end("ok");
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const endpoint = `ws://127.0.0.1:${server.address().port}/v1/ws/host`;
+
+  await service.executeAttachmentTransfer({
+    relayEndpoint: endpoint,
+    development: true,
+    params: {
+      direction: "download",
+      transferId: "xfer_thumb_1",
+      transferToken: "tok_thumb_aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      attachmentId: projected[0].attachmentId,
+      variant: "thumb"
+    }
+  });
+  await service.executeAttachmentTransfer({
+    relayEndpoint: endpoint,
+    development: true,
+    params: {
+      direction: "download",
+      transferId: "xfer_thumb_2",
+      transferToken: "tok_thumb_bbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      attachmentId: projected[0].attachmentId,
+      variant: "thumb"
+    }
+  });
+  await service.executeAttachmentTransfer({
+    relayEndpoint: endpoint,
+    development: true,
+    params: {
+      direction: "download",
+      transferId: "xfer_orig_1",
+      transferToken: "tok_orig_cccccccccccccccccccccccccccccc",
+      attachmentId: projected[0].attachmentId
+    }
+  });
+
+  assert.equal(thumbCalls, 1);
+  assert.equal(downloads.length, 3);
+  assert.equal(downloads[0].headers["content-type"], "image/jpeg");
+  assert.deepEqual(downloads[0].bytes, thumbJpg);
+  assert.equal(downloads[1].headers["content-type"], "image/jpeg");
+  assert.deepEqual(downloads[1].bytes, thumbJpg);
+  assert.equal(downloads[2].headers["content-type"], "image/png");
+  assert.deepEqual(downloads[2].bytes, bigPng);
 });

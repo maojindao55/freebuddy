@@ -15,13 +15,17 @@ import { WRITE_REMOTE_METHODS } from "@freebuddy/protocol/remote";
 
 import { ReadOnlyRemoteService } from "../../dist-electron/remote/readOnlyService.js";
 import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
+import { RemoteAttachmentService } from "../../dist-electron/remote/attachmentService.js";
 import { EventRingBuffer } from "../../dist-electron/remote/eventRingBuffer.js";
 import { SnapshotService } from "../../dist-electron/remote/snapshotService.js";
 import { createReadonlyRemoteHost } from "../../dist-electron/remote/readonlyHost.js";
+import { createRemoteTurnCoordinator } from "../../dist-electron/remote/turnCoordinator.js";
+import { createTurnWriteDispatcher } from "../../dist-electron/remote/turnWriteDispatcher.js";
 import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
 import { createUser } from "../../dist-electron/cli/users.js";
 import { createProject } from "../../dist-electron/cli/projects.js";
-import { createConversation, appendMessage } from "../../dist-electron/cli/conversations.js";
+import { createConversation, appendMessage, listMessages } from "../../dist-electron/cli/conversations.js";
+import { runAsCaller } from "../../dist-electron/cli/callerContext.js";
 import { broadcastEvent, subscribeEventBroadcaster } from "../../dist-electron/eventBus.js";
 
 function loadV1Json(relativePath) {
@@ -281,4 +285,322 @@ test("D4 ring buffer evicts by capacity, age, and cleans no subscriptions", () =
   ring.publish({ name: "conversation.updated", data: { conversationId: "d" } });
   assert.equal(ring.resume(0), null); assert.deepEqual(ring.resume(1).map(f => f.seq), [2, 3]);
   now = 20; assert.equal(ring.resume(2), null);
+});
+
+test("Desktop ReadOnlyRemoteService + RemoteAttachmentService + Go Relay: upload, turn send, deliverable projection and media download", { timeout: 60_000 }, async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "freebuddy-desktop-att-e2e-"));
+  const workspaceDir = path.join(temp, "workspace");
+  const managedDir = path.join(temp, "managed");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.mkdir(managedDir, { recursive: true });
+
+  const deliverablePath = path.join(workspaceDir, "report.pdf");
+  const pdfBytes = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\n", "utf8");
+  await fs.writeFile(deliverablePath, pdfBytes);
+
+  const database = new Database(":memory:");
+  migrate(database);
+  setDbForTest(database);
+  const { user } = createUser({ username: "owner", password: "password123", isOwner: true });
+  const project = createProject({ name: "Att Project", folders: [workspaceDir], primaryPath: workspaceDir });
+  createConversation({
+    id: "conv_att_e2e_desktop",
+    title: "Attachment E2E",
+    agentId: "agent_att_1",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    cwd: workspaceDir,
+    projectId: project.id,
+    ownerId: user.id
+  });
+
+  const relayBinary = path.join(temp, "relay");
+  const listenPort = await port();
+  const hostId = "host_att_desktop_e2e";
+  const adminToken = randomBytes(32).toString("base64url");
+  const hostToken = randomBytes(32).toString("base64url");
+  const built = spawnSync("go", ["build", "-o", relayBinary, "./cmd/relay"], { cwd: "services/remote-relay", encoding: "utf8" });
+  assert.equal(built.status, 0, built.stderr || built.stdout);
+  const relay = spawn(relayBinary, [], {
+    env: {
+      ...process.env,
+      LISTEN_ADDR: `127.0.0.1:${listenPort}`,
+      SQLITE_PATH: path.join(temp, "relay.sqlite"),
+      DEV_AUTH_MODE: "true",
+      DEV_AUTH_ADMIN_TOKEN: adminToken,
+      DEV_AUTH_HOST_TOKEN: hostToken,
+      DEV_AUTH_HOST_ID: hostId
+    },
+    stdio: "ignore"
+  });
+
+  const attachmentService = new RemoteAttachmentService({ managedDir });
+  const capturedRuns = [];
+  const coordinator = createRemoteTurnCoordinator({
+    getMembers: () => [{
+      id: "agent_att_1",
+      name: "Agent",
+      enabled: true,
+      cli: { adapter: "codex-acp", binary: "/usr/bin/codex", env: {}, approvalMode: "auto" }
+    }],
+    getAdapterDefinition: () => ({ streamMode: "raw", protocol: "acp", capabilities: { toolSession: true } }),
+    consumeAttachments: ids => attachmentService.consumeForSend(ids),
+    run: async (args, sink) => {
+      capturedRuns.push(args);
+      sink({
+        type: "items",
+        items: [{
+          kind: "text",
+          role: "assistant",
+          content: `Generated [report.pdf](${deliverablePath}).`
+        }]
+      });
+      sink({ type: "done", exitCode: 0 });
+    }
+  });
+  const writeDispatcher = createTurnWriteDispatcher({
+    database,
+    hostId,
+    authenticatedAdminId: "remote-dev-single-admin-v1",
+    coordinator
+  });
+
+  let service, admin, online = false;
+  try {
+    service = new ReadOnlyRemoteService({
+      hostId,
+      isPackaged: false,
+      allowDevConversationSend: true,
+      attachmentService,
+      runtimeState: { activeRuns: () => coordinator.activeRuns(), pendingDecisions: () => coordinator.pendingDecisions() },
+      status: () => ({
+        hostId,
+        online: true,
+        appVersion: "0.11.6",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: 0,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0
+      })
+    });
+    service.enableDevelopmentWrites(
+      {
+        endpoint: `ws://127.0.0.1:${listenPort}/v1/ws/host`,
+        development: { enabled: true, hostToken, hostId },
+        onStatus: s => { online = s.state === "online"; }
+      },
+      writeDispatcher
+    );
+    await waitFor(() => online);
+
+    // 1. Multipart upload via Relay streaming endpoint
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11, 0x22, 0x33]);
+    const form = new FormData();
+    form.append("file", new Blob([pngBytes], { type: "image/png" }), "screen.png");
+    const upRes = await fetch(`http://127.0.0.1:${listenPort}/v1/attachments/upload`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "X-Host-Id": hostId,
+        "X-File-Name": encodeURIComponent("screen.png"),
+        "X-Declared-Size": String(pngBytes.byteLength)
+      },
+      body: form
+    });
+    assert.equal(upRes.status, 200);
+    const upBody = await upRes.json();
+    assert.equal(upBody.attachment.kind, "image");
+    assert.equal(upBody.attachment.size, pngBytes.byteLength);
+
+    // 2. Send conversation.send with attachmentIds over admin WS
+    admin = new WebSocket(`ws://127.0.0.1:${listenPort}/v1/ws/admin`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    });
+    await once(admin, "open");
+    await nextFrame(admin); // auth.ok
+
+    const waitRpc = async (frame) => {
+      const deadline = Date.now() + 10_000;
+      admin.send(JSON.stringify(frame));
+      while (Date.now() < deadline) {
+        const inbound = await nextFrame(admin, Math.max(100, deadline - Date.now()));
+        if (inbound.type === "rpc.response" && inbound.payload?.requestId === frame.id) {
+          return inbound;
+        }
+        if (inbound.type === "error") {
+          assert.fail(`unexpected Relay error frame: ${JSON.stringify(inbound)}`);
+        }
+      }
+      assert.fail(`timed out waiting for rpc.response for ${frame.id}`);
+    };
+
+    const sendResp = await waitRpc({
+      v: 1,
+      type: "rpc.request",
+      id: "msg_att_send_1",
+      hostId,
+      sentAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      idempotencyKey: "idem_desktop_att_send_00001",
+      payload: {
+        method: "conversation.send",
+        params: {
+          conversationId: "conv_att_e2e_desktop",
+          content: "",
+          attachmentIds: [upBody.attachment.attachmentId]
+        }
+      }
+    });
+    assert.equal(sendResp.payload?.ok, true, JSON.stringify(sendResp));
+    await waitFor(() => {
+      const msgs = runAsCaller(user.id, () => listMessages("conv_att_e2e_desktop"), true);
+      return msgs.some(m => m.role === "assistant" && m.status === "done");
+    });
+    assert.equal(capturedRuns.length, 1);
+    assert.equal(capturedRuns[0].promptAttachments?.length, 1);
+
+    // 3. message.list projects opaque user upload + assistant PDF deliverable
+    const msgListResp = await waitRpc({
+      v: 1,
+      type: "rpc.request",
+      id: `msg_${randomBytes(9).toString("base64url")}`,
+      hostId,
+      sentAt: new Date().toISOString(),
+      payload: { method: "message.list", params: { conversationId: "conv_att_e2e_desktop" } }
+    });
+    const listResult = assertSuccessfulRead(msgListResp, "message.list");
+    assert.equal(listResult.items.length, 2);
+    assert.equal(JSON.stringify(listResult).includes(workspaceDir), false);
+    assert.equal(JSON.stringify(listResult).includes(managedDir), false);
+    const userAtt = listResult.items[0].attachments?.[0];
+    const assistantAtt = listResult.items[1].attachments?.[0];
+    assert.ok(userAtt && assistantAtt);
+    assert.equal(assistantAtt.kind, "document");
+    assert.equal(assistantAtt.mimeType, "application/pdf");
+
+    // 4. Mint media tickets & download both user PNG and assistant PDF via GET /v1/media
+    const ticketRes = await fetch(`http://127.0.0.1:${listenPort}/v1/media/tickets`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        hostId,
+        attachmentIds: [userAtt.attachmentId, assistantAtt.attachmentId]
+      })
+    });
+    assert.equal(ticketRes.status, 200);
+    const { tickets } = await ticketRes.json();
+
+    const dlPng = await fetch(`http://127.0.0.1:${listenPort}/v1/media?ticket=${encodeURIComponent(tickets[userAtt.attachmentId])}`);
+    assert.equal(dlPng.status, 200);
+    assert.equal(dlPng.headers.get("content-disposition"), null);
+    assert.deepEqual(Buffer.from(await dlPng.arrayBuffer()), pngBytes);
+
+    const dlPdf = await fetch(`http://127.0.0.1:${listenPort}/v1/media?ticket=${encodeURIComponent(tickets[assistantAtt.attachmentId])}`);
+    assert.equal(dlPdf.status, 200);
+    assert.match(dlPdf.headers.get("content-disposition") ?? "", /^attachment;/);
+    assert.equal(dlPdf.headers.get("x-content-type-options"), "nosniff");
+    assert.deepEqual(Buffer.from(await dlPdf.arrayBuffer()), pdfBytes);
+
+    // 5. Phase 2: Agent turn emits an oversized (>48 KB base64) content-block PNG image.
+    // Verify it is materialized before snapshot compaction, projected on message.list,
+    // and downloadable byte-for-byte via media ticket.
+    const bigPngBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      randomBytes(42 * 1024)
+    ]);
+    assert.ok(bigPngBytes.toString("base64").length > 48 * 1024);
+
+    // Trigger a second turn whose mock run emits ONLY an oversized content-block image
+    const prevRun = coordinator.dependencies.run;
+    const prevMaterialize = coordinator.dependencies.materializeStreamItems;
+    coordinator.dependencies.materializeStreamItems = items =>
+      attachmentService.materializeStreamItemsInlineImages(items);
+    coordinator.dependencies.run = async (_args, sink) => {
+      sink({
+        type: "items",
+        items: [{
+          kind: "content-block",
+          blockType: "image",
+          mimeType: "image/png",
+          data: bigPngBytes.toString("base64")
+        }]
+      });
+      sink({ type: "done", exitCode: 0 });
+    };
+    try {
+      const sendImgResp = await waitRpc({
+        v: 1,
+        type: "rpc.request",
+        id: "msg_att_send_2",
+        hostId,
+        sentAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 30_000).toISOString(),
+        idempotencyKey: "idem_desktop_att_send_00002",
+        payload: {
+          method: "conversation.send",
+          params: {
+            conversationId: "conv_att_e2e_desktop",
+            content: "帮我生成一张图"
+          }
+        }
+      });
+      assert.equal(sendImgResp.payload?.ok, true, JSON.stringify(sendImgResp));
+      await waitFor(() => {
+        const msgs = runAsCaller(user.id, () => listMessages("conv_att_e2e_desktop"), true);
+        return msgs.filter(m => m.role === "assistant" && m.status === "done").length === 2;
+      });
+
+      const listAfterImgResp = await waitRpc({
+        v: 1,
+        type: "rpc.request",
+        id: `msg_${randomBytes(9).toString("base64url")}`,
+        hostId,
+        sentAt: new Date().toISOString(),
+        payload: { method: "message.list", params: { conversationId: "conv_att_e2e_desktop" } }
+      });
+      const listAfterImg = assertSuccessfulRead(listAfterImgResp, "message.list");
+      assert.equal(listAfterImg.items.length, 4);
+      assert.equal(JSON.stringify(listAfterImg).includes(managedDir), false);
+      const genAssistantMsg = listAfterImg.items[3];
+      assert.equal(genAssistantMsg.role, "assistant");
+      assert.equal(genAssistantMsg.attachments?.length, 1);
+      const genImgAtt = genAssistantMsg.attachments[0];
+      assert.equal(genImgAtt.kind, "image");
+      assert.equal(genImgAtt.mimeType, "image/png");
+      assert.equal(genImgAtt.size, bigPngBytes.byteLength);
+
+      const genTicketRes = await fetch(`http://127.0.0.1:${listenPort}/v1/media/tickets`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          hostId,
+          attachmentIds: [genImgAtt.attachmentId]
+        })
+      });
+      assert.equal(genTicketRes.status, 200);
+      const genTickets = (await genTicketRes.json()).tickets;
+      const dlGenImg = await fetch(`http://127.0.0.1:${listenPort}/v1/media?ticket=${encodeURIComponent(genTickets[genImgAtt.attachmentId])}`);
+      assert.equal(dlGenImg.status, 200);
+      assert.equal(dlGenImg.headers.get("content-type"), "image/png");
+      assert.deepEqual(Buffer.from(await dlGenImg.arrayBuffer()), bigPngBytes);
+    } finally {
+      coordinator.dependencies.run = prevRun;
+      coordinator.dependencies.materializeStreamItems = prevMaterialize;
+    }
+  } finally {
+    service?.disable();
+    admin?.close();
+    if (!relay.killed) relay.kill("SIGTERM");
+    await Promise.race([once(relay, "exit"), new Promise(resolve => setTimeout(resolve, 5_000))]);
+    database.close();
+    setDbForTest(null);
+    await fs.rm(temp, { recursive: true, force: true });
+  }
 });

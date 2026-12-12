@@ -426,6 +426,7 @@ func hostWSHandler(
 			tokenProvided = devToken
 		}
 		var hostID string
+		var hostClientVersion string
 		var verifiedBindingEpoch int64
 		var verifiedKeyID string
 		var verifiedPublicKey string
@@ -466,6 +467,7 @@ func hostWSHandler(
 								canonical := protocol.BuildHostAuthCanonicalPayload(proof.HostID, challenge, conn.ID(), issued.Format(time.RFC3339Nano))
 								if valid, verifyErr := protocol.VerifyHostAuthSignature(storedHost.PublicKey, proof.Signature, canonical); verifyErr == nil && valid {
 									hostID = proof.HostID
+									hostClientVersion = proof.ClientVersion
 									verifiedBindingEpoch = storedHost.BindingEpoch
 									verifiedKeyID = storedHost.KeyID
 									verifiedPublicKey = storedHost.PublicKey
@@ -527,6 +529,9 @@ func hostWSHandler(
 
 		conn.SetRole(protocol.RoleHost)
 		conn.SetHostID(hostID)
+		if hasCapabilityToken(r.Header.Get("X-FreeBuddy-Capabilities"), "att1") || strings.Contains(hostClientVersion, "+att1") {
+			conn.SetSupportsAttachments(true)
+		}
 		// Linearize host admission against concurrent HostRevokeHandler eviction and
 		// PairingClaimHandler re-binding: verify inside the lock that the host is
 		// still active AND still on the exact binding epoch/key that verified the
@@ -695,6 +700,17 @@ func boundedCloseTimeout(writeTimeout time.Duration) time.Duration {
 		return defaultAuthTimeout
 	}
 	return writeTimeout
+}
+
+func hasCapabilityToken(headerValue, token string) bool {
+	for _, part := range strings.Split(headerValue, ",") {
+		for _, item := range strings.Fields(part) {
+			if item == token {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sendTerminalErrorAndClose(conn *wsconn.WSConn, msgID, hostID, errCode, message, closeReason string, writeTimeout time.Duration) {

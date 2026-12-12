@@ -849,6 +849,17 @@ describe("W5 chat page controls", () => {
     assert.equal(h.requests("run.stop").length, 0);
   });
 
+  test("keyboard confirm syncs the committed input value before sending", async () => {
+    const { h, controller } = await chatFixture(() => ({ items: [], nextCursor: null }));
+    h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });
+    await h.pumpReads();
+    controller.onSend({ detail: { value: "keyboard confirm text" } });
+    await tick();
+    const sent = h.requests("conversation.send");
+    assert.equal(sent.length, 1);
+    assert.equal((sent[0]?.payload as { params: { content: string } }).params.content, "keyboard confirm text");
+  });
+
   test("shows the agent bubble from send through the first text, even when message sync arrives before run.started", async () => {
     const { h, controller, last } = await chatFixture(() => ({
       items: [],

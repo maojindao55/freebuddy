@@ -59,6 +59,7 @@ function mappedStartError(error: unknown): RemoteWriteGuardError {
     case "owner_unavailable": mapped = "forbidden"; message = "Local owner administrator is unavailable"; break;
     case "conversation_not_found":
     case "project_not_found": mapped = "not_found"; message = "Conversation was not found"; break;
+    case "attachment_not_found": mapped = "not_found"; message = "Attachment was not found"; break;
     case "conversation_busy": mapped = "conflict"; message = "Conversation already has an active run"; break;
     case "conversation_type_unsupported":
     case "agent_unavailable": mapped = "conflict"; message = "Conversation cannot be run with its current local configuration"; break;
@@ -218,7 +219,11 @@ export function createTurnWriteDispatcher(input: {
       const method = validated.payload.method;
 
       if (method === "conversation.send") {
-        const { conversationId, content } = validated.payload.params as { conversationId: string; content: string };
+        const { conversationId, content, attachmentIds } = validated.payload.params as {
+          conversationId: string;
+          content: string;
+          attachmentIds?: string[];
+        };
         let result: RemoteTurnResult | undefined;
         let startedPublished = false;
         let sawError = false;
@@ -338,7 +343,9 @@ export function createTurnWriteDispatcher(input: {
         };
 
         try {
-          result = input.coordinator.start(conversationId, content, sink);
+          result = attachmentIds !== undefined
+            ? input.coordinator.start(conversationId, content, sink, attachmentIds)
+            : input.coordinator.start(conversationId, content, sink);
           const ctx = input.coordinator.getRunContext(result.runId);
           ensureStarted(result.runId, result.conversationId, ctx?.agentId);
           try { notifyConversationsChanged(result.conversationId); } catch { /* isolated */ }

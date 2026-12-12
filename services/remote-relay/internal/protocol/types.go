@@ -7,9 +7,12 @@ const ProtocolVersion = 1
 
 // Transport and stream limits defined by protocol/remote/v1.
 const (
-	MaxAllowedFrameBytes int64 = 262144           // 256 KiB
-	MaxAllowedChunkBytes int64 = 32768            // 32 KiB
-	MaxSeq               int64 = 9007199254740991 // 2^53 - 1 (Number.MAX_SAFE_INTEGER)
+	MaxAllowedFrameBytes  int64 = 262144           // 256 KiB
+	MaxAllowedChunkBytes  int64 = 32768            // 32 KiB
+	MaxAttachmentBytes    int64 = 5242880          // 5 MiB
+	MaxMessageAttachments       = 10               // per message
+	MaxTicketBatchSize          = 20               // per ticket request
+	MaxSeq                int64 = 9007199254740991 // 2^53 - 1 (Number.MAX_SAFE_INTEGER)
 )
 
 // Frame types defined in protocol/remote/v1/common.schema.json.
@@ -213,15 +216,42 @@ type ConversationSummary struct {
 	LastMessageAt  string `json:"lastMessageAt,omitempty"`
 }
 
+// MessageAttachment represents an opaque attachment handle projected on MessageSummary.
+type MessageAttachment struct {
+	AttachmentID string `json:"attachmentId"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	MimeType     string `json:"mimeType"`
+	Size         int64  `json:"size"`
+}
+
 // MessageSummary represents a message item.
 type MessageSummary struct {
-	MessageID      string `json:"messageId"`
-	ConversationID string `json:"conversationId"`
-	Role           string `json:"role"`
-	Content        string `json:"content"`
-	Truncated      *bool  `json:"truncated,omitempty"`
-	CreatedAt      string `json:"createdAt"`
-	RunID          string `json:"runId,omitempty"`
+	MessageID      string              `json:"messageId"`
+	ConversationID string              `json:"conversationId"`
+	Role           string              `json:"role"`
+	Content        string              `json:"content"`
+	Truncated      *bool               `json:"truncated,omitempty"`
+	Attachments    []MessageAttachment `json:"attachments,omitempty"`
+	CreatedAt      string              `json:"createdAt"`
+	RunID          string              `json:"runId,omitempty"`
+}
+
+// AttachmentUploadResponse is the HTTP response for POST /v1/attachments/upload.
+type AttachmentUploadResponse struct {
+	Attachment MessageAttachment `json:"attachment"`
+}
+
+// MediaTicketsRequest is the HTTP request body for POST /v1/media/tickets.
+type MediaTicketsRequest struct {
+	HostID        string   `json:"hostId"`
+	AttachmentIDs []string `json:"attachmentIds"`
+}
+
+// MediaTicketsResponse is the HTTP response body for POST /v1/media/tickets.
+type MediaTicketsResponse struct {
+	Tickets   map[string]string `json:"tickets"`
+	ExpiresAt string            `json:"expiresAt"`
 }
 
 // TaskSummary represents a background task summary.

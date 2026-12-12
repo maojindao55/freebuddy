@@ -17,7 +17,8 @@
 import type { AdminConnection } from "../../services/adminConnection";
 import { buildChatView, type ChatView } from "../../services/pageViews";
 import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
-import type { ConversationModel, RemoteId } from "../../protocol/remote.generated";
+import type { WechatApi } from "../../platform/wechatApi";
+import { MAX_MESSAGE_ATTACHMENTS, type ConversationModel, type MessageAttachment, type RemoteId } from "../../protocol/remote.generated";
 import type { DecisionKind } from "../../services/actionFlow";
 import { buildUsagePillView, type UsagePillView } from "../../services/usageView";
 import {
@@ -47,6 +48,7 @@ export const EMPTY_MODEL_PICKER: ChatModelPicker = {
 export interface ChatPageData extends ChatView {
   readonly modelPicker: ChatModelPicker;
   readonly canPickModel: boolean;
+  readonly attachmentPickerOpen: boolean;
   /** Plan usage of the provider behind this conversation's agent (Codex / Antigravity only). */
   readonly usagePill: UsagePillView | null;
   readonly usageSheetOpen: boolean;
@@ -58,6 +60,7 @@ export interface ChatPageData extends ChatView {
 export interface ChatControllerOptions {
   readonly connection: AdminConnection;
   readonly runtime: PageRuntime;
+  readonly api?: WechatApi;
   readonly conversationId: RemoteId;
   readonly initialMessageId?: RemoteId | null;
   readonly setData: (data: ChatPageData) => void;
@@ -77,7 +80,17 @@ export interface ChatController {
   refresh(): void;
   loadOlder(): void;
   onDraftInput(event: InputEventLike): void;
-  onSend(): void;
+  onSend(event?: InputEventLike): void;
+  onOpenAttachPicker(): void;
+  onCloseAttachPicker(): void;
+  onPickImageAttachment(): void;
+  onPickFileAttachment(): void;
+  onRemoveDraftAttachment(localId: unknown): void;
+  onRetryDraftAttachment(localId: unknown): void;
+  onPreviewMessageImage(attachmentId: unknown, messageId: unknown): void;
+  onMessageImageError(attachmentId: unknown, messageId: unknown): void;
+  onOpenMessageAttachment(attachmentId: unknown, messageId: unknown): void;
+  onForwardMessageAttachment(attachmentId: unknown, messageId: unknown): void;
   onOpenModelPicker(): void;
   onCloseModelPicker(): void;
   onSelectModel(modelId: unknown): void;
@@ -99,8 +112,20 @@ export interface ChatController {
   setActiveTopicIndex(topicIndex: number): void;
 }
 
+import type { MessageSummary } from "../../protocol/remote.generated";
+
 function asDecisionKind(value: unknown): DecisionKind | null {
   return value === "permission" || value === "authentication" ? value : null;
+}
+
+function findStoredAttachment(
+  messages: readonly MessageSummary[],
+  messageId: string,
+  attachmentId: string
+): MessageAttachment | null {
+  const msg = messages.find((item) => item.messageId === messageId);
+  if (!msg?.attachments) return null;
+  return msg.attachments.find((att) => att.attachmentId === attachmentId) ?? null;
 }
 
 export function createChatController(options: ChatControllerOptions): ChatController {
@@ -113,6 +138,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let lastAgentsRef: unknown = undefined;
   let lastDraftSnapshot: string | undefined = undefined;
   let lastSendStateRef: unknown = undefined;
+  let lastDraftAttachmentsRef: unknown = undefined;
   let lastRunRef: unknown = undefined;
   let lastDecisionRefs: readonly unknown[] = [];
   let lastStopStateRef: unknown = undefined;
@@ -135,8 +161,11 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeEvents: (() => void) | null = null;
   let unsubscribeUsage: (() => void) | null = null;
   let unsubscribeDigest: (() => void) | null = null;
+  let unsubscribeAttachments: (() => void) | null = null;
   let usageSheetOpen = false;
   let digestSheetOpen = false;
+  let attachmentPickerOpen = false;
+  let attachmentActionInFlight = false;
   let activeTopicIndex: number | null = null;
   let scrubTopicIndex: number | null = null;
   let jumpingTopicId = "";
@@ -186,15 +215,45 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   }
 
   function build(): ChatPageData {
+    const thread = connection.stores.messages.thread(conversationId);
+    const hostId = connection.getHostId();
+    const isOnline = connection.stores.connection.getState().status === "online";
+    if (hostId && isOnline) {
+      const newestImageIds: RemoteId[] = [];
+      const otherAttachmentIds: RemoteId[] = [];
+      for (let i = thread.items.length - 1; i >= 0; i -= 1) {
+        const message = thread.items[i];
+        if (!message.attachments) continue;
+        for (const att of message.attachments) {
+          if (att.kind === "image") {
+            newestImageIds.push(att.attachmentId);
+          } else {
+            otherAttachmentIds.push(att.attachmentId);
+          }
+        }
+      }
+      if (newestImageIds.length > 0) {
+        if (typeof connection.attachments.ensureImagePreviews === "function") {
+          connection.attachments.ensureImagePreviews(hostId, newestImageIds);
+        } else {
+          connection.attachments.ensureTickets(hostId, newestImageIds);
+        }
+      }
+      if (otherAttachmentIds.length > 0) {
+        connection.attachments.ensureTickets(hostId, otherAttachmentIds);
+      }
+    }
+
     const view = buildChatView(
       conversationId,
       titleOf(),
-      connection.stores.messages.thread(conversationId),
+      thread,
       connection.stores.connection.getState(),
       {
         enabled: connection.canWrite(),
         draft: connection.sends.draft(conversationId),
-        state: connection.sends.state(conversationId)
+        state: connection.sends.state(conversationId),
+        draftAttachments: connection.sends.attachments(conversationId)
       },
       {
         run: connection.stores.runs.latestRunForConversation(conversationId),
@@ -208,11 +267,15 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         failedAgentIcons,
         expandedMessageIds,
         isWechatAdmin: options.isWechatAdmin?.() === true,
-        isDemo: options.isDemo?.() === true
+        isDemo: options.isDemo?.() === true,
+        resolveMediaUrl: hostId ? (attachmentId) => connection.attachments.mediaUrl(hostId, attachmentId) : undefined,
+        resolveImagePreview: hostId && typeof connection.attachments.imageSrc === "function"
+          ? (attachmentId) => connection.attachments.imageSrc!(hostId, attachmentId)
+          : undefined
       }
     );
     const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;
-    const agentId = connection.stores.messages.thread(conversationId).conversationAgent?.agentId ??
+    const agentId = thread.conversationAgent?.agentId ??
       connection.stores.conversations.getState().conversationAgents?.[conversationId]?.agentId;
     const usagePill = buildUsagePillView(
       connection.usage.getState(),
@@ -236,6 +299,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       canSubmit: view.canSubmit && !picker.saving,
       canPickModel: view.canSend && !view.activeRun?.isRunning &&
         view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving,
+      attachmentPickerOpen: attachmentPickerOpen && view.canAttach,
       usagePill,
       usageSheetOpen: usageSheetOpen && usagePill !== null,
       digestRail,
@@ -389,6 +453,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     lastAgentsRef = connection.stores.host.getState().agents;
     lastDraftSnapshot = connection.sends.draft(conversationId);
     lastSendStateRef = connection.sends.state(conversationId);
+    lastDraftAttachmentsRef = connection.sends.attachments(conversationId);
     const run = connection.stores.runs.latestRunForConversation(conversationId);
     const decisions = connection.stores.runs.decisionsForConversation(conversationId);
     lastRunRef = run;
@@ -421,9 +486,17 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   function handleSendsChange(): void {
     const nextDraft = connection.sends.draft(conversationId);
     const nextState = connection.sends.state(conversationId);
-    if (nextDraft === lastDraftSnapshot && nextState === lastSendStateRef) return;
+    const nextAttachments = connection.sends.attachments(conversationId);
+    if (
+      nextDraft === lastDraftSnapshot &&
+      nextState === lastSendStateRef &&
+      nextAttachments === lastDraftAttachmentsRef
+    ) {
+      return;
+    }
     lastDraftSnapshot = nextDraft;
     lastSendStateRef = nextState;
+    lastDraftAttachmentsRef = nextAttachments;
     render();
   }
 
@@ -639,6 +712,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       });
       unsubscribeUsage = connection.usage.subscribe(render);
       unsubscribeDigest = connection.digest.subscribe(render);
+      unsubscribeAttachments = connection.attachments.subscribe(render);
       refreshModels();
       render();
       void load(true).then(() => consumeInitialMessageJump());
@@ -658,6 +732,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       lastAgentsRef = undefined;
       lastDraftSnapshot = undefined;
       lastSendStateRef = undefined;
+      lastDraftAttachmentsRef = undefined;
       lastRunRef = undefined;
       lastDecisionRefs = [];
       lastStopStateRef = undefined;
@@ -698,7 +773,11 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeUsage = null;
       unsubscribeDigest?.();
       unsubscribeDigest = null;
+      unsubscribeAttachments?.();
+      unsubscribeAttachments = null;
       usageSheetOpen = false;
+      attachmentPickerOpen = false;
+      attachmentActionInFlight = false;
     },
 
     render,
@@ -738,10 +817,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       render();
     },
 
-    onSend() {
-      if (!build().canSubmit || !started) {
+    onSend(event) {
+      if (!started) {
         return;
       }
+      const confirmValue = event?.detail?.value;
+      if (typeof confirmValue === "string" && confirmValue !== connection.sends.draft(conversationId)) {
+        connection.sends.setDraft(conversationId, confirmValue);
+      }
+      if (!build().canSubmit) {
+        return;
+      }
+      attachmentPickerOpen = false;
       void connection.sends.send(conversationId).then((outcome) => {
         if (!outcome.started && outcome.reason !== undefined) {
           runtime.showToast({ title: outcome.reason, icon: "none" });
@@ -751,6 +838,168 @@ export function createChatController(options: ChatControllerOptions): ChatContro
           runtime.scrollToBottom?.({ immediate: false, force: true });
         }
       });
+    },
+
+    onOpenAttachPicker() {
+      if (!started || !build().canAttach) return;
+      attachmentPickerOpen = true;
+      render();
+    },
+
+    onCloseAttachPicker() {
+      if (!attachmentPickerOpen) return;
+      attachmentPickerOpen = false;
+      render();
+    },
+
+    onPickImageAttachment() {
+      attachmentPickerOpen = false;
+      render();
+      if (!started || !build().canAttach) return;
+      const remaining = MAX_MESSAGE_ATTACHMENTS - connection.sends.attachments(conversationId).length;
+      if (remaining <= 0) {
+        runtime.showToast({ title: `最多只能添加 ${MAX_MESSAGE_ATTACHMENTS} 个附件`, icon: "none" });
+        return;
+      }
+      if (typeof options.api?.chooseImageAttachments !== "function") {
+        runtime.showToast({ title: "当前微信环境暂不支持选择图片", icon: "none" });
+        return;
+      }
+      void options.api.chooseImageAttachments(remaining)
+        .then((files) => {
+          if (!started || files.length === 0) return;
+          void connection.sends.addAttachments(conversationId, files);
+        })
+        .catch(() => {
+          if (started) runtime.showToast({ title: "选择图片失败，请重试", icon: "none" });
+        });
+    },
+
+    onPickFileAttachment() {
+      attachmentPickerOpen = false;
+      render();
+      if (!started || !build().canAttach) return;
+      const remaining = MAX_MESSAGE_ATTACHMENTS - connection.sends.attachments(conversationId).length;
+      if (remaining <= 0) {
+        runtime.showToast({ title: `最多只能添加 ${MAX_MESSAGE_ATTACHMENTS} 个附件`, icon: "none" });
+        return;
+      }
+      if (typeof options.api?.chooseMessageFiles !== "function") {
+        runtime.showToast({ title: "当前微信环境暂不支持选择文件", icon: "none" });
+        return;
+      }
+      void options.api.chooseMessageFiles(remaining)
+        .then((files) => {
+          if (!started || files.length === 0) return;
+          void connection.sends.addAttachments(conversationId, files);
+        })
+        .catch(() => {
+          if (started) runtime.showToast({ title: "选择文件失败，请重试", icon: "none" });
+        });
+    },
+
+    onRemoveDraftAttachment(localId) {
+      if (!started || typeof localId !== "string") return;
+      connection.sends.removeAttachment(conversationId, localId);
+    },
+
+    onRetryDraftAttachment(localId) {
+      if (!started || typeof localId !== "string") return;
+      void connection.sends.retryAttachment(conversationId, localId);
+    },
+
+    onPreviewMessageImage(attachmentId, messageId) {
+      if (!started || typeof attachmentId !== "string" || typeof messageId !== "string") return;
+      const hostId = connection.getHostId();
+      if (!hostId) return;
+      if (typeof options.api?.previewImage !== "function") {
+        runtime.showToast({ title: "当前微信环境暂不支持图片预览", icon: "none" });
+        return;
+      }
+      const viewMsg = build().messages.find((m) => m.id === messageId);
+      const imageViews = (viewMsg?.attachments ?? []).filter((a) => a.isImage);
+      const clickedView = imageViews.find((a) => a.attachmentId === attachmentId);
+      if (clickedView?.loadFailed) {
+        connection.attachments.retryImagePreview?.(hostId, attachmentId);
+        return;
+      }
+      const previewUrlOf = (a: { readonly mediaUrl: string; readonly renderUrl: string }) => a.mediaUrl || a.renderUrl;
+      const clickedPreviewUrl = clickedView ? previewUrlOf(clickedView) : "";
+      const readyUrls = imageViews.map(previewUrlOf).filter((url) => url.length > 0);
+      if (clickedPreviewUrl) {
+        void options.api.previewImage({
+          current: clickedPreviewUrl,
+          urls: readyUrls.length > 0 ? readyUrls : [clickedPreviewUrl]
+        });
+        return;
+      }
+      const rawAtt = findStoredAttachment(connection.stores.messages.thread(conversationId).items, messageId, attachmentId);
+      if (!rawAtt || attachmentActionInFlight) return;
+      attachmentActionInFlight = true;
+      runtime.showToast({ title: "正在加载图片…", icon: "none" });
+      void connection.attachments
+        .downloadToTempFile(hostId, rawAtt)
+        .then((res) => {
+          if (!started) return;
+          if (!res.ok) {
+            runtime.showToast({ title: res.message, icon: "none" });
+            return;
+          }
+          void options.api?.previewImage?.({
+            current: res.tempFilePath,
+            urls: [res.tempFilePath]
+          });
+        })
+        .finally(() => {
+          attachmentActionInFlight = false;
+        });
+    },
+
+    onMessageImageError(attachmentId, _messageId) {
+      if (!started || typeof attachmentId !== "string") return;
+      const hostId = connection.getHostId();
+      if (!hostId) return;
+      connection.attachments.invalidateImagePreview?.(hostId, attachmentId);
+    },
+
+    onOpenMessageAttachment(attachmentId, messageId) {
+      if (!started || typeof attachmentId !== "string" || typeof messageId !== "string") return;
+      const hostId = connection.getHostId();
+      if (!hostId || attachmentActionInFlight) return;
+      const rawAtt = findStoredAttachment(connection.stores.messages.thread(conversationId).items, messageId, attachmentId);
+      if (!rawAtt) return;
+      attachmentActionInFlight = true;
+      runtime.showToast({ title: "正在准备打开文件…", icon: "none" });
+      void connection.attachments
+        .openAttachment(hostId, rawAtt)
+        .then((res) => {
+          if (started && !res.ok && res.message) {
+            runtime.showToast({ title: res.message, icon: "none" });
+          }
+        })
+        .finally(() => {
+          attachmentActionInFlight = false;
+        });
+    },
+
+    onForwardMessageAttachment(attachmentId, messageId) {
+      if (!started || typeof attachmentId !== "string" || typeof messageId !== "string") return;
+      const hostId = connection.getHostId();
+      if (!hostId || attachmentActionInFlight) return;
+      const rawAtt = findStoredAttachment(connection.stores.messages.thread(conversationId).items, messageId, attachmentId);
+      if (!rawAtt) return;
+      attachmentActionInFlight = true;
+      runtime.showToast({ title: "正在准备转发文件…", icon: "none" });
+      void connection.attachments
+        .forwardAttachment(hostId, rawAtt)
+        .then((res) => {
+          if (started && !res.ok && res.message) {
+            runtime.showToast({ title: res.message, icon: "none" });
+          }
+        })
+        .finally(() => {
+          attachmentActionInFlight = false;
+        });
     },
 
     onOpenModelPicker() {

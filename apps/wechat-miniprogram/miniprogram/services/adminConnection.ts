@@ -40,6 +40,7 @@ import { createRpcClient, DEFAULT_MAX_PENDING, type RpcClient, type RpcFailure }
 import { createResumeManager, type ResumeManager } from "./resumeManager";
 import type { ResumeCursorStorage } from "./resumeCursorStorage";
 import { createActionFlow, type ActionFlow } from "./actionFlow";
+import { createNoopAttachmentClient, type AttachmentClient } from "./attachmentClient";
 import { createConversationCreateFlow } from "./conversationCreateFlow";
 import { createSendFlow, type SendFlow } from "./sendFlow";
 import { createUsageFlow, type UsageFlow } from "./usageFlow";
@@ -127,6 +128,8 @@ export interface AdminConnectionOptions {
   readonly canWrite?: () => boolean;
   /** For the isolated local desktop session: the fixed host may not be replaced. */
   readonly lockHostId?: boolean;
+  /** App-owned attachment upload & media ticket client. Defaults to a noop stub in transport tests. */
+  readonly attachments?: AttachmentClient;
 }
 
 export interface AdminConnection {
@@ -182,6 +185,7 @@ export interface AdminConnection {
   readonly digest: DigestFlow;
   /** App-owned daily work brief cache shared by Home and Brief. */
   readonly brief: BriefFlow;
+  readonly attachments: AttachmentClient;
   /** Full write gate, including online + selected host. */
   canWrite(): boolean;
   /** Marks a conversation read locally and best-effort syncs the read state to the host. */
@@ -572,9 +576,11 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
   }
 
   const creations = createConversationCreateFlow(writes, stores.conversations);
+  const attachments: AttachmentClient = options.attachments ?? createNoopAttachmentClient();
 
   const sends: SendFlow = createSendFlow({
     writes,
+    attachments,
     getHostId: () => hostTarget.getHostId(),
     getLatestRunId: (conversationId) => stores.runs.latestRunForConversation(conversationId)?.runId ?? null,
     // The readback is the same path the chat page already uses; no new protocol call.
@@ -642,6 +648,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       if (previous !== target.hostId) {
         brief.onHostChanged(target.hostId);
       }
+      attachments.clear();
       clearRemoteReadSyncState();
       // Establish the new host's baseline now, while the transport is still usable.
       if (target.hostId !== null) {
@@ -694,6 +701,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       usage.reset();
       digest.reset();
       brief.clearAll();
+      attachments.clear();
       clearRemoteReadSyncState();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
       state.clearAll();
@@ -775,6 +783,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       usage.reset();
       digest.reset();
       brief.dispose();
+      attachments.clear();
       clearRemoteReadSyncState();
       eventListeners.clear();
       snapshotListeners.clear();
@@ -804,6 +813,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     usage,
     digest,
     brief,
+    attachments,
     canWrite: canWriteNow,
     markConversationRead(conversationId, readOptions) {
       stores.conversations.markRead(conversationId);

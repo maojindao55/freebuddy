@@ -9,7 +9,11 @@
  * with redacted messages, and does not interpret payloads, status codes or business errors.
  */
 
-import { MAX_PROFILE_AVATAR_BYTES, MAX_PROFILE_AVATAR_DATA_URL_CHARS } from "../protocol/index";
+import {
+  MAX_ATTACHMENT_BYTES,
+  MAX_PROFILE_AVATAR_BYTES,
+  MAX_PROFILE_AVATAR_DATA_URL_CHARS
+} from "../protocol/index";
 import { safeMessage } from "../utils/redact";
 
 export type HttpMethod = "GET" | "POST";
@@ -35,6 +39,37 @@ export interface RequestOptions {
 export interface RequestResult<T> {
   readonly statusCode: number;
   readonly data: T;
+}
+
+export interface PickedLocalFile {
+  readonly path: string;
+  readonly name: string;
+  readonly size: number;
+  readonly mimeType?: string;
+}
+
+export interface UploadFileOptions {
+  readonly url: string;
+  readonly filePath: string;
+  readonly name: string;
+  readonly header?: Readonly<Record<string, string>>;
+  readonly timeout?: number;
+}
+
+export interface UploadFileResult {
+  readonly statusCode: number;
+  readonly data: string;
+}
+
+export interface DownloadFileOptions {
+  readonly url: string;
+  readonly header?: Readonly<Record<string, string>>;
+  readonly timeout?: number;
+}
+
+export interface DownloadFileResult {
+  readonly statusCode: number;
+  readonly tempFilePath: string;
 }
 
 export interface SocketMessageEvent {
@@ -138,6 +173,13 @@ export interface WechatApi {
     | undefined;
   /** Compresses and reads a chosen avatar temp file into a bounded JPEG/PNG/WebP data URL. */
   readAvatarDataUrl?(tempFilePath: string): Promise<string>;
+  chooseImageAttachments?(maxCount: number): Promise<readonly PickedLocalFile[]>;
+  chooseMessageFiles?(maxCount: number): Promise<readonly PickedLocalFile[]>;
+  uploadFile?(options: UploadFileOptions): Promise<UploadFileResult>;
+  downloadFile?(options: DownloadFileOptions): Promise<DownloadFileResult>;
+  previewImage?(options: { readonly current: string; readonly urls: readonly string[] }): Promise<void>;
+  openDocument?(options: { readonly filePath: string; readonly fileType?: string; readonly showMenu?: boolean }): Promise<void>;
+  shareFileMessage?(options: { readonly filePath: string; readonly fileName?: string }): Promise<void>;
 }
 
 function isArrayBufferLike(value: unknown): value is ArrayBuffer {
@@ -294,6 +336,11 @@ export interface WechatLike {
     fail?: (error: { errMsg: string }) => void;
   }): void;
   getFileSystemManager?(): {
+    getFileInfo?(option: {
+      filePath: string;
+      success?: (result: { size: number }) => void;
+      fail?: (error: { errMsg: string }) => void;
+    }): void;
     readFile(option: {
       filePath: string;
       encoding?: string;
@@ -301,6 +348,68 @@ export interface WechatLike {
       fail?: (error: { errMsg: string }) => void;
     }): void;
   };
+  chooseMedia?(option: {
+    count?: number;
+    mediaType?: readonly ("image" | "video" | "mix")[];
+    sourceType?: readonly ("album" | "camera")[];
+    sizeType?: readonly ("original" | "compressed")[];
+    success?: (result: {
+      tempFiles: ReadonlyArray<{
+        tempFilePath: string;
+        size: number;
+        fileType?: string;
+      }>;
+    }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  chooseMessageFile?(option: {
+    count: number;
+    type?: "all" | "video" | "image" | "file";
+    success?: (result: {
+      tempFiles: ReadonlyArray<{
+        path: string;
+        name: string;
+        size: number;
+        type?: string;
+      }>;
+    }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  uploadFile?(option: {
+    url: string;
+    filePath: string;
+    name: string;
+    header?: Record<string, string>;
+    timeout?: number;
+    success?: (result: { statusCode: number; data: string }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  downloadFile?(option: {
+    url: string;
+    header?: Record<string, string>;
+    timeout?: number;
+    success?: (result: { statusCode: number; tempFilePath: string }) => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  previewImage?(option: {
+    current: string;
+    urls: string[];
+    success?: () => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  openDocument?(option: {
+    filePath: string;
+    fileType?: string;
+    showMenu?: boolean;
+    success?: () => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  shareFileMessage?(option: {
+    filePath: string;
+    fileName?: string;
+    success?: () => void;
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
 }
 
 function base64ByteLength(base64: string): number {
@@ -316,6 +425,149 @@ function detectAvatarMime(base64: string): "image/jpeg" | "image/png" | "image/w
 
 function toError(cause: unknown): Error {
   return new Error(safeMessage(cause));
+}
+
+function isCancelError(cause: unknown): boolean {
+  if (typeof cause === "string") return cause.toLowerCase().includes("cancel");
+  if (cause && typeof cause === "object" && "errMsg" in cause) {
+    return String((cause as { errMsg?: unknown }).errMsg ?? "")
+      .toLowerCase()
+      .includes("cancel");
+  }
+  return false;
+}
+
+function fileNameFromPath(filePath: string, fallback: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const base = normalized.split("/").pop()?.trim() ?? "";
+  return base || fallback;
+}
+
+const IMAGE_EXT_MIMES: Readonly<Record<string, string>> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp"
+};
+
+function extOfName(name: string): string {
+  const normalized = name.replace(/\\/g, "/");
+  const base = normalized.split("/").pop() ?? normalized;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return "";
+  return base.slice(dot + 1).toLowerCase();
+}
+
+function replaceImageExtWithPathExt(name: string, targetPath: string): string {
+  const pathExt = extOfName(targetPath);
+  const nextExt = pathExt && pathExt in IMAGE_EXT_MIMES ? pathExt : "jpg";
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    return `${name.slice(0, dot + 1)}${nextExt}`;
+  }
+  return `${name || "image"}.${nextExt}`;
+}
+
+function isCompressibleImage(file: PickedLocalFile): boolean {
+  const ext = extOfName(file.name) || extOfName(file.path);
+  if (ext === "gif" || ext === "svg") return false;
+  if (ext in IMAGE_EXT_MIMES) return true;
+  const mime = (file.mimeType ?? "").toLowerCase();
+  return mime.startsWith("image/") && mime !== "image/gif" && mime !== "image/svg+xml";
+}
+
+function readLocalFileSize(host: WechatLike, filePath: string): Promise<number | null> {
+  const fs = typeof host.getFileSystemManager === "function" ? host.getFileSystemManager() : undefined;
+  if (!fs) return Promise.resolve(null);
+  if (typeof fs.getFileInfo === "function") {
+    return new Promise<number | null>((resolve) => {
+      fs.getFileInfo!({
+        filePath,
+        success: (res) => resolve(typeof res?.size === "number" && res.size >= 0 ? res.size : null),
+        fail: () => resolve(null)
+      });
+    });
+  }
+  if (typeof fs.readFile === "function") {
+    return new Promise<number | null>((resolve) => {
+      fs.readFile!({
+        filePath,
+        success: (res) => resolve(isArrayBufferLike(res?.data) ? res.data.byteLength : null),
+        fail: () => resolve(null)
+      });
+    });
+  }
+  return Promise.resolve(null);
+}
+
+function runCompressImage(
+  host: WechatLike,
+  src: string,
+  quality: number,
+  maxDimension: number
+): Promise<string | null> {
+  if (typeof host.compressImage !== "function") return Promise.resolve(null);
+  return new Promise<string | null>((resolve) => {
+    host.compressImage!({
+      src,
+      quality,
+      compressedWidth: maxDimension,
+      compressedHeight: maxDimension,
+      success: (res) => resolve(typeof res?.tempFilePath === "string" && res.tempFilePath ? res.tempFilePath : null),
+      fail: () => resolve(null)
+    });
+  });
+}
+
+async function compressPickedImageIfNeeded(host: WechatLike, file: PickedLocalFile): Promise<PickedLocalFile> {
+  if (file.size <= MAX_ATTACHMENT_BYTES || !isCompressibleImage(file) || typeof host.compressImage !== "function") {
+    return file;
+  }
+  let best: PickedLocalFile = file;
+  for (const pass of [
+    { quality: 80, maxDimension: 2048 },
+    { quality: 55, maxDimension: 1600 }
+  ]) {
+    const compressedPath = await runCompressImage(host, file.path, pass.quality, pass.maxDimension);
+    if (!compressedPath) continue;
+    const compressedSize = await readLocalFileSize(host, compressedPath);
+    if (compressedSize === null || compressedSize >= best.size) continue;
+    const nextName = replaceImageExtWithPathExt(file.name, compressedPath);
+    const nextExt = extOfName(nextName);
+    best = {
+      path: compressedPath,
+      name: nextName,
+      size: compressedSize,
+      mimeType: IMAGE_EXT_MIMES[nextExt] ?? "image/jpeg"
+    };
+    if (best.size <= MAX_ATTACHMENT_BYTES) {
+      return best;
+    }
+  }
+  return best;
+}
+
+async function normalizePickedImage(
+  host: WechatLike,
+  filePath: string,
+  rawName: string,
+  size: number,
+  fallbackBase: string
+): Promise<PickedLocalFile> {
+  const trimmedName = rawName.trim();
+  const nameExt = extOfName(trimmedName);
+  const pathExt = extOfName(filePath);
+  const ext = nameExt in IMAGE_EXT_MIMES ? nameExt : pathExt in IMAGE_EXT_MIMES ? pathExt : "jpg";
+  const ensuredName = trimmedName
+    ? (trimmedName.includes(".") ? trimmedName : `${trimmedName}.${ext}`)
+    : `${fallbackBase}.${ext}`;
+  return compressPickedImageIfNeeded(host, {
+    path: filePath,
+    name: ensuredName,
+    size: typeof size === "number" ? size : 0,
+    mimeType: IMAGE_EXT_MIMES[ext] ?? "image/jpeg"
+  });
 }
 
 /** Fixed prefix so a failure message can never carry the (token-bearing) frame itself. */
@@ -554,6 +806,188 @@ export function createWechatApi(host: WechatLike): WechatApi {
             }
             return `data:${detectAvatarMime(b64)};base64,${b64}`;
           }
+        : undefined,
+
+    chooseImageAttachments:
+      typeof host.chooseMedia === "function" || typeof host.chooseMessageFile === "function"
+        ? async (maxCount: number): Promise<readonly PickedLocalFile[]> => {
+            const count = Math.max(1, Math.min(10, Math.floor(maxCount)));
+            if (typeof host.chooseMedia === "function") {
+              const rawFiles = await new Promise<ReadonlyArray<{ tempFilePath: string; size: number }>>((resolve, reject) => {
+                host.chooseMedia!({
+                  count,
+                  mediaType: ["image"],
+                  sourceType: ["album", "camera"],
+                  sizeType: ["compressed"],
+                  success: (res) => resolve(res?.tempFiles ?? []),
+                  fail: (err) => (isCancelError(err) ? resolve([]) : reject(toError(err)))
+                });
+              });
+              const out: PickedLocalFile[] = [];
+              for (let idx = 0; idx < rawFiles.length; idx += 1) {
+                const item = rawFiles[idx]!;
+                out.push(
+                  await normalizePickedImage(
+                    host,
+                    item.tempFilePath,
+                    fileNameFromPath(item.tempFilePath, ""),
+                    item.size,
+                    `image-${idx + 1}`
+                  )
+                );
+              }
+              return out;
+            }
+            const rawFiles = await new Promise<ReadonlyArray<{ path: string; name: string; size: number }>>((resolve, reject) => {
+              host.chooseMessageFile!({
+                count,
+                type: "image",
+                success: (res) => resolve(res?.tempFiles ?? []),
+                fail: (err) => (isCancelError(err) ? resolve([]) : reject(toError(err)))
+              });
+            });
+            const out: PickedLocalFile[] = [];
+            for (let idx = 0; idx < rawFiles.length; idx += 1) {
+              const item = rawFiles[idx]!;
+              out.push(
+                await normalizePickedImage(
+                  host,
+                  item.path,
+                  item.name || fileNameFromPath(item.path, ""),
+                  item.size,
+                  `image-${idx + 1}`
+                )
+              );
+            }
+            return out;
+          }
+        : undefined,
+
+    chooseMessageFiles:
+      typeof host.chooseMessageFile === "function"
+        ? async (maxCount: number): Promise<readonly PickedLocalFile[]> => {
+            const count = Math.max(1, Math.min(10, Math.floor(maxCount)));
+            const rawFiles = await new Promise<ReadonlyArray<{
+              path: string;
+              name: string;
+              size: number;
+              type?: string;
+            }>>((resolve, reject) => {
+              host.chooseMessageFile!({
+                count,
+                type: "all",
+                success: (res) => resolve(res?.tempFiles ?? []),
+                fail: (err) => (isCancelError(err) ? resolve([]) : reject(toError(err)))
+              });
+            });
+            const out: PickedLocalFile[] = [];
+            for (let idx = 0; idx < rawFiles.length; idx += 1) {
+              const item = rawFiles[idx]!;
+              const size = typeof item.size === "number" ? item.size : 0;
+              if (item.type === "video") {
+                out.push({
+                  path: item.path,
+                  name: item.name || fileNameFromPath(item.path, `video-${idx + 1}.mp4`),
+                  size,
+                  mimeType: "video/mp4"
+                });
+                continue;
+              }
+              const rawName = (item.name || fileNameFromPath(item.path, "")).trim();
+              const nameExt = extOfName(rawName);
+              const pathExt = extOfName(item.path);
+              if (item.type === "image" || nameExt in IMAGE_EXT_MIMES || pathExt in IMAGE_EXT_MIMES) {
+                out.push(
+                  await normalizePickedImage(host, item.path, rawName, size, `image-${idx + 1}`)
+                );
+                continue;
+              }
+              out.push({
+                path: item.path,
+                name: rawName || `file-${idx + 1}`,
+                size
+              });
+            }
+            return out;
+          }
+        : undefined,
+
+    uploadFile:
+      typeof host.uploadFile === "function"
+        ? (options: UploadFileOptions): Promise<UploadFileResult> =>
+            new Promise<UploadFileResult>((resolve, reject) => {
+              host.uploadFile!({
+                url: options.url,
+                filePath: options.filePath,
+                name: options.name,
+                header: options.header ? { ...options.header } : undefined,
+                timeout: options.timeout,
+                success: (res) =>
+                  resolve({
+                    statusCode: res.statusCode,
+                    data: typeof res.data === "string" ? res.data : JSON.stringify(res.data ?? "")
+                  }),
+                fail: (err) => reject(toError(err))
+              });
+            })
+        : undefined,
+
+    downloadFile:
+      typeof host.downloadFile === "function"
+        ? (options: DownloadFileOptions): Promise<DownloadFileResult> =>
+            new Promise<DownloadFileResult>((resolve, reject) => {
+              host.downloadFile!({
+                url: options.url,
+                header: options.header ? { ...options.header } : undefined,
+                timeout: options.timeout,
+                success: (res) =>
+                  resolve({
+                    statusCode: res.statusCode,
+                    tempFilePath: res.tempFilePath
+                  }),
+                fail: (err) => reject(toError(err))
+              });
+            })
+        : undefined,
+
+    previewImage:
+      typeof host.previewImage === "function"
+        ? (options): Promise<void> =>
+            new Promise<void>((resolve, reject) => {
+              host.previewImage!({
+                current: options.current,
+                urls: [...options.urls],
+                success: () => resolve(),
+                fail: (err) => (isCancelError(err) ? resolve() : reject(toError(err)))
+              });
+            })
+        : undefined,
+
+    openDocument:
+      typeof host.openDocument === "function"
+        ? (options): Promise<void> =>
+            new Promise<void>((resolve, reject) => {
+              host.openDocument!({
+                filePath: options.filePath,
+                ...(options.fileType ? { fileType: options.fileType } : {}),
+                showMenu: options.showMenu ?? true,
+                success: () => resolve(),
+                fail: (err) => (isCancelError(err) ? resolve() : reject(toError(err)))
+              });
+            })
+        : undefined,
+
+    shareFileMessage:
+      typeof host.shareFileMessage === "function"
+        ? (options): Promise<void> =>
+            new Promise<void>((resolve, reject) => {
+              host.shareFileMessage!({
+                filePath: options.filePath,
+                ...(options.fileName ? { fileName: options.fileName } : {}),
+                success: () => resolve(),
+                fail: (err) => (isCancelError(err) ? resolve() : reject(toError(err)))
+              });
+            })
         : undefined
   };
 }

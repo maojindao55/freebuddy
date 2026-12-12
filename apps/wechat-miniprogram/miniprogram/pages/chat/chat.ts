@@ -91,6 +91,9 @@ Page({
     loadOlderEnabled: false,
     readonlyNotice: "",
     canSend: false,
+    canAttach: false,
+    draftAttachments: [],
+    attachmentPickerOpen: false,
     draft: "",
     sendPhase: null,
     sendHint: "",
@@ -105,8 +108,16 @@ Page({
     digestRail: EMPTY_DIGEST_RAIL,
     digestSheet: EMPTY_DIGEST_SHEET,
     highlightedMessageId: "",
+    composerFocused: false,
+    composerMultiline: false,
+    composerScrollable: false,
     headerInsets: { top: 0, height: 44, right: 104 }
-  } as ChatPageData & ThemePageData & { headerInsets: ReturnType<typeof readHeaderInsets> },
+  } as ChatPageData & ThemePageData & {
+    composerFocused: boolean;
+    composerMultiline: boolean;
+    composerScrollable: boolean;
+    headerInsets: ReturnType<typeof readHeaderInsets>;
+  },
 
   controller: null as ChatController | null,
   flusher: null as ChatDataFlusher | null,
@@ -305,8 +316,12 @@ Page({
     const baseRuntime = getPageRuntime();
     this.flusher = createChatDataFlusher({
       applyPatch: (patch, onCommitted) => {
+        const nextPatch =
+          patch.draft === "" && (this.data.composerMultiline || this.data.composerScrollable)
+            ? { ...patch, composerMultiline: false, composerScrollable: false }
+            : patch;
         this.jumpPatchPending = true;
-        this.setData(patch, () => {
+        this.setData(nextPatch, () => {
           this.jumpPatchPending = false;
           this.restoreOlderAnchorIfNeeded();
           this.scrollToPendingJumpAnchorIfNeeded();
@@ -338,6 +353,7 @@ Page({
     this.controller = createChatController({
       connection: session.connection,
       initialMessageId: readMessageId(query),
+      api: session.api,
       isWechatAdmin: () => session.auth.getState().mode === "wechat",
       isDemo: () => session.auth.getState().mode === "demo",
       runtime: chatRuntime,
@@ -444,12 +460,86 @@ Page({
     this.controller?.onToggleMessageExpand(event?.currentTarget?.dataset?.id);
   },
 
+  onComposerFocus() {
+    if (!this.data.composerFocused) {
+      this.setData({ composerFocused: true });
+    }
+  },
+
+  onComposerBlur() {
+    if (this.data.composerFocused) {
+      this.setData({ composerFocused: false });
+    }
+  },
+
+  onComposerLineChange(event: { readonly detail?: { readonly lineCount?: number; readonly heightRpx?: number } }) {
+    const rawLines = event?.detail?.lineCount;
+    const rawHeightRpx = event?.detail?.heightRpx;
+    const lineCount = typeof rawLines === "number" && Number.isFinite(rawLines) ? rawLines : 1;
+    const heightRpx = typeof rawHeightRpx === "number" && Number.isFinite(rawHeightRpx) ? rawHeightRpx : 0;
+    const nextMultiline = lineCount > 1;
+    const nextScrollable = lineCount >= 5 || heightRpx >= 220;
+    if (
+      nextMultiline !== this.data.composerMultiline ||
+      nextScrollable !== this.data.composerScrollable
+    ) {
+      this.setData({
+        composerMultiline: nextMultiline,
+        composerScrollable: nextScrollable
+      });
+    }
+  },
+
   onDraftInput(event: InputEventLike) {
     this.controller?.onDraftInput(event);
   },
 
-  onSend() {
-    this.controller?.onSend();
+  onSend(event?: InputEventLike) {
+    this.controller?.onSend(event);
+  },
+
+  onOpenAttachPicker() {
+    this.controller?.onOpenAttachPicker();
+  },
+
+  onCloseAttachPicker() {
+    this.controller?.onCloseAttachPicker();
+  },
+
+  onPickImageAttachment() {
+    this.controller?.onPickImageAttachment();
+  },
+
+  onPickFileAttachment() {
+    this.controller?.onPickFileAttachment();
+  },
+
+  onRemoveDraftAttachment(event: DatasetEventLike) {
+    this.controller?.onRemoveDraftAttachment(event?.currentTarget?.dataset?.id);
+  },
+
+  onRetryDraftAttachment(event: DatasetEventLike) {
+    this.controller?.onRetryDraftAttachment(event?.currentTarget?.dataset?.id);
+  },
+
+  onPreviewMessageImage(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onPreviewMessageImage(dataset.id, dataset.key);
+  },
+
+  onMessageImageError(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onMessageImageError(dataset.id, dataset.key);
+  },
+
+  onOpenMessageAttachment(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onOpenMessageAttachment(dataset.id, dataset.key);
+  },
+
+  onForwardMessageAttachment(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.onForwardMessageAttachment(dataset.id, dataset.key);
   },
 
   onOpenModelPicker() {

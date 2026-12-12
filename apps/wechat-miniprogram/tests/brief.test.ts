@@ -179,6 +179,7 @@ describe("briefView & Markdown serializer", () => {
     const onlineCard = buildHomeBriefCardView(state, {
       hasHost: true,
       isOnline: true,
+      canWrite: true,
       todayDate: today
     });
     assert.equal(onlineCard.visible, true);
@@ -190,6 +191,7 @@ describe("briefView & Markdown serializer", () => {
     const offlineCard = buildHomeBriefCardView(state, {
       hasHost: true,
       isOnline: false,
+      canWrite: false,
       todayDate: today
     });
     assert.equal(offlineCard.visible, true);
@@ -235,7 +237,7 @@ describe("briefView & Markdown serializer", () => {
         detailError: null,
         cachedAtMs: null
       },
-      { hasHost: true, isOnline: false, todayDate: "2026-12-11" }
+      { hasHost: true, isOnline: false, canWrite: false, todayDate: "2026-12-11" }
     );
     assert.equal(emptyOffline.visible, false);
 
@@ -252,9 +254,38 @@ describe("briefView & Markdown serializer", () => {
         detailError: null,
         cachedAtMs: Date.now()
       },
-      { hasHost: true, isOnline: true, todayDate: "2026-12-11" }
+      { hasHost: true, isOnline: true, canWrite: true, todayDate: "2026-12-11" }
     );
     assert.equal(unsupported.visible, false);
+  });
+
+  test("distinguishes read-only, offline summaries, cached content and failed generation", () => {
+    const date = "2026-12-10";
+    const context = { activeDate: date, todayDate: date, hasHost: true, isOnline: true, canWrite: false };
+    const base: BriefState = {
+      hostId: PAGE_HOST, list: [], details: {}, loadingList: false, loadingDate: null,
+      generatingDate: null, unsupported: false, listFailed: false, detailError: null, cachedAtMs: Date.parse(ISOTIME)
+    };
+    const readOnly = buildBriefPageView(base, context);
+    assert.equal(readOnly.viewMode, "idle");
+    assert.equal(readOnly.canGenerate, false);
+    assert.match(buildHomeBriefCardView(base, context).summaryStats, /只读/);
+    const offline = { ...context, isOnline: false };
+    const summaryOnly = buildBriefPageView({ ...base, list: [makeListItem(date)] }, offline);
+    assert.equal(summaryOnly.viewMode, "offline");
+    assert.equal(summaryOnly.offlineCached, false);
+    assert.equal(summaryOnly.canGenerate, false);
+    const cached = buildBriefPageView({ ...base, details: { [date]: makeDetail(date) } }, offline);
+    assert.equal(cached.viewMode, "ready");
+    assert.equal(cached.canCopy, true);
+    assert.match(cached.offlineHint, /离线缓存/);
+    const failed = buildBriefPageView(
+      { ...base, details: { [date]: makeDetail(date, { status: "error" }) } },
+      { ...context, canWrite: true }
+    );
+    assert.equal(failed.canReload, false);
+    assert.equal(failed.canGenerate, true);
+    assert.equal(failed.generateLabel, "重新生成");
   });
 });
 
@@ -317,6 +348,16 @@ describe("briefFlow", () => {
     assert.equal(persisted[PAGE_HOST]!.list.length, MAX_CACHED_BRIEF_LIST);
     assert.equal(Object.keys(persisted[PAGE_HOST]!.details).length, MAX_CACHED_BRIEF_DETAILS);
 
+    // Re-open a date older than every cached record. It must remain readable after eviction.
+    activeDetail = makeDetail("2026-11-01");
+    await flowNoPersist.refreshDetail(activeDetail.localDate);
+    const current = flowNoPersist.getState();
+    assert.equal(Object.keys(current.details).length, MAX_CACHED_BRIEF_DETAILS);
+    assert.equal(current.details[activeDetail.localDate]?.headline, activeDetail.headline);
+    assert.equal(buildBriefPageView(current, {
+      activeDate: activeDetail.localDate, todayDate: "2026-12-11", hasHost: true, isOnline: true, canWrite: true
+    }).viewMode, "ready");
+
     // Pure getState() does not throw or re-enter when hostId changes externally.
     hostId = PAGE_HOST_2;
     assert.equal(flowNoPersist.getState().hostId, PAGE_HOST_2);
@@ -326,6 +367,7 @@ describe("briefFlow", () => {
     hostId = PAGE_HOST;
     online = false;
     flowNoPersist.onHostChanged(PAGE_HOST);
+    assert.equal(flowNoPersist.getState().details[activeDetail.localDate]?.status, "ready");
     assert.equal(
       Object.keys(flowNoPersist.getState().details).length,
       MAX_CACHED_BRIEF_DETAILS
@@ -434,6 +476,46 @@ describe("briefFlow", () => {
 });
 
 describe("HomeController, BriefController, and ChatController brief flows", () => {
+  test("switching back to a pending date keeps its read-only retry when another response arrives", async () => {
+    const h = createPageHarness({ canWrite: () => false });
+    await h.boot(7);
+    const today = localDateKeyFromMs();
+    const yesterday = shiftBriefDate(today, -1);
+    const renders: BriefPageData[] = [];
+    const controller = createBriefController({
+      connection: h.connection,
+      runtime: createRecordingPageRuntime(),
+      initialDate: today,
+      setData: (data) => renders.push(data)
+    });
+    controller.start();
+    const listReq = h.requests("brief.list").at(-1)!;
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, listReq.id as string, {
+      items: [makeListItem(today), makeListItem(yesterday)]
+    }));
+    await settle();
+    controller.selectDate(yesterday);
+    controller.selectDate(today);
+    const reads = h.requests("brief.get");
+    assert.equal(reads.length, 2);
+    assert.equal(renders.at(-1)?.viewMode, "loading");
+    h.hub.deliver(rpcFailureFrame(PAGE_HOST, reads[0]!.id as string, "internal_error"));
+    await settle();
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, reads[1]!.id as string, { brief: makeDetail(yesterday) }));
+    await settle();
+    assert.equal(renders.at(-1)?.canReload, true);
+    assert.equal(renders.at(-1)?.canGenerate, false);
+    const retry = controller.reloadDetail();
+    const retryReq = h.requests("brief.get").at(-1)!;
+    assert.equal(paramsOf(retryReq).localDate, today);
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, retryReq.id as string, { brief: makeDetail(today) }));
+    await retry;
+    assert.equal(renders.at(-1)?.viewMode, "ready");
+    assert.equal(renders.at(-1)?.canGenerate, false);
+    assert.equal(h.requests("brief.generate").length, 0);
+    controller.stop();
+  });
+
   test("HomeController loads brief when loadBrief=true and navigates to Brief or deep-linked Chat", async () => {
     const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
     const devSession = createOperatorTokenSession();
@@ -601,6 +683,19 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
     await settle();
     assert.equal(renders.at(-1)?.viewMode, "error");
     assert.ok(renders.at(-1)?.errorText);
+    assert.equal(renders.at(-1)?.canGenerate, false);
+    assert.equal(renders.at(-1)?.canReload, true);
+    await controller.generate();
+    const retry = controller.reloadDetail();
+    const retryReq = h.requests("brief.get").at(-1)!;
+    assert.notEqual(retryReq.id, errGetReq.id);
+    assert.equal(paramsOf(retryReq).localDate, twoDaysAgo);
+    assert.equal(h.requests("brief.generate").length, 1);
+    assert.equal(renders.at(-1)?.viewMode, "loading");
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, retryReq.id as string, { brief: makeDetail(twoDaysAgo) }));
+    await retry;
+    assert.equal(renders.at(-1)?.viewMode, "ready");
+    assert.equal(renders.at(-1)?.canReload, false);
 
     controller.stop();
   });

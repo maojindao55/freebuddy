@@ -109,7 +109,8 @@ export interface BriefPageView {
   readonly offlineCached: boolean;
   readonly offlineHint: string;
   readonly datePills: readonly BriefDatePillView[];
-  readonly viewMode: "loading" | "idle" | "running" | "empty" | "error" | "ready";
+  readonly viewMode: "loading" | "idle" | "offline" | "running" | "empty" | "error" | "ready";
+  readonly canReload: boolean;
   readonly isGenerating: boolean;
   readonly isRegenerating: boolean;
   readonly canGenerate: boolean;
@@ -215,6 +216,7 @@ export function buildHomeBriefCardView(
   context: {
     readonly hasHost: boolean;
     readonly isOnline: boolean;
+    readonly canWrite: boolean;
     readonly todayDate: string;
   }
 ): HomeBriefCardView {
@@ -251,7 +253,7 @@ export function buildHomeBriefCardView(
       localDate: context.todayDate,
       dateLabel: "今天",
       headline: "还没有生成每日工作简报",
-      summaryStats: "点击查看历史或生成今日简报",
+      summaryStats: context.canWrite ? "点击查看历史或生成今日简报" : "当前为只读模式，可查看历史简报",
       empty: true
     };
   }
@@ -361,30 +363,33 @@ export function buildBriefPageView(
 
   const detail = state.details[context.activeDate] ?? null;
   const summary = listByDate.get(context.activeDate) ?? null;
-  const isGenerating =
-    state.generatingDate === context.activeDate || detail?.status === "running";
+  const isGenerating = context.isOnline && (
+    state.generatingDate === context.activeDate || (detail?.status ?? summary?.status) === "running"
+  );
   const hasBriefContent = Boolean(
     detail && (detail.headline || detail.summary || detail.items.length > 0)
   );
-  const offlineCached =
-    !context.isOnline && (detail !== null || summary !== null || state.list.length > 0);
-  const offlineHint = !context.isOnline
-    ? offlineCached && state.cachedAtMs
-      ? `电脑当前离线 · 显示本地缓存（同步于 ${formatBriefUpdatedTime(new Date(state.cachedAtMs).toISOString())}）`
-      : "电脑当前离线，暂未缓存这一天的简报"
+  const offlineCached = !context.isOnline && Boolean(
+    detail && (detail.status === "ready" || (detail.status === "running" && hasBriefContent))
+  );
+  const offlineHint = offlineCached && detail
+    ? `当前显示离线缓存，更新于 ${formatBriefUpdatedTime(detail.updatedAt)}`
     : "";
 
-  const detailError =
-    state.detailError?.localDate === context.activeDate ? state.detailError.message : "";
+  const detailError = context.isOnline && state.detailError?.localDate === context.activeDate
+    ? state.detailError.message || "读取简报失败，请重新加载。"
+    : "";
   const isLoading =
-    (state.loadingDate === context.activeDate || (state.loadingList && !detail && !summary)) &&
+    (state.loadingDate === context.activeDate || (state.loadingList && !detail && !isGenerating)) &&
     context.isOnline &&
     !detailError;
 
   let viewMode: BriefPageView["viewMode"] = "idle";
-  if (detailError && !detail) {
+  if (!context.isOnline && !offlineCached) {
+    viewMode = "offline";
+  } else if (detailError && !hasBriefContent) {
     viewMode = "error";
-  } else if (isLoading && !detail) {
+  } else if (isLoading && (!detail || detail.status === "idle")) {
     viewMode = "loading";
   } else if (detail) {
     if (detail.status === "error") viewMode = "error";
@@ -398,19 +403,19 @@ export function buildBriefPageView(
     if (summary.status === "error") viewMode = "error";
     else if (summary.status === "empty") viewMode = "empty";
     else if (summary.status === "running") viewMode = "running";
-    else if (summary.status === "ready") viewMode = context.isOnline ? "loading" : "idle";
+    else if (summary.status === "ready") viewMode = "error";
   }
 
   const isRegenerating = isGenerating && hasBriefContent && viewMode === "ready";
-  const canGenerate = context.hasHost && context.canWrite && !state.unsupported && context.activeDate <= context.todayDate;
+  const readFailed = Boolean(detailError) ||
+    (viewMode === "error" && !detail && summary?.status === "ready");
+  const canReload = context.hasHost && context.isOnline && !state.unsupported && readFailed;
+  const canGenerate = context.hasHost && context.isOnline && context.canWrite &&
+    !state.unsupported && !readFailed && !isLoading && context.activeDate <= context.todayDate;
   const generateLabel = isGenerating
     ? "正在生成…"
-    : viewMode === "error"
-      ? "重试"
-      : detail && detail.status !== "idle"
-        ? "重新生成"
-        : "生成简报";
-  const canCopy = Boolean(detail && (detail.status === "ready" || isRegenerating));
+    : viewMode === "idle" ? "生成简报" : "重新生成";
+  const canCopy = viewMode === "ready" && Boolean(detail);
 
   const metrics = detail
     ? [
@@ -440,10 +445,9 @@ export function buildBriefPageView(
     ? detail.items.filter((item) => item.kind === "done").map(toBriefItemView)
     : [];
 
-  const errorText =
-    viewMode === "error"
-      ? detailError || "该日简报生成失败，请稍后重试或检查桌面端模型配置。"
-      : "";
+  const errorText = readFailed
+    ? detailError || "未能读取简报正文，请重新加载。"
+    : viewMode === "error" ? "该日简报生成失败，请稍后重试或检查桌面端模型配置。" : "";
 
   return {
     activeDate: context.activeDate,
@@ -455,6 +459,7 @@ export function buildBriefPageView(
     offlineHint,
     datePills,
     viewMode,
+    canReload,
     isGenerating,
     isRegenerating,
     canGenerate,

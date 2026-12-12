@@ -306,6 +306,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       brief: options.loadBrief && view.hasHost
         ? buildHomeBriefCardView(connection.brief.getState(), {
             hasHost: view.hasHost,
+            canWrite: view.canWrite,
             isOnline: connection.stores.connection.getState().status === "online",
             todayDate: localDateKeyFromMs()
           })

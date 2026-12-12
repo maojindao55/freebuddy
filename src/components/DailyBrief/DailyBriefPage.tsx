@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  ArrowRight,
   CalendarCheck,
   Check,
   ChevronLeft,
@@ -12,7 +11,7 @@ import {
   RefreshCw,
   SlidersHorizontal
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cliClient } from "@/services/cli/client";
 import type {
@@ -61,7 +60,13 @@ export function DailyBriefPage({
 }) {
   const { t, i18n } = useTranslation();
   const [briefs, setBriefs] = useState<DailyWorkBrief[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [lookup, setLookup] = useState<{
+    date: string;
+    brief: DailyWorkBrief | null;
+    failed?: boolean;
+  } | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(
     request?.date ?? null
   );
@@ -71,6 +76,7 @@ export function DailyBriefPage({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pendingDates, setPendingDates] = useState<Set<string>>(new Set());
   const [actionError, setActionError] = useState("");
+  const [missingItem, setMissingItem] = useState<string | null>(null);
   const [copiedFormat, setCopiedFormat] = useState<"text" | "markdown" | null>(
     null
   );
@@ -78,6 +84,9 @@ export function DailyBriefPage({
   const [todayKey, setTodayKey] = useState(() => localDateKey(new Date()));
   const yesterdayKey = shiftDateKey(todayKey, -1);
   const mountedRef = useRef(true);
+  const historyRequest = useRef(0);
+  const pageRef = useRef<HTMLDivElement>(null);
+  const activeButtonRef = useRef<HTMLButtonElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -92,22 +101,25 @@ export function DailyBriefPage({
   }, []);
 
   const reload = useCallback(async () => {
+    const requestId = ++historyRequest.current;
     try {
       const list = await cliClient.listDailyWorkBriefs(LIST_LIMIT);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || requestId !== historyRequest.current) return;
       setBriefs(list);
+      setHistoryFailed(false);
       setTodayKey(localDateKey(new Date()));
       setSelectedDate((current) => current ?? list[0]?.localDate ?? null);
     } catch {
-      // Keep the last list when the host is unavailable.
+      if (mountedRef.current && requestId === historyRequest.current) setHistoryFailed(true);
     } finally {
-      if (mountedRef.current) setLoaded(true);
+      if (mountedRef.current && requestId === historyRequest.current) setHistoryLoaded(true);
     }
   }, []);
 
   useEffect(() => {
     if (!cliClient.isAvailable()) {
-      setLoaded(true);
+      setHistoryLoaded(true);
+      setHistoryFailed(true);
       setConfigLoaded(true);
       return;
     }
@@ -133,9 +145,48 @@ export function DailyBriefPage({
   const defaultDate =
     configState?.config.scope === "today" ? todayKey : yesterdayKey;
   const activeDate = selectedDate ?? defaultDate;
+  const activeDateRef = useRef(activeDate);
+  const listed = briefs.find((entry) => entry.localDate === activeDate);
+  const pending = pendingDates.has(activeDate);
+  const result = lookup?.date === activeDate ? lookup : null;
+  const brief = listed ?? result?.brief ?? null;
+  const readFailed = historyFailed || (!listed && result?.failed === true);
+  const loaded = historyLoaded && Boolean(listed || result || pending || historyFailed);
+
+  // The history is a bounded index. A missing date may still have a saved brief.
+  useEffect(() => {
+    if (!historyLoaded || historyFailed || listed || pending) return;
+    let cancelled = false;
+    void cliClient.getDailyWorkBrief(activeDate).then(
+      (detail) => {
+        if (!cancelled) setLookup({ date: activeDate, brief: detail });
+      },
+      () => {
+        if (cancelled) return;
+        setLookup((previous) => ({
+          date: activeDate,
+          brief: previous?.date === activeDate && previous.brief?.status === "ready"
+            ? previous.brief
+            : null,
+          failed: true
+        }));
+      }
+    );
+    return () => { cancelled = true; };
+  }, [activeDate, briefs, historyLoaded, historyFailed, listed, pending]);
+
+  useLayoutEffect(() => {
+    activeDateRef.current = activeDate;
+    pageRef.current?.closest(".workspace-tool-page, .settings-tab-scroll")?.scrollTo({ top: 0 });
+  }, [activeDate]);
+
+  useLayoutEffect(() => {
+    activeButtonRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeDate, historyLoaded]);
 
   useEffect(() => {
     setActionError("");
+    setMissingItem(null);
     setWarningDetailOpen(false);
     setCopiedFormat(null);
     if (copyTimerRef.current) {
@@ -144,9 +195,7 @@ export function DailyBriefPage({
     }
   }, [activeDate]);
 
-  const brief = briefs.find((entry) => entry.localDate === activeDate) ?? null;
-  const isRunning =
-    pendingDates.has(activeDate) || brief?.status === "running";
+  const isRunning = pending || brief?.status === "running";
   const hasBriefContent = Boolean(
     brief && (brief.headline || brief.summary || brief.items.length > 0)
   );
@@ -194,9 +243,15 @@ export function DailyBriefPage({
     setActionError("");
     setPendingDates((prev) => new Set(prev).add(localDate));
     try {
-      await cliClient.generateDailyWorkBrief({ localDate, force });
+      const generated = await cliClient.generateDailyWorkBrief({ localDate, force });
+      if (generated && mountedRef.current && activeDateRef.current === localDate) {
+        setLookup({ date: localDate, brief: generated });
+        setBriefs((current) => current.map((entry) =>
+          entry.localDate === localDate ? generated : entry
+        ));
+      }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeDateRef.current === localDate) {
         setActionError(err instanceof Error ? err.message : String(err));
       }
     } finally {
@@ -226,7 +281,7 @@ export function DailyBriefPage({
 
   const openItem = async (item: DailyWorkBriefItem) => {
     if (!item.conversationId && !item.topicId) return;
-    setActionError("");
+    setMissingItem(null);
     const hasResolver =
       typeof window.freebuddy?.cli?.resolveDailyWorkBriefJump === "function";
     if (hasResolver) {
@@ -236,25 +291,23 @@ export function DailyBriefPage({
           topicId: item.topicId,
           startMessageId: item.startMessageId
         });
+        if (!mountedRef.current || activeDateRef.current !== activeDate) return;
         if (jump?.conversationId) {
           onOpenConversation(jump.conversationId, jump.messageId);
           return;
         }
-        if (mountedRef.current) {
-          setActionError(t("dailyBrief.conversationMissing"));
-        }
+        setMissingItem(item.id);
         return;
       } catch {
         // Fall through to the stored reference on transient transport errors.
       }
     }
+    if (!mountedRef.current || activeDateRef.current !== activeDate) return;
     if (item.conversationId) {
       onOpenConversation(item.conversationId, item.startMessageId);
       return;
     }
-    if (mountedRef.current) {
-      setActionError(t("dailyBrief.conversationMissing"));
-    }
+    setMissingItem(item.id);
   };
 
   const copyBriefFormat = async (format: "text" | "markdown") => {
@@ -298,7 +351,7 @@ export function DailyBriefPage({
         : formatBriefMarkdown(brief, sharedLabels);
     try {
       await copyToClipboard(serialized);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || activeDateRef.current !== activeDate) return;
       setCopiedFormat(format);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
@@ -306,7 +359,7 @@ export function DailyBriefPage({
         copyTimerRef.current = null;
       }, COPY_RESET_MS);
     } catch {
-      if (mountedRef.current) {
+      if (mountedRef.current && activeDateRef.current === activeDate) {
         setActionError(t("dailyBrief.copyFailed"));
       }
     }
@@ -326,34 +379,29 @@ export function DailyBriefPage({
   const dateEntries = useMemo(
     () =>
       buildDateNavEntries(briefs, activeDate, {
-        loaded,
+        loaded: historyLoaded,
+        activeBrief: brief,
         isActiveRunning: isRunning
       }),
-    [briefs, activeDate, loaded, isRunning]
+    [briefs, activeDate, historyLoaded, brief, isRunning]
   );
 
-  const hasTodayReady = useMemo(
-    () =>
-      briefs.some(
-        (entry) => entry.localDate === todayKey && entry.status === "ready"
-      ),
-    [briefs, todayKey]
-  );
-  const hasTodayBrief = useMemo(
-    () =>
-      briefs.some(
-        (entry) => entry.localDate === todayKey && entry.status !== "idle"
-      ),
-    [briefs, todayKey]
-  );
-  const hasYesterdayReady = useMemo(
-    () =>
-      briefs.some(
-        (entry) =>
-          entry.localDate === yesterdayKey && entry.status === "ready"
-      ),
-    [briefs, yesterdayKey]
-  );
+  const alternateDate =
+    activeDate === yesterdayKey ? todayKey : activeDate === todayKey ? yesterdayKey : null;
+  const canOfferAlternate =
+    alternateDate &&
+    !pendingDates.has(alternateDate) &&
+    !briefs.some((entry) => entry.localDate === alternateDate && entry.status !== "idle");
+  const generateLabel = (date: string) => {
+    if (date === todayKey) return t("dailyBrief.generateToday");
+    if (date === yesterdayKey) return t("dailyBrief.generateYesterday");
+    return t("dailyBrief.generate");
+  };
+  const missingDateLabel = !loaded
+    ? t("dailyBrief.loading")
+    : readFailed
+      ? t("dailyBrief.loadFailed")
+      : t("dailyBrief.notGenerated");
 
   const config = configState?.config;
   const scheduleText = !config
@@ -364,13 +412,8 @@ export function DailyBriefPage({
         ? t("dailyBrief.scheduleToday", { time: config.timeLocal })
         : t("dailyBrief.scheduleYesterday", { time: config.timeLocal });
 
-  const headerActionLabel = isRunning
-    ? t("dailyBrief.generating")
-    : brief?.status === "error"
-      ? t("dailyBrief.retry")
-      : brief && brief.status !== "idle"
-        ? t("dailyBrief.regenerate")
-        : t("dailyBrief.generate");
+  const showRegenerate = !readFailed &&
+    (isRunning || brief?.status === "ready" || brief?.status === "empty");
 
   const renderItem = (
     item: DailyWorkBriefItem,
@@ -420,8 +463,7 @@ export function DailyBriefPage({
             ) : null}
             {variant === "followup" && item.next ? (
               <p className="daily-brief-entry-next">
-                <ArrowRight size={12} aria-hidden="true" />
-                <span>{t("dailyBrief.nextStep", { next: item.next })}</span>
+                {t("dailyBrief.nextStep", { next: item.next })}
               </p>
             ) : null}
             {item.files.length > 0 || metaText ? (
@@ -438,16 +480,22 @@ export function DailyBriefPage({
                 {metaText ? <span>{metaText}</span> : null}
               </div>
             ) : null}
+            {missingItem === item.id ? (
+              <p className="daily-brief-entry-error" role="alert">
+                <AlertTriangle size={14} aria-hidden="true" />
+                {t("dailyBrief.conversationMissing")}
+              </p>
+            ) : null}
           </div>
           {canJump ? (
             <button
               type="button"
               className="daily-brief-entry-go"
               onClick={() => void openItem(item)}
-              aria-label={t("dailyBrief.openItem")}
-              title={t("dailyBrief.openItem")}
+              aria-label={t("dailyBrief.openItemLabel", { title: item.title })}
             >
-              <ChevronRight size={15} aria-hidden="true" />
+              {t("dailyBrief.openItem")}
+              <ChevronRight size={13} aria-hidden="true" />
             </button>
           ) : null}
         </article>
@@ -467,6 +515,8 @@ export function DailyBriefPage({
       );
     }
 
+    if (readFailed && !canCopy) return null;
+
     if (!brief || brief.status === "idle" || (isRunning && !hasBriefContent)) {
       return (
         <div className="daily-brief-placeholder">
@@ -477,36 +527,25 @@ export function DailyBriefPage({
             </p>
           ) : (
             <>
-              <p>{t("dailyBrief.noBriefForDate")}</p>
+              <p>{t(dateEntries.length ? "dailyBrief.noBriefForDate" : "dailyBrief.firstBriefHint")}</p>
               <div className="daily-brief-placeholder-actions">
                 <button
                   type="button"
                   className="daily-brief-btn primary"
                   onClick={() => void generate(activeDate, false)}
                 >
-                  {t("dailyBrief.generate")}
+                  {generateLabel(activeDate)}
                 </button>
-                {activeDate === yesterdayKey && !hasTodayReady ? (
+                {alternateDate && canOfferAlternate ? (
                   <button
                     type="button"
                     className="daily-brief-btn"
                     onClick={() => {
-                      setSelectedDate(todayKey);
-                      void generate(todayKey, false);
+                      setSelectedDate(alternateDate);
+                      void generate(alternateDate, false);
                     }}
                   >
-                    {t("dailyBrief.generateToday")}
-                  </button>
-                ) : activeDate === todayKey && !hasYesterdayReady ? (
-                  <button
-                    type="button"
-                    className="daily-brief-btn"
-                    onClick={() => {
-                      setSelectedDate(yesterdayKey);
-                      void generate(yesterdayKey, false);
-                    }}
-                  >
-                    {t("dailyBrief.generateYesterday")}
+                    {generateLabel(alternateDate)}
                   </button>
                 ) : null}
               </div>
@@ -547,7 +586,7 @@ export function DailyBriefPage({
           <div className="daily-brief-empty-card">
             <CalendarCheck size={18} aria-hidden="true" />
             <p>{t("dailyBrief.emptyDay")}</p>
-            {activeDate === yesterdayKey && !hasTodayBrief ? (
+            {activeDate === yesterdayKey && canOfferAlternate ? (
               <button
                 type="button"
                 className="daily-brief-btn"
@@ -762,7 +801,7 @@ export function DailyBriefPage({
   };
 
   return (
-    <div className="daily-brief-page">
+    <div className="daily-brief-page" ref={pageRef}>
       <header className="daily-brief-header">
         <div className="daily-brief-title">
           <span className="daily-brief-title-icon" aria-hidden="true">
@@ -779,6 +818,7 @@ export function DailyBriefPage({
               <button
                 type="button"
                 className={`daily-brief-btn daily-brief-quick-btn${activeDate === todayKey ? " is-active" : ""}`}
+                aria-pressed={activeDate === todayKey}
                 onClick={() => setSelectedDate(todayKey)}
               >
                 {t("dailyBrief.today")}
@@ -786,6 +826,7 @@ export function DailyBriefPage({
               <button
                 type="button"
                 className={`daily-brief-btn daily-brief-quick-btn${activeDate === yesterdayKey ? " is-active" : ""}`}
+                aria-pressed={activeDate === yesterdayKey}
                 onClick={() => setSelectedDate(yesterdayKey)}
               >
                 {t("dailyBrief.yesterday")}
@@ -824,19 +865,21 @@ export function DailyBriefPage({
               </button>
             </div>
           </div>
-          <button
-            type="button"
-            className="daily-brief-btn"
-            onClick={() => void generate(activeDate, true)}
-            disabled={isRunning}
-          >
-            {isRunning ? (
-              <Loader2 size={14} className="spin" aria-hidden="true" />
-            ) : (
-              <RefreshCw size={14} aria-hidden="true" />
-            )}
-            {headerActionLabel}
-          </button>
+          {showRegenerate ? (
+            <button
+              type="button"
+              className="daily-brief-btn"
+              onClick={() => void generate(activeDate, true)}
+              disabled={isRunning}
+            >
+              {isRunning ? (
+                <Loader2 size={14} className="spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={14} aria-hidden="true" />
+              )}
+              {isRunning ? t("dailyBrief.generating") : t("dailyBrief.regenerate")}
+            </button>
+          ) : null}
           <button
             type="button"
             className={`daily-brief-btn${settingsOpen ? " is-active" : ""}`}
@@ -959,8 +1002,9 @@ export function DailyBriefPage({
         </p>
       ) : null}
 
-      <div className="daily-brief-body">
+      <div className={`daily-brief-body${dateEntries.length ? "" : " is-single"}`}>
         <nav
+          hidden={!dateEntries.length}
           className="daily-brief-dates"
           aria-label={t("dailyBrief.history")}
         >
@@ -979,7 +1023,7 @@ export function DailyBriefPage({
             const subtext = entryRunning
               ? t("dailyBrief.generating")
               : !entryBrief
-                ? t("dailyBrief.notGenerated")
+                ? missingDateLabel
                 : entryBrief.status === "ready"
                   ? entryBrief.headline
                   : t(`dailyBrief.status.${entryBrief.status}`);
@@ -988,6 +1032,8 @@ export function DailyBriefPage({
               <button
                 key={entry.localDate}
                 type="button"
+                ref={entry.localDate === activeDate ? activeButtonRef : null}
+                aria-current={entry.localDate === activeDate ? "date" : undefined}
                 className={`daily-brief-date${entry.localDate === activeDate ? " active" : ""}${statusClass}`}
                 onClick={() => setSelectedDate(entry.localDate)}
               >
@@ -1017,11 +1063,6 @@ export function DailyBriefPage({
               </button>
             );
           })}
-          {loaded && dateEntries.length === 0 ? (
-            <p className="daily-brief-dates-empty">
-              {t("dailyBrief.historyEmpty")}
-            </p>
-          ) : null}
         </nav>
         <main className="daily-brief-detail">
           <header className="daily-brief-masthead">
@@ -1053,7 +1094,7 @@ export function DailyBriefPage({
                     <span>
                       {copiedFormat === "text"
                         ? t("dailyBrief.copied")
-                        : t("dailyBrief.copyText")}
+                        : t(isRunning ? "dailyBrief.copyPrevious" : "dailyBrief.copyText")}
                     </span>
                   </button>
                   <button
@@ -1069,7 +1110,7 @@ export function DailyBriefPage({
                     <span>
                       {copiedFormat === "markdown"
                         ? t("dailyBrief.copied")
-                        : t("dailyBrief.copyMarkdown")}
+                        : t(isRunning ? "dailyBrief.copyPreviousMarkdown" : "dailyBrief.copyMarkdown")}
                     </span>
                   </button>
                 </div>
@@ -1082,6 +1123,26 @@ export function DailyBriefPage({
               <span className="daily-brief-detail-date-iso">{activeDate}</span>
             </div>
           </header>
+          {readFailed ? (
+            <div className="daily-brief-error" role="alert">
+              <AlertTriangle size={14} aria-hidden="true" />
+              {cliClient.isAvailable() ? (
+                <>
+                  <span>{t(canCopy ? "dailyBrief.refreshFailed" : "dailyBrief.loadFailed")}</span>
+                  <button
+                    type="button"
+                    className="daily-brief-inline-link"
+                    onClick={() => {
+                      if (!canCopy) setLookup(null);
+                      void reload();
+                    }}
+                  >
+                    {t("dailyBrief.reload")}
+                  </button>
+                </>
+              ) : t("dailyBrief.unavailable")}
+            </div>
+          ) : null}
           {renderDetail()}
         </main>
       </div>

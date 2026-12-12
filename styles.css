@@ -31655,6 +31655,9 @@ button.ghost:focus-visible,
 }
 
 .daily-brief-page {
+  --brief-warning-text: #92400e;
+  --brief-danger-text: #be123c;
+  --fb-text-tertiary: #52647a;
   container-type: inline-size;
   container-name: daily-brief;
   display: flex;
@@ -31665,6 +31668,12 @@ button.ghost:focus-visible,
   min-height: 100%;
   margin: 0 auto;
   color: var(--fb-text-primary);
+}
+
+[data-theme="dark"] .daily-brief-page {
+  --brief-warning-text: var(--fb-warning);
+  --brief-danger-text: var(--fb-danger);
+  --fb-text-tertiary: #a1afc3;
 }
 
 .daily-brief-header {
@@ -31826,13 +31835,13 @@ button.ghost:focus-visible,
 }
 
 .daily-brief-btn.primary {
-  border-color: var(--fb-brand);
-  background: var(--fb-brand);
-  color: #ffffff;
+  border-color: var(--fb-link);
+  background: var(--fb-link);
+  color: var(--fb-panel-bg);
 }
 
 .daily-brief-btn.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--fb-brand) 88%, #000000);
+  background: color-mix(in srgb, var(--fb-link) 88%, var(--fb-text-primary));
 }
 
 .daily-brief-settings {
@@ -31909,6 +31918,26 @@ button.ghost:focus-visible,
   align-items: start;
 }
 
+.daily-brief-body.is-single {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+}
+
+.daily-brief-body.is-single .daily-brief-placeholder {
+  align-items: center;
+  text-align: center;
+  gap: 18px;
+  padding: 36px 0;
+}
+
+.daily-brief-body.is-single .daily-brief-placeholder-actions {
+  justify-content: center;
+}
+
+.daily-brief-dates[hidden] {
+  display: none;
+}
+
 .daily-brief-dates {
   position: sticky;
   top: 0;
@@ -31974,7 +32003,7 @@ button.ghost:focus-visible,
   padding: 0 5px;
   border-radius: 999px;
   background: var(--fb-bg-warning-subtle);
-  color: var(--fb-warning);
+  color: var(--brief-warning-text);
   font-size: 11px;
   font-weight: 600;
   line-height: 1;
@@ -31984,25 +32013,19 @@ button.ghost:focus-visible,
 
 .daily-brief-date-badge.is-blocked {
   background: var(--fb-danger-subtle);
-  color: var(--fb-danger);
+  color: var(--brief-danger-text);
 }
 
 .daily-brief-date small {
   overflow: hidden;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--fb-text-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .daily-brief-date.is-error small {
-  color: var(--fb-danger);
-}
-
-.daily-brief-dates-empty {
-  margin: 8px 10px;
-  font-size: 12px;
-  color: var(--fb-text-tertiary);
+  color: var(--brief-danger-text);
 }
 
 .daily-brief-detail {
@@ -32048,7 +32071,7 @@ button.ghost:focus-visible,
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--fb-brand);
+  color: var(--fb-link);
 }
 
 .daily-brief-source-tag {
@@ -32114,7 +32137,7 @@ button.ghost:focus-visible,
 .daily-brief-copy-btn.is-copied {
   border-color: color-mix(in srgb, var(--fb-brand) 50%, var(--fb-border-strong));
   background: color-mix(in srgb, var(--fb-brand) 12%, var(--fb-panel-bg));
-  color: var(--fb-brand);
+  color: var(--fb-link);
 }
 
 .daily-brief-updating-banner {
@@ -32133,12 +32156,13 @@ button.ghost:focus-visible,
 .daily-brief-content {
   display: flex;
   flex-direction: column;
+  overflow-wrap: anywhere;
   gap: 20px;
   transition: opacity 0.2s ease;
 }
 
 .daily-brief-content.is-updating {
-  opacity: 0.58;
+  opacity: 0.9;
 }
 
 .daily-brief-hero h3 {
@@ -32219,7 +32243,7 @@ button.ghost:focus-visible,
 
 .daily-brief-warning {
   background: var(--fb-bg-warning-subtle);
-  color: var(--fb-warning);
+  color: var(--brief-warning-text);
 }
 
 .daily-brief-warning svg,
@@ -32264,7 +32288,7 @@ button.ghost:focus-visible,
 
 .daily-brief-error {
   background: var(--fb-danger-subtle);
-  color: var(--fb-danger);
+  color: var(--brief-danger-text);
 }
 
 .daily-brief-error-card {
@@ -32340,7 +32364,7 @@ button.ghost:focus-visible,
   font-family: var(--fb-mono);
   font-size: 11px;
   font-weight: 600;
-  color: var(--fb-brand);
+  color: var(--fb-link);
   letter-spacing: 0.04em;
 }
 
@@ -32422,6 +32446,7 @@ button.ghost:focus-visible,
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 1.58;
   color: var(--fb-text-secondary);
@@ -32462,21 +32487,17 @@ button.ghost:focus-visible,
 }
 
 .daily-brief-entry-next {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
   margin: 2px 0 0;
-  padding: 5px 10px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--fb-brand) 8%, var(--fb-panel-soft));
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--fb-link);
+  color: var(--fb-text-primary);
 }
 
-.daily-brief-entry-next svg {
-  flex: 0 0 auto;
-  transform: translateY(1px);
+.daily-brief-entry-error {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--brief-danger-text);
+  font-size: 12px;
 }
 
 .daily-brief-entry-meta {
@@ -32484,7 +32505,7 @@ button.ghost:focus-visible,
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--fb-text-tertiary);
 }
 
@@ -32513,22 +32534,23 @@ button.ghost:focus-visible,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
+  gap: 2px;
+  min-height: 26px;
+  padding: 0 4px;
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--fb-text-tertiary);
-  opacity: 0.45;
+  color: var(--fb-link);
+  white-space: nowrap;
+  font-size: 12px;
   cursor: pointer;
-  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease;
 }
 
 .daily-brief-entry.is-clickable:hover .daily-brief-entry-go,
 .daily-brief-entry:focus-within .daily-brief-entry-go {
-  opacity: 1;
-  color: var(--fb-text-secondary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .daily-brief-entry-go:hover {
@@ -32553,12 +32575,12 @@ button.ghost:focus-visible,
 
 .daily-brief-kind-progress {
   border-color: color-mix(in srgb, var(--fb-warning) 40%, transparent);
-  color: var(--fb-warning);
+  color: var(--brief-warning-text);
 }
 
 .daily-brief-kind-blocked {
   border-color: color-mix(in srgb, var(--fb-danger) 40%, transparent);
-  color: var(--fb-danger);
+  color: var(--brief-danger-text);
 }
 
 .daily-brief-placeholder {

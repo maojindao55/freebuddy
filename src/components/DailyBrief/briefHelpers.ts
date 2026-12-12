@@ -42,7 +42,7 @@ export function sortFollowUpItems(
 export function buildDateNavEntries(
   briefs: readonly DailyWorkBrief[],
   activeDate: string,
-  options: { loaded: boolean; isActiveRunning: boolean }
+  options: { loaded: boolean; isActiveRunning: boolean; activeBrief?: DailyWorkBrief | null }
 ): DailyBriefDateNavEntry[] {
   if (!options.loaded) return [];
   const entries: DailyBriefDateNavEntry[] = briefs.map((brief) => ({
@@ -50,8 +50,9 @@ export function buildDateNavEntries(
     brief
   }));
   const hasActive = entries.some((entry) => entry.localDate === activeDate);
-  if (!hasActive && (entries.length > 0 || options.isActiveRunning)) {
-    entries.push({ localDate: activeDate, brief: null });
+  const activeBrief = options.activeBrief?.localDate === activeDate ? options.activeBrief : null;
+  if (!hasActive && (entries.length > 0 || options.isActiveRunning || activeBrief)) {
+    entries.push({ localDate: activeDate, brief: activeBrief });
     entries.sort((a, b) => b.localDate.localeCompare(a.localDate));
   }
   return entries;

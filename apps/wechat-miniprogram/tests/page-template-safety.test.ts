@@ -198,6 +198,12 @@ describe("declared pages are complete", () => {
     const generateBtnMatch = briefWxml.match(/<button\b[^>]*bindtap="onGenerateBrief"[^>]*>/);
     assert.ok(generateBtnMatch, "简报页应提供生成简报按钮");
     assert.match(generateBtnMatch[0], /wx:if="\{\{canGenerate\}\}"/, "生成简报按钮必须受 canGenerate 门控");
+    assert.match(briefWxml, /<button\b[^>]*wx:elif="{{canReload}}"[^>]*bindtap="onReloadBrief"/);
+    assert.match(briefWxml, /wx:if="{{canGenerate}}">点击右上角/);
+    assert.ok(briefWxml.includes("当前为只读模式"));
+    const masthead = briefWxml.slice(0, briefWxml.indexOf('class="brief-state-body"'));
+    assert.ok(masthead.includes('bindtap="onCopyPlainText"'));
+    assert.ok(masthead.includes('bindtap="onCopyMarkdown"'));
   });
 });
 

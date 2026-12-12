@@ -42,6 +42,7 @@ Page({
     offlineHint: "",
     datePills: [],
     viewMode: "loading",
+    canReload: false,
     isGenerating: false,
     isRegenerating: false,
     canGenerate: false,
@@ -119,6 +120,10 @@ Page({
 
   onGenerateBrief() {
     void this.controller?.generate();
+  },
+
+  onReloadBrief() {
+    void this.controller?.reloadDetail();
   },
 
   onOpenItem(event: DatasetEventLike) {

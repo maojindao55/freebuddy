@@ -112,6 +112,21 @@ test("briefHelpers buildDateNavEntries avoids initial flicker and keeps descendi
   );
 });
 
+test("the selected brief outside the recent 60 keeps its content and chronological position", async () => {
+  const { buildDateNavEntries } = await loadTs("../src/components/DailyBrief/briefHelpers.ts");
+  const history = Array.from({ length: 60 }, (_, index) =>
+    makeBrief(new Date(Date.UTC(2026, 11, 11 - index)).toISOString().slice(0, 10))
+  );
+  const activeBrief = makeBrief("2026-10-12");
+  const options = { loaded: true, isActiveRunning: false, activeBrief };
+  const entries = buildDateNavEntries(history, activeBrief.localDate, options);
+  assert.equal(entries.length, 61);
+  assert.equal(entries.at(-1).brief, activeBrief);
+  assert.equal(history.length, 60);
+  assert.equal(buildDateNavEntries(history, history[0].localDate, options).length, 60);
+  assert.equal(buildDateNavEntries(history, "2026-10-11", options).at(-1).brief, null);
+});
+
 test("briefHelpers formatBriefMarkdown emits structured Markdown with sorted follow-ups", async () => {
   const helpers = await loadTs("../src/components/DailyBrief/briefHelpers.ts");
   const brief = makeBrief("2026-04-10", {
@@ -200,6 +215,9 @@ test("DailyBriefPage covers all status states, interactions, and settings links"
   const palette = read("../src/components/CLI/ConversationCommandPalette.tsx");
 
   assert.match(page, /if \(!loaded\)/);
+  assert.match(page, /cliClient\.getDailyWorkBrief\(activeDate\)/);
+  assert.match(page, /daily-brief-entry-error" role="alert"/);
+  assert.match(page, /aria-current=\{entry\.localDate === activeDate/);
   assert.match(page, /daily-brief-updating-banner/);
   assert.match(page, /is-updating/);
   assert.match(page, /brief\.status === "error"/);
@@ -245,6 +263,14 @@ test("en and zh-CN locales document daily brief in sidebar shortcuts and expose 
 
   const requiredKeys = [
     "loading",
+    "loadFailed",
+    "refreshFailed",
+    "reload",
+    "unavailable",
+    "firstBriefHint",
+    "openItemLabel",
+    "copyPrevious",
+    "copyPreviousMarkdown",
     "regenerating",
     "retry",
     "prevDay",

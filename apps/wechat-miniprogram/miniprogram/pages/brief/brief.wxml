@@ -1,6 +1,6 @@
 <view class="theme-root theme--{{theme}}">
 <view class="page brief-page">
-  <view class="banner banner--{{banner.tone}} {{banner.floating ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}">
+  <view class="banner banner--{{banner.tone}} {{banner.floating && banner.status !== 'offline' ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}">
     <view class="banner-dot" />
     <view class="banner-body">
       <view class="banner-title">{{banner.label}}</view>
@@ -11,10 +11,6 @@
       wx:if="{{banner.canReconnect}}"
       bindtap="onReconnect"
     >重连</button>
-  </view>
-
-  <view class="callout callout--warn brief-offline-banner" wx:if="{{offlineHint}}">
-    <text>{{offlineHint}}</text>
   </view>
 
   <block wx:if="{{unsupported}}">
@@ -28,12 +24,15 @@
 
   <block wx:else>
     <view class="brief-date-bar">
-      <scroll-view class="brief-date-scroll" scroll-x="true" enable-flex="true">
+      <scroll-view class="brief-date-scroll" scroll-x="true" enable-flex="true" scroll-into-view="date-{{activeDate}}">
         <view class="brief-date-list">
           <view
             class="brief-date-pill {{item.active ? 'brief-date-pill--active' : ''}}"
             wx:for="{{datePills}}"
             wx:key="localDate"
+            id="date-{{item.localDate}}"
+            aria-role="button"
+            aria-label="{{item.label}}{{item.active ? '，已选中' : ''}}{{item.hasBlocked ? '，有受阻事项' : ''}}"
             data-date="{{item.localDate}}"
             bindtap="onSelectDate"
           >
@@ -67,10 +66,32 @@
             disabled="{{isGenerating}}"
             bindtap="onGenerateBrief"
           >{{generateLabel}}</button>
+          <button
+            class="btn btn--secondary btn--sm brief-gen-btn"
+            wx:elif="{{canReload}}"
+            bindtap="onReloadBrief"
+          >重新加载</button>
         </view>
-        <view class="brief-masthead__date">{{activeDateLabel}}</view>
+        <view class="brief-masthead__actions">
+          <view class="brief-masthead__date">{{activeDateLabel}}</view>
+          <view class="brief-copy-bar" wx:if="{{canCopy}}">
+            <button
+              class="btn btn--secondary btn--sm brief-copy-btn brief-copy-btn--primary"
+              bindtap="onCopyPlainText"
+            >{{isRegenerating ? '复制上一版' : '复制日报'}}</button>
+            <button
+              class="btn btn--ghost btn--sm brief-copy-btn"
+              aria-label="{{isRegenerating ? '复制上一版 Markdown' : '复制 Markdown'}}"
+              bindtap="onCopyMarkdown"
+            >Markdown</button>
+          </view>
+        </view>
+        <view class="callout callout--warn brief-offline-banner" wx:if="{{offlineHint}}">{{offlineHint}}</view>
+        <view class="callout callout--warn brief-offline-banner" wx:if="{{canReload && viewMode !== 'error'}}">
+          <text>{{errorText}} 当前显示上次读取的内容。</text>
+        </view>
         <view class="callout callout--neutral brief-regen-banner" wx:if="{{isRegenerating}}">
-          <text>正在重新整理该日工作简报，完成后将自动刷新当前内容…</text>
+          <text>正在重新生成，当前显示上一版简报。</text>
         </view>
       </view>
 
@@ -89,10 +110,18 @@
         </view>
       </view>
 
+      <view class="brief-state-body" wx:elif="{{viewMode === 'offline'}}">
+        <view class="empty-box">
+          <view class="empty-title">这一天的简报正文未缓存</view>
+          <view class="empty-desc">电脑上线后会自动加载，也可以切换日期查看已缓存的简报。</view>
+        </view>
+      </view>
+
       <view class="brief-state-body" wx:elif="{{viewMode === 'idle'}}">
         <view class="empty-box">
           <view class="empty-title">{{activeDateLabel}}尚未生成简报</view>
-          <view class="empty-desc">点击右上角「生成简报」，即可汇总当天的工作进展与待办事项。</view>
+          <view class="empty-desc" wx:if="{{canGenerate}}">点击右上角「生成简报」，即可汇总当天的工作进展与待办事项。</view>
+          <view class="empty-desc" wx:else>当前为只读模式，可切换日期查看已生成的简报。</view>
         </view>
       </view>
 
@@ -139,7 +168,7 @@
               <view class="brief-item__head">
                 <view class="brief-kind-badge brief-kind-badge--{{item.kind}}">{{item.kindLabel}}</view>
                 <view class="brief-item__title">{{item.title}}</view>
-                <view class="icon-chevron icon-chevron--right brief-item__arrow" wx:if="{{item.canJump}}" />
+                <text class="brief-item__link" wx:if="{{item.canJump}}">查看会话</text>
               </view>
               <view class="brief-item__detail" wx:if="{{item.detail}}">{{item.detail}}</view>
               <view class="brief-item__next" wx:if="{{item.next}}">下一步：{{item.next}}</view>
@@ -171,7 +200,7 @@
               <view class="brief-done-item__head">
                 <view class="brief-done-dot" />
                 <view class="brief-item__title">{{item.title}}</view>
-                <view class="icon-chevron icon-chevron--right brief-item__arrow" wx:if="{{item.canJump}}" />
+                <text class="brief-item__link" wx:if="{{item.canJump}}">查看会话</text>
               </view>
               <view class="brief-done-item__body" wx:if="{{item.detail || item.filesText || item.metaText}}">
                 <view class="brief-item__detail" wx:if="{{item.detail}}">{{item.detail}}</view>
@@ -182,17 +211,6 @@
               </view>
             </view>
           </view>
-        </view>
-
-        <view class="brief-copy-bar" wx:if="{{canCopy}}">
-          <button
-            class="btn btn--secondary btn--sm brief-copy-btn brief-copy-btn--primary"
-            bindtap="onCopyPlainText"
-          >复制日报</button>
-          <button
-            class="btn btn--ghost btn--sm brief-copy-btn"
-            bindtap="onCopyMarkdown"
-          >Markdown</button>
         </view>
 
         <view class="brief-colophon">

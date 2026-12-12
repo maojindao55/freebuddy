@@ -137,15 +137,18 @@ function mergeListEntry(
 }
 
 function trimDetails(
-  details: Readonly<Record<string, DailyBriefDetail>>
+  details: Readonly<Record<string, DailyBriefDetail>>,
+  keep: readonly string[] = []
 ): Record<string, DailyBriefDetail> {
-  const dates = Object.keys(details)
-    .sort((a, b) => b.localeCompare(a))
-    .slice(0, MAX_CACHED_BRIEF_DETAILS);
+  // A historical read must survive the date cutoff, including when a newer poll finishes later.
+  const dates = new Set([...keep, ...Object.keys(details).sort().reverse()]);
   const result: Record<string, DailyBriefDetail> = {};
+  let count = 0;
   for (const date of dates) {
     const detail = details[date];
-    if (detail) result[date] = detail;
+    if (!detail) continue;
+    result[date] = detail;
+    if (++count === MAX_CACHED_BRIEF_DETAILS) break;
   }
   return result;
 }
@@ -268,6 +271,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
   let epoch = 0;
   let disposed = false;
   let listReceivedAtMs = 0;
+  let selectedDate = "";
   let detailReceivedAtMs = new Map<string, number>();
   let inFlightList: { hostId: RemoteId; promise: Promise<void> } | null = null;
   const inFlightDetails = new Map<string, { hostId: RemoteId; promise: Promise<void> }>();
@@ -445,7 +449,13 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     if (base.unsupported) return;
     const flightKey = localDate ?? "__latest__";
     const existing = inFlightDetails.get(flightKey);
-    if (existing?.hostId === hostId) return existing.promise;
+    if (existing?.hostId === hostId) {
+      // Switching A → B → A reuses A's request, but A owns the loading indicator again.
+      if (flightKey === selectedDate && base.loadingDate !== flightKey) {
+        store.setState((prev) => ({ ...prev, loadingDate: flightKey }));
+      }
+      return existing.promise;
+    }
 
     if (!refreshOptions?.force && localDate) {
       const prevAt = detailReceivedAtMs.get(localDate) ?? 0;
@@ -459,39 +469,45 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     const promise = (async () => {
       store.setState((prev) => ({
         ...(prev.hostId === hostId ? prev : scoped(hostId)),
-        loadingDate: localDate ?? prev.loadingDate ?? "__latest__",
+        loadingDate: flightKey === selectedDate ? flightKey : prev.loadingDate,
         detailError:
           localDate && prev.detailError?.localDate === localDate ? null : prev.detailError
       }));
       const result = await options.reads.getDailyBrief(localDate);
-      if (disposed || startEpoch !== epoch || options.getHostId() !== hostId) {
-        store.setState((prev) =>
-          prev.hostId === hostId ? { ...prev, loadingDate: null } : prev
-        );
-        return;
-      }
+      if (disposed || startEpoch !== epoch || options.getHostId() !== hostId) return;
       if (result.ok) {
         const fetchedAt = nowMs();
         const detail = result.value.brief;
         let nextState: BriefState | null = null;
         store.setState((prev) => {
           const baseState = prev.hostId === hostId ? prev : scoped(hostId);
+          const loadingDate = baseState.loadingDate === flightKey ? null : baseState.loadingDate;
+          const detailError = baseState.detailError?.localDate === flightKey
+            ? null
+            : baseState.detailError;
           if (!detail) {
+            const details = { ...baseState.details };
+            if (localDate) {
+              delete details[localDate];
+              detailReceivedAtMs.delete(localDate);
+            }
             nextState = {
               ...baseState,
-              loadingDate: null,
-              detailError:
-                localDate && baseState.detailError?.localDate === localDate
-                  ? null
-                  : baseState.detailError
+              list: baseState.list.filter((item) => item.localDate !== localDate),
+              details,
+              loadingDate,
+              detailError
             };
             return nextState;
           }
           detailReceivedAtMs.set(detail.localDate, fetchedAt);
-          const mergedDetails = trimDetails({
-            ...baseState.details,
-            [detail.localDate]: detail
-          });
+          const mergedDetails = trimDetails(
+            { ...baseState.details, [detail.localDate]: detail },
+            [selectedDate, detail.localDate]
+          );
+          for (const date of detailReceivedAtMs.keys()) {
+            if (!mergedDetails[date]) detailReceivedAtMs.delete(date);
+          }
           const mergedList = mergeListEntry(baseState.list, listEntryFromDetail(detail));
           const settledGen =
             baseState.generatingDate === detail.localDate && detail.status !== "running"
@@ -502,14 +518,14 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
             hostId,
             list: mergedList,
             details: mergedDetails,
-            loadingDate: null,
+            loadingDate,
             generatingDate: settledGen,
-            detailError: null,
+            detailError,
             cachedAtMs: fetchedAt
           };
           return nextState;
         });
-        if (detail && nextState) {
+        if (nextState) {
           persistHostState(hostId, nextState);
         }
       } else if (result.error.code === "method_not_allowed") {
@@ -522,8 +538,8 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
       } else {
         store.setState((prev) => ({
           ...(prev.hostId === hostId ? prev : scoped(hostId)),
-          loadingDate: null,
-          detailError: localDate
+          loadingDate: prev.loadingDate === flightKey ? null : prev.loadingDate,
+          detailError: localDate && localDate === selectedDate
             ? { localDate, message: result.error.message }
             : prev.detailError
         }));
@@ -550,7 +566,10 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     },
 
     refreshList: refreshListInternal,
-    refreshDetail: refreshDetailInternal,
+    refreshDetail(localDate, refreshOptions) {
+      selectedDate = localDate ?? "__latest__";
+      return refreshDetailInternal(localDate, refreshOptions);
+    },
 
     generate(localDate, force = false) {
       const hostId = options.getHostId();
@@ -611,6 +630,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
 
     onHostChanged(hostId) {
       epoch += 1;
+      selectedDate = "";
       clearAllPollTimers();
       listReceivedAtMs = 0;
       detailReceivedAtMs.clear();

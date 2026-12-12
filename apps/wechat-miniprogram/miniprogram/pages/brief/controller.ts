@@ -32,6 +32,7 @@ export interface BriefController {
   stop(): void;
   render(): void;
   refresh(): Promise<void>;
+  reloadDetail(): Promise<void>;
   selectDate(localDate: unknown): void;
   pickDate(localDate: unknown): void;
   copyPlainText(): Promise<void>;
@@ -110,10 +111,10 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       return;
     }
     activeDate = rawDate;
-    render();
     if (connection.stores.connection.getState().status === "online") {
       void briefFlow.refreshDetail(activeDate);
     }
+    render();
   }
 
   function handleConnectionChange(): void {
@@ -136,8 +137,8 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       unsubscribeBrief = briefFlow.subscribe(render);
       unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
       unsubscribeHost = connection.stores.host.subscribe(render);
-      render();
       void loadCurrent(false);
+      render();
     },
 
     stop() {
@@ -157,6 +158,12 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
         await loadCurrent(true);
       } finally {
         runtime.stopPullDownRefresh();
+      }
+    },
+
+    async reloadDetail() {
+      if (started && build().canReload) {
+        await briefFlow.refreshDetail(activeDate, { force: true });
       }
     },
 

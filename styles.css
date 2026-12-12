@@ -9551,8 +9551,8 @@ button.new-task-context-control {
   min-height: 0;
   overflow-y: auto;
   gap: 14px;
-  padding: 24px 24px calc(var(--chat-composer-reserve) + 18px);
-  scroll-padding-bottom: var(--chat-composer-reserve);
+  padding: 24px 24px calc(var(--chat-composer-reserve) + var(--voice-preview-height, 0px) + 18px);
+  scroll-padding-bottom: calc(var(--chat-composer-reserve) + var(--voice-preview-height, 0px));
 }
 
 .chat-load-earlier {
@@ -11504,7 +11504,7 @@ button.new-task-context-control {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .composer-hint {
@@ -11514,10 +11514,11 @@ button.new-task-context-control {
 }
 
 .composer-send-group {
+  position: relative;
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .scheduled-send {
@@ -11532,8 +11533,6 @@ button.new-task-context-control {
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: 32px;
-  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -11542,6 +11541,16 @@ button.new-task-context-control {
   line-height: 0;
   cursor: pointer;
   transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.voice-mic-btn {
+  width: 36px;
+  height: 36px;
+}
+
+.scheduled-send-trigger {
+  width: 32px;
+  height: 32px;
 }
 
 .voice-mic-btn:hover:not(:disabled),
@@ -11567,7 +11576,12 @@ button.new-task-context-control {
   outline-offset: 2px;
 }
 
-.voice-mic-btn > svg,
+.voice-mic-btn > svg {
+  display: block;
+  width: 19px;
+  height: 19px;
+}
+
 .scheduled-send-trigger > svg {
   display: block;
   width: 18px;

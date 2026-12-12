@@ -1,8 +1,6 @@
 .voice-input-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  position: relative;
 }
 
 .voice-recording-pill {
@@ -122,13 +120,17 @@
 }
 
 .chat-composer-mini .voice-mic-btn {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
 }
 
 .chat-composer-mini .voice-mic-btn > svg {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
+}
+
+.chat-composer-mini .composer-send-group {
+  gap: 6px;
 }
 
 .chat-composer-mini .voice-recording-pill {
@@ -174,16 +176,6 @@
   color: var(--fb-danger, #ef4444);
 }
 
-/* Reserve the clock slot so the microphone stays put as a draft is typed. */
-.voice-input-wrap ~ .composer-send-group {
-  min-width: 74px;
-  justify-content: flex-end;
-}
-
-.chat-composer-mini .voice-input-wrap ~ .composer-send-group {
-  min-width: auto;
-}
-
 .chat-composer:has(.voice-popup),
 .new-task-composer:has(.voice-popup) { overflow: visible; }
 .chat-composer-actions:has(.voice-popup),
@@ -192,7 +184,7 @@
 .voice-popup {
   position: absolute;
   bottom: calc(100% + 10px);
-  right: -72px;
+  right: 0;
   width: min(330px, calc(100cqw - 44px));
   max-height: min(245px, 42vh);
   overflow: auto;
@@ -208,21 +200,48 @@
   overflow-wrap: anywhere;
 }
 
-.voice-popup.voice-preview {
-  right: 0;
-  pointer-events: none;
-  padding: 8px 12px;
-  color: var(--fb-text-secondary);
+.voice-preview-slot:empty { display: none; }
+.voice-preview-slot:not(:empty) {
+  border-top: 1px solid var(--fb-border);
+  padding: 7px 10px 0;
 }
-.voice-preview strong { color: var(--fb-text-primary); }
-.voice-preview > div {
+.voice-preview-slot:not(:empty) + :is(.chat-composer-actions, .new-task-toolbar) {
+  border-top: 0;
+}
+.voice-preview {
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.voice-preview-heading {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.voice-preview-heading strong { color: var(--fb-text-primary); }
+.voice-preview-heading > span::before {
+  content: "·";
+  margin: 0 5px;
+}
+.voice-preview-provider {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.voice-preview-text {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   overflow: hidden;
-  max-height: 4.65em;
+  overflow-wrap: anywhere;
+  max-height: 2lh;
   font-size: 13px;
 }
+.voice-preview-text > span { flex: none; }
+.chat-composer-mini .voice-preview-slot:not(:empty) { padding: 7px 8px 0; }
+.chat-composer-mini .voice-preview { padding: 6px 8px; }
 .voice-error-popover strong, .voice-time.warning { color: var(--fb-danger, #c24137); }
 .voice-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .voice-actions button, .speech-player button, .speech-player select {
@@ -262,10 +281,8 @@
 .chat-composer-actions:has(.voice-recording-pill),
 .new-task-toolbar:has(.voice-recording-pill) { flex-wrap: wrap; }
 .composer-tail:has(.voice-recording-pill) { margin-left: auto; }
-.chat-composer-mini .voice-popup { right: -30px; }
-.chat-composer-mini .voice-preview,
-.voice-input-wrap:not(:has(~ .composer-send-group)) .voice-popup { right: 0; }
 @container composer (max-width: 440px) {
+  .voice-provider-alias { display: none; }
   .voice-wave-bar:nth-child(n+7) { display: none; }
   .voice-recording-pill { gap: 3px; }
 }

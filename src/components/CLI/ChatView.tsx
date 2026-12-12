@@ -1133,6 +1133,7 @@ export function ChatView({
   } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const chatTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const voicePreviewRef = useRef<HTMLDivElement>(null);
   const focusComposer = useCallback(() => {
     const activeEl = document.activeElement;
     const isTypingElsewhere =
@@ -1990,9 +1991,16 @@ export function ChatView({
     const el = scrollRef.current;
     if (!el) return;
     const seen = new WeakSet<Element>();
-    const resizeObserver = new ResizeObserver(() => {
+    const preview = voicePreviewRef.current;
+    const resizeObserver = new ResizeObserver(entries => {
+      // The desktop composer floats over the thread. Leave room for its
+      // preview without moving users who are reading older messages.
+      if (preview && entries.some(entry => entry.target === preview)) {
+        el.style.setProperty("--voice-preview-height", `${preview.offsetHeight}px`);
+      }
       if (isNearBottomRef.current) pinToBottom(el);
     });
+    if (preview) resizeObserver.observe(preview);
     const observeChildren = () => {
       for (const child of el.children) {
         if (!seen.has(child)) {
@@ -3712,6 +3720,7 @@ export function ChatView({
             }}
           />
         </div>
+        <div className="voice-preview-slot" ref={voicePreviewRef} />
         <div className="chat-composer-actions">
           <div className="composer-tools">
             <ComposerAddMenu
@@ -3810,43 +3819,44 @@ export function ChatView({
             />
           </div>
           <div className="composer-tail">
-            <VoiceInputButton
-              key={conv.id}
-              onActiveChange={onVoiceActive}
-              hasContext={!!(pendingAttachments.length || selectedReferences.length || messageSkills.length || pendingWorkflowAction || sending || queueSend)}
-              draft={draft}
-              textareaRef={chatTextareaRef}
-              onDraft={setDraft}
-              onAutoSend={() => {
-                if (!attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) {
-                  void onSend();
-                }
-              }}
-              onOpenSpeechSettings={onOpenSpeechSettings}
-              disabled={attachmentBusy || sendLock}
-            />
-            {sending ? (
-              <button
-                className="danger stop-icon-button"
-                type="button"
-                disabled={!running}
-                title={running ? `${t("chat.stop")} (Esc)` : t("status.starting")}
-                aria-label={running ? `${t("chat.stopAria")} (Esc)` : t("chat.startingAria")}
-                onClick={() => void stopActive(conv.id)}
-              >
-                {running ? <StopIcon /> : <span className="starting-spinner">…</span>}
-              </button>
-            ) : null}
-            {!voiceActive && (!sending || queueSupported) && (
-              <div className="composer-send-group">
-                {variant !== "mini" && !sending && !pendingWorkflowAction && (
-                  <ScheduledSendControl
-                    adapter={member?.cli.adapter ?? conv.adapter}
-                    disabled={attachmentBusy || sendLock || newTaskSendLock}
-                    canSchedule={!!(draft.trim() || pendingAttachments.length > 0)}
-                    onSchedule={(fireAt, triggerKind) => void onScheduleSend(fireAt, triggerKind)}
-                  />
-                )}
+            {!voiceActive && variant !== "mini" && !sending && !pendingWorkflowAction && (
+              <ScheduledSendControl
+                adapter={member?.cli.adapter ?? conv.adapter}
+                disabled={attachmentBusy || sendLock || newTaskSendLock}
+                canSchedule={!!(draft.trim() || pendingAttachments.length > 0)}
+                onSchedule={(fireAt, triggerKind) => void onScheduleSend(fireAt, triggerKind)}
+              />
+            )}
+            <div className="composer-send-group">
+              <VoiceInputButton
+                key={conv.id}
+                previewRef={voicePreviewRef}
+                onActiveChange={onVoiceActive}
+                hasContext={!!(pendingAttachments.length || selectedReferences.length || messageSkills.length || pendingWorkflowAction || sending || queueSend)}
+                draft={draft}
+                textareaRef={chatTextareaRef}
+                onDraft={setDraft}
+                onAutoSend={() => {
+                  if (!attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) {
+                    void onSend();
+                  }
+                }}
+                onOpenSpeechSettings={onOpenSpeechSettings}
+                disabled={attachmentBusy || sendLock}
+              />
+              {sending ? (
+                <button
+                  className="danger stop-icon-button"
+                  type="button"
+                  disabled={!running}
+                  title={running ? `${t("chat.stop")} (Esc)` : t("status.starting")}
+                  aria-label={running ? `${t("chat.stopAria")} (Esc)` : t("chat.startingAria")}
+                  onClick={() => void stopActive(conv.id)}
+                >
+                  {running ? <StopIcon /> : <span className="starting-spinner">…</span>}
+                </button>
+              ) : null}
+              {!voiceActive && (!sending || queueSupported) && (
                 <button
                   className="primary send-icon-button"
                   type="button"
@@ -3862,8 +3872,8 @@ export function ChatView({
                 >
                   {queueSend ? <ListPlus size={17} /> : "↑"}
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -4028,6 +4038,7 @@ function NewTaskHome({
   const { t } = useTranslation();
   const currentUser = useConversationStore((s) => s.currentUser);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const voicePreviewRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       textareaRef.current?.focus();
@@ -4176,6 +4187,7 @@ function NewTaskHome({
           }}
         />
 
+        <div className="voice-preview-slot" ref={voicePreviewRef} />
         <div className="new-task-toolbar">
           <div className="composer-tools">
             <ComposerAddMenu
@@ -4258,57 +4270,60 @@ function NewTaskHome({
             ) : null}
           </div>
           <div className="new-task-toolbar-tail">
-            <VoiceInputButton
-              onActiveChange={onVoiceActive}
-              hasContext={!!(pendingAttachments.length || hasReferences || messageSkills.length || teamMode)}
-              draft={draft}
-              textareaRef={textareaRef}
-              onDraft={onDraft}
-              onAutoSend={() => {
-                if (!attachmentBusy && !sendLocked) onSubmit();
-              }}
-              onOpenSpeechSettings={onOpenSpeechSettings}
-              disabled={sendLocked || attachmentBusy}
-            />
-            {!voiceActive && <div className="composer-send-group">
-              {variant !== "mini" && !teamMode && onScheduleSend ? (
-                <ScheduledSendControl
-                  adapter={selectedAdapter}
-                  disabled={
-                    sendLocked ||
-                    attachmentBusy ||
-                    !agentAvailability.available.some(
-                      (entry) => entry.member.id === selectedMemberId
-                    )
-                  }
-                  canSchedule={!!(draft.trim() || pendingAttachments.length > 0)}
-                  onSchedule={onScheduleSend}
-                />
-              ) : null}
-              <button
-                className="new-task-send send-icon-button"
-                type="button"
+            {!voiceActive && variant !== "mini" && !teamMode && onScheduleSend ? (
+              <ScheduledSendControl
+                adapter={selectedAdapter}
                 disabled={
                   sendLocked ||
                   attachmentBusy ||
-                  !(draft.trim() || pendingAttachments.length > 0) ||
-                  (teamMode
-                    ? !selectedTeamId
-                    : !agentAvailability.available.some(
-                        (entry) => entry.member.id === selectedMemberId
-                      ))
+                  !agentAvailability.available.some(
+                    (entry) => entry.member.id === selectedMemberId
+                  )
                 }
-                title={
-                  teamMode ? t("workflow.teamExecution") : t("chat.startTask")
-                }
-                aria-label={
-                  teamMode ? t("workflow.teamExecution") : t("chat.startTask")
-                }
-                onClick={onSubmit}
-              >
-                ↑
-              </button>
-            </div>}
+                canSchedule={!!(draft.trim() || pendingAttachments.length > 0)}
+                onSchedule={onScheduleSend}
+              />
+            ) : null}
+            <div className="composer-send-group">
+              <VoiceInputButton
+                previewRef={voicePreviewRef}
+                onActiveChange={onVoiceActive}
+                hasContext={!!(pendingAttachments.length || hasReferences || messageSkills.length || teamMode)}
+                draft={draft}
+                textareaRef={textareaRef}
+                onDraft={onDraft}
+                onAutoSend={() => {
+                  if (!attachmentBusy && !sendLocked) onSubmit();
+                }}
+                onOpenSpeechSettings={onOpenSpeechSettings}
+                disabled={sendLocked || attachmentBusy}
+              />
+              {!voiceActive && (
+                <button
+                  className="new-task-send send-icon-button"
+                  type="button"
+                  disabled={
+                    sendLocked ||
+                    attachmentBusy ||
+                    !(draft.trim() || pendingAttachments.length > 0) ||
+                    (teamMode
+                      ? !selectedTeamId
+                      : !agentAvailability.available.some(
+                          (entry) => entry.member.id === selectedMemberId
+                        ))
+                  }
+                  title={
+                    teamMode ? t("workflow.teamExecution") : t("chat.startTask")
+                  }
+                  aria-label={
+                    teamMode ? t("workflow.teamExecution") : t("chat.startTask")
+                  }
+                  onClick={onSubmit}
+                >
+                  ↑
+                </button>
+              )}
+            </div>
           </div>
         </div>
 

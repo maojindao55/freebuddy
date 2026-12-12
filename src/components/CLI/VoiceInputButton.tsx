@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Check, LoaderCircle, Mic, X } from "lucide-react";
 import { nanoid } from "nanoid";
@@ -47,6 +48,7 @@ function disposeSession(session: VoiceSession): void {
 export interface VoiceInputButtonProps {
   draft: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  previewRef: RefObject<HTMLDivElement | null>;
   onDraft: (next: string) => void;
   onAutoSend?: () => void;
   onOpenSpeechSettings?: () => void;
@@ -56,7 +58,7 @@ export interface VoiceInputButtonProps {
 }
 
 export function VoiceInputButton({
-  draft, textareaRef, onDraft, onAutoSend, onOpenSpeechSettings,
+  draft, textareaRef, previewRef, onDraft, onAutoSend, onOpenSpeechSettings,
   onActiveChange, hasContext, disabled = false,
 }: VoiceInputButtonProps) {
   const { t } = useTranslation();
@@ -341,6 +343,8 @@ export function VoiceInputButton({
   const status = phase === "starting" ? t("speech.starting") : phase === "transcribing" ? t("speech.transcribing")
     : remaining <= 10 ? t("speech.remaining", { count: remaining }) : t("speech.recording");
   const explain = t(live ? "speech.liveNotice" : "speech.finalNotice", { name: providerName });
+  // Compact built-in aliases in narrow composers, but keep user-defined names intact.
+  const aliasAt = linked ? -1 : providerName.indexOf(" (");
   const dismiss = () => {
     if (session) closeSession(session, true);
     setError(""); setHint(""); setUndo(undefined); setPhase("idle");
@@ -370,11 +374,22 @@ export function VoiceInputButton({
           </button>
         </div>
       )}
-      {session && phase !== "recover" && (
-        <div className="voice-popup voice-preview">
-          <strong role="status">{status}</strong> · {providerName}{preview && <> · {t("speech.previewLabel")}</>}
-          <div dir="auto">{preview || t(live ? "speech.previewHint" : "speech.localHint")}</div>
-        </div>
+      {session && phase !== "recover" && previewRef.current && createPortal(
+        <div className="voice-preview">
+          <div className="voice-preview-heading">
+            <strong role="status">{status}</strong>
+            <span className="voice-preview-provider" title={providerName}>
+              {aliasAt < 0 ? providerName : (
+                <>{providerName.slice(0, aliasAt)}<span className="voice-provider-alias">{providerName.slice(aliasAt)}</span></>
+              )}
+            </span>
+            {preview && <span>{t("speech.previewLabel")}</span>}
+          </div>
+          <div className="voice-preview-text" dir="auto">
+            <span>{preview || t(live ? "speech.previewHint" : "speech.localHint")}</span>
+          </div>
+        </div>,
+        previewRef.current
       )}
       {phase === "notice" && (
         <div className="voice-popup" role="dialog" aria-label={t("speech.voiceInput")}>

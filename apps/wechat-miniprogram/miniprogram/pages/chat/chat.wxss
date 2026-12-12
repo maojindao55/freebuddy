@@ -393,6 +393,8 @@
 .md-code__scroll {
   width: 100%;
   white-space: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .md-code__text {
@@ -442,6 +444,8 @@
   border-radius: 14rpx;
   background: var(--bg-table);
   border: 1rpx solid var(--border-code);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .md-table {

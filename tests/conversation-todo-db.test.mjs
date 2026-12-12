@@ -85,6 +85,34 @@ test("toggling todo persists state without changing regular list membership or a
   }
 });
 
+test("desktop recents keep older brief targets and to-dos within the same owner and archive scope", async (t) => {
+  if (!bindingAvailable) { t.skip("better-sqlite3 native binding unavailable"); return; }
+  const ctx = await setup();
+  try {
+    const asAlice = (fn) => ctx.runAsCaller("alice", fn);
+    const list = (options) => asAlice(() =>
+      ctx.listConversations({ limit: 1, ...options }).map((row) => row.id)
+    );
+    for (const [i, id] of ["todo", "target", "hidden", "recent", "other"].entries()) {
+      ctx.runAsCaller(id === "other" ? "bob" : "alice", () => {
+        ctx.createConversation(convInput(id));
+        ctx.db.prepare("UPDATE conversations SET last_message_at = ?, archived = ? WHERE id = ?")
+          .run(`2026-12-0${i + 1}T00:00:00.000Z`, id === "hidden" ? 1 : 0, id);
+        if (id !== "target") ctx.setConversationTodo(id, true);
+      });
+    }
+    assert.deepEqual(list({}), ["recent"]);
+    assert.deepEqual(list({ includeTodos: true }), ["recent", "todo"]);
+    assert.deepEqual(list({ includeTodos: true, includeId: "target" }), ["recent", "target", "todo"]);
+    assert.deepEqual(list({ includeId: "other" }), ["recent"]);
+    assert.deepEqual(list({ includeId: "hidden" }), ["recent"]);
+    asAlice(() => ctx.setConversationTodo("target", true));
+    assert.deepEqual(list({ includeTodos: true }), ["recent", "target", "todo"]);
+  } finally {
+    ctx.cleanup();
+  }
+});
+
 test("setConversationTodo enforces conversation existence and ownership", async (t) => {
   if (!bindingAvailable) { t.skip("better-sqlite3 native binding unavailable"); return; }
   const ctx = await setup();

@@ -16,6 +16,7 @@
 
 import type { AdminConnection } from "../../services/adminConnection";
 import { buildChatView, type ChatView } from "../../services/pageViews";
+import { MAX_MESSAGES_PER_THREAD } from "../../stores/messageStore";
 import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
 import type { WechatApi } from "../../platform/wechatApi";
 import { MAX_MESSAGE_ATTACHMENTS, type ConversationModel, type MessageAttachment, type RemoteId } from "../../protocol/remote.generated";
@@ -62,6 +63,7 @@ export interface ChatControllerOptions {
   readonly runtime: PageRuntime;
   readonly api?: WechatApi;
   readonly conversationId: RemoteId;
+  readonly initialMessageId?: RemoteId | null;
   readonly setData: (data: ChatPageData) => void;
   readonly onScrollToAnchor?: (anchorId: string) => void;
   readonly scheduleTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
@@ -170,6 +172,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let jumpingTopicId = "";
   let highlightedMessageId = "";
   let jumpToken = 0;
+  let pendingInitialMessageId: RemoteId | null = options.initialMessageId ?? null;
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
   let postRunDigestTimer: ReturnType<typeof setTimeout> | null = null;
   const scheduleTimer = options.scheduleTimer ?? ((fn, ms) => setTimeout(fn, ms));
@@ -380,7 +383,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const hasLiveRunUpdate = liveRun !== null && (liveRun.runId !== lastLiveRunId || liveReply !== lastLiveReply);
     const hasNewDecisions = decisionCount > lastDecisionCount;
     const shouldScroll =
-      olderLoadsInFlight === 0 && (becameLoaded || hasNewMessages || hasLiveRunUpdate || hasNewDecisions);
+      pendingInitialMessageId === null &&
+      olderLoadsInFlight === 0 &&
+      (becameLoaded || hasNewMessages || hasLiveRunUpdate || hasNewDecisions);
 
     wasLoaded = threadLoaded;
     lastMessageCount = messageCount;
@@ -427,7 +432,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     lastStatus = status;
     if (status === "online" && previous !== "online") {
       connection.markConversationRead(conversationId);
-      void load(true);
+      void load(true).then(() => consumeInitialMessageJump());
       refreshModels();
       void connection.usage.refresh();
       void connection.digest.refresh(conversationId);
@@ -554,64 +559,85 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     });
   }
 
-  async function jumpToTopic(topicIndex: number, fromScrub: boolean): Promise<void> {
-    const topics = connection.digest.getState(conversationId).digest?.topics ?? [];
-    const topic = topics[topicIndex];
-    if (!started || !topic) return;
+  function consumeInitialMessageJump(): void {
+    if (!started || pendingInitialMessageId === null) {
+      return;
+    }
+    if (!connection.stores.messages.thread(conversationId).loaded) {
+      return;
+    }
+    const targetMessageId = pendingInitialMessageId;
+    pendingInitialMessageId = null;
+    void jumpToMessage(targetMessageId);
+  }
+
+  async function jumpToMessage(
+    targetMessageId: RemoteId,
+    jumpOptions: {
+      readonly topicIndex?: number;
+      readonly topicId?: string;
+      readonly fromScrub?: boolean;
+    } = {}
+  ): Promise<void> {
+    if (!started || !targetMessageId) return;
 
     const myToken = ++jumpToken;
-    const findLoadedMatch = () => build().messages.find((item) => item.id === topic.startMessageId);
+    const findLoadedMatch = () => build().messages.find((item) => item.id === targetMessageId);
+
+    const applyMatched = (matched: ChatPageData["messages"][number]) => {
+      digestSheetOpen = false;
+      jumpingTopicId = "";
+      if (jumpOptions.topicIndex !== undefined) {
+        activeTopicIndex = jumpOptions.topicIndex;
+      }
+      triggerHighlight(matched.id);
+      render();
+      options.onScrollToAnchor?.(matched.anchorId ?? matched.id.replace(/[^A-Za-z0-9_-]/g, "_"));
+    };
 
     const initialMatch = findLoadedMatch();
     if (initialMatch) {
-      digestSheetOpen = false;
-      jumpingTopicId = "";
-      activeTopicIndex = topicIndex;
-      triggerHighlight(initialMatch.id);
-      render();
-      options.onScrollToAnchor?.(initialMatch.anchorId ?? initialMatch.id.replace(/[^A-Za-z0-9_-]/g, "_"));
+      applyMatched(initialMatch);
       return;
     }
 
-    const initialThread = connection.stores.messages.thread(conversationId);
-    const isOnline = connection.stores.connection.getState().status === "online";
-    if (!initialThread.hasMore || !isOnline) {
-      jumpingTopicId = "";
-      runtime.showToast({
-        title: initialThread.truncated ? "该需求较早，已超出最近 200 条记录" : "当前消息窗口中未找到该条记录",
-        icon: "none"
-      });
-      if (fromScrub) {
-        digestSheetOpen = true;
-      }
-      render();
-      return;
-    }
-
-    jumpingTopicId = topic.topicId;
-    render();
-
+    const hostId = connection.getHostId();
+    let thread = connection.stores.messages.thread(conversationId);
+    const visitedCursors = new Set<string>();
     olderLoadsInFlight += 1;
     try {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        await connection.state.loadMessages(conversationId, false);
-        if (!started || myToken !== jumpToken) return;
-
-        const matched = findLoadedMatch();
-        if (matched) {
-          digestSheetOpen = false;
-          jumpingTopicId = "";
-          activeTopicIndex = topicIndex;
-          triggerHighlight(matched.id);
+      // The host may return short pages to fit the frame budget. Stop at the
+      // actual message window, or as soon as pagination stops making progress.
+      while (
+        thread.hasMore && !thread.truncated && thread.items.length < MAX_MESSAGES_PER_THREAD &&
+        thread.cursor !== null && !visitedCursors.has(thread.cursor) &&
+        connection.stores.connection.getState().status === "online"
+      ) {
+        if (jumpOptions.topicId && visitedCursors.size === 0) {
+          jumpingTopicId = jumpOptions.topicId;
           render();
-          options.onScrollToAnchor?.(matched.anchorId ?? matched.id.replace(/[^A-Za-z0-9_-]/g, "_"));
+        }
+        visitedCursors.add(thread.cursor);
+        const result = await connection.state.loadMessages(conversationId, false);
+        if (!started || myToken !== jumpToken) return;
+        if (connection.getHostId() !== hostId || (!result.ok && result.reason === "dropped")) {
+          jumpingTopicId = "";
+          render();
           return;
         }
 
-        const thread = connection.stores.messages.thread(conversationId);
-        if (!thread.hasMore || thread.truncated || thread.error !== null) {
-          break;
+        const previousSize = thread.items.length;
+        thread = connection.stores.messages.thread(conversationId);
+        if (!result.ok) break;
+        // Avoid rebuilding the whole chat view for pages without the target.
+        if (thread.items.some((message) => message.messageId === targetMessageId)) {
+          const matched = findLoadedMatch();
+          if (matched) {
+            applyMatched(matched);
+            return;
+          }
         }
+        if (thread.items.length <= previousSize || thread.error !== null) break;
       }
     } finally {
       olderLoadsInFlight = Math.max(0, olderLoadsInFlight - 1);
@@ -619,17 +645,28 @@ export function createChatController(options: ChatControllerOptions): ChatContro
 
     if (!started || myToken !== jumpToken) return;
     jumpingTopicId = "";
-    const threadAfter = connection.stores.messages.thread(conversationId);
+    const beyondWindow = thread.truncated || (thread.hasMore && thread.items.length >= MAX_MESSAGES_PER_THREAD);
     runtime.showToast({
-      title: threadAfter.truncated || !threadAfter.hasMore
-        ? "该需求较早，已超出最近 200 条记录"
-        : "暂未能定位到该条消息",
+      title: beyondWindow
+        ? `该记录较早，已超出最近 ${MAX_MESSAGES_PER_THREAD} 条记录`
+        : thread.error ?? "当前消息窗口中未找到该条记录",
       icon: "none"
     });
-    if (fromScrub) {
+    if (jumpOptions.fromScrub) {
       digestSheetOpen = true;
     }
     render();
+  }
+
+  async function jumpToTopic(topicIndex: number, fromScrub: boolean): Promise<void> {
+    const topics = connection.digest.getState(conversationId).digest?.topics ?? [];
+    const topic = topics[topicIndex];
+    if (!started || !topic) return;
+    await jumpToMessage(topic.startMessageId, {
+      topicIndex,
+      topicId: topic.topicId,
+      fromScrub
+    });
   }
 
   return {
@@ -674,7 +711,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeAttachments = connection.attachments.subscribe(render);
       refreshModels();
       render();
-      void load(true);
+      void load(true).then(() => consumeInitialMessageJump());
       void connection.usage.refresh();
       void connection.digest.refresh(conversationId);
     },

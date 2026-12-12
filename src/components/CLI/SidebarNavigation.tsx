@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Dropdown, type MenuProps } from "antd";
 import {
   AlarmClock,
+  CalendarCheck,
   Gift,
   ListTodo,
   MessageSquarePlus,
@@ -15,7 +16,7 @@ import {
   type PinnableSidebarNavId
 } from "@/config/sidebarNavigation";
 
-export type WorkspaceView = "chat" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "freebie";
+export type WorkspaceView = "chat" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "freebie" | "dailyBrief";
 
 export function SidebarNavigation({
   workspaceView,
@@ -27,6 +28,7 @@ export function SidebarNavigation({
   onOpenScheduledTasks,
   onOpenTeams,
   onOpenFreebie,
+  onOpenDailyBrief,
   onUnpinItem,
   onCustomizeSidebar
 }: {
@@ -39,6 +41,7 @@ export function SidebarNavigation({
   onOpenScheduledTasks: () => void;
   onOpenTeams: () => void;
   onOpenFreebie: () => void;
+  onOpenDailyBrief?: () => void;
   onUnpinItem?: (id: PinnableSidebarNavId) => void;
   onCustomizeSidebar?: () => void;
 }) {
@@ -48,6 +51,7 @@ export function SidebarNavigation({
   const scheduledTasksActive = workspaceView === "scheduledTasks";
   const workflowTeamsActive = workspaceView === "workflowTeams";
   const freebieActive = workspaceView === "freebie";
+  const dailyBriefActive = workspaceView === "dailyBrief";
 
   const wrapWithContextMenu = (id: PinnableSidebarNavId, node: ReactNode) => {
     if (!onUnpinItem && !onCustomizeSidebar) return node;
@@ -111,6 +115,25 @@ export function SidebarNavigation({
               {todoCount}
             </span>
           )}
+        </button>
+      );
+    }
+
+    if (id === "dailyBrief") {
+      if (!onOpenDailyBrief) return null;
+      return wrapWithContextMenu(
+        id,
+        <button
+          key={id}
+          type="button"
+          className={`sidebar-primary-item${dailyBriefActive ? " active" : ""}`}
+          aria-current={dailyBriefActive ? "page" : undefined}
+          onClick={onOpenDailyBrief}
+        >
+          <span className="sidebar-primary-icon" aria-hidden="true">
+            <CalendarCheck />
+          </span>
+          <span>{t("sidebar.dailyBrief")}</span>
         </button>
       );
     }

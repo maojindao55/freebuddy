@@ -193,6 +193,46 @@ export function nextDailyOccurrence(
   return next;
 }
 
+/** Shift a YYYY-MM-DD calendar key by whole days (UTC noon anchor). */
+export function shiftLocalDate(localDate: string, dayDelta: number): string {
+  if (!isValidLocalDate(localDate)) {
+    throw new Error("invalid local date");
+  }
+  const [year, month, day] = localDate.split("-").map(Number);
+  const shifted = new Date(Date.UTC(year!, month! - 1, day! + dayDelta, 12));
+  return calendarDateKey(shifted);
+}
+
+/** Resolve a local calendar date + HH:mm in a timezone to an absolute Instant. */
+export function instantForLocalDateTime(
+  localDate: string,
+  timeLocal: string,
+  timeZone: string
+): Date | undefined {
+  if (!isValidLocalDate(localDate) || !isValidLocalTime(timeLocal)) {
+    return undefined;
+  }
+  const [year, month, day] = localDate.split("-").map(Number);
+  const [hour, minute] = timeLocal.split(":").map(Number);
+  return candidateForLocalTime(year!, month!, day!, hour!, minute!, timeZone);
+}
+
+/** Half-open [start, end) bounds for a local calendar day in a timezone. */
+export function localDayBoundsMs(
+  localDate: string,
+  timeZone: string
+): { startMs: number; endMs: number } | undefined {
+  const start = instantForLocalDateTime(localDate, "00:00", timeZone);
+  const end = instantForLocalDateTime(shiftLocalDate(localDate, 1), "00:00", timeZone);
+  if (!start || !end || end.getTime() <= start.getTime()) return undefined;
+  return { startMs: start.getTime(), endMs: end.getTime() };
+}
+
+/** Today's YYYY-MM-DD key in the given timezone. */
+export function localDateKeyFromMs(ms: number, timeZone: string): string | undefined {
+  return localDateAndTimeFromMs(ms, timeZone)?.scheduleDate;
+}
+
 export function buildScheduledTaskPrompt(input: {
   title: string;
   prompt: string;

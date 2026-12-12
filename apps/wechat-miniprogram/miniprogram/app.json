@@ -3,6 +3,7 @@
     "pages/index/index",
     "pages/pairing/pairing",
     "pages/home/home",
+    "pages/brief/brief",
     "pages/conversations/conversations",
     "pages/settings/settings",
     "pages/computers/computers",

@@ -1,0 +1,252 @@
+<view class="theme-root theme--{{theme}}">
+<view class="page brief-page">
+  <view class="banner banner--{{banner.tone}} {{banner.floating && banner.status !== 'offline' ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}">
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{banner.label}}</view>
+      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
+    </view>
+    <button
+      class="btn btn--secondary btn--sm"
+      wx:if="{{banner.canReconnect}}"
+      bindtap="onReconnect"
+    >重连</button>
+  </view>
+
+  <block wx:if="{{unsupported}}">
+    <view class="card">
+      <view class="empty-box">
+        <view class="empty-title">当前桌面端版本暂不支持每日工作简报</view>
+        <view class="empty-desc">请升级桌面端 FreeBuddy 后重新查看。</view>
+      </view>
+    </view>
+  </block>
+
+  <block wx:else>
+    <view class="brief-date-bar">
+      <scroll-view class="brief-date-scroll" scroll-x="true" enable-flex="true" scroll-into-view="date-{{activeDate}}">
+        <view class="brief-date-list">
+          <view
+            class="brief-date-pill {{item.active ? 'brief-date-pill--active' : ''}}"
+            wx:for="{{datePills}}"
+            wx:key="localDate"
+            id="date-{{item.localDate}}"
+            aria-role="button"
+            aria-label="{{item.label}}{{item.active ? '，已选中' : ''}}{{item.hasBlocked ? '，有受阻事项' : ''}}"
+            data-date="{{item.localDate}}"
+            bindtap="onSelectDate"
+          >
+            <text class="brief-date-pill__text">{{item.shortLabel}}</text>
+            <view class="brief-date-pill__dot brief-date-pill__dot--blocked" wx:if="{{item.hasBlocked}}" />
+            <view class="brief-date-pill__dot brief-date-pill__dot--ok" wx:elif="{{item.status === 'ready'}}" />
+          </view>
+        </view>
+      </scroll-view>
+      <picker
+        class="brief-date-picker"
+        mode="date"
+        value="{{activeDate}}"
+        end="{{todayDate}}"
+        bindchange="onPickDate"
+      >
+        <view class="brief-date-picker__btn">选日期</view>
+      </picker>
+    </view>
+
+    <view class="brief-sheet">
+      <view class="brief-masthead">
+        <view class="brief-masthead__top">
+          <view class="brief-masthead__date">
+            <text>{{activeDateLabel}}</text>
+            <text class="brief-date-iso mono" wx:if="{{activeDate === todayDate || activeDate === yesterdayDate}}">{{activeDate}}</text>
+          </view>
+          <button
+            class="btn btn--ghost btn--sm brief-gen-btn"
+            wx:if="{{canGenerate}}"
+            disabled="{{isGenerating}}"
+            bindtap="onGenerateBrief"
+          >{{generateLabel}}</button>
+          <button
+            class="btn btn--secondary btn--sm brief-gen-btn"
+            wx:elif="{{canReload}}"
+            bindtap="onReloadBrief"
+          >重新加载</button>
+        </view>
+        <view class="brief-copy-bar" wx:if="{{canCopy}}">
+          <button
+            class="btn btn--secondary btn--sm brief-copy-btn brief-copy-btn--primary"
+            bindtap="onCopyPlainText"
+          >{{isRegenerating ? '复制上一版' : '复制精简日报'}}</button>
+          <button
+            class="btn btn--ghost btn--sm brief-copy-btn"
+            aria-label="{{isRegenerating ? '复制上一版完整简报' : '复制完整简报'}}"
+            bindtap="onCopyFullText"
+          >完整简报</button>
+          <button
+            class="btn btn--ghost btn--sm brief-copy-btn"
+            aria-label="{{isRegenerating ? '复制上一版 Markdown' : '复制 Markdown'}}"
+            bindtap="onCopyMarkdown"
+          >Markdown</button>
+        </view>
+        <view class="callout callout--warn brief-offline-banner" wx:if="{{offlineHint}}">{{offlineHint}}</view>
+        <view class="callout callout--warn brief-offline-banner" wx:if="{{canReload && viewMode !== 'error'}}">
+          <text>{{errorText}} 当前显示上次读取的内容。</text>
+        </view>
+        <view class="callout callout--neutral brief-regen-banner" wx:if="{{isRegenerating}}">
+          <text>正在重新生成，当前显示上一版简报。</text>
+        </view>
+      </view>
+
+      <view class="brief-state-body" wx:if="{{viewMode === 'loading'}}">
+        <view class="brief-loading">
+          <view class="brief-skeleton brief-skeleton--lg" />
+          <view class="brief-skeleton brief-skeleton--md" />
+          <view class="brief-skeleton brief-skeleton--sm" />
+        </view>
+      </view>
+
+      <view class="brief-state-body" wx:elif="{{viewMode === 'running'}}">
+        <view class="empty-box">
+          <view class="empty-title">正在梳理工作记录</view>
+          <view class="empty-desc">正在汇总当天会话与变更，结果出来后将自动展示。</view>
+        </view>
+      </view>
+
+      <view class="brief-state-body" wx:elif="{{viewMode === 'offline'}}">
+        <view class="empty-box">
+          <view class="empty-title">这一天的简报正文未缓存</view>
+          <view class="empty-desc">电脑上线后会自动加载，也可以切换日期查看已缓存的简报。</view>
+        </view>
+      </view>
+
+      <view class="brief-state-body" wx:elif="{{viewMode === 'idle'}}">
+        <view class="empty-box">
+          <view class="empty-title">{{activeDateLabel}}尚未生成简报</view>
+          <view class="empty-desc" wx:if="{{canGenerate}}">点击右上角「生成简报」，即可汇总当天的工作进展与待办事项。</view>
+          <view class="empty-desc" wx:else>当前为只读模式，可切换日期查看已生成的简报。</view>
+        </view>
+      </view>
+
+      <view class="brief-state-body" wx:elif="{{viewMode === 'empty'}}">
+        <view class="empty-box">
+          <view class="empty-title">这一天没有 FreeBuddy 会话记录</view>
+          <view class="empty-desc">可以切换其他日期查看历史工作简报。</view>
+        </view>
+      </view>
+
+      <view class="brief-state-body" wx:elif="{{viewMode === 'error'}}">
+        <view class="callout callout--error">
+          <text>{{errorText}}</text>
+        </view>
+      </view>
+
+      <view class="brief-sheet__body {{isRegenerating ? 'brief-sheet__body--dim' : ''}}" wx:else>
+        <view class="brief-lead-headline" wx:if="{{headline}}">{{headline}}</view>
+        <view class="brief-lead-summary" wx:if="{{summary}}">{{summary}}</view>
+
+        <view class="brief-byline">
+          <text>{{metricsLine}}</text>
+          <button
+            wx:if="{{hasSources}}"
+            class="btn btn--ghost btn--sm brief-sources"
+            bindtap="onToggleSources"
+          >{{sourcesExpanded ? '收起来源' : '显示来源'}}</button>
+        </view>
+
+        <view class="callout callout--warn brief-warning" wx:if="{{warningText}}">
+          <text>{{warningText}}</text>
+        </view>
+
+        <view class="brief-sec" wx:if="{{followUpItems.length}}">
+          <view class="brief-sec__head">
+            <text class="brief-sec__num mono">01</text>
+            <text class="brief-sec__title">待跟进</text>
+            <text class="brief-sec__count mono">{{followUpItems.length}}</text>
+            <view class="brief-sec__rule" />
+          </view>
+          <view class="brief-followup-list">
+            <view
+              class="brief-followup-item {{item.canJump ? 'row--tap' : ''}} {{returnedItemId === item.itemId ? 'brief-returned' : ''}}"
+              hover-class="{{item.canJump ? 'row--hover' : 'none'}}"
+              wx:for="{{followUpItems}}"
+              wx:key="itemId"
+              data-item="{{item.itemId}}"
+              data-conversation="{{item.conversationId}}"
+              data-message="{{item.startMessageId}}"
+              bindtap="onOpenItem"
+            >
+              <view class="brief-item__head">
+                <view class="brief-kind-badge brief-kind-badge--{{item.kind}}">{{item.kindLabel}}</view>
+                <view class="brief-item__title">{{item.title}}</view>
+                <text class="brief-item__link" wx:if="{{item.canJump}}">查看会话</text>
+              </view>
+              <view class="brief-item__detail" wx:if="{{item.detail}}">{{item.detail}}</view>
+              <view class="brief-item__next" wx:if="{{item.next}}">下一步：{{item.next}}</view>
+              <view class="brief-item__footer" wx:if="{{sourcesExpanded && (item.filesText || item.metaText)}}">
+                <text class="brief-item__files mono" wx:if="{{item.filesText}}">{{item.filesText}}</text>
+                <text class="brief-item__meta" wx:if="{{item.metaText}}">{{item.metaText}}</text>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <view class="brief-sec" wx:if="{{doneItems.length}}">
+          <view class="brief-sec__head">
+            <text class="brief-sec__num mono">{{followUpItems.length ? '02' : '01'}}</text>
+            <text class="brief-sec__title">已完成</text>
+            <text class="brief-sec__count mono">{{doneCount}}</text>
+            <view class="brief-sec__rule" />
+          </view>
+          <view class="brief-done-list">
+            <view
+              class="brief-done-item {{item.canJump ? 'row--tap' : ''}} {{returnedItemId === item.itemId ? 'brief-returned' : ''}}"
+              hover-class="{{item.canJump ? 'row--hover' : 'none'}}"
+              wx:for="{{doneItems}}"
+              wx:key="itemId"
+              data-item="{{item.itemId}}"
+              data-conversation="{{item.conversationId}}"
+              data-message="{{item.startMessageId}}"
+              bindtap="onOpenItem"
+            >
+              <view class="brief-done-item__head">
+                <view class="brief-done-dot" />
+                <view class="brief-item__title">{{item.title}}</view>
+                <text class="brief-item__link" wx:if="{{item.canJump}}">查看会话</text>
+              </view>
+              <view class="brief-done-item__body" wx:if="{{item.detail || (sourcesExpanded && (item.filesText || item.metaText))}}">
+                <view class="brief-item__detail" wx:if="{{item.detail}}">{{item.detail}}</view>
+                <view class="brief-item__footer" wx:if="{{sourcesExpanded && (item.filesText || item.metaText)}}">
+                  <text class="brief-item__files mono" wx:if="{{item.filesText}}">{{item.filesText}}</text>
+                  <text class="brief-item__meta" wx:if="{{item.metaText}}">{{item.metaText}}</text>
+                </view>
+              </view>
+            </view>
+          </view>
+          <button
+            wx:if="{{extraDoneCount}}"
+            class="btn btn--secondary btn--sm brief-toggle-done"
+            bindtap="onToggleDone"
+          >{{doneExpanded ? '收起已完成事项' : '展开其余 ' + extraDoneCount + ' 项'}}</button>
+        </view>
+
+        <view class="brief-colophon">
+          <view class="brief-colophon__row" wx:if="{{sourcesExpanded && hasFootprint}}">
+            <view class="brief-agent-chips" wx:if="{{agents.length}}">
+              <view class="brief-agent-chip" wx:for="{{agents}}" wx:key="name">
+                <text>{{item.name}}</text>
+                <text class="brief-agent-chip__count mono">{{item.requestCount}}</text>
+              </view>
+            </view>
+            <view class="brief-token-hint mono" wx:if="{{tokenHint}}">{{tokenHint}}</view>
+          </view>
+          <view class="brief-footer-meta" wx:if="{{sourceLabel || updatedText}}">
+            <text wx:if="{{sourceLabel}}">{{sourceLabel}}</text>
+            <text wx:if="{{sourceLabel && updatedText}}"> · </text>
+            <text wx:if="{{updatedText}}">更新于 {{updatedText}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+</view>
+</view>

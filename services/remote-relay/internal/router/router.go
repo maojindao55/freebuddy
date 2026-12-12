@@ -666,6 +666,18 @@ var versionGatedMethods = map[string]struct {
 		minVersion:         [3]uint64{0, 11, 8},
 		unsupportedMessage: "this host does not support conversation digests",
 	},
+	"brief.list": {
+		minVersion:         [3]uint64{0, 11, 9},
+		unsupportedMessage: "this host does not support daily work briefs",
+	},
+	"brief.get": {
+		minVersion:         [3]uint64{0, 11, 9},
+		unsupportedMessage: "this host does not support daily work briefs",
+	},
+	"brief.generate": {
+		minVersion:         [3]uint64{0, 11, 9},
+		unsupportedMessage: "this host does not support daily work briefs",
+	},
 }
 
 func hostAppVersionAtLeast(appVersion string, min [3]uint64) bool {

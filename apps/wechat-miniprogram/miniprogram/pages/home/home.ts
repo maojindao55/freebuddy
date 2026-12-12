@@ -11,6 +11,7 @@ import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createHomeController, pickHomeRenderData, type HomeController, type HomeRenderData } from "./controller";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 import { EMPTY_USAGE_CARD } from "../../services/usageView";
+import { EMPTY_HOME_BRIEF_CARD } from "../../services/briefView";
 
 type PageData = HomeRenderData & ThemePageData & {
   readonly showComputers: boolean;
@@ -55,7 +56,8 @@ Page({
     selectedHostId: "",
     canOpenPairing: false,
     hostStatusError: null,
-    usage: EMPTY_USAGE_CARD
+    usage: EMPTY_USAGE_CARD,
+    brief: EMPTY_HOME_BRIEF_CARD
   } as PageData,
 
   controller: null as HomeController | null,
@@ -75,6 +77,7 @@ Page({
       listComputers: () => listWeChatComputers(session.auth, pairingClient),
       preloadConversations: true,
       loadUsage: true,
+      loadBrief: true,
       setData: (data) => this.setData(pickHomeRenderData(data))
     });
   },
@@ -186,6 +189,15 @@ Page({
 
   onRefreshUsage() {
     this.controller?.refreshUsage();
+  },
+
+  onOpenBrief(event: DatasetEventLike) {
+    this.controller?.openBrief(event?.currentTarget?.dataset?.date);
+  },
+
+  onOpenBriefItem(event: DatasetEventLike) {
+    const dataset = event?.currentTarget?.dataset ?? {};
+    this.controller?.openBriefItem(dataset.conversation, dataset.message);
   },
 
   onExitDemo(_event: DatasetEventLike) {

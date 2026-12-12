@@ -4,6 +4,7 @@ import {
   AlarmClock,
   Archive,
   Bot,
+  CalendarCheck,
   ChartColumn,
   Cog,
   Cpu,
@@ -34,6 +35,8 @@ import { WorkflowTeamsTab } from "./WorkflowTeamsTab";
 import { McpServersTab } from "./McpServersTab";
 import { TodoConversationsPanel } from "@/components/CLI/TodoConversationsPanel";
 import { FreebiePage } from "@/components/Freebie/FreebiePage";
+import { DailyBriefPage } from "@/components/DailyBrief/DailyBriefPage";
+import type { DailyBriefRequest, OpenBriefConversation } from "@/components/DailyBrief/briefHelpers";
 import {
   isPinnableSidebarNavId,
   type PinnableSidebarNavId
@@ -41,10 +44,11 @@ import {
 import { useConversationStore } from "@/store/conversationStore";
 import { useSettingsStore } from "@/store/settingsStore";
 
-export type SettingsTab = "todos" | "scheduledTasks" | "workflowTeams" | "freebie" | "general" | "cli" | "providers" | "mcp" | "skills" | "plugins" | "feed" | "usage" | "archived" | "remote" | "about";
+export type SettingsTab = "todos" | "dailyBrief" | "scheduledTasks" | "workflowTeams" | "freebie" | "general" | "cli" | "providers" | "mcp" | "skills" | "plugins" | "feed" | "usage" | "archived" | "remote" | "about";
 
 export const SETTINGS_TABS: { key: SettingsTab; labelKey: string }[] = [
   { key: "todos", labelKey: "settings.tabs.todos" },
+  { key: "dailyBrief", labelKey: "settings.tabs.dailyBrief" },
   { key: "scheduledTasks", labelKey: "settings.tabs.scheduledTasks" },
   { key: "workflowTeams", labelKey: "settings.tabs.workflowTeams" },
   { key: "freebie", labelKey: "settings.tabs.freebie" },
@@ -64,6 +68,7 @@ export const SETTINGS_TABS: { key: SettingsTab; labelKey: string }[] = [
 /** Per-tab icon so the sidebar is scannable at a glance. */
 const TAB_ICONS: Record<SettingsTab, ComponentType<{ size?: number | string }>> = {
   todos: ListTodo,
+  dailyBrief: CalendarCheck,
   scheduledTasks: AlarmClock,
   workflowTeams: UsersRound,
   freebie: Gift,
@@ -82,18 +87,20 @@ const TAB_ICONS: Record<SettingsTab, ComponentType<{ size?: number | string }>> 
 
 /** Grouped sidebar sections; every tab key above appears exactly once. */
 const TAB_GROUPS: { groupKey: string; items: SettingsTab[] }[] = [
-  { groupKey: "settings.navGroup.workspace", items: ["todos", "scheduledTasks", "workflowTeams", "freebie"] },
+  { groupKey: "settings.navGroup.workspace", items: ["todos", "dailyBrief", "scheduledTasks", "workflowTeams", "freebie"] },
   { groupKey: "settings.navGroup.ai", items: ["cli", "providers", "mcp", "skills", "plugins"] },
   { groupKey: "settings.navGroup.data", items: ["feed", "usage", "archived"] },
   { groupKey: "settings.navGroup.system", items: ["general", "remote", "about"] },
 ];
 
 export interface SettingsWorkspaceHandlers {
-  onOpenConversation?: (conversationId: string) => void;
+  onOpenConversation?: OpenBriefConversation;
   onOpenFile?: (conversationId: string, messageId: string, path: string) => void;
   onOpenAllConversations?: () => void;
   onNewConversation?: (options?: { agentId?: string }) => void;
   teamPageRequest?: { key: number; teamId?: string; create?: boolean };
+  dailyBriefRequest?: DailyBriefRequest;
+  generalSectionRequest?: { key: number; id: string };
 }
 
 interface SettingsSurfaceProps extends SettingsWorkspaceHandlers {
@@ -208,6 +215,8 @@ function SettingsContent({
   onOpenAllConversations,
   onNewConversation,
   teamPageRequest,
+  dailyBriefRequest,
+  generalSectionRequest,
   surface = "modal",
   showHeader = true,
   showNav = true
@@ -225,6 +234,15 @@ function SettingsContent({
   const toggleSidebarNavPinned = useSettingsStore((s) => s.toggleSidebarNavPinned);
   const [internalActiveTab, setInternalActiveTab] = useState<SettingsTab>(initialTab);
   const activeTab = controlledActiveTab ?? internalActiveTab;
+  const [activeGeneralSection, setActiveGeneralSection] = useState(
+    generalSectionRequest
+  );
+
+  useEffect(() => {
+    if (generalSectionRequest) {
+      setActiveGeneralSection(generalSectionRequest);
+    }
+  }, [generalSectionRequest]);
 
   const hiddenTabs = useMemo<SettingsTab[]>(() => {
     const hidden: SettingsTab[] = [];
@@ -243,9 +261,17 @@ function SettingsContent({
     if (!controlledActiveTab) setInternalActiveTab(tab);
   };
 
-  const handleOpenConversation = (conversationId: string) => {
+  const openDigestSettings = () => {
+    setActiveGeneralSection((current) => ({
+      key: (current?.key ?? 0) + 1,
+      id: "conversation-digest-settings"
+    }));
+    handleTabChange("general");
+  };
+
+  const handleOpenConversation: OpenBriefConversation = (conversationId, messageId, position) => {
     if (onOpenConversation) {
-      onOpenConversation(conversationId);
+      onOpenConversation(conversationId, messageId, position);
       return;
     }
     onClose();
@@ -273,6 +299,19 @@ function SettingsContent({
             onOpenFile={onOpenFile}
             onNewConversation={() => handleNewConversation()}
           />
+        </SettingsTabErrorBoundary>
+      )}
+      {activeTab === "dailyBrief" && (
+        <SettingsTabErrorBoundary>
+          <div className="settings-tab-scroll">
+            <div className="settings-tab-scroll-inner">
+              <DailyBriefPage
+                request={dailyBriefRequest}
+                onOpenConversation={handleOpenConversation}
+                onOpenDigestSettings={openDigestSettings}
+              />
+            </div>
+          </div>
         </SettingsTabErrorBoundary>
       )}
       {activeTab === "scheduledTasks" && (
@@ -311,7 +350,9 @@ function SettingsContent({
           </div>
         </SettingsTabErrorBoundary>
       )}
-      {activeTab === "general" && <GeneralTab />}
+      {activeTab === "general" && (
+        <GeneralTab focusSection={activeGeneralSection} />
+      )}
       {activeTab === "cli" && (
         <SettingsTabErrorBoundary>
           <CLIAdaptersTab />

@@ -28,6 +28,9 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"delegation.list":        `{"cursor":"next","limit":100}`,
 		"delegation.get":         `{"delegationId":"delegation_1"}`,
 		"usage.summary":          `{}`,
+		"brief.list":             `{"limit":30}`,
+		"brief.get":              `{"localDate":"2026-12-10"}`,
+		"brief.generate":         `{"localDate":"2026-12-10","force":true}`,
 		"attachment.transfer":    `{"direction":"download","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef","attachmentId":"att_1"}`,
 		"conversation.create":    `{"projectId":"project_1","title":"Title","agentId":"agent_1"}`,
 		"conversation.models":    `{"conversationId":"conversation_1"}`,
@@ -123,6 +126,10 @@ func TestValidateRPCRequestParams_RejectsSchemaViolations(t *testing.T) {
 		{"rows too small", "terminal.create", `{"projectId":"project_1","rows":4}`},
 		{"rows too large", "terminal.create", `{"projectId":"project_1","rows":101}`},
 		{"chunk byte limit", "terminal.input", fmt.Sprintf(`{"terminalId":"terminal_1","data":%q}`, tooManyChunkBytes)},
+		{"brief.list limit too large", "brief.list", `{"limit":31}`},
+		{"brief.get invalid date", "brief.get", `{"localDate":"2026-13-40"}`},
+		{"brief.generate missing localDate", "brief.generate", `{"force":true}`},
+		{"brief.generate invalid date", "brief.generate", `{"localDate":"2026-12-1"}`},
 	}
 
 	for _, tc := range tests {

@@ -16,6 +16,7 @@ import type { RemoteEventInput } from "./eventRingBuffer.js";
 import { projectRemoteStreamItems } from "./streamProjection.js";
 import { projectRemoteConversation } from "./snapshotService.js";
 import { modelContext } from "./conversationModels.js";
+import { triggerRemoteDailyBriefGenerate } from "./dailyWorkBrief.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
 
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -78,8 +79,9 @@ export function createTurnWriteDispatcher(input: {
   coordinator: RemoteTurnCoordinator;
   now?: () => number;
   notifyMessagesChanged?: (conversationId: string) => void;
-  notifyConversationsChanged?: (conversationId: string) => void;
+  notifyConversationsChanged?: (conversationId?: string) => void;
   notifyConversationRead?: (conversationId: string) => void;
+  triggerDailyBriefGenerate?: typeof triggerRemoteDailyBriefGenerate;
 }): TurnWriteDispatcher {
   const guard = createRemoteWriteGuard({
     database: input.database ?? (() => getDb()),
@@ -91,7 +93,7 @@ export function createTurnWriteDispatcher(input: {
     try { broadcastEvent("messages://changed", { conversationId }); } catch { /* event fan-out isolated */ }
   });
   const checkpointClock = input.now ?? (() => performance.now());
-  const notifyConversationsChanged = input.notifyConversationsChanged ?? ((conversationId: string) => {
+  const notifyConversationsChanged = input.notifyConversationsChanged ?? ((conversationId?: string) => {
     try { broadcastEvent("conversations://changed", { conversationId }); } catch { /* event fan-out isolated */ }
   });
   const notifyConversationRead = input.notifyConversationRead ?? ((conversationId: string) => {
@@ -397,6 +399,16 @@ export function createTurnWriteDispatcher(input: {
         } finally {
           pendingRemoteDecisionAllow.delete(decisionId);
         }
+      }
+
+      if (method === "brief.generate") {
+        const params = validated.payload.params as RemoteMethodParamsMap["brief.generate"];
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        const trigger = input.triggerDailyBriefGenerate ?? triggerRemoteDailyBriefGenerate;
+        return runAsCaller(owner.id, () => trigger(params, { nowMs: input.now }), true);
       }
 
       return { ok: false, error: { code: "method_not_allowed", message: "Method is not enabled on this host", retryable: false } };

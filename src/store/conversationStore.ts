@@ -118,7 +118,7 @@ export interface ConversationState {
   currentUser: { username: string; isOwner: boolean } | null;
 
   load(): Promise<void>;
-  refreshList(): Promise<void>;
+  refreshList(includeId?: string): Promise<void>;
   refreshMembers(): void;
   reloadMemberRuntimeOverrides(): Promise<void>;
   setMemberRuntimeOverride(memberId: string, runtimeKey: string): Promise<void>;
@@ -725,10 +725,12 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       MEMBER_RUNTIME_OVERRIDES_KEY
     );
     const members = buildConversationMembers(memberRuntimeOverrides);
-    const list = await cliClient.listConversations({ archived: false });
+    const stored = getStoredActiveId();
+    const list = await cliClient.listConversations({
+      archived: false, includeTodos: true, includeId: get().activeId || stored
+    });
     const synced = syncConversationAgentNames(list, members);
     persistSyncedConversationAgentNames(synced);
-    const stored = getStoredActiveId();
     const cur = get().activeId || stored;
     const matchedCur =
       cur && synced.conversations.some((c) => c.id === cur) ? cur : undefined;
@@ -752,10 +754,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     });
   },
 
-  async refreshList() {
+  async refreshList(includeId = get().activeId) {
     if (!cliClient.isAvailable()) return;
     const members = buildConversationMembers(get().memberRuntimeOverrides);
-    const list = await cliClient.listConversations({ archived: false });
+    const list = await cliClient.listConversations({ archived: false, includeTodos: true, includeId });
     const synced = syncConversationAgentNames(list, members);
     persistSyncedConversationAgentNames(synced);
     set({ members, conversations: synced.conversations });

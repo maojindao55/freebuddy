@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://freebuddy.dev/protocol/remote/v1/methods/brief.schema.json",
+  "title": "daily work brief method params and results",
+  "$defs": {
+    "LocalDate": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 10,
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+    },
+    "DailyBriefStatus": {
+      "type": "string",
+      "enum": ["idle", "running", "ready", "empty", "error"]
+    },
+    "DailyBriefSource": {
+      "type": "string",
+      "enum": ["rule", "llm"]
+    },
+    "DailyBriefItemKind": {
+      "type": "string",
+      "enum": ["done", "progress", "blocked"]
+    },
+    "DailyBriefWarning": {
+      "type": "string",
+      "enum": ["no_provider", "llm_failed"]
+    },
+    "DailyBriefListItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "localDate",
+        "status",
+        "source",
+        "headline",
+        "followUpCount",
+        "blockedCount",
+        "conversationCount",
+        "updatedAt"
+      ],
+      "properties": {
+        "localDate": { "$ref": "#/$defs/LocalDate" },
+        "status": { "$ref": "#/$defs/DailyBriefStatus" },
+        "source": { "$ref": "#/$defs/DailyBriefSource" },
+        "headline": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "followUpCount": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "blockedCount": { "type": "integer", "minimum": 0, "maximum": 50 },
+        "conversationCount": { "type": "integer", "minimum": 0, "maximum": 500 },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "DailyBriefAgentStat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "requestCount"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "requestCount": { "type": "integer", "minimum": 0, "maximum": 100000 }
+      }
+    },
+    "DailyBriefMetrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestCount",
+        "conversationCount",
+        "fileCount",
+        "inputTokens",
+        "outputTokens",
+        "agents"
+      ],
+      "properties": {
+        "requestCount": { "type": "integer", "minimum": 0 },
+        "conversationCount": { "type": "integer", "minimum": 0 },
+        "fileCount": { "type": "integer", "minimum": 0 },
+        "inputTokens": { "type": "integer", "minimum": 0 },
+        "outputTokens": { "type": "integer", "minimum": 0 },
+        "agents": {
+          "type": "array",
+          "maxItems": 6,
+          "items": { "$ref": "#/$defs/DailyBriefAgentStat" }
+        }
+      }
+    },
+    "DailyBriefItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "kind", "title", "detail", "files"],
+      "properties": {
+        "itemId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "kind": { "$ref": "#/$defs/DailyBriefItemKind" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "detail": { "type": "string", "minLength": 0, "maxLength": 320 },
+        "next": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "conversationTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "topicId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "startMessageId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "files": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+        }
+      }
+    },
+    "DailyBriefDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "localDate",
+        "status",
+        "source",
+        "headline",
+        "summary",
+        "items",
+        "metrics",
+        "updatedAt"
+      ],
+      "properties": {
+        "localDate": { "$ref": "#/$defs/LocalDate" },
+        "status": { "$ref": "#/$defs/DailyBriefStatus" },
+        "source": { "$ref": "#/$defs/DailyBriefSource" },
+        "headline": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "summary": { "type": "string", "minLength": 0, "maxLength": 320 },
+        "items": {
+          "type": "array",
+          "maxItems": 12,
+          "items": { "$ref": "#/$defs/DailyBriefItem" }
+        },
+        "metrics": { "$ref": "#/$defs/DailyBriefMetrics" },
+        "warning": { "$ref": "#/$defs/DailyBriefWarning" },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "brief.list.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limit": { "type": "integer", "minimum": 1, "maximum": 30 }
+      }
+    },
+    "brief.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 30,
+          "items": { "$ref": "#/$defs/DailyBriefListItem" }
+        }
+      }
+    },
+    "brief.get.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "localDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        }
+      }
+    },
+    "brief.get.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["brief"],
+      "properties": {
+        "brief": {
+          "anyOf": [
+            { "$ref": "#/$defs/DailyBriefDetail" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "brief.generate.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["localDate"],
+      "properties": {
+        "localDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "force": { "type": "boolean" }
+      }
+    },
+    "brief.generate.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["localDate", "status"],
+      "properties": {
+        "localDate": { "$ref": "#/$defs/LocalDate" },
+        "status": {
+          "type": "string",
+          "enum": ["running", "ready", "empty"]
+        }
+      }
+    }
+  }
+}

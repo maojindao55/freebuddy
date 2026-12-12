@@ -743,6 +743,9 @@ export interface ListConversationsArgs {
   archived?: boolean;
   agentId?: string;
   limit?: number;
+  /** Keep the desktop's to-dos and open chat even when outside the recent window. */
+  includeTodos?: boolean;
+  includeId?: string;
   ownerId?: string | null;
 }
 
@@ -760,13 +763,22 @@ export function listConversations(args: ListConversationsArgs = {}): Conversatio
     where.push("c.owner_id = ?");
     params.push(owner);
   }
+  const scope = where.join(" AND ");
+  const order = "c.pinned DESC, c.pinned_at DESC, COALESCE(c.last_message_at, c.updated_at) DESC";
+  // Use the same ownership, archive and agent filters for both sets of rows.
+  const includeExtra = args.includeTodos || args.includeId;
   const sql = `
     SELECT c.*, u.username AS owner_username
     FROM conversations c
     LEFT JOIN remote_users u ON u.id = c.owner_id
-    WHERE ${where.join(" AND ")}
-    ORDER BY c.pinned DESC, c.pinned_at DESC, COALESCE(c.last_message_at, c.updated_at) DESC
-    LIMIT ?`;
+    WHERE ${scope}
+    ${includeExtra ? `AND (
+      (? = 1 AND c.todo = 1) OR c.id = ? OR
+      c.id IN (SELECT c.id FROM conversations c WHERE ${scope} ORDER BY ${order} LIMIT ?)
+    )` : ""}
+    ORDER BY ${order}
+    ${includeExtra ? "" : "LIMIT ?"}`;
+  if (includeExtra) params.push(args.includeTodos ? 1 : 0, args.includeId ?? null, ...params);
   params.push(args.limit ?? 200);
   const workspaceCache = new Map<string, RemoteWorkspace[]>();
   return (getDb().prepare(sql).all(...params) as any[]).map((row) =>

@@ -70,7 +70,11 @@ import type {
   ConversationDigestChangedEvent,
   ConversationDigestConfig,
   ConversationDigestConfigState,
-  ConversationTopicSearchHit
+  ConversationTopicSearchHit,
+  DailyWorkBrief,
+  DailyWorkBriefChangedEvent,
+  DailyWorkBriefConfig,
+  DailyWorkBriefConfigState
 } from "@/services/cli/types";
 import type { CliStreamItem } from "@/services/cli/parsers";
 import type {
@@ -305,6 +309,24 @@ declare global {
     setConversationDigestConfig?(
       patch: Partial<ConversationDigestConfig>
     ): Promise<ConversationDigestConfigState>;
+    getDailyWorkBrief?(localDate?: string): Promise<DailyWorkBrief | null>;
+    listDailyWorkBriefs?(limit?: number): Promise<DailyWorkBrief[]>;
+    generateDailyWorkBrief?(args?: {
+      localDate?: string;
+      force?: boolean;
+    }): Promise<DailyWorkBrief>;
+    resolveDailyWorkBriefJump?(args: {
+      conversationId?: string;
+      topicId?: string;
+      startMessageId?: string;
+    }): Promise<{ conversationId: string; messageId?: string } | null>;
+    getDailyWorkBriefConfig?(): Promise<DailyWorkBriefConfigState>;
+    setDailyWorkBriefConfig?(
+      patch: Partial<DailyWorkBriefConfig>
+    ): Promise<DailyWorkBriefConfigState>;
+    onDailyWorkBriefChanged?(
+      cb: (event: DailyWorkBriefChangedEvent) => void
+    ): () => void;
     getConversation(id: string): Promise<Conversation | undefined>;
     createConversation(
       input: CreateConversationInput
@@ -491,9 +513,18 @@ declare global {
     onOpenTaskReceipt(cb: () => void): () => void;
     onOpenView(
       cb: (payload: {
-        view: "chat" | "todos" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie" | string;
+        view:
+          | "chat"
+          | "todos"
+          | "scheduledTasks"
+          | "workflowTeams"
+          | "usage"
+          | "freebie"
+          | "dailyBrief"
+          | string;
         teamId?: string;
         create?: boolean;
+        date?: string;
       }) => void
     ): () => void;
     onOpenSettings(cb: (tab: string) => void): () => void;
@@ -505,13 +536,14 @@ declare global {
     >;
     onAppearanceChanged(cb: (theme: string) => void): () => void;
     setUiPresence(snapshot: {
-      workspaceView: "chat" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie";
+      workspaceView: "chat" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie" | "dailyBrief";
       settingsOpen: boolean;
       settingsTab:
         | "todos"
         | "scheduledTasks"
         | "workflowTeams"
         | "freebie"
+        | "dailyBrief"
         | "general"
         | "cli"
         | "providers"

@@ -61,6 +61,10 @@ import type {
   ConversationContextReference,
   ConversationDigest,
   ConversationDigestChangedEvent,
+  DailyWorkBrief,
+  DailyWorkBriefChangedEvent,
+  DailyWorkBriefConfig,
+  DailyWorkBriefConfigState,
   ConversationDigestConfig,
   ConversationDigestConfigState,
   ConversationTopicSearchHit,
@@ -391,10 +395,55 @@ export const cliClient = {
     if (!fn) return Promise.resolve(null);
     return fn(patch);
   },
+  getDailyWorkBrief(localDate?: string): Promise<DailyWorkBrief | null> {
+    const fn = window.freebuddy?.cli?.getDailyWorkBrief;
+    if (!fn) return Promise.resolve(null);
+    return fn(localDate);
+  },
+  listDailyWorkBriefs(limit?: number): Promise<DailyWorkBrief[]> {
+    const fn = window.freebuddy?.cli?.listDailyWorkBriefs;
+    if (!fn) return Promise.resolve([]);
+    return fn(limit);
+  },
+  generateDailyWorkBrief(args?: {
+    localDate?: string;
+    force?: boolean;
+  }): Promise<DailyWorkBrief | null> {
+    const fn = window.freebuddy?.cli?.generateDailyWorkBrief;
+    if (!fn) return Promise.resolve(null);
+    return fn(args);
+  },
+  resolveDailyWorkBriefJump(args: {
+    conversationId?: string;
+    topicId?: string;
+    startMessageId?: string;
+  }): Promise<{ conversationId: string; messageId?: string } | null> {
+    const fn = window.freebuddy?.cli?.resolveDailyWorkBriefJump;
+    if (!fn) return Promise.resolve(null);
+    return fn(args);
+  },
+  getDailyWorkBriefConfig(): Promise<DailyWorkBriefConfigState | null> {
+    const fn = window.freebuddy?.cli?.getDailyWorkBriefConfig;
+    if (!fn) return Promise.resolve(null);
+    return fn();
+  },
+  setDailyWorkBriefConfig(
+    patch: Partial<DailyWorkBriefConfig>
+  ): Promise<DailyWorkBriefConfigState | null> {
+    const fn = window.freebuddy?.cli?.setDailyWorkBriefConfig;
+    if (!fn) return Promise.resolve(null);
+    return fn(patch);
+  },
   onConversationDigestChanged(
     cb: (event: ConversationDigestChangedEvent) => void
   ): () => void {
     const fn = window.freebuddy?.cli?.onConversationDigestChanged;
+    return fn ? fn(cb) : () => {};
+  },
+  onDailyWorkBriefChanged(
+    cb: (event: DailyWorkBriefChangedEvent) => void
+  ): () => void {
+    const fn = window.freebuddy?.cli?.onDailyWorkBriefChanged;
     return fn ? fn(cb) : () => {};
   },
   getConversation(id: string): Promise<Conversation | undefined> {

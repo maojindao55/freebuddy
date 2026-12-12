@@ -19,7 +19,13 @@ import type {
   SnapshotPayload
 } from "../protocol/remote.generated";
 import type { RpcClient, RpcResult } from "./rpcClient";
-import { pickConversationDigest, pickConversationModel, pickUsageSummary } from "../stores/entityFields";
+import {
+  pickConversationDigest,
+  pickConversationModel,
+  pickDailyBriefDetail,
+  pickDailyBriefListItem,
+  pickUsageSummary
+} from "../stores/entityFields";
 
 export interface ReadRpcApi {
   hostStatus(): Promise<RpcResult<HostStatus>>;
@@ -54,6 +60,8 @@ export interface ReadRpcApi {
     delegationId: RemoteId
   ): Promise<RpcResult<RemoteMethodResultMap["delegation.get"]>>;
   getUsageSummary(): Promise<RpcResult<RemoteMethodResultMap["usage.summary"]>>;
+  listDailyBriefs(limit?: number): Promise<RpcResult<RemoteMethodResultMap["brief.list"]>>;
+  getDailyBrief(localDate?: string): Promise<RpcResult<RemoteMethodResultMap["brief.get"]>>;
 }
 
 const NO_HOST_FAILURE = {
@@ -188,6 +196,49 @@ export function createReadRpcApi(client: RpcClient, getHostId: () => string | nu
       return digest
         ? { ok: true, value: digest }
         : { ok: false, error: { code: "internal_error", message: "主机返回的需求目录无效", retryable: false } };
+    },
+
+    async listDailyBriefs(limit) {
+      const hostId = getHostId();
+      if (hostId === null) return NO_HOST_FAILURE;
+      const params = limit === undefined ? {} : { limit };
+      let result = await client.request("brief.list", hostId, params);
+      if (!result.ok && result.error.code === "conflict" && result.error.retryable && getHostId() === hostId) {
+        const status = await client.request("host.status", hostId, {});
+        if (status.ok && status.value?.hostId === hostId && getHostId() === hostId) {
+          result = await client.request("brief.list", hostId, params);
+        }
+      }
+      if (!result.ok) return result;
+      if (!Array.isArray(result.value?.items)) {
+        return { ok: false, error: { code: "internal_error", message: "主机返回的简报列表无效", retryable: false } };
+      }
+      const items = result.value.items.slice(0, 30).flatMap((raw) => pickDailyBriefListItem(raw) ?? []);
+      return { ok: true, value: { items } };
+    },
+
+    async getDailyBrief(localDate) {
+      const hostId = getHostId();
+      if (hostId === null) return NO_HOST_FAILURE;
+      const params = localDate === undefined ? {} : { localDate };
+      let result = await client.request("brief.get", hostId, params);
+      if (!result.ok && result.error.code === "conflict" && result.error.retryable && getHostId() === hostId) {
+        const status = await client.request("host.status", hostId, {});
+        if (status.ok && status.value?.hostId === hostId && getHostId() === hostId) {
+          result = await client.request("brief.get", hostId, params);
+        }
+      }
+      if (!result.ok) return result;
+      if (!result.value || typeof result.value !== "object" || !("brief" in result.value)) {
+        return { ok: false, error: { code: "internal_error", message: "主机返回的简报详情无效", retryable: false } };
+      }
+      if (result.value.brief === null) {
+        return { ok: true, value: { brief: null } };
+      }
+      const brief = pickDailyBriefDetail(result.value.brief);
+      return brief
+        ? { ok: true, value: { brief } }
+        : { ok: false, error: { code: "internal_error", message: "主机返回的简报详情无效", retryable: false } };
     }
   };
 }

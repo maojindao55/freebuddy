@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { ConfigProvider, theme as antdTheme } from "antd";
-import { LayoutGrid, ListTodo, Menu, Monitor, Moon, PanelLeft, PanelRight, Pin, Search, Share2, Stethoscope, Sun } from "lucide-react";
+import { ArrowLeft, LayoutGrid, ListTodo, Menu, Monitor, Moon, PanelLeft, PanelRight, Pin, Search, Share2, Stethoscope, Sun } from "lucide-react";
 
 import sidebarLogoUrl from "../assets/sidebar-logo.png";
 import { ChatView } from "./components/CLI/ChatView";
@@ -42,6 +42,8 @@ import { CliInstallPanelHost } from "./components/Settings/CliInstallPanelHost";
 import { ScheduledTasksTab } from "./components/Settings/ScheduledTasksTab";
 import { WorkflowTeamsTab } from "./components/Settings/WorkflowTeamsTab";
 import { FreebiePage } from "./components/Freebie/FreebiePage";
+import { DailyBriefPage } from "./components/DailyBrief/DailyBriefPage";
+import type { BriefReadingPosition, DailyBriefRequest } from "./components/DailyBrief/briefHelpers";
 import { useCliAccountsStore } from "./store/cliAccountsStore";
 import { useCliExecutorStore } from "./store/cliExecutorStore";
 import { useAuthenticationStore } from "./store/authenticationStore";
@@ -138,6 +140,14 @@ function App() {
     teamId?: string;
     create?: boolean;
   }>({ key: 0 });
+  const [dailyBriefRequest, setDailyBriefRequest] = useState<DailyBriefRequest>({ key: 0 });
+  const [briefReturn, setBriefReturn] = useState<{
+    conversationId: string;
+    position: BriefReadingPosition;
+  } | null>(null);
+  const [generalSectionRequest, setGeneralSectionRequest] = useState<
+    { key: number; id: string } | undefined
+  >(undefined);
 
   const isElectron =
     Boolean(window.freebuddy?.cli) || navigator.userAgent.includes("Electron");
@@ -692,6 +702,13 @@ function App() {
     setSettingsInitialTab(tab);
     setSettingsOpen(true);
   };
+  const openDigestSettings = () => {
+    setGeneralSectionRequest((current) => ({
+      key: (current?.key ?? 0) + 1,
+      id: "conversation-digest-settings"
+    }));
+    openSettings("general");
+  };
 
   const showUpdateCapsule =
     updateStatus === "available" ||
@@ -764,6 +781,15 @@ function App() {
   const setConversationTodo = useConversationStore((s) => s.setConversationTodo);
   const todoCount = conversations.reduce((count, c) => count + (!c.archived && c.todo ? 1 : 0), 0);
   const activeConversation = conversations.find((c) => c.id === activeId);
+  const viewingBrief = settingsOpen ? settingsInitialTab === "dailyBrief" : workspaceView === "dailyBrief";
+  useEffect(() => {
+    if (briefReturn && (activeId !== briefReturn.conversationId || workspaceView !== "chat" || viewingBrief)) {
+      setBriefReturn(null);
+    }
+    if (!viewingBrief && dailyBriefRequest.restore) {
+      setDailyBriefRequest({ key: dailyBriefRequest.key });
+    }
+  }, [activeId, workspaceView, viewingBrief, briefReturn, dailyBriefRequest]);
   const previewOpen = activeDetailTab === "preview" && !detailCollapsed;
   const detailViewVisible = !settingsOpen && workspaceView === "chat" && Boolean(activeConversation);
   const previewVisible = detailViewVisible && previewOpen;
@@ -974,6 +1000,11 @@ function App() {
     setWorkspaceView("freebie");
     void setActive(undefined);
   };
+  const openDailyBrief = () => {
+    setSettingsOpen(false);
+    setWorkspaceView("dailyBrief");
+    void setActive(undefined);
+  };
   const openWorkspaceTool = (
     tool: PinnableSidebarNavId,
     teamRequest?: { teamId?: string; create?: boolean }
@@ -982,6 +1013,8 @@ function App() {
     if (pinned) {
       if (tool === "todos") {
         openTodos();
+      } else if (tool === "dailyBrief") {
+        openDailyBrief();
       } else if (tool === "scheduledTasks") {
         openScheduledTasks();
       } else if (tool === "workflowTeams") {
@@ -1030,6 +1063,14 @@ function App() {
       }
       if (payload.view === "freebie") {
         openWorkspaceTool("freebie");
+        return;
+      }
+      if (payload.view === "dailyBrief") {
+        setDailyBriefRequest((current) => ({
+          key: current.key + 1,
+          date: payload.date
+        }));
+        openWorkspaceTool("dailyBrief");
         return;
       }
       if (payload.view === "usage") {
@@ -1160,7 +1201,7 @@ function App() {
     void exitPanelFullscreen();
     setWorkspaceView("todos");
   };
-  const openPanelConversation = async (id: string) => {
+  const openPanelConversation = async (id: string, position?: BriefReadingPosition) => {
     if (!useConversationStore.getState().conversations.some((item) => item.id === id)) {
       await loadConversations();
     }
@@ -1179,10 +1220,15 @@ function App() {
     void exitPanelFullscreen();
     setMessageFocus(null);
     setWorkspaceView("chat");
+    setBriefReturn(position ? { conversationId: id, position } : null);
     await setActive(id);
   };
-  const openConversationAtMessage = async (conversationId: string, messageId?: string) => {
-    await openPanelConversation(conversationId);
+  const openConversationAtMessage = async (
+    conversationId: string,
+    messageId?: string,
+    position?: BriefReadingPosition
+  ) => {
+    await openPanelConversation(conversationId, position);
     if (!messageId) return;
     const loaded = await useConversationStore
       .getState()
@@ -1229,6 +1275,8 @@ function App() {
         ? t("workflow.teamList")
         : workspaceView === "freebie"
           ? t("freebie.title")
+        : workspaceView === "dailyBrief"
+          ? t("dailyBrief.title")
         : activeConversation
           ? conversationVisibleTitle(
               activeConversation,
@@ -1337,6 +1385,7 @@ function App() {
               onOpenScheduledTasks={openScheduledTasks}
               onOpenTeams={() => openWorkflowTeams()}
               onOpenFreebie={openFreebie}
+              onOpenDailyBrief={openDailyBrief}
               onUnpinItem={(id) => void setSidebarNavPinned(id, false)}
               onCustomizeSidebar={() => openSettings("general")}
             />
@@ -1447,6 +1496,22 @@ function App() {
             </div>
           ) : workspaceView === "chat" && activeConversation && (
             <div className="titlebar-actions titlebar-actions-plain">
+              {briefReturn?.conversationId === activeConversation.id && (
+                <button
+                  type="button"
+                  className="daily-brief-back"
+                  title={t("dailyBrief.back")}
+                  aria-label={t("dailyBrief.back")}
+                  onClick={() => {
+                    const { position } = briefReturn;
+                    setDailyBriefRequest(({ key }) => ({ key: key + 1, date: position.date, restore: position }));
+                    openWorkspaceTool("dailyBrief");
+                  }}
+                >
+                  <ArrowLeft size={14} aria-hidden="true" />
+                  <span>{t("dailyBrief.back")}</span>
+                </button>
+              )}
               {preferredConversationView === "panel" && (
                 <button type="button" className="titlebar-icon-button" onClick={openConversationPanel}
                   title={t("conversationPanel.backToPanel")} aria-label={t("conversationPanel.backToPanel")}>
@@ -1528,13 +1593,15 @@ function App() {
               activeTab={settingsInitialTab}
               onTabChange={setSettingsInitialTab}
               onClose={() => setSettingsOpen(false)}
-              onOpenConversation={(id) => void openPanelConversation(id)}
+              onOpenConversation={openConversationAtMessage}
               onOpenFile={(conversationId, messageId, path) =>
                 void openPanelFile(conversationId, messageId, path)
               }
               onOpenAllConversations={openConversationPanel}
               onNewConversation={(options) => void startNewTask(options)}
               teamPageRequest={teamPageRequest}
+              dailyBriefRequest={dailyBriefRequest}
+              generalSectionRequest={generalSectionRequest}
             />
           ) : workspaceView === "conversationBoard" ? (
             <ConversationTaskPanel
@@ -1582,6 +1649,16 @@ function App() {
                 onOpenAgentSettings={() => openSettings("cli")}
               />
             </section>
+          ) : workspaceView === "dailyBrief" ? (
+            <section className="workspace-tool-page daily-brief-workspace-page">
+              <div className="workspace-tool-page-inner">
+                <DailyBriefPage
+                  request={dailyBriefRequest}
+                  onOpenConversation={openConversationAtMessage}
+                  onOpenDigestSettings={openDigestSettings}
+                />
+              </div>
+            </section>
           ) : (
             <ChatView
               onOpenAgentSettings={() => openSettings("cli")}
@@ -1613,6 +1690,7 @@ function App() {
         onClose={() => setCommandPaletteOpen(false)}
         onNewTask={startNewTask}
         onOpenTodos={() => openWorkspaceTool("todos")}
+        onOpenDailyBrief={() => openWorkspaceTool("dailyBrief")}
         onOpenScheduledTasks={() => openWorkspaceTool("scheduledTasks")}
         onOpenTeams={() => openWorkspaceTool("workflowTeams")}
         onOpenFreebie={() => openWorkspaceTool("freebie")}

@@ -5,13 +5,15 @@ export type MainWorkspaceView =
   | "scheduledTasks"
   | "workflowTeams"
   | "usage"
-  | "freebie";
+  | "freebie"
+  | "dailyBrief";
 
 export type MainSettingsTab =
   | "todos"
   | "scheduledTasks"
   | "workflowTeams"
   | "freebie"
+  | "dailyBrief"
   | "general"
   | "cli"
   | "providers"
@@ -72,7 +74,8 @@ const WORKSPACE_VIEWS = new Set<MainWorkspaceView>([
   "scheduledTasks",
   "workflowTeams",
   "usage",
-  "freebie"
+  "freebie",
+  "dailyBrief"
 ]);
 
 const SETTINGS_TABS = new Set<MainSettingsTab>([
@@ -80,6 +83,7 @@ const SETTINGS_TABS = new Set<MainSettingsTab>([
   "scheduledTasks",
   "workflowTeams",
   "freebie",
+  "dailyBrief",
   "general",
   "cli",
   "providers",

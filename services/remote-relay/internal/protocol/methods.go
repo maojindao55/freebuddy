@@ -20,6 +20,8 @@ var ReadMethods = map[string]struct{}{
 	"delegation.list":     {},
 	"delegation.get":      {},
 	"usage.summary":       {},
+	"brief.list":          {},
+	"brief.get":           {},
 	"attachment.transfer": {},
 }
 
@@ -44,6 +46,7 @@ var WriteMethods = map[string]struct{}{
 	"terminal.resize":        {},
 	"terminal.snapshot":      {},
 	"terminal.close":         {},
+	"brief.generate":         {},
 }
 
 // Events defines the frozen set of v1 domain events.

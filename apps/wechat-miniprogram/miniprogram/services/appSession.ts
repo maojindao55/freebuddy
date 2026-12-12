@@ -57,6 +57,7 @@ import {
   type DemoSandboxHost
 } from "./demoSandbox";
 import type { AuthTokenStore } from "./tokenStore";
+import { createWechatBriefCacheStorage } from "./briefFlow";
 import { createAdminStores, type AdminStores } from "../stores/adminStores";
 
 /** The admin endpoint is derived from the environment table; it is never operator input. */
@@ -209,7 +210,13 @@ export function createAppSession(options: AppSessionOptions): AppSession {
         }),
       // Cursors are the only thing persisted; see `services/resumeCursorStorage.ts`. The
       // isolated local-dev-desktop session injects memory-only storage instead.
-      resumeStorage: options.resumeStorage ?? createWechatResumeCursorStorage(api)
+      resumeStorage: options.resumeStorage ?? createWechatResumeCursorStorage(api),
+      // Daily brief offline cache is persisted per host only in normal WeChat sessions; isolated
+      // Demo Sandbox and local-dev-desktop sessions run memory-only.
+      briefCache:
+        options.lockTarget === true || options.resumeStorage
+          ? undefined
+          : createWechatBriefCacheStorage(api, () => auth.getState().mode === "wechat")
     });
 
   const dev = createDevConnectController({

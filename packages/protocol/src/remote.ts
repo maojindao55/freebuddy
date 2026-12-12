@@ -81,6 +81,8 @@ export const READ_REMOTE_METHODS = [
   "delegation.list",
   "delegation.get",
   "usage.summary",
+  "brief.list",
+  "brief.get",
   "attachment.transfer"
 ] as const;
 
@@ -103,7 +105,8 @@ export const WRITE_REMOTE_METHODS = [
   "terminal.input",
   "terminal.resize",
   "terminal.snapshot",
-  "terminal.close"
+  "terminal.close",
+  "brief.generate"
 ] as const;
 
 export const REMOTE_METHODS = [...READ_REMOTE_METHODS, ...WRITE_REMOTE_METHODS] as const;
@@ -268,6 +271,63 @@ export interface UsageProvider {
 export interface UsageSummary {
   fetchedAt: RemoteTimestamp;
   providers: UsageProvider[];
+}
+
+export type DailyBriefStatus = "idle" | "running" | "ready" | "empty" | "error";
+export type DailyBriefSource = "rule" | "llm";
+export type DailyBriefItemKind = "done" | "progress" | "blocked";
+export type DailyBriefWarning = "no_provider" | "llm_failed";
+export type DailyBriefGenerateStatus = "running" | "ready" | "empty";
+
+export interface DailyBriefListItem {
+  localDate: string;
+  status: DailyBriefStatus;
+  source: DailyBriefSource;
+  headline: string;
+  followUpCount: number;
+  blockedCount: number;
+  conversationCount: number;
+  updatedAt: RemoteTimestamp;
+}
+
+export interface DailyBriefAgentStat {
+  name: string;
+  requestCount: number;
+}
+
+export interface DailyBriefMetrics {
+  requestCount: number;
+  conversationCount: number;
+  fileCount: number;
+  inputTokens: number;
+  outputTokens: number;
+  agents: DailyBriefAgentStat[];
+}
+
+export interface DailyBriefItem {
+  itemId: RemoteId;
+  kind: DailyBriefItemKind;
+  title: string;
+  detail: string;
+  next?: string;
+  conversationId?: RemoteId;
+  conversationTitle?: string;
+  agentName?: string;
+  topicId?: RemoteId;
+  startMessageId?: RemoteId;
+  files: string[];
+}
+
+export interface DailyBriefDetail {
+  localDate: string;
+  status: DailyBriefStatus;
+  source: DailyBriefSource;
+  headline: string;
+  summary: string;
+  items: DailyBriefItem[];
+  metrics: DailyBriefMetrics;
+  warning?: DailyBriefWarning;
+  updatedAt: RemoteTimestamp;
 }
 
 export interface AgentPresentation {
@@ -486,6 +546,8 @@ export interface RemoteMethodParamsMap {
   "delegation.list": RemotePageParams;
   "delegation.get": { delegationId: RemoteId };
   "usage.summary": Record<string, never>;
+  "brief.list": { limit?: number };
+  "brief.get": { localDate?: string };
   "attachment.transfer": AttachmentTransferParams;
   "conversation.create": { projectId: RemoteId; title?: string; agentId?: RemoteId };
   "conversation.setModel": { conversationId: RemoteId; modelId: RemoteId };
@@ -506,6 +568,7 @@ export interface RemoteMethodParamsMap {
   "terminal.resize": { terminalId: RemoteId; cols: number; rows: number };
   "terminal.snapshot": { terminalId: RemoteId };
   "terminal.close": { terminalId: RemoteId };
+  "brief.generate": { localDate: string; force?: boolean };
 }
 
 export interface RemoteMethodResultMap {
@@ -525,6 +588,8 @@ export interface RemoteMethodResultMap {
   "delegation.list": RemotePageResult<DelegationSummary>;
   "delegation.get": DelegationSummary;
   "usage.summary": UsageSummary;
+  "brief.list": { items: DailyBriefListItem[] };
+  "brief.get": { brief: DailyBriefDetail | null };
   "attachment.transfer": AttachmentTransferResult;
   "conversation.create": {
     conversationId: RemoteId;
@@ -572,6 +637,7 @@ export interface RemoteMethodResultMap {
     seq: RemoteSeq;
   };
   "terminal.close": { terminalId: RemoteId; closed: true };
+  "brief.generate": { localDate: string; status: DailyBriefGenerateStatus };
 }
 
 export interface RemoteMethodSpec<M extends RemoteMethod = RemoteMethod> {
@@ -601,6 +667,8 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "delegation.list": [],
   "delegation.get": [],
   "usage.summary": [],
+  "brief.list": [],
+  "brief.get": [],
   "attachment.transfer": [],
   "conversation.create": ["conversation.created"],
   "conversation.setModel": ["conversation.updated"],
@@ -626,7 +694,8 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "terminal.input": ["terminal.output"],
   "terminal.resize": [],
   "terminal.snapshot": [],
-  "terminal.close": ["terminal.closed"]
+  "terminal.close": ["terminal.closed"],
+  "brief.generate": []
 };
 
 export const REMOTE_METHOD_SPECS: { [K in RemoteMethod]: RemoteMethodSpec<K> } =

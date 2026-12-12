@@ -808,6 +808,8 @@ export interface ListConversationsArgs {
   archived?: boolean;
   agentId?: string;
   limit?: number;
+  includeTodos?: boolean;
+  includeId?: string;
 }
 
 export interface AppendMessageInput {
@@ -1130,3 +1132,17 @@ export interface ConversationDigestChangedEvent {
   source: ConversationDigestSource;
   updatedAt: string;
 }
+
+export type {
+  DailyWorkBrief,
+  DailyWorkBriefChangedEvent,
+  DailyWorkBriefConfig,
+  DailyWorkBriefConfigState,
+  DailyWorkBriefItem,
+  DailyWorkBriefItemKind,
+  DailyWorkBriefMetrics,
+  DailyWorkBriefScope,
+  DailyWorkBriefSource,
+  DailyWorkBriefStatus,
+  DailyWorkBriefWarning
+} from "../../../electron/shared/dailyWorkBriefTypes";

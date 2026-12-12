@@ -29,6 +29,14 @@ import {
   type ConversationSummary,
   type ConversationTopicStatus,
   type ConversationUnreadInfo,
+  type DailyBriefAgentStat,
+  type DailyBriefDetail,
+  type DailyBriefItem,
+  type DailyBriefItemKind,
+  type DailyBriefListItem,
+  type DailyBriefSource,
+  type DailyBriefStatus,
+  type DailyBriefWarning,
   type DecisionSummary,
   type HostStatus,
   type MessageAttachment,
@@ -229,6 +237,149 @@ export function pickConversationDigest(value: unknown): ConversationDigestSummar
     topicCount,
     topics,
     ...(error ? { error } : {}),
+    updatedAt
+  };
+}
+
+const LOCAL_DATE_RE = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
+
+function localDateValue(value: unknown): string | null {
+  return typeof value === "string" && LOCAL_DATE_RE.test(value) ? value : null;
+}
+
+/** Whitelists and bounds a `brief.list` entry. */
+export function pickDailyBriefListItem(value: unknown): DailyBriefListItem | null {
+  if (!isRecord(value)) return null;
+  const localDate = localDateValue(value.localDate);
+  const status = oneOf(value.status, ["idle", "running", "ready", "empty", "error"] as readonly DailyBriefStatus[]);
+  const source = oneOf(value.source, ["rule", "llm"] as readonly DailyBriefSource[]);
+  const followUpCount = count(value.followUpCount);
+  const blockedCount = count(value.blockedCount);
+  const conversationCount = count(value.conversationCount);
+  const updatedAt = timestamp(value.updatedAt);
+  if (
+    localDate === null ||
+    status === null ||
+    source === null ||
+    followUpCount === null ||
+    followUpCount > 50 ||
+    blockedCount === null ||
+    blockedCount > 50 ||
+    conversationCount === null ||
+    conversationCount > 500 ||
+    updatedAt === null
+  ) {
+    return null;
+  }
+  return {
+    localDate,
+    status,
+    source,
+    headline: cleanSingleLine(value.headline, 160),
+    followUpCount,
+    blockedCount,
+    conversationCount,
+    updatedAt
+  };
+}
+
+function pickDailyBriefItem(value: unknown): DailyBriefItem | null {
+  if (!isRecord(value)) return null;
+  const itemId = id(value.itemId);
+  const kind = oneOf(value.kind, ["done", "progress", "blocked"] as readonly DailyBriefItemKind[]);
+  const title = cleanSingleLine(value.title, 120);
+  if (itemId === null || kind === null || !title) {
+    return null;
+  }
+  const detail = cleanSingleLine(value.detail, 320);
+  const next = cleanSingleLine(value.next, 180);
+  const conversationId = optionalId(value.conversationId);
+  const conversationTitle = cleanSingleLine(value.conversationTitle, 120);
+  const agentName = cleanSingleLine(value.agentName, 60);
+  const topicId = optionalId(value.topicId);
+  const startMessageId = optionalId(value.startMessageId);
+  const rawFiles = list(value.files);
+  const files: string[] = [];
+  if (rawFiles) {
+    for (const entry of rawFiles.slice(0, 4)) {
+      const cleaned = cleanSingleLine(entry, 120);
+      if (cleaned) files.push(cleaned);
+    }
+  }
+  return {
+    itemId,
+    kind,
+    title,
+    detail,
+    ...(next ? { next } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    ...(conversationTitle ? { conversationTitle } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(topicId ? { topicId } : {}),
+    ...(startMessageId ? { startMessageId } : {}),
+    files
+  };
+}
+
+/** Whitelists and bounds a `brief.get` detail record. */
+export function pickDailyBriefDetail(value: unknown): DailyBriefDetail | null {
+  if (!isRecord(value)) return null;
+  const localDate = localDateValue(value.localDate);
+  const status = oneOf(value.status, ["idle", "running", "ready", "empty", "error"] as readonly DailyBriefStatus[]);
+  const source = oneOf(value.source, ["rule", "llm"] as readonly DailyBriefSource[]);
+  const updatedAt = timestamp(value.updatedAt);
+  const metricsRaw = isRecord(value.metrics) ? value.metrics : null;
+  if (
+    localDate === null ||
+    status === null ||
+    source === null ||
+    updatedAt === null ||
+    metricsRaw === null ||
+    list(value.items) === null
+  ) {
+    return null;
+  }
+  const requestCount = count(metricsRaw.requestCount);
+  const conversationCount = count(metricsRaw.conversationCount);
+  const fileCount = count(metricsRaw.fileCount);
+  const inputTokens = count(metricsRaw.inputTokens);
+  const outputTokens = count(metricsRaw.outputTokens);
+  if (
+    requestCount === null ||
+    conversationCount === null ||
+    fileCount === null ||
+    inputTokens === null ||
+    outputTokens === null ||
+    list(metricsRaw.agents) === null
+  ) {
+    return null;
+  }
+  const agents: DailyBriefAgentStat[] = [];
+  for (const rawAgent of (metricsRaw.agents as readonly unknown[]).slice(0, 6)) {
+    if (!isRecord(rawAgent)) continue;
+    const name = cleanSingleLine(rawAgent.name, 60);
+    const req = count(rawAgent.requestCount);
+    if (name && req !== null && req <= 100_000) {
+      agents.push({ name, requestCount: req });
+    }
+  }
+  const warning = oneOf(value.warning, ["no_provider", "llm_failed"] as readonly DailyBriefWarning[]);
+  return {
+    localDate,
+    status,
+    source,
+    headline: cleanSingleLine(value.headline, 160),
+    summary: cleanSingleLine(value.summary, 320),
+    items: pickArray(value.items, pickDailyBriefItem).slice(0, 12) as DailyBriefItem[],
+    metrics: {
+      requestCount,
+      conversationCount,
+      fileCount,
+      inputTokens,
+      outputTokens,
+      agents
+    },
+    ...(warning ? { warning } : {}),
     updatedAt
   };
 }

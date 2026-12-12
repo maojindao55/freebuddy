@@ -162,6 +162,26 @@
       "events": []
     },
     {
+      "method": "brief.list",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/brief.schema.json",
+      "events": []
+    },
+    {
+      "method": "brief.get",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/brief.schema.json",
+      "events": []
+    },
+    {
       "method": "attachment.transfer",
       "kind": "read",
       "timeoutMs": 60000,
@@ -360,6 +380,16 @@
       "expiresAtRequired": true,
       "schema": "methods/terminal.schema.json",
       "events": ["terminal.closed"]
+    },
+    {
+      "method": "brief.generate",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/brief.schema.json",
+      "events": []
     }
   ]
 }

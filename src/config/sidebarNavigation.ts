@@ -1,11 +1,13 @@
 export type PinnableSidebarNavId =
   | "todos"
+  | "dailyBrief"
   | "scheduledTasks"
   | "workflowTeams"
   | "freebie";
 
 export const PINNABLE_SIDEBAR_NAV_IDS: readonly PinnableSidebarNavId[] = [
   "todos",
+  "dailyBrief",
   "scheduledTasks",
   "workflowTeams",
   "freebie"
@@ -13,11 +15,19 @@ export const PINNABLE_SIDEBAR_NAV_IDS: readonly PinnableSidebarNavId[] = [
 
 export const DEFAULT_PINNED_SIDEBAR_ITEMS: readonly PinnableSidebarNavId[] = [
   "todos",
+  "dailyBrief",
   "workflowTeams",
   "freebie"
 ] as const;
 
 export const SIDEBAR_PINNED_ITEMS_SETTING_KEY = "ui.sidebarPinnedItems";
+export const SIDEBAR_PINNED_MIGRATIONS_SETTING_KEY = "ui.sidebarPinnedMigrations";
+
+/**
+ * Newly added default shortcuts, pinned once for users who already saved a
+ * custom sidebar. Each id runs at most once so a later unpin sticks.
+ */
+const PINNED_SIDEBAR_MIGRATIONS: readonly PinnableSidebarNavId[] = ["dailyBrief"];
 
 export interface PinnableSidebarNavDefinition {
   id: PinnableSidebarNavId;
@@ -32,6 +42,12 @@ export const PINNABLE_SIDEBAR_NAV_ITEMS: readonly PinnableSidebarNavDefinition[]
     sidebarLabelKey: "sidebar.todos",
     settingsLabelKey: "settings.tabs.todos",
     descriptionKey: "general.sidebarShortcutTodosDescription"
+  },
+  {
+    id: "dailyBrief",
+    sidebarLabelKey: "sidebar.dailyBrief",
+    settingsLabelKey: "settings.tabs.dailyBrief",
+    descriptionKey: "general.sidebarShortcutDailyBriefDescription"
   },
   {
     id: "scheduledTasks",
@@ -88,6 +104,42 @@ export function normalizePinnedSidebarItems(
     }
   }
   return result;
+}
+
+function parseStringArray(raw: unknown): string[] | null {
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === "string")
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function migratePinnedSidebarItems(
+  storedItems: unknown,
+  storedMigrations: unknown
+): {
+  items: PinnableSidebarNavId[];
+  migrations: string[];
+  changed: boolean;
+} {
+  const items = normalizePinnedSidebarItems(storedItems);
+  const applied = parseStringArray(storedMigrations) ?? [];
+  const pending = PINNED_SIDEBAR_MIGRATIONS.filter((id) => !applied.includes(id));
+  if (pending.length === 0) {
+    return { items, migrations: applied, changed: false };
+  }
+
+  // Unconfigured users already get new defaults; an explicitly emptied sidebar stays empty.
+  const hasCustomList = parseStringArray(storedItems) !== null;
+  let next = items;
+  if (hasCustomList && items.length > 0) {
+    for (const id of pending) next = togglePinnedSidebarItem(next, id, true);
+  }
+  return { items: next, migrations: [...applied, ...pending], changed: true };
 }
 
 export function serializePinnedSidebarItems(

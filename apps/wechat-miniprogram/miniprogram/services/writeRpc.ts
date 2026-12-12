@@ -29,6 +29,7 @@ export const MARK_READ_WRITE_METHOD = "conversation.markRead" as const;
 export const STOP_WRITE_METHOD = "run.stop" as const;
 export const PERMISSION_WRITE_METHOD = "permission.respond" as const;
 export const AUTHENTICATION_WRITE_METHOD = "authentication.respond" as const;
+export const GENERATE_BRIEF_WRITE_METHOD = "brief.generate" as const;
 export const SEND_WRITE_ALLOWLIST = [SEND_WRITE_METHOD] as const;
 export const CONVERSATION_WRITE_ALLOWLIST = [
   CREATE_WRITE_METHOD,
@@ -37,7 +38,8 @@ export const CONVERSATION_WRITE_ALLOWLIST = [
   MARK_READ_WRITE_METHOD,
   STOP_WRITE_METHOD,
   PERMISSION_WRITE_METHOD,
-  AUTHENTICATION_WRITE_METHOD
+  AUTHENTICATION_WRITE_METHOD,
+  GENERATE_BRIEF_WRITE_METHOD
 ] as const;
 
 /** 16 bytes = 128 bits, base64url-encoded without padding => 22 URL-safe characters. */
@@ -110,6 +112,7 @@ export async function nextIdempotencyKey(entropy: SecureEntropy): Promise<string
 }
 
 const REMOTE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const LOCAL_DATE_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 const RETRY_KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 export function isValidRemoteId(value: unknown): value is RemoteId {
   return typeof value === "string" && REMOTE_ID_PATTERN.test(value);
@@ -174,6 +177,14 @@ export interface ConversationCreateRequest {
 
 export type ConversationCreateAck = RemoteMethodResultMap[typeof CREATE_WRITE_METHOD];
 
+export interface BriefGenerateRequest {
+  readonly localDate: string;
+  readonly force?: boolean;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type BriefGenerateAck = RemoteMethodResultMap[typeof GENERATE_BRIEF_WRITE_METHOD];
+
 export interface WriteRpcApi {
   createConversation(request: ConversationCreateRequest, retryReceipt?: WriteActionReceipt): Promise<WriteActionOutcome<ConversationCreateAck>>;
   setConversationModel(request: RemoteMethodParamsMap["conversation.setModel"]): Promise<WriteActionOutcome<RemoteMethodResultMap["conversation.setModel"]>>;
@@ -182,6 +193,7 @@ export interface WriteRpcApi {
   stopRun(request: RunStopRequest): Promise<WriteActionOutcome<RunStopAck>>;
   respondPermission(request: DecisionRespondRequest): Promise<WriteActionOutcome<DecisionRespondAck>>;
   respondAuthentication(request: DecisionRespondRequest): Promise<WriteActionOutcome<DecisionRespondAck>>;
+  generateDailyBrief(request: BriefGenerateRequest): Promise<WriteActionOutcome<BriefGenerateAck>>;
 }
 
 export interface WriteRpcApiOptions {
@@ -462,6 +474,43 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
 
     respondAuthentication(request) {
       return respondDecision(AUTHENTICATION_WRITE_METHOD, request);
+    },
+
+    generateDailyBrief(request) {
+      if (
+        request === null ||
+        typeof request !== "object" ||
+        typeof request.localDate !== "string" ||
+        !LOCAL_DATE_PATTERN.test(request.localDate)
+      ) {
+        return Promise.resolve(refused("invalid_request", "请选择有效日期"));
+      }
+      const { localDate } = request;
+      return executeWrite(
+        GENERATE_BRIEF_WRITE_METHOD,
+        {
+          localDate,
+          ...(request.force === true ? { force: true } : {})
+        },
+        "当前连接无法生成工作简报",
+        (raw): BriefGenerateAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<BriefGenerateAck>;
+          if (
+            candidate.localDate !== localDate ||
+            (candidate.status !== "running" &&
+              candidate.status !== "ready" &&
+              candidate.status !== "empty")
+          ) {
+            return null;
+          }
+          return {
+            localDate: candidate.localDate,
+            status: candidate.status
+          };
+        },
+        request.retryReceipt
+      );
     }
   };
 }

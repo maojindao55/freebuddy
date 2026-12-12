@@ -17,12 +17,18 @@ import type { ResolvedEnvironment } from "../../config/runtimeConfig";
 import type { WechatApi } from "../../platform/wechatApi";
 import type { HostRevokeClient } from "../../services/hostRevokeClient";
 import { createHostControl } from "../../services/hostControl";
-import { ROUTES, buildHomeView, chatRoute, type HomeView } from "../../services/pageViews";
+import { ROUTES, briefRoute, buildHomeView, chatRoute, type HomeView } from "../../services/pageViews";
 import type { DecisionKind } from "../../services/actionFlow";
 import type { PageRuntime } from "../../platform/pageRuntime";
 import type { OwnedHost, OwnedHostsResponse } from "../../protocol/index";
 import type { PairingOutcome } from "../../services/pairingClient";
 import { buildUsageCardView, EMPTY_USAGE_CARD, type UsageCardView } from "../../services/usageView";
+import {
+  buildHomeBriefCardView,
+  EMPTY_HOME_BRIEF_CARD,
+  localDateKeyFromMs,
+  type HomeBriefCardView
+} from "../../services/briefView";
 import type { UsageProviderId } from "../../protocol/remote.generated";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
@@ -46,6 +52,7 @@ export interface HomePageData extends HomeView {
   /** Redacted failure text (401/404/network each have their own wording); empty otherwise. */
   readonly revokeError: string;
   readonly usage: UsageCardView;
+  readonly brief: HomeBriefCardView;
 }
 
 export type HomeRenderData = Omit<
@@ -89,7 +96,8 @@ export function pickHomeRenderData(data: HomePageData): HomeRenderData {
     isIdleReady: data.isIdleReady,
     awaitingPairedHost: data.awaitingPairedHost,
     hostStatusError: data.hostStatusError,
-    usage: data.usage
+    usage: data.usage,
+    brief: data.brief
   };
 }
 
@@ -108,6 +116,8 @@ export interface HomeControllerOptions {
   readonly preloadConversations?: boolean;
   /** Set by the Home page UI only; Settings reuses this controller without the usage card. */
   readonly loadUsage?: boolean;
+  /** Set by the Home page UI only; Settings reuses this controller without the brief card. */
+  readonly loadBrief?: boolean;
   readonly setData: (data: HomePageData) => void;
 }
 
@@ -145,6 +155,8 @@ export interface HomeController {
   onAgentAvatarError(iconKey: unknown): void;
   toggleUsageProvider(provider: unknown): void;
   refreshUsage(): void;
+  openBrief(localDate?: unknown): void;
+  openBriefItem(conversationId: unknown, messageId?: unknown): void;
 }
 
 export function createHomeController(options: HomeControllerOptions): HomeController {
@@ -159,11 +171,26 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
   let unsubscribeRuns: (() => void) | null = null;
   let unsubscribeActions: (() => void) | null = null;
   let unsubscribeUsage: (() => void) | null = null;
+  let unsubscribeBrief: (() => void) | null = null;
   const failedAgentIcons = new Set<string>();
   const expandedUsageProviders = new Set<UsageProviderId>();
 
   function loadUsage(force = false): Promise<void> {
     return options.loadUsage ? connection.usage.refresh({ force }) : Promise.resolve();
+  }
+
+  async function loadBrief(force = false): Promise<void> {
+    if (!options.loadBrief) {
+      return;
+    }
+    await connection.brief.refreshList({ force });
+    if (!started) {
+      return;
+    }
+    const latest = connection.brief.getState().list[0];
+    if (latest) {
+      await connection.brief.refreshDetail(latest.localDate, { force });
+    }
   }
 
   async function syncConversationsIfEnabled(): Promise<void> {
@@ -200,6 +227,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     onOnline() {
       void syncConversationsIfEnabled();
       void loadUsage();
+      void loadBrief();
     },
     onHostChange({ hostId, hasOnlineSnapshot, recoveredFromOffline }) {
       if (conversationsSyncFailedHostId !== null && hostId !== conversationsSyncFailedHostId) {
@@ -218,6 +246,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     onHostSwitched() {
       void syncConversationsIfEnabled();
       void loadUsage(true);
+      void loadBrief(true);
     }
   });
 
@@ -273,7 +302,15 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       revokeError: hostView.revokeError,
       usage: options.loadUsage && view.hasHost
         ? buildUsageCardView(connection.usage.getState(), expandedUsageProviders, undefined, failedAgentIcons)
-        : EMPTY_USAGE_CARD
+        : EMPTY_USAGE_CARD,
+      brief: options.loadBrief && view.hasHost
+        ? buildHomeBriefCardView(connection.brief.getState(), {
+            hasHost: view.hasHost,
+            canWrite: view.canWrite,
+            isOnline: connection.stores.connection.getState().status === "online",
+            todayDate: localDateKeyFromMs()
+          })
+        : EMPTY_HOME_BRIEF_CARD
     };
   }
 
@@ -312,9 +349,11 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       unsubscribeRuns = connection.stores.runs.subscribe(render);
       unsubscribeActions = connection.actions.subscribe(render);
       if (options.loadUsage) unsubscribeUsage = connection.usage.subscribe(render);
+      if (options.loadBrief) unsubscribeBrief = connection.brief.subscribe(render);
       hostControl.start();
       void syncConversationsIfEnabled();
       void loadUsage();
+      void loadBrief();
     },
 
     stop() {
@@ -330,6 +369,8 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       unsubscribeActions = null;
       unsubscribeUsage?.();
       unsubscribeUsage = null;
+      unsubscribeBrief?.();
+      unsubscribeBrief = null;
     },
 
     render,
@@ -337,7 +378,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     reloadStatus: () => hostControl.reloadStatus(),
 
     refresh() {
-      hostControl.refresh([syncConversationsIfEnabled(), loadUsage(true)]);
+      hostControl.refresh([syncConversationsIfEnabled(), loadUsage(true), loadBrief(true)]);
     },
 
     reconnect: () => hostControl.reconnect(),
@@ -460,6 +501,41 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
 
     refreshUsage() {
       void loadUsage(true);
+    },
+
+    openBrief(localDate) {
+      if (!started || !build().hasHost) return;
+      const date = typeof localDate === "string" && localDate.length > 0 ? localDate : undefined;
+      runtime.navigateTo(briefRoute(date));
+    },
+
+    openBriefItem(conversationId, messageId) {
+      if (!started) return;
+      const card = build().brief;
+      if (typeof conversationId !== "string" || conversationId.length === 0) {
+        if (build().hasHost) {
+          runtime.navigateTo(briefRoute(card.localDate || undefined));
+        }
+        return;
+      }
+      const item =
+        (typeof messageId === "string" && messageId.length > 0
+          ? card.previewItems.find(
+              (entry) =>
+                entry.canJump &&
+                entry.conversationId === conversationId &&
+                entry.startMessageId === messageId
+            )
+          : undefined) ??
+        card.previewItems.find((entry) => entry.canJump && entry.conversationId === conversationId);
+      if (!item) {
+        if (build().hasHost) {
+          runtime.navigateTo(briefRoute(card.localDate || undefined));
+        }
+        return;
+      }
+      connection.markConversationRead(item.conversationId);
+      runtime.navigateTo(chatRoute(item.conversationId, item.startMessageId || undefined));
     },
 
     exitDemo: () => hostControl.exitDemo(),

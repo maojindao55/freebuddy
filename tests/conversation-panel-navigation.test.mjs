@@ -133,7 +133,7 @@ test("startup restores the last chat on a panel without clearing its saved unrea
   services.conversations = [conversation("a")];
   store.setState({ messages: { a: [] } });
   await store.getState().load();
-  assert.deepEqual(services.listRequests, [{ archived: false }]);
+  assert.deepEqual(services.listRequests, [{ archived: false, includeTodos: true, includeId: "a" }]);
   assert.equal(store.getState().activeId, "a");
   assert.deepEqual(store.getState().unreadConversations.a, unreadEntry);
   assert.deepEqual(persisted(), { a: unreadEntry });

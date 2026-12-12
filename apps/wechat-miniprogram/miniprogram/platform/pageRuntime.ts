@@ -46,6 +46,7 @@ export interface PageRuntime {
   stopPullDownRefresh(): void;
   setNavigationBarTitle?(title: string): void;
   applyThemeChrome?(theme: "light" | "dark"): void;
+  copyText?(text: string): Promise<boolean>;
 }
 
 /** Structural subset of the global `wx` object this module calls. */
@@ -112,6 +113,11 @@ export interface WxPageLike {
   }): void;
   setBackgroundTextStyle?(option: {
     textStyle: "dark" | "light";
+    fail?: (error: { errMsg: string }) => void;
+  }): void;
+  setClipboardData?(option: {
+    data: string;
+    success?: () => void;
     fail?: (error: { errMsg: string }) => void;
   }): void;
 }
@@ -288,6 +294,24 @@ export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
           });
         } catch {
           // Best-effort native tab bar icon update.
+        }
+      });
+    },
+
+    copyText(text) {
+      return new Promise<boolean>((resolve) => {
+        if (typeof host.setClipboardData !== "function") {
+          resolve(false);
+          return;
+        }
+        try {
+          host.setClipboardData({
+            data: text,
+            success: () => resolve(true),
+            fail: () => resolve(false)
+          });
+        } catch {
+          resolve(false);
         }
       });
     }

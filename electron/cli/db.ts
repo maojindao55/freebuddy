@@ -1436,6 +1436,46 @@ export function migrate(db: DB) {
       ON conversation_topics(updated_at DESC);
   `);
 
+  // ---- Daily Work Brief (cross-conversation day rollup) ----
+  // owner_id '' = local desktop owner (SQLite UNIQUE treats NULLs as distinct).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS daily_work_briefs (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
+      local_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      source TEXT NOT NULL DEFAULT 'rule',
+      headline TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      items_json TEXT NOT NULL DEFAULT '[]',
+      conversation_count INTEGER NOT NULL DEFAULT 0,
+      message_count INTEGER NOT NULL DEFAULT 0,
+      metrics_json TEXT NOT NULL DEFAULT '{}',
+      warning TEXT,
+      warning_detail TEXT,
+      error TEXT,
+      notified_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(owner_id, local_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_work_briefs_date
+      ON daily_work_briefs(local_date DESC);
+  `);
+  const briefColumns = new Set(
+    (db.prepare("PRAGMA table_info(daily_work_briefs)").all() as Array<{ name: string }>)
+      .map((column) => column.name)
+  );
+  for (const [name, definition] of [
+    ["metrics_json", "TEXT NOT NULL DEFAULT '{}'"],
+    ["warning", "TEXT"],
+    ["warning_detail", "TEXT"]
+  ]) {
+    if (!briefColumns.has(name)) {
+      db.exec(`ALTER TABLE daily_work_briefs ADD COLUMN ${name} ${definition}`);
+    }
+  }
+
   installHostIdempotencySchema(db);
   pruneHostIdempotencyResults({
     db,

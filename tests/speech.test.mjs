@@ -1087,3 +1087,147 @@ test("voice input uses click-to-record inline pill, waveform, and borderless too
   assert.equal("releaseVoiceInput" in en.speech, false);
   assert.equal("releaseVoiceInput" in zh.speech, false);
 });
+
+test("direct dictation requires explicit confirmation and an empty composer without context", async () => {
+  const { canSendDictation, insertDictation, recordingTime } = await importTranspiledTs("../electron/shared/speechDictation.ts");
+  assert.equal(canSendDictation("send", "", false, "confirm"), true);
+  for (const reason of ["limit", "retry", "shortcut"]) {
+    assert.equal(canSendDictation("send", "", false, reason), false);
+  }
+  for (const old of ["draft", " ", "已有草稿"]) {
+    assert.equal(canSendDictation("send", old, false, "confirm"), false);
+  }
+  assert.equal(canSendDictation("send", "", true, "confirm"), false);
+  assert.equal(canSendDictation("insert", "", false, "confirm"), false);
+  assert.equal(canSendDictation(undefined, "", false, "confirm"), false);
+  assert.deepEqual(insertDictation("帮我总结", 2, 4, "整理"), { value: "帮我整理", caret: 4 });
+  assert.deepEqual(insertDictation("startend", 5, 5, "middle"), { value: "start middle end", caret: 12 });
+  assert.equal(recordingTime(0), "00:00");
+  assert.equal(recordingTime(115), "01:55");
+});
+
+test("local cleanup preserves codes, numbers, negations and the unedited fallback", async () => {
+  const { tidyDictation, voiceErrorKind } = await importTranspiledTs("../electron/shared/speechDictation.ts");
+  assert.equal(tidyDictation("嗯，帮我，帮我整理。第一、复盘。第二、计划。"), "帮我整理。\n第一、复盘。\n第二、计划。");
+  assert.equal(tidyDictation("Um, please, please send 22 22"), "please send 22 22");
+  for (const input of ["不要，不要提交", "AB AB 123 123", "git status", "嗯，"]) {
+    assert.equal(tidyDictation(input), input);
+  }
+  assert.equal(voiceErrorKind("NotAllowedError"), "permission");
+  assert.equal(voiceErrorKind("语音服务请求超时"), "timeout");
+  assert.equal(voiceErrorKind("HTTP 401"), "credentials");
+});
+
+test("pausing during synthesis suppresses playback until resume, then supports rate, seek and stop", async () => {
+  const source = ts.transpileModule(readRepoFile("../src/services/speech/player.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const moduleExports = {};
+  const synthesized = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let plays = 0;
+  runInNewContext(source, {
+    exports: moduleExports, crypto, Blob, URL, Error,
+    Audio: class {
+      duration = 16;
+      currentTime = 0;
+      async play() { this.paused = false; plays++; started.resolve(this); }
+      pause() { this.paused = true; }
+      removeAttribute() {}
+      load() {}
+    },
+    require(id) {
+      if (id === "./client") return { speechClient: { synthesize: () => synthesized.promise } };
+      if (id.endsWith("/speechText")) return { cleanTextForSpeech: text => text, chunkTextForSpeech: text => [text] };
+      if (id === "i18next") return {};
+      throw new Error(id);
+    },
+  });
+  const player = moduleExports.speechPlayer;
+  const reading = player.speakMessage("msg", "Hello", {});
+  assert.equal(player.getSnapshot().status, "loading");
+  player.pause();
+  synthesized.resolve({ audio: new Uint8Array([1]), mimeType: "audio/wav" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(plays, 0);
+  assert.equal(player.getSnapshot().status, "paused");
+  player.setRate(1.25);
+  player.resume();
+  const element = await started.promise;
+  assert.equal(element.playbackRate, 1.25);
+  assert.equal(player.getSnapshot().text, "Hello");
+  player.seek(0.25);
+  element.ontimeupdate();
+  assert.equal(element.currentTime, 4);
+  assert.equal(player.getSnapshot().progress, 0.25);
+  player.pause();
+  assert.ok(element.paused);
+  player.setRate(1.75);
+  player.resume();
+  assert.equal(plays, 2);
+  assert.equal(element.playbackRate, 1.75);
+  player.stop();
+  await reading;
+  assert.equal(player.getSnapshot().status, "idle");
+  assert.equal(element.ontimeupdate, null);
+});
+
+test("speech IPC enforces a single microphone owner and rolls back shortcut changes on error", async () => {
+  const { EventEmitter } = await import("node:events");
+  const source = ts.transpileModule(readRepoFile("../electron/speech/ipc.ts"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const moduleExports = {};
+  const handlers = {};
+  const captureChanges = [], shortcuts = [], savedBy = [];
+  let conflict = false, diskError = false;
+  let prefs = { voiceShortcut: false };
+  runInNewContext(source, {
+    exports: moduleExports,
+    require(id) {
+      if (id === "electron" || id === "./service.js") return {};
+      if (id === "../invokeRegistry.js") return { registerHandler: (name, fn) => { handlers[name] = fn; } };
+      if (id === "./storage.js") return {
+        getSpeechPreferences: () => prefs,
+        saveSpeechPreferences(patch) {
+          if (diskError) throw new Error("write failed");
+          prefs = { ...prefs, ...patch };
+          return prefs;
+        },
+      };
+      throw new Error(id);
+    },
+  });
+  moduleExports.registerSpeechIpc(
+    sender => savedBy.push(sender),
+    enabled => { shortcuts.push(enabled); return !conflict; },
+    value => captureChanges.push(value)
+  );
+  const main = { sender: new EventEmitter() };
+  const mini = { sender: new EventEmitter() };
+  const capture = handlers["speech:capture"];
+  const active = handlers["speech:captureStatus"];
+  assert.equal(capture(main, true), true);
+  assert.equal(capture(mini, true), false);
+  capture(mini, false);
+  assert.equal(active(), true);
+  main.sender.emit("render-process-gone");
+  assert.equal(capture(mini, true), true);
+  main.sender.emit("destroyed");
+  assert.equal(active(), true);
+  mini.sender.emit("did-start-loading");
+  assert.equal(active(), false);
+  assert.deepEqual(captureChanges, [true, false, true, false]);
+  const enable = () => handlers["speech:savePreferences"](main, { voiceShortcut: true });
+  conflict = true;
+  assert.throws(enable, /speech_shortcut_unavailable/);
+  assert.equal(prefs.voiceShortcut, false);
+  conflict = false;
+  diskError = true;
+  assert.throws(enable, /write failed/);
+  assert.deepEqual(shortcuts, [true, true, false]);
+  diskError = false;
+  enable();
+  assert.equal(prefs.voiceShortcut, true);
+  assert.deepEqual(savedBy, [main.sender]);
+});

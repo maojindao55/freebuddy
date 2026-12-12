@@ -6,6 +6,8 @@ import { speechClient, type SpeechPreferences } from "@/services/speech/client";
 import { useProviderStore } from "@/store/providerStore";
 import { useSpeechStore } from "@/store/speechStore";
 import { monitorMicrophoneLevel } from "@/services/speech/microphoneLevel";
+import { acquireMicrophone, openMicrophoneSettings } from "@/services/speech/capture";
+import { SpeechSetup } from "./SpeechSetup";
 import "./SpeechTab.css";
 
 interface AudioInputDeviceOption {
@@ -13,7 +15,13 @@ interface AudioInputDeviceOption {
   label: string;
 }
 
-export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () => void }) {
+export function SpeechTab({ onConfigureProviders, onActivated, quick = false }: {
+  onConfigureProviders?: () => void;
+  onActivated: () => void;
+  quick?: boolean;
+}) {
+  const [setup, setSetup] = useState<"asr" | "tts" | null>(() =>
+    quick && !useSpeechStore.getState().config?.preferences.activeAsrProvider ? "asr" : null);
   const { t } = useTranslation();
   const config = useSpeechStore((state) => state.config);
   const loadSpeech = useSpeechStore((state) => state.load);
@@ -94,7 +102,8 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
     try {
       await savePreferences(patch);
     } catch (err) {
-      setPreferenceError(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      setPreferenceError(message.includes("speech_shortcut_unavailable") ? t("speech.shortcutBusy") : message);
     }
   }
 
@@ -134,6 +143,7 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
         throw new Error(t("speech.micTestNoSignal"));
       }
 
+      await acquireMicrophone(signal);
       await monitorMicrophoneLevel(prefs.asrInputDeviceId?.trim(), signal, (level, peak) => {
         setMicTestLevel(level);
         setMicTestPeak(peak);
@@ -149,21 +159,36 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
     }
   };
 
+  if (setup) return (
+    <SpeechSetup target={setup} providers={llmProviders} config={config}
+      onBack={() => setSetup(null)} onActivated={onActivated} />
+  );
+
+  function setupButton(target: "asr" | "tts") {
+    return <button type="button" className="speech-btn" onClick={() => {
+      stopMicTest();
+      setSetup(target);
+    }}>{t(target === "asr" ? "speech.setupInput" : "speech.setupReading")}</button>;
+  }
+
   return (
     <div className="speech-tab">
       {asrProviders.length === 0 && ttsProviders.length === 0 && (
         <div className="speech-banner info speech-no-providers">
           <Info size={16} />
           <span>{t("speech.noReadyProviders")}</span>
-          <button type="button" className="speech-btn" onClick={onConfigureProviders}>
-            {t("speech.configureProviders")}
-          </button>
+          {onConfigureProviders && <button type="button" className="speech-link-btn" onClick={onConfigureProviders}>
+            {t("speech.manageProviders")}
+          </button>}
         </div>
       )}
       {preferenceError && <div className="speech-banner error" role="alert">{preferenceError}</div>}
 
       <section className="speech-card">
-        <h3 className="speech-card-title">{t("speech.inputSection")}</h3>
+        <div className="speech-operation-heading">
+          <h3 className="speech-card-title">{t("speech.inputSection")}</h3>
+          {setupButton("asr")}
+        </div>
         <div className="speech-field">
           <label htmlFor="speech-active-asr">{t("speech.activeAsr")}</label>
           <select
@@ -174,6 +199,43 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
             <option value="">{t("speech.disabledOption")}</option>
             {asrProviders.map(renderProvider)}
           </select>
+        </div>
+        <div className="speech-routing-grid">
+          <div className="speech-field">
+            <label htmlFor="speech-recognition">{t("speech.recognition")}</label>
+            <select id="speech-recognition" value={prefs.asrMode} onChange={event =>
+              void updatePreferences({ asrMode: event.target.value === "final" ? "final" : "live" })}>
+              <option value="live">{t("speech.liveMode")}</option>
+              <option value="final">{t("speech.finalMode")}</option>
+            </select>
+          </div>
+          <div className="speech-field">
+            <label htmlFor="speech-asr-action">{t("speech.asrAfterTranscribe")}</label>
+            <select
+              id="speech-asr-action"
+              value={prefs.asrAfterTranscribe}
+              onChange={(e) =>
+                void updatePreferences({
+                  asrAfterTranscribe: e.target.value === "send" ? "send" : "insert",
+                })
+              }
+            >
+              <option value="insert">{t("speech.asrActionInsert")}</option>
+              <option value="send">{t("speech.asrActionSend")}</option>
+            </select>
+          </div>
+        </div>
+        <div className="speech-hint">
+          {t(prefs.asrMode === "final" ? "speech.finalHint" : "speech.liveHint")}
+          {prefs.asrAfterTranscribe === "send" && " " + t("speech.directHint")}
+        </div>
+        <div className="speech-checks">
+          <label><input type="checkbox" checked={prefs.asrCleanup}
+            onChange={e => void updatePreferences({ asrCleanup: e.target.checked })} />
+            {t("speech.tidy")}</label>
+          <label><input type="checkbox" checked={prefs.voiceShortcut}
+            onChange={e => void updatePreferences({ voiceShortcut: e.target.checked })} />
+            {t("speech.shortcut", { keys: window.freebuddy?.platform === "darwin" ? "⌘ ⇧ Y" : "Ctrl + Shift + Y" })}</label>
         </div>
         <div className="speech-mic-row">
           <div className="speech-field">
@@ -216,6 +278,7 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
             </div>
           </div>
 
+          <span className="speech-hint">{t("speech.localTest")}</span>
           {micTesting && (
             <div className="speech-mic-meter-row">
               <div className="speech-mic-meter-track">
@@ -236,13 +299,20 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
             <div className="speech-banner error">
               <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
               <span>{micTestError}</span>
+              {micTestError === t("speech.micDenied") && <button type="button" className="speech-link-btn"
+                onClick={async () => { if (!await openMicrophoneSettings()) setMicTestError(t("speech.permissionPath")); }}>
+                {t("speech.systemSettings")}
+              </button>}
             </div>
           )}
         </div>
       </section>
 
       <section className="speech-card">
-        <h3 className="speech-card-title">{t("speech.readAloudSection")}</h3>
+        <div className="speech-operation-heading">
+          <h3 className="speech-card-title">{t("speech.readAloudSection")}</h3>
+          {setupButton("tts")}
+        </div>
         <div className="speech-routing-grid">
           <div className="speech-field">
             <label htmlFor="speech-active-tts">{t("speech.activeTts")}</label>
@@ -264,7 +334,7 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
                 void updatePreferences({ ttsPlaybackRate: Number(e.target.value) || 1.0 })
               }
             >
-              {[0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
+              {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
                 <option key={rate} value={String(rate)}>
                   {rate}x
                 </option>
@@ -272,27 +342,17 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
             </select>
           </div>
         </div>
+        <div className="speech-checks">
+          <label><input type="checkbox" checked={prefs.announceTasks}
+            onChange={e => void updatePreferences({ announceTasks: e.target.checked })} />
+            {t("speech.announce")}</label>
+          <span className="speech-hint">{t("speech.announceHint")}</span>
+        </div>
       </section>
 
       <details className="speech-card speech-more">
         <summary>{t("speech.moreOptions")}</summary>
         <div className="speech-more-content">
-          <div className="speech-field">
-            <label htmlFor="speech-asr-action">{t("speech.asrAfterTranscribe")}</label>
-            <select
-              id="speech-asr-action"
-              value={prefs.asrAfterTranscribe}
-              onChange={(e) =>
-                void updatePreferences({
-                  asrAfterTranscribe: e.target.value === "send" ? "send" : "insert",
-                })
-              }
-            >
-              <option value="insert">{t("speech.asrActionInsert")}</option>
-              <option value="send">{t("speech.asrActionSend")}</option>
-            </select>
-          </div>
-
           <div className="speech-checkboxes">
             <label className="speech-checkbox-label">
               <input
@@ -318,5 +378,24 @@ export function SpeechTab({ onConfigureProviders }: { onConfigureProviders: () =
         </div>
       </details>
     </div>
+  );
+}
+
+export function SpeechSettingsDialog({ onClose }: { onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const { t } = useTranslation();
+  useEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return (
+    <dialog className="voice-settings-dialog" ref={ref} onCancel={onClose} aria-label={t("settings.tabs.speech")}>
+      <header>
+        <strong>{t("settings.tabs.speech")}</strong>
+        <button type="button" className="speech-btn" onClick={onClose}>{t("common.close")}</button>
+      </header>
+      <SpeechTab quick onActivated={onClose} />
+    </dialog>
   );
 }

@@ -213,6 +213,10 @@ export function getSpeechPreferences(): SpeechPreferences {
       activeAsrProvider: typeof parsed.activeAsrProvider === "string" ? parsed.activeAsrProvider : null,
       activeTtsProvider: typeof parsed.activeTtsProvider === "string" ? parsed.activeTtsProvider : null,
       asrAfterTranscribe: parsed.asrAfterTranscribe === "send" ? "send" : "insert",
+      asrMode: parsed.asrMode === "final" ? "final" : "live",
+      asrCleanup: parsed.asrCleanup === true,
+      voiceShortcut: parsed.voiceShortcut === true,
+      announceTasks: parsed.announceTasks === true,
       asrInputDeviceId:
         typeof parsed.asrInputDeviceId === "string"
           ? parsed.asrInputDeviceId.trim()
@@ -254,6 +258,10 @@ export function saveSpeechPreferences(patch: Partial<SpeechPreferences>): Speech
       patch.asrAfterTranscribe === "send" || patch.asrAfterTranscribe === "insert"
         ? patch.asrAfterTranscribe
         : current.asrAfterTranscribe,
+    asrMode: patch.asrMode === "live" || patch.asrMode === "final" ? patch.asrMode : current.asrMode,
+    asrCleanup: typeof patch.asrCleanup === "boolean" ? patch.asrCleanup : current.asrCleanup,
+    voiceShortcut: typeof patch.voiceShortcut === "boolean" ? patch.voiceShortcut : current.voiceShortcut,
+    announceTasks: typeof patch.announceTasks === "boolean" ? patch.announceTasks : current.announceTasks,
     asrInputDeviceId:
       typeof patch.asrInputDeviceId === "string"
         ? patch.asrInputDeviceId.trim()

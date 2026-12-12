@@ -257,6 +257,9 @@ const ADMIN_ONLY = [
   "speech:cancel",
   "speech:microphoneStatus",
   "speech:requestMicrophone",
+  "speech:openMicrophoneSettings",
+  "speech:capture",
+  "speech:captureStatus",
 
   // Host workspace project mounts affect agent cwd/roots; no remote path guard yet.
   "cli:createProject",

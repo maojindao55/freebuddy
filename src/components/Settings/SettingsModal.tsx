@@ -335,7 +335,7 @@ function SettingsContent({
         <SettingsTabErrorBoundary>
           <div className="settings-tab-scroll">
             <div className="settings-tab-scroll-inner">
-              <SpeechTab onConfigureProviders={() => {
+              <SpeechTab onActivated={onClose} onConfigureProviders={() => {
                 setOpenProviderCatalog(true);
                 handleTabChange("providers");
               }} />

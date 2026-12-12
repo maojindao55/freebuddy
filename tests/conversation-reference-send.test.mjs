@@ -31,6 +31,7 @@ function harness({ team = false, gate = false, delegation = false, refreshFails 
   const refs = [{ id: "source", title: "source", agentName: "Codex" }];
   let sequence = 0;
   const scope = {
+    voiceLock: { current: false },
     attachmentBusy: false, sending: false, sendLock: false, newTaskSendLock: false, queueSend: queue,
     supportsMessageQueue, queueSubmissionRef: { current: new Map() },
     activeConversationConfigOptions: [], sessionConfigOptions: [], snapshotSessionConfigOptionOverrides: () => ({}),
@@ -79,6 +80,21 @@ function harness({ team = false, gate = false, delegation = false, refreshFails 
   for (const name of ["setSendLock", "setNewTaskSendLock", "setPreflightMsg", "setDraft", "setNewTaskDraft", "setMessageSkills", "setNewTaskMessageSkills", "setPendingAttachments", "setNewTaskPendingAttachments", "setSubmitPreview", "setPreferredAgentId", "setSelectedReferences", "setPendingWorkflowAction"]) scope[name] = record(name);
   return { calls, scope };
 }
+
+test('active voice input blocks every manual submission path, including stale callbacks', async () => {
+  for (const [name, options] of [
+    ['onSend', {}], ['onSend', { queue: true }], ['onCreateAndSend', {}],
+    ['onScheduleSend', {}], ['onScheduleNewTask', {}], ['handleGeneratePlan', { team: true }]
+  ]) {
+    const { scope, calls } = harness(options);
+    const send = await handler(name, scope);
+    scope.voiceLock.current = true;
+    await send();
+    assert.deepEqual(calls, [], name);
+    assert.equal(scope.sendInFlightRef.current, false);
+    assert.equal(scope.newTaskSendInFlightRef.current, false);
+  }
+});
 
 test('a stale queue decision routes a legacy self-organizing followup to the delegation bus', async () => {
   const { scope, calls } = harness({ queue: true, delegation: true,

@@ -151,6 +151,11 @@ declare global {
   }
 
   interface FreebuddySpeech {
+    onToggleDictation(cb: () => void): () => void;
+    capture(active: boolean): Promise<boolean>;
+    captureStatus(): Promise<boolean>;
+    onCaptureChanged(cb: (active: boolean) => void): () => void;
+    openMicrophoneSettings(): Promise<boolean>;
     getConfig(): Promise<import("../../electron/shared/speechTypes").SpeechConfigSnapshot>;
     onConfigChanged(cb: () => void): () => void;
     saveProvider(

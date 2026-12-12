@@ -373,3 +373,48 @@
   background: var(--fb-brand);
   transition: width 0.08s ease;
 }
+
+.voice-settings-dialog {
+  width: min(640px, 95vw);
+  max-height: 88vh;
+  padding: 0 20px 20px;
+  border-radius: 18px;
+  border: 1px solid var(--fb-border);
+  background: var(--fb-panel-bg);
+  color: var(--fb-text-primary);
+  box-shadow: 0 18px 68px #0f172a30;
+  overscroll-behavior: contain;
+}
+.voice-settings-dialog::backdrop { background: #0f172a55; }
+.voice-settings-dialog > header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 0;
+  background: var(--fb-panel-bg);
+}
+.speech-setup { max-width: 680px; }
+.speech-operation-heading { justify-content: space-between; }
+.speech-advanced { font-size: 12px; color: var(--fb-text-secondary); }
+.speech-advanced summary { cursor: pointer; }
+.speech-advanced > div, .speech-advanced > fieldset { margin-top: 10px; }
+.speech-card .speech-hint { color: var(--fb-text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
+.speech-checks { display: grid; gap: 8px; }
+.speech-checks label, .speech-tab .speech-checkbox-label {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fb-text-secondary);
+}
+.speech-checks input, .speech-tab .speech-checkbox-label input {
+  flex: none; width: auto; margin: 0; accent-color: var(--fb-brand);
+}
+.speech-provider-additions { padding: 4px 22px 14px; }
+.speech-tab .speech-field { min-width: 0; }
+.speech-tab .speech-mic-row { padding-top: 12px; border-top: 1px solid var(--fb-border); }

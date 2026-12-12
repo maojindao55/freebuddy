@@ -31,6 +31,10 @@ test("speech_providers DB storage, secret masking, linked_provider resolution, a
     assert.equal(initial.preferences.activeAsrProvider, null);
     assert.equal(initial.preferences.activeTtsProvider, null);
     assert.equal(initial.preferences.asrInputDeviceId, "");
+    assert.equal(initial.preferences.asrMode, "live");
+    for (const key of ["asrCleanup", "voiceShortcut", "announceTasks"]) {
+      assert.equal(initial.preferences[key], false);
+    }
     assert.equal(initial.providers.deepseek.hasApiKey, false);
     assert.equal(initial.providers.dashscope.dashscopeEndpointPreset, "payg-cn");
     assert.equal(initial.providers.volcengine.volcAuthMode, "app_token");
@@ -123,6 +127,10 @@ test("speech_providers DB storage, secret masking, linked_provider resolution, a
       activeAsrProvider: linkedSpeech.id,
       activeTtsProvider: "volcengine",
       asrAfterTranscribe: "send",
+      asrMode: "final",
+      asrCleanup: true,
+      voiceShortcut: true,
+      announceTasks: true,
       asrInputDeviceId: "  mic-usb-1  ",
       ttsPlaybackRate: 9.9,
       ttsMaxChunkChars: 50,
@@ -131,6 +139,14 @@ test("speech_providers DB storage, secret masking, linked_provider resolution, a
     assert.equal(prefs.activeTtsProvider, "volcengine");
     assert.equal(prefs.asrAfterTranscribe, "send");
     assert.equal(prefs.asrInputDeviceId, "mic-usb-1");
+    const roundTrip = speechStorage.getSpeechPreferences();
+    assert.equal(roundTrip.asrMode, "final");
+    for (const key of ["asrCleanup", "voiceShortcut", "announceTasks"]) {
+      assert.equal(roundTrip[key], true);
+    }
+    assert.deepEqual(speechStorage.saveSpeechPreferences({
+      asrMode: "invalid", asrCleanup: "false", voiceShortcut: 0, announceTasks: null,
+    }), roundTrip);
     assert.equal(prefs.ttsPlaybackRate, 2.0);
     assert.equal(prefs.ttsMaxChunkChars, 150);
     assert.equal(speechStorage.getSpeechConfig().preferences.asrInputDeviceId, "mic-usb-1");

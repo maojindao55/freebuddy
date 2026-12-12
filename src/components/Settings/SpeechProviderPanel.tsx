@@ -33,6 +33,7 @@ import {
   type SpeechTestResult,
   type VolcengineAuthMode,
 } from "@/services/speech/client";
+import { acquireMicrophone, openMicrophoneSettings } from "@/services/speech/capture";
 import { SpeechRecorder } from "@/services/speech/recorder";
 import { useSpeechStore } from "@/store/speechStore";
 import { ProviderBrandIcon } from "./ProviderBrandIcon";
@@ -186,6 +187,8 @@ interface SpeechProviderPanelProps {
   connection?: Provider;
   section?: "connection" | "speech";
   active?: boolean;
+  setupTarget?: SpeechOperation;
+  onActivated?: () => void;
 }
 
 export function SpeechOnlyProviderEditor({ kind }: { kind: SpeechOnlyProviderKind }) {
@@ -217,6 +220,8 @@ export function SpeechProviderPanel({
   connection,
   section = "speech",
   active = true,
+  setupTarget,
+  onActivated,
 }: SpeechProviderPanelProps) {
   const { t } = useTranslation();
   const id = speechConnectionId(selectedKind, connection?.id);
@@ -233,7 +238,14 @@ export function SpeechProviderPanel({
     () => linkedBaseUrl ? getLinkedSpeechPreset(selectedKind, linkedBaseUrl) : undefined,
     [selectedKind, linkedBaseUrl],
   );
-  const [draft, setDraft] = useState(() => configToDraft(prefillSpeechProviderConfig(selectedKind, saved, preset)));
+  const initialConfig = useMemo(() => {
+    const config = prefillSpeechProviderConfig(selectedKind, saved, preset);
+    if (setupTarget && selectedKind === "openai" && linkedBaseUrl && getSpeechOperationMode(config, setupTarget) === "off") {
+      return { ...config, [setupTarget === "asr" ? "asrMode" : "ttsMode"]: "openai" };
+    }
+    return config;
+  }, [selectedKind, saved, preset, setupTarget, linkedBaseUrl]);
+  const [draft, setDraft] = useState(() => configToDraft(initialConfig));
   const [showApiKey, setShowApiKey] = useState(false);
   const [showVolcToken, setShowVolcToken] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -248,10 +260,12 @@ export function SpeechProviderPanel({
     if (!session) return;
     testSession.current = null;
     session.abort.abort();
+    const speech = useSpeechStore.getState();
+    if (speech.speakingMessageId === `preview-${id}`) speech.stopSpeaking();
     void speechClient.cancel(session.requestId).catch(() => {});
     setTestingTarget(null);
     setAsrPhase(null);
-  }, []);
+  }, [id]);
 
   useEffect(() => {
     if (!active || section !== "speech") cancelTest();
@@ -259,10 +273,10 @@ export function SpeechProviderPanel({
   }, [active, section, cancelTest]);
 
   useEffect(() => {
-    setDraft(configToDraft(prefillSpeechProviderConfig(selectedKind, saved, preset)));
+    setDraft(configToDraft(initialConfig));
     setShowApiKey(false);
     setShowVolcToken(false);
-  }, [selectedKind, saved, preset]);
+  }, [initialConfig]);
 
   const savedConfig = saved ?? defaultSpeechProviderConfig(selectedKind);
   const catalog = SPEECH_CATALOG[selectedKind];
@@ -352,6 +366,7 @@ export function SpeechProviderPanel({
       const next = await saveProvider(defaultFor ? { ...input, defaultFor } : input);
       setDraft(configToDraft(prefillSpeechProviderConfig(selectedKind, next, preset)));
       const name = connection?.name ?? t(`speech.providers.${selectedKind}.name`);
+      if (defaultFor) onActivated?.();
       setSaveFeedback({ ok: true, text: defaultFor
         ? t(defaultFor === "asr" ? "speech.defaultAsrSaved" : "speech.defaultTtsSaved", { name })
         : t("common.saved") });
@@ -387,6 +402,7 @@ export function SpeechProviderPanel({
         signal.throwIfAborted();
 
         const recorder = new SpeechRecorder();
+        await acquireMicrophone(signal);
         try {
           await recorder.start({ signal, deviceId: preferences?.asrInputDeviceId });
           signal.throwIfAborted();
@@ -419,6 +435,7 @@ export function SpeechProviderPanel({
         });
       }
     } finally {
+      session.abort.abort();
       if (testSession.current === session) {
         testSession.current = null;
         setTestingTarget(null);
@@ -434,6 +451,8 @@ export function SpeechProviderPanel({
     const canTest = hasCredentials && isSpeechOperationConfigured({
       kind: selectedKind, asrMode: draft.asrMode, ttsMode: draft.ttsMode, asrModel, ttsModel, ttsVoice,
     }, target, connection?.baseUrl);
+    // Keep the disclosure stable as the user fills in a custom model or voice.
+    const showAdvanced = !setupTarget || !isSpeechOperationConfigured(initialConfig, target, linkedBaseUrl);
     const isDefault = isSpeechProviderReady(saved, connection ? [connection] : [], target) &&
       (isAsr ? preferences?.activeAsrProvider : preferences?.activeTtsProvider) === id;
     const test = testResults[target];
@@ -454,71 +473,79 @@ export function SpeechProviderPanel({
           <h3 className="speech-card-title">{t(isAsr ? "speech.inputSection" : "speech.readAloudSection")}</h3>
           {isDefault && <span className="speech-default-badge">{t(isAsr ? "speech.defaultAsrBadge" : "speech.defaultTtsBadge")}</span>}
         </div>
-        {connection && (
-          <div className="speech-field">
-            <label htmlFor={`speech-${target}-mode`}>{t("speech.apiProtocol")}</label>
-            <select id={`speech-${target}-mode`} value={mode} disabled={busy}
-              onChange={(event) => updateMode(target, event.target.value as SpeechOperationMode)}>
-              <option value="off">{t("speech.disabledOption")}</option>
-              {(nativeAvailable || mode === "native") && (
-                <option value="native" disabled={!nativeAvailable}>
-                  {t("speech.nativeProtocol", { name: t(`speech.providers.${selectedKind}.name`) })}
-                </option>
-              )}
-              <option value="openai">{t("speech.openAiAudioProtocol")}</option>
-            </select>
-            {mode === "native" && !nativeAvailable && <span className="speech-hint">{t("speech.nativeProtocolUnavailable")}</span>}
-          </div>
+        {(connection || !isAsr || showNativeModel || mode === "openai") && (
+          <details className="speech-advanced" open={showAdvanced || undefined}>
+            <summary>{t("speech.modelOptions")}</summary>
+            {connection && (
+              <div className="speech-field">
+                <label htmlFor={`speech-${target}-mode`}>{t("speech.apiProtocol")}</label>
+                <select id={`speech-${target}-mode`} value={mode} disabled={busy}
+                  onChange={(event) => updateMode(target, event.target.value as SpeechOperationMode)}>
+                  <option value="off">{t("speech.disabledOption")}</option>
+                  {(nativeAvailable || mode === "native") && (
+                    <option value="native" disabled={!nativeAvailable}>
+                      {t("speech.nativeProtocol", { name: t(`speech.providers.${selectedKind}.name`) })}
+                    </option>
+                  )}
+                  <option value="openai">{t("speech.openAiAudioProtocol")}</option>
+                </select>
+                {mode === "native" && !nativeAvailable && <span className="speech-hint">{t("speech.nativeProtocolUnavailable")}</span>}
+              </div>
+            )}
+            {mode !== "off" && (
+              <fieldset className="speech-operation-fields" disabled={busy}>
+                {mode === "openai" ? (
+                  <SelectOrCustom id={modelFieldId} label={modelLabel}
+                    value={isAsr ? draft.asrModel : draft.ttsModel}
+                    options={compatibleModel ? [{ id: compatibleModel, label: t("speech.recommendedModel", { model: compatibleModel }) }] : []}
+                    placeholder={t("speech.modelIdPlaceholder")}
+                    onChange={updateModel}
+                  />
+                ) : showNativeModel && (tokenPlanModels ? (
+                  <div className="speech-field">
+                    <label htmlFor={modelFieldId}>{modelLabel}</label>
+                    <input id={modelFieldId} type="text" value={model} readOnly />
+                  </div>
+                ) : (
+                  <SelectOrCustom id={modelFieldId} label={modelLabel}
+                    value={isAsr ? draft.asrModel : draft.ttsModel} options={isAsr ? catalog.asrModels : catalog.ttsModels}
+                    onChange={updateModel}
+                  />
+                ))}
+                {mode === "native" && selectedKind === "volcengine" && (
+                  <SelectOrCustom id={`speech-volc-${target}-res`}
+                    label={t(isAsr ? "speech.volcAsrResourceId" : "speech.volcTtsResourceId")}
+                    value={isAsr ? draft.volcAsrResourceId : draft.volcTtsResourceId}
+                    options={(isAsr ? catalog.volcAsrResourceIds : catalog.volcTtsResourceIds) ?? []}
+                    onChange={(value) => setDraft((prev) => isAsr
+                      ? { ...prev, volcAsrResourceId: value } : { ...prev, volcTtsResourceId: value })}
+                  />
+                )}
+                {!isAsr && (mode === "openai" ? (
+                  <div className="speech-field">
+                    <label htmlFor="speech-tts-voice">{t("speech.ttsVoice")}</label>
+                    <input id="speech-tts-voice" type="text" value={draft.ttsVoice}
+                      placeholder={t("speech.voiceIdPlaceholder")}
+                      onChange={(event) => setDraft((prev) => ({ ...prev, ttsVoice: event.target.value }))} />
+                  </div>
+                ) : (
+                  <SelectOrCustom key={voiceOptions[0]?.id ?? "custom"} id="speech-tts-voice"
+                    label={t("speech.ttsVoice")} value={ttsVoice} options={voiceOptions}
+                    onChange={(value) => setDraft((prev) => ({ ...prev, ttsVoice: value }))}
+                  />
+                ))}
+              </fieldset>
+            )}
+          </details>
         )}
         {mode !== "off" && (
           <>
-            <fieldset className="speech-operation-fields" disabled={busy}>
-              {mode === "openai" ? (
-                <SelectOrCustom id={modelFieldId} label={modelLabel}
-                  value={isAsr ? draft.asrModel : draft.ttsModel}
-                  options={compatibleModel ? [{ id: compatibleModel, label: t("speech.recommendedModel", { model: compatibleModel }) }] : []}
-                  placeholder={t("speech.modelIdPlaceholder")}
-                  onChange={updateModel}
-                />
-              ) : showNativeModel && (tokenPlanModels ? (
-                <div className="speech-field">
-                  <label htmlFor={modelFieldId}>{modelLabel}</label>
-                  <input id={modelFieldId} type="text" value={model} readOnly />
-                </div>
-              ) : (
-                <SelectOrCustom id={modelFieldId} label={modelLabel}
-                  value={isAsr ? draft.asrModel : draft.ttsModel} options={isAsr ? catalog.asrModels : catalog.ttsModels}
-                  onChange={updateModel}
-                />
-              ))}
-              {mode === "native" && selectedKind === "volcengine" && (
-                <SelectOrCustom id={`speech-volc-${target}-res`}
-                  label={t(isAsr ? "speech.volcAsrResourceId" : "speech.volcTtsResourceId")}
-                  value={isAsr ? draft.volcAsrResourceId : draft.volcTtsResourceId}
-                  options={(isAsr ? catalog.volcAsrResourceIds : catalog.volcTtsResourceIds) ?? []}
-                  onChange={(value) => setDraft((prev) => isAsr
-                    ? { ...prev, volcAsrResourceId: value } : { ...prev, volcTtsResourceId: value })}
-                />
-              )}
-              {!isAsr && (mode === "openai" ? (
-                <div className="speech-field">
-                  <label htmlFor="speech-tts-voice">{t("speech.ttsVoice")}</label>
-                  <input id="speech-tts-voice" type="text" value={draft.ttsVoice}
-                    placeholder={t("speech.voiceIdPlaceholder")}
-                    onChange={(event) => setDraft((prev) => ({ ...prev, ttsVoice: event.target.value }))} />
-                </div>
-              ) : (
-                <SelectOrCustom key={voiceOptions[0]?.id ?? "custom"} id="speech-tts-voice"
-                  label={t("speech.ttsVoice")} value={ttsVoice} options={voiceOptions}
-                  onChange={(value) => setDraft((prev) => ({ ...prev, ttsVoice: value }))}
-                />
-              ))}
-            </fieldset>
+            {isAsr && !isTesting && <span className="speech-hint">{t("speech.testNotice", { name: connection?.name ?? t(`speech.providers.${selectedKind}.name`) })}</span>}
             <div className="speech-operation-actions">
               {isAsr && isTesting ? (
                 <button type="button" className="speech-btn" onClick={cancelTest}>{t("speech.cancelAsrTest")}</button>
               ) : (
-                <button type="button" className="speech-btn" disabled={busy || !canTest} onClick={() => void handleTest(target)}>
+                <button type="button" className={setupTarget && !result?.ok ? "speech-btn primary" : "speech-btn"} disabled={busy || !canTest} onClick={() => void handleTest(target)}>
                   {isTesting ? <Loader2 size={14} className="spin" /> : isAsr ? <Mic size={14} /> : <Volume2 size={14} />}
                   {t(isAsr ? "speech.testAsr" : "speech.previewTts")}
                 </button>
@@ -540,10 +567,15 @@ export function SpeechProviderPanel({
                     : t(isAsr ? "speech.asrTestFailed" : "speech.ttsTestFailed")}</span>
                   {result.details?.asr?.text && <span>{result.details.asr.text}</span>}
                   {result.error && <span>{result.error}</span>}
+                  {isAsr && result.error === t("speech.micDenied") && (
+                    <button type="button" className="speech-link-btn" onClick={async () => {
+                      if (!await openMicrophoneSettings()) setSaveFeedback({ ok: false, text: t("speech.permissionPath") });
+                    }}>{t("speech.systemSettings")}</button>
+                  )}
                 </div>
-                {result.ok && canTest && !isDefault && (
-                  <button type="button" className="speech-btn" disabled={busy} onClick={() => void handleSave(target)}>
-                    {t(isAsr ? "speech.saveDefaultAsr" : "speech.saveDefaultTts")}
+                {result.ok && canTest && (!isDefault || setupTarget) && (
+                  <button type="button" className="speech-btn primary" disabled={busy} onClick={() => void handleSave(target)}>
+                    {t(setupTarget ? (isAsr ? "speech.enableInput" : "speech.enableReading") : isAsr ? "speech.saveDefaultAsr" : "speech.saveDefaultTts")}
                   </button>
                 )}
               </div>
@@ -556,8 +588,8 @@ export function SpeechProviderPanel({
 
   return (
     <div className="speech-provider-panel">
-      {!connection && section === "connection" ? (
-        <>
+      {!connection && (section === "connection" || setupTarget) && (
+        <fieldset className="speech-operation-fields" disabled={busy}>
           <button type="button" className="speech-link-btn speech-console-link" onClick={() => openExternalUrl(catalog.consoleUrl)}>
             {t("speech.openConsole")}
             <ExternalLink size={12} />
@@ -751,10 +783,11 @@ export function SpeechProviderPanel({
               />
             </div>
           )}
-        </>
-      ) : (
+        </fieldset>
+      )}
+      {section === "speech" && (
         <>
-          {!connection && (
+          {!connection && !setupTarget && (
             <div className="speech-provider-state">
               <label className="speech-checkbox-label speech-enable">
                 <input
@@ -768,9 +801,11 @@ export function SpeechProviderPanel({
             </div>
           )}
           {!hasCredentials && <p className="speech-hint">{t("speech.credentialsNeeded")}</p>}
-          <div className="speech-routing-grid speech-operation-grid">
-            {(["asr", "tts"] as const).map(renderOperation)}
-          </div>
+          {setupTarget ? renderOperation(setupTarget) : (
+            <div className="speech-routing-grid speech-operation-grid">
+              {(["asr", "tts"] as const).map(renderOperation)}
+            </div>
+          )}
         </>
       )}
       {saveFeedback && (
@@ -779,12 +814,12 @@ export function SpeechProviderPanel({
           {saveFeedback.text}
         </div>
       )}
-      <div className="speech-footer-actions">
-        <button type="button" className="speech-btn primary" disabled={busy} onClick={() => void handleSave()}>
+      {!setupTarget && <div className="speech-footer-actions">
+        <button type="button" className="speech-btn" disabled={busy} onClick={() => void handleSave()}>
           {saving && <Loader2 size={14} className="spin" />}
           {t(saving ? "common.saving" : "speech.saveConfig")}
         </button>
-      </div>
+      </div>}
     </div>
   );
 }

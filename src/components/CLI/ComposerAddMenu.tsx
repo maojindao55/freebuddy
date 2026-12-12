@@ -1,4 +1,4 @@
-import { ChevronRight, FileSpreadsheet, MessagesSquare, Package, Plus, Search, Server, Sparkles, UploadCloud } from "lucide-react";
+import { ChevronRight, FileSpreadsheet, MessagesSquare, Package, Mic, Plus, Search, Server, Sparkles, UploadCloud } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -10,6 +10,8 @@ import type {
   NativePluginSnapshot
 } from "@/services/plugins/types";
 import type { SkillRecord } from "@/services/skills/types";
+import { speechClient } from "@/services/speech/client";
+import { useSpeechProviderReady } from "@/store/speechStore";
 import { useMcpServerStore } from "@/store/mcpServerStore";
 import { attachmentPreviewUrl } from "@/utils/chatAttachments";
 import { McpServerPicker, type McpServerPickerProps } from "./McpServerPicker";
@@ -50,6 +52,7 @@ export function ComposerAddMenu({
   onSkillsChange,
   onSelectPlugin,
   onSelectAttachments,
+  onOpenSpeechSettings,
   onSelectConversationReference,
   referencesDisabled = false,
   attachmentDisabled = false,
@@ -65,6 +68,7 @@ export function ComposerAddMenu({
   onSkillsChange: (ids: string[]) => void;
   onSelectPlugin: (plugin: NativePluginRecord) => void;
   onSelectAttachments: () => void;
+  onOpenSpeechSettings?: () => void;
   onSelectConversationReference?: () => void;
   referencesDisabled?: boolean;
   attachmentDisabled?: boolean;
@@ -82,9 +86,15 @@ export function ComposerAddMenu({
   const [pluginsError, setPluginsError] = useState("");
   const mcpServers = useMcpServerStore((s) => s.servers);
   const canUseMcp = Boolean(mcp);
-  const mcpSelectedCount = mcpServers.filter(
+  const asrReady = useSpeechProviderReady("asr");
+  const canSetupVoice = onOpenSpeechSettings && speechClient.isAvailable() && !asrReady;
+  const activeMcp = mcpServers.filter(
     (server) => server.enabled && mcp?.selectedIds.includes(server.id)
-  ).length;
+  );
+  const mcpSelectedCount = activeMcp.length;
+  const addLabel = mcpSelectedCount
+    ? [t("chat.addTools"), t("mcp.menuSummary", { count: mcpSelectedCount }), activeMcp.map(item => item.name).join(", ")].join(" · ")
+    : t("chat.addTools");
   const available = useMemo(
     () => skills.filter((skill) => skill.enabled && skill.trusted),
     [skills]
@@ -113,7 +123,7 @@ export function ComposerAddMenu({
     (count, skill) => count + (selected.has(skill.id) ? 1 : 0),
     0
   );
-  const disabled = attachmentDisabled && skillsDisabled &&
+  const disabled = !canSetupVoice && attachmentDisabled && skillsDisabled &&
     (!pluginAgent || pluginsDisabled) && (!onSelectConversationReference || referencesDisabled) &&
     (!mcp || mcp.disabled) && !mcpUnavailable;
 
@@ -197,12 +207,10 @@ export function ComposerAddMenu({
       <button
         className={`composer-add-trigger${open ? " active" : ""}`}
         type="button"
-        aria-label={mcpSelectedCount > 0
-          ? `${t("chat.addTools")} · ${t("mcp.menuSummary", { count: mcpSelectedCount })}`
-          : t("chat.addTools")}
+        aria-label={addLabel}
         aria-haspopup="menu"
         aria-expanded={open}
-        title={t("chat.addTools")}
+        title={addLabel}
         disabled={disabled}
         onClick={() => {
           setOpen((current) => {
@@ -232,6 +240,15 @@ export function ComposerAddMenu({
               <UploadCloud className="composer-add-menu-icon" aria-hidden="true" />
               <span>{t("chat.addFile")}</span>
             </button>
+            {canSetupVoice && (
+              <button type="button" className="composer-add-menu-item" role="menuitem"
+                onMouseEnter={() => setActivePanel(undefined)}
+                onFocus={() => setActivePanel(undefined)}
+                onClick={() => { setOpen(false); onOpenSpeechSettings(); }}>
+                <Mic className="composer-add-menu-icon" aria-hidden="true" />
+                <span>{t("speech.setupInput")}</span>
+              </button>
+            )}
             {onSelectConversationReference && <button className="composer-add-menu-item" type="button" role="menuitem" disabled={referencesDisabled}
               onClick={() => { setOpen(false); setActivePanel(undefined); onSelectConversationReference(); }}>
               <MessagesSquare className="composer-add-menu-icon" aria-hidden="true" /><span>{t("contextShare.addReference")}</span>

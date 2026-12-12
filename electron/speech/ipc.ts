@@ -1,4 +1,4 @@
-import { systemPreferences } from "electron";
+import { shell, systemPreferences, type WebContents } from "electron";
 import { registerHandler } from "../invokeRegistry.js";
 import type {
   SpeechMicrophoneRequestResult,
@@ -17,6 +17,7 @@ import {
 } from "./service.js";
 import {
   getSpeechConfig,
+  getSpeechPreferences,
   saveSpeechPreferences,
   saveSpeechProvider,
 } from "./storage.js";
@@ -59,16 +60,60 @@ export async function requestMicrophonePermission(): Promise<SpeechMicrophoneReq
   return { granted: true, status: "granted" };
 }
 
-export function registerSpeechIpc(onConfigChanged: () => void): void {
+export function registerSpeechIpc(
+  onConfigChanged: (sender: WebContents) => void,
+  setShortcut: (enabled: boolean) => boolean,
+  onCaptureChanged: (active: boolean) => void,
+): void {
+  let owner: WebContents | undefined;
+  function release() {
+    owner?.off("destroyed", release);
+    owner?.off("render-process-gone", release);
+    owner?.off("did-start-loading", release);
+    owner = undefined;
+    onCaptureChanged(false);
+  }
+  registerHandler("speech:captureStatus", () => Boolean(owner));
+  registerHandler("speech:capture", ({ sender }, active: boolean) => {
+    if (active) {
+      if (owner) return false;
+      owner = sender;
+      sender.once("destroyed", release);
+      sender.once("render-process-gone", release);
+      sender.once("did-start-loading", release);
+      onCaptureChanged(true);
+    } else if (owner === sender) {
+      release();
+    }
+    return true;
+  });
+  registerHandler("speech:openMicrophoneSettings", async () => {
+    const url = process.platform === "darwin"
+      ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+      : process.platform === "win32" ? "ms-settings:privacy-microphone" : undefined;
+    if (!url) return false;
+    await shell.openExternal(url);
+    return true;
+  });
   registerHandler("speech:getConfig", () => getSpeechConfig());
-  registerHandler("speech:saveProvider", (_e, input: SpeechProviderConfigUpdate) => {
+  registerHandler("speech:saveProvider", ({ sender }, input: SpeechProviderConfigUpdate) => {
     const saved = saveSpeechProvider(input);
-    onConfigChanged();
+    onConfigChanged(sender);
     return saved;
   });
-  registerHandler("speech:savePreferences", (_e, patch: Partial<SpeechPreferences>) => {
-    const saved = saveSpeechPreferences(patch);
-    onConfigChanged();
+  registerHandler("speech:savePreferences", ({ sender }, patch: Partial<SpeechPreferences>) => {
+    const before = getSpeechPreferences().voiceShortcut;
+    if (typeof patch.voiceShortcut === "boolean" && patch.voiceShortcut !== before && !setShortcut(patch.voiceShortcut)) {
+      throw new Error("speech_shortcut_unavailable");
+    }
+    let saved: SpeechPreferences;
+    try {
+      saved = saveSpeechPreferences(patch);
+    } catch (err) {
+      if (patch.voiceShortcut !== undefined) setShortcut(before);
+      throw err;
+    }
+    onConfigChanged(sender);
     return saved;
   });
   registerHandler("speech:testProvider", (_e, req: SpeechTestRequest) =>

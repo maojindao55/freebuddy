@@ -1045,6 +1045,13 @@ export function ChatView({
   const [newTaskPendingAttachments, setNewTaskPendingAttachments] = useState<ChatAttachment[]>([]);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [sendLock, setSendLock] = useState(false);
+  // Guard both UI and asynchronous/programmatic submission paths.
+  const voiceLock = useRef(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const onVoiceActive = useCallback((active: boolean) => {
+    voiceLock.current = active;
+    setVoiceActive(active);
+  }, []);
   const [newTaskSendLock, setNewTaskSendLock] = useState(false);
   const sendInFlightRef = useRef(false);
   const newTaskSendInFlightRef = useRef(false);
@@ -2390,6 +2397,7 @@ export function ChatView({
   };
 
   const onCreateAndSend = async () => {
+    if (voiceLock.current) return;
     if (attachmentBusy || newTaskSendInFlightRef.current || newTaskSendLock) return;
     const prompt = newTaskDraft.trim();
     const attachmentsToSend = newTaskPendingAttachments;
@@ -2603,6 +2611,7 @@ export function ChatView({
   };
 
   const onSend = async () => {
+    if (voiceLock.current) return;
     if (newTaskSendLock || attachmentBusy || sendInFlightRef.current || sendLock || !conv) return;
     if (!draft.trim() && !pendingAttachments.length) return;
     const refreshQueueSupport = async () => {
@@ -2896,6 +2905,7 @@ export function ChatView({
     fireAt: number,
     triggerKind: ScheduledSendTriggerKind = "schedule"
   ) => {
+    if (voiceLock.current) return;
     if (!conv || attachmentBusy || sendLock || pendingWorkflowAction) return;
     const prompt = draft.trim();
     const attachmentsToSend = pendingAttachments;
@@ -2947,6 +2957,7 @@ export function ChatView({
     fireAt: number,
     triggerKind: ScheduledSendTriggerKind = "schedule"
   ) => {
+    if (voiceLock.current) return;
     if (newTaskSendLock || newTaskSendInFlightRef.current || attachmentBusy || teamMode) return;
     const prompt = newTaskDraft.trim();
     const attachmentsToSend = newTaskPendingAttachments;
@@ -3053,6 +3064,7 @@ export function ChatView({
   };
 
   const handleGeneratePlan = async () => {
+    if (voiceLock.current) return;
     const prompt = newTaskDraft.trim();
     if (!prompt) return;
     try {
@@ -3140,6 +3152,9 @@ export function ChatView({
   if (!conv) {
     return (
       <NewTaskHome
+        voiceActive={voiceActive}
+        onVoiceActive={onVoiceActive}
+        hasReferences={selectedReferences.length > 0}
         draft={newTaskDraft}
         agentAvailability={agentAvailability}
         checkingAgentIds={checkingAgentIds}
@@ -3692,7 +3707,7 @@ export function ChatView({
               if (e.key === "Enter" && !e.shiftKey) {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 e.preventDefault();
-                if (!attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) void onSend();
+                if (!e.repeat && !voiceActive && !attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) void onSend();
               }
             }}
           />
@@ -3700,6 +3715,7 @@ export function ChatView({
         <div className="chat-composer-actions">
           <div className="composer-tools">
             <ComposerAddMenu
+              onOpenSpeechSettings={currentUser?.isOwner !== false && !voiceActive ? onOpenSpeechSettings : undefined}
               skills={skills}
               selectedIds={messageSkills.map(skill => skill.id)}
               requiredIds={[]}
@@ -3796,6 +3812,8 @@ export function ChatView({
           <div className="composer-tail">
             <VoiceInputButton
               key={conv.id}
+              onActiveChange={onVoiceActive}
+              hasContext={!!(pendingAttachments.length || selectedReferences.length || messageSkills.length || pendingWorkflowAction || sending || queueSend)}
               draft={draft}
               textareaRef={chatTextareaRef}
               onDraft={setDraft}
@@ -3819,7 +3837,7 @@ export function ChatView({
                 {running ? <StopIcon /> : <span className="starting-spinner">…</span>}
               </button>
             ) : null}
-            {(!sending || queueSupported) && (
+            {!voiceActive && (!sending || queueSupported) && (
               <div className="composer-send-group">
                 {variant !== "mini" && !sending && !pendingWorkflowAction && (
                   <ScheduledSendControl
@@ -3881,6 +3899,7 @@ function ComposerApprovalSelect({
 }
 
 function NewTaskHome({
+  voiceActive, onVoiceActive, hasReferences,
   draft,
   agentAvailability,
   checkingAgentIds,
@@ -3942,6 +3961,9 @@ function NewTaskHome({
   onSubmit,
   variant = "default"
 }: {
+  voiceActive: boolean;
+  onVoiceActive: (active: boolean) => void;
+  hasReferences: boolean;
   draft: string;
   agentAvailability: AgentAvailabilityGroups;
   checkingAgentIds: Set<string>;
@@ -4147,8 +4169,9 @@ function NewTaskHome({
             if (fileMentions.handleKeyDown(event)) return;
             if (skillCommands.handleKeyDown(event)) return;
             if (event.key === "Enter" && !event.shiftKey) {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
-              if (!attachmentBusy && !sendLocked) onSubmit();
+              if (!event.repeat && !voiceActive && !attachmentBusy && !sendLocked) onSubmit();
             }
           }}
         />
@@ -4156,6 +4179,7 @@ function NewTaskHome({
         <div className="new-task-toolbar">
           <div className="composer-tools">
             <ComposerAddMenu
+              onOpenSpeechSettings={currentUser?.isOwner !== false && !voiceActive ? onOpenSpeechSettings : undefined}
               skills={skills}
               selectedIds={messageSkills.map(skill => skill.id)}
               pluginAgent={pluginAgent}
@@ -4235,6 +4259,8 @@ function NewTaskHome({
           </div>
           <div className="new-task-toolbar-tail">
             <VoiceInputButton
+              onActiveChange={onVoiceActive}
+              hasContext={!!(pendingAttachments.length || hasReferences || messageSkills.length || teamMode)}
               draft={draft}
               textareaRef={textareaRef}
               onDraft={onDraft}
@@ -4244,7 +4270,7 @@ function NewTaskHome({
               onOpenSpeechSettings={onOpenSpeechSettings}
               disabled={sendLocked || attachmentBusy}
             />
-            <div className="composer-send-group">
+            {!voiceActive && <div className="composer-send-group">
               {variant !== "mini" && !teamMode && onScheduleSend ? (
                 <ScheduledSendControl
                   adapter={selectedAdapter}
@@ -4282,7 +4308,7 @@ function NewTaskHome({
               >
                 ↑
               </button>
-            </div>
+            </div>}
           </div>
         </div>
 

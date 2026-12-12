@@ -116,6 +116,10 @@ export interface SpeechPreferences {
   activeTtsProvider: string | null;
   asrAfterTranscribe: "insert" | "send";
   asrInputDeviceId?: string;
+  asrMode: "live" | "final";
+  asrCleanup: boolean;
+  voiceShortcut: boolean;
+  announceTasks: boolean;
   ttsPlaybackRate: number;
   ttsStripCodeBlocks: boolean;
   ttsStripMarkdown: boolean;

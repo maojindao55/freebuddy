@@ -3,29 +3,25 @@ import { useTranslation } from "react-i18next";
 import { Check, LoaderCircle, Mic, X } from "lucide-react";
 import { nanoid } from "nanoid";
 import { speechClient } from "@/services/speech/client";
-import { SpeechRecorder } from "@/services/speech/recorder";
+import { acquireMicrophone, openMicrophoneSettings } from "@/services/speech/capture";
+import { canSendDictation, insertDictation, recordingTime, tidyDictation, voiceErrorKind } from "../../../electron/shared/speechDictation";
+import { SpeechRecorder, SPEECH_DEFAULT_MAX_DURATION_SEC } from "@/services/speech/recorder";
 import { normalizeWaveformLevel } from "@/services/speech/wavEncoder";
 import { useSpeechProviderReady, useSpeechStore } from "@/store/speechStore";
+import { useProviderStore } from "@/store/providerStore";
 import "./VoiceControls.css";
 
-const FIRST_PREVIEW_MS = 800;
-const PREVIEW_INTERVAL_MS = 1200;
-const PREVIEW_RETRY_MS = 2400;
-const MIN_PREVIEW_AUDIO_MS = 600;
+const EMPTY_WAVE_LEVELS = Array<number>(18).fill(0);
 const MIN_SIGNAL_PEAK = 0.001;
-const WAVE_BAR_COUNT = 18;
-const WAVE_MIN_HEIGHT_PX = 2.5;
-const WAVE_MAX_HEIGHT_PX = 16;
-const EMPTY_WAVE_LEVELS: readonly number[] = Array.from({ length: WAVE_BAR_COUNT }, () => 0);
-
-type VoicePhase = "idle" | "starting" | "recording" | "transcribing";
+const RETRY_WINDOW_MS = 60_000;
+type VoicePhase = "idle" | "notice" | "starting" | "recording" | "transcribing" | "recover";
 
 interface VoiceSession {
   provider: string;
+  noticeKey: string;
   recorder: SpeechRecorder;
   abort: AbortController;
   originalDraft: string;
-  writtenDraft: string;
   selectionStart: number;
   selectionEnd: number;
   previewText: string;
@@ -33,24 +29,19 @@ interface VoiceSession {
   nextPreviewAt: number;
   previewBusy: boolean;
   finishing: boolean;
+  direct: boolean;
   requestIds: Set<string>;
+  audio?: Uint8Array;
+  retryTimer?: number;
 }
 
 function disposeSession(session: VoiceSession): void {
+  window.clearTimeout(session.retryTimer);
+  session.audio = undefined;
   session.abort.abort();
   session.recorder.cancel();
-  for (const requestId of session.requestIds) {
-    void speechClient.cancel(requestId).catch(() => {});
-  }
+  for (const requestId of session.requestIds) void speechClient.cancel(requestId).catch(() => {});
   session.requestIds.clear();
-}
-
-function joinPreviewText(previous: string, next: string): string {
-  if (!previous) return next;
-  const needsSpace =
-    !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，。！？、]$/u.test(previous) &&
-    !/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}，。！？、,.!?;:]/u.test(next);
-  return previous + (needsSpace ? " " : "") + next;
 }
 
 export interface VoiceInputButtonProps {
@@ -59,93 +50,107 @@ export interface VoiceInputButtonProps {
   onDraft: (next: string) => void;
   onAutoSend?: () => void;
   onOpenSpeechSettings?: () => void;
+  onActiveChange: (active: boolean) => void;
+  hasContext: boolean;
   disabled?: boolean;
 }
 
 export function VoiceInputButton({
-  draft,
-  textareaRef,
-  onDraft,
-  onAutoSend,
-  onOpenSpeechSettings,
-  disabled = false,
+  draft, textareaRef, onDraft, onAutoSend, onOpenSpeechSettings,
+  onActiveChange, hasContext, disabled = false,
 }: VoiceInputButtonProps) {
   const { t } = useTranslation();
   const available = speechClient.isAvailable();
-  const loaded = useSpeechStore((s) => s.loaded);
-  const load = useSpeechStore((s) => s.load);
+  const loaded = useSpeechStore(s => s.loaded);
+  const load = useSpeechStore(s => s.load);
   const asrReady = useSpeechProviderReady("asr");
-  const activeAsrProvider = useSpeechStore((s) => s.config?.preferences.activeAsrProvider);
-  const asrAfterTranscribe = useSpeechStore((s) => s.config?.preferences.asrAfterTranscribe);
-  const asrInputDeviceId = useSpeechStore((s) => s.config?.preferences.asrInputDeviceId);
-  const transcribe = useSpeechStore((s) => s.transcribe);
-
+  const config = useSpeechStore(s => s.config);
+  const prefs = config?.preferences;
+  const provider = prefs?.activeAsrProvider ? config?.providers[prefs.activeAsrProvider] : undefined;
+  const linked = useProviderStore(s => s.providers.find(p => p.id === provider?.linkedProviderId));
+  const providerName = linked?.name ?? (provider ? t(`speech.providers.${provider.kind}.name`) : "");
+  const live = prefs?.asrMode !== "final";
+  const noticeKey = `freebuddy.voice.notice.${provider?.id}.${provider?.updatedAt}.${linked?.updatedAt}.${live}`;
+  const transcribe = useSpeechStore(s => s.transcribe);
+  const shortcut = useSpeechStore(s => s.dictationRequest);
   const [phase, setPhase] = useState<VoicePhase>("idle");
-  const [levels, setLevels] = useState<readonly number[]>(EMPTY_WAVE_LEVELS);
-  const [error, setError] = useState<string | null>(null);
+  const [seconds, setSeconds] = useState(0);
+  const [levels, setLevels] = useState(EMPTY_WAVE_LEVELS);
+  const [preview, setPreview] = useState("");
+  const [error, setError] = useState("");
+  const [permission, setPermission] = useState(false);
+  const [hint, setHint] = useState("");
+  const [undo, setUndo] = useState<{ value: string; raw: string }>();
+  const shortcutNotice = useRef(false);
   const sessionRef = useRef<VoiceSession | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const pendingAutoSend = useRef<string | null>(null);
+  const canDirect = !hasContext && !disabled && !prefs?.asrCleanup && prefs?.asrAfterTranscribe === "send" && !!onAutoSend;
 
-  useEffect(() => {
-    if (available && !loaded) void load();
-  }, [available, loaded, load]);
-
+  useEffect(() => { if (available && !loaded) void load(); }, [available, loaded, load]);
   useEffect(() => () => {
-    const session = sessionRef.current;
+    const current = sessionRef.current;
     sessionRef.current = null;
-    if (session) disposeSession(session);
-  }, []);
+    if (current) disposeSession(current);
+    onActiveChange(false);
+  }, [onActiveChange]);
 
   useEffect(() => {
     if (phase !== "idle" || pendingAutoSend.current === null) return;
-    const expectedDraft = pendingAutoSend.current;
+    const expected = pendingAutoSend.current;
     pendingAutoSend.current = null;
-    if (draft === expectedDraft) onAutoSend?.();
-  }, [draft, onAutoSend, phase]);
+    if (canDirect && draft === expected && asrReady) onAutoSend?.();
+  }, [draft, onAutoSend, phase, canDirect, asrReady]);
 
   useEffect(() => {
-    if (!error) return;
-    const timer = window.setTimeout(() => setError(null), 6000);
+    if (!hint) return;
+    const timer = window.setTimeout(() => setHint(""), 6000);
     return () => window.clearTimeout(timer);
-  }, [error]);
+  }, [hint]);
+  useEffect(() => { if (undo && undo.value !== draft) setUndo(undefined); }, [undo, draft]);
 
-  const closeSession = useCallback((session: VoiceSession, restoreDraft = false) => {
+  const closeSession = useCallback((session: VoiceSession, restoreFocus = false) => {
     if (sessionRef.current !== session) return;
     sessionRef.current = null;
     disposeSession(session);
-    if (restoreDraft && draftRef.current === session.writtenDraft && session.writtenDraft !== session.originalDraft) {
-      draftRef.current = session.originalDraft;
-      onDraft(session.originalDraft);
-    }
     setLevels(EMPTY_WAVE_LEVELS);
+    setPreview("");
     setPhase("idle");
-  }, [onDraft]);
+    onActiveChange(false);
+    if (restoreFocus) textareaRef.current?.focus({ preventScroll: true });
+  }, [onActiveChange, textareaRef]);
 
   useEffect(() => {
     const session = sessionRef.current;
-    if (session && (!asrReady || !available || disabled ||
-        session.provider !== activeAsrProvider || draft !== session.writtenDraft)) {
+    if (!session) return;
+    if (!canDirect) session.direct = false;
+    if (!asrReady || !available || disabled || session.noticeKey !== noticeKey || draft !== session.originalDraft) {
+      if (draft !== session.originalDraft) setHint(t("speech.editStopped"));
       closeSession(session);
+      setError("");
     }
-  }, [activeAsrProvider, asrReady, available, closeSession, disabled, draft]);
+  }, [noticeKey, asrReady, available, closeSession, disabled, draft, canDirect, t]);
 
-  const publishText = useCallback((session: VoiceSession, text: string) => {
-    if (sessionRef.current !== session || draftRef.current !== session.writtenDraft) return;
-    const before = session.originalDraft.slice(0, session.selectionStart);
-    const after = session.originalDraft.slice(session.selectionEnd);
-    const lead = before && !/\s$/.test(before) ? " " : "";
-    const trail = after && !/^\s/.test(after) ? " " : "";
-    const caret = before.length + lead.length + text.length;
-    const nextDraft = before + lead + text + trail + after;
-    session.writtenDraft = nextDraft;
-    draftRef.current = nextDraft;
-    onDraft(nextDraft);
-    return caret;
-  }, [onDraft]);
+  function acceptText(session: VoiceSession, text: string, direct: boolean, raw = text) {
+    if (sessionRef.current !== session || draftRef.current !== session.originalDraft) return;
+    const insert = (s: string) => insertDictation(session.originalDraft, session.selectionStart, session.selectionEnd, s);
+    const { value, caret } = insert(text);
+    setError("");
+    closeSession(session);
+    if (direct && session.direct && text === raw) pendingAutoSend.current = value;
+    else {
+      if (text !== raw) setUndo({ value, raw: insert(raw).value });
+      window.setTimeout(() => {
+        if (sessionRef.current || draftRef.current !== value) return;
+        textareaRef.current?.focus({ preventScroll: true });
+        textareaRef.current?.setSelectionRange(caret, caret);
+      }, 0);
+    }
+    onDraft(value);
+  }
 
-  const transcribeAudio = useCallback(async (session: VoiceSession, wav: Uint8Array) => {
+  async function transcribeAudio(session: VoiceSession, wav: Uint8Array) {
     const requestId = `asr-${nanoid()}`;
     session.requestIds.add(requestId);
     try {
@@ -154,255 +159,257 @@ export function VoiceInputButton({
     } finally {
       session.requestIds.delete(requestId);
     }
-  }, [transcribe]);
+  }
 
-  const updatePreview = async (session: VoiceSession, elapsedMs: number) => {
-    if (sessionRef.current !== session || session.finishing || session.previewBusy ||
+  async function updatePreview(session: VoiceSession, elapsedMs: number) {
+    if (!live || sessionRef.current !== session || session.finishing || session.previewBusy ||
         elapsedMs < session.nextPreviewAt) return;
-    session.nextPreviewAt = elapsedMs + PREVIEW_INTERVAL_MS;
+    session.nextPreviewAt = elapsedMs + 1200;
     session.previewBusy = true;
     try {
       const audio = await session.recorder.snapshot(session.previewFromSample);
-      if (sessionRef.current !== session || session.finishing || audio.durationMs < MIN_PREVIEW_AUDIO_MS) return;
+      if (sessionRef.current !== session || session.finishing || audio.durationMs < 600) return;
       if (audio.peak < MIN_SIGNAL_PEAK) {
         session.previewFromSample = audio.endSample;
         return;
       }
       const text = await transcribeAudio(session, audio.wav);
-      if (sessionRef.current !== session) return;
+      if (sessionRef.current !== session || session.finishing) return;
       session.previewFromSample = audio.endSample;
       if (!text) return;
-      session.previewText = joinPreviewText(session.previewText, text);
-      publishText(session, session.previewText);
+      const prev = session.previewText;
+      session.previewText = insertDictation(prev, prev.length, prev.length, text).value;
+      setPreview(session.previewText);
     } catch {
-      session.nextPreviewAt = elapsedMs + PREVIEW_RETRY_MS;
+      session.nextPreviewAt = elapsedMs + 2400;
     } finally {
       session.previewBusy = false;
     }
-  };
+  }
 
-  const finishRecording = useCallback(async (session: VoiceSession) => {
+  async function finishRecording(session: VoiceSession, reason: "confirm" | "limit" | "retry" | "shortcut" = "confirm") {
     if (sessionRef.current !== session || session.finishing) return;
-    if (!session.recorder.isRecording) {
-      closeSession(session);
-      return;
-    }
     session.finishing = true;
+    window.clearTimeout(session.retryTimer);
     setPhase("transcribing");
-
+    setError("");
     try {
-      const audio = await session.recorder.stop();
-      if (sessionRef.current !== session) return;
-      if (audio.durationMs < 250) {
-        setError(t("speech.recordingTooShort"));
-        return;
-      }
-      if (audio.peak < MIN_SIGNAL_PEAK) {
-        setError(t("speech.micSilent"));
-        return;
-      }
-
-      const text = await transcribeAudio(session, audio.wav);
-      if (sessionRef.current !== session) return;
-      if (!text) {
-        if (!session.previewText) setError(t("speech.emptyTranscript"));
-        return;
-      }
-
-      const caret = publishText(session, text);
-      if (caret === undefined) return;
-      if (asrAfterTranscribe === "send" && onAutoSend) {
-        pendingAutoSend.current = session.writtenDraft;
-      } else {
-        window.setTimeout(() => {
-          if (sessionRef.current || draftRef.current !== session.writtenDraft) return;
-          const textarea = textareaRef.current;
-          textarea?.focus({ preventScroll: true });
-          textarea?.setSelectionRange(caret, caret);
-        }, 0);
-      }
-    } catch (err) {
-      if (sessionRef.current === session) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!/cancelled/i.test(message)) setError(message);
-      }
-    } finally {
-      closeSession(session);
-    }
-  }, [asrAfterTranscribe, closeSession, onAutoSend, publishText, t, textareaRef, transcribeAudio]);
-
-  useEffect(() => {
-    const cancelOnEscape = (event: KeyboardEvent) => {
-      const session = sessionRef.current;
-      if (!session || event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeSession(session, true);
-    };
-    if (phase === "idle") return;
-    window.addEventListener("keydown", cancelOnEscape, true);
-    return () => {
-      window.removeEventListener("keydown", cancelOnEscape, true);
-    };
-  }, [closeSession, phase]);
-
-  const startRecording = async () => {
-    if (!activeAsrProvider || !asrReady || disabled || sessionRef.current) return;
-    const originalDraft = draftRef.current;
-    const textarea = textareaRef.current;
-    const session: VoiceSession = {
-      provider: activeAsrProvider,
-      recorder: new SpeechRecorder(),
-      abort: new AbortController(),
-      originalDraft,
-      writtenDraft: originalDraft,
-      selectionStart: textarea?.selectionStart ?? originalDraft.length,
-      selectionEnd: textarea?.selectionEnd ?? originalDraft.length,
-      previewText: "",
-      previewFromSample: 0,
-      nextPreviewAt: FIRST_PREVIEW_MS,
-      previewBusy: false,
-      finishing: false,
-      requestIds: new Set(),
-    };
-    sessionRef.current = session;
-    setLevels(EMPTY_WAVE_LEVELS);
-    setError(null);
-    setPhase("starting");
-
-    try {
-      const { status } = await speechClient.microphoneStatus();
-      if (sessionRef.current !== session) return;
-      if (status === "not-determined") {
-        const result = await speechClient.requestMicrophone();
+      if (reason !== "retry") {
+        for (const id of session.requestIds) void speechClient.cancel(id).catch(() => {});
+        const audio = await session.recorder.stop();
+        session.abort.abort();
         if (sessionRef.current !== session) return;
-        if (!result.granted) {
-          setError(t("speech.micDenied"));
+        if (audio.durationMs < 250 || audio.peak < MIN_SIGNAL_PEAK) {
+          setError(t(audio.durationMs < 250 ? "speech.recordingTooShort" : "speech.micSilent"));
           closeSession(session);
           return;
         }
-      } else if (status === "denied" || status === "restricted") {
-        setError(t("speech.micDenied"));
-        closeSession(session);
-        return;
+        if (audio.durationMs >= SPEECH_DEFAULT_MAX_DURATION_SEC * 1000) reason = "limit";
+        session.audio = audio.wav;
       }
+      if (!session.audio) { closeSession(session); return; }
+      const raw = await transcribeAudio(session, session.audio);
+      if (sessionRef.current !== session) return;
+      if (!raw) throw new Error(t("speech.emptyTranscript"));
+      const text = prefs?.asrCleanup ? tidyDictation(raw) : raw;
+      if (reason === "limit") setHint(t("speech.limitReached"));
+      acceptText(session, text, canSendDictation(prefs?.asrAfterTranscribe, session.originalDraft, hasContext, reason), raw);
+    } catch (err) {
+      if (sessionRef.current !== session) return;
+      const message = err instanceof Error ? err.message : String(err);
+      const kind = voiceErrorKind(message);
+      setError(kind === "timeout" ? t("speech.timeout") : kind === "credentials" ? t("speech.checkKey") : message);
+      session.finishing = false;
+      session.direct = false;
+      if (reason === "retry") session.audio = undefined;
+      if (!session.audio && !session.previewText) { closeSession(session); return; }
+      setPhase("recover");
+      if (!session.audio) return;
+      session.retryTimer = window.setTimeout(() => {
+        if (sessionRef.current !== session) return;
+        session.audio = undefined;
+        setError(t("speech.retryExpired"));
+        if (!session.previewText) closeSession(session);
+      }, RETRY_WINDOW_MS);
+    }
+  }
 
+  async function startRecording(agreed = false, fromShortcut = false) {
+    if (!provider || !asrReady || disabled || sessionRef.current) return;
+    setPermission(false);
+    setError("");
+    setHint("");
+    setUndo(undefined);
+    try { agreed ||= localStorage.getItem(noticeKey) === "yes"; } catch { /* session only */ }
+    if (!agreed) { shortcutNotice.current = fromShortcut; setPhase("notice"); return; }
+    try { localStorage.setItem(noticeKey, "yes"); } catch { /* ask next time */ }
+    const originalDraft = draftRef.current;
+    const textarea = textareaRef.current;
+    const session: VoiceSession = {
+      provider: provider.id, noticeKey, recorder: new SpeechRecorder(), abort: new AbortController(), originalDraft,
+      selectionStart: textarea?.selectionStart ?? originalDraft.length,
+      selectionEnd: textarea?.selectionEnd ?? originalDraft.length,
+      direct: !fromShortcut && canDirect && originalDraft.length === 0,
+      previewText: "", previewFromSample: 0, nextPreviewAt: 800, previewBusy: false,
+      finishing: false, requestIds: new Set(),
+    };
+    sessionRef.current = session;
+    onActiveChange(true);
+    setSeconds(0);
+    setPhase("starting");
+    textarea?.focus({ preventScroll: true });
+    try {
+      const { status } = await speechClient.microphoneStatus();
+      if (sessionRef.current !== session) return;
+      if (status === "denied" || status === "restricted" ||
+          (status === "not-determined" && !(await speechClient.requestMicrophone()).granted)) {
+        throw new Error("permission denied");
+      }
+      await acquireMicrophone(session.abort.signal);
       await session.recorder.start({
-        signal: session.abort.signal,
-        deviceId: asrInputDeviceId,
-        onElapsed: (elapsedMs) => void updatePreview(session, elapsedMs),
-        onLevel: (rms) => {
+        signal: session.abort.signal, deviceId: prefs?.asrInputDeviceId,
+        onElapsed: ms => {
           if (sessionRef.current !== session || session.finishing) return;
-          const normalized = normalizeWaveformLevel(rms);
-          setLevels((prev) => [normalized, ...prev.slice(0, WAVE_BAR_COUNT - 1)]);
+          setSeconds(Math.floor(ms / 1000));
+          if (ms < SPEECH_DEFAULT_MAX_DURATION_SEC * 1000) void updatePreview(session, ms);
         },
-        onAutoStop: () => void finishRecording(session),
+        onLevel: rms => {
+          if (sessionRef.current !== session || session.finishing) return;
+          setLevels(prev => [normalizeWaveformLevel(rms), ...prev.slice(0, -1)]);
+        },
+        onAutoStop: () => void finishRecording(session, "limit"),
       });
       if (sessionRef.current === session) setPhase("recording");
     } catch (err) {
       if (sessionRef.current !== session) return;
       const message = err instanceof Error ? err.message : String(err);
-      setError(/denied|permission|notallowed/i.test(message) ? t("speech.micDenied") : message);
+      const denied = voiceErrorKind(message) === "permission";
+      setPermission(denied);
+      setError(denied ? t("speech.micDenied") : message);
       closeSession(session);
     }
-  };
+  }
+
+  useEffect(() => {
+    if (!shortcut || !loaded || !onOpenSpeechSettings || useSpeechStore.getState().dictationRequest !== shortcut) return;
+    useSpeechStore.setState({ dictationRequest: 0 });
+    if (Date.now() - shortcut > 3000 || document.querySelector('dialog[open], .modal-backdrop, [aria-modal="true"]')) return;
+    if (!asrReady) { onOpenSpeechSettings(); return; }
+    if (sessionRef.current) {
+      if (phase === "recording") void finishRecording(sessionRef.current, "shortcut");
+    } else void startRecording(false, true);
+  }, [shortcut, loaded, asrReady, onOpenSpeechSettings, phase]);
+
+  useEffect(() => {
+    if (phase === "idle") return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const session = sessionRef.current;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (session) closeSession(session, true);
+        else setPhase("idle");
+        setError("");
+      } else if (session && event.key === "Enter" && !event.shiftKey &&
+          (event.target === textareaRef.current || event.target === document.body)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat && phase === "recording") void finishRecording(session);
+      }
+    };
+    const onHidden = () => {
+      const session = sessionRef.current;
+      if (document.hidden && session && (phase === "starting" || phase === "recording")) {
+        closeSession(session);
+        setHint(t("speech.hiddenStopped"));
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  });
 
   if (!available || (!asrReady && phase === "idle")) return null;
-
   const isRecording = phase === "recording";
-  const isTranscribing = phase === "transcribing";
-  const busy = phase === "starting" || isTranscribing;
+  const session = sessionRef.current;
+  const remaining = Math.max(0, SPEECH_DEFAULT_MAX_DURATION_SEC - seconds);
+  const action = t(session?.direct && canDirect ? "speech.finishSend" : "speech.finishInsert");
+  const status = phase === "starting" ? t("speech.starting") : phase === "transcribing" ? t("speech.transcribing")
+    : remaining <= 10 ? t("speech.remaining", { count: remaining }) : t("speech.recording");
+  const explain = t(live ? "speech.liveNotice" : "speech.finalNotice", { name: providerName });
+  const dismiss = () => {
+    if (session) closeSession(session, true);
+    setError(""); setHint(""); setUndo(undefined); setPhase("idle");
+  };
   return (
     <div className="voice-input-wrap">
-      {phase === "idle" ? (
-        <button
-          type="button"
-          className="voice-mic-btn"
-          disabled={disabled}
-          title={t("speech.voiceInput")}
-          aria-label={t("speech.voiceInput")}
-          onClick={() => void startRecording()}
-        >
+      {phase === "idle" || phase === "notice" || phase === "recover" ? (
+        <button type="button" className="voice-mic-btn" disabled={disabled || phase !== "idle"}
+          title={t("speech.voiceInput")} aria-label={t("speech.voiceInput")}
+          onClick={() => void startRecording()}>
           <Mic strokeWidth={1.75} aria-hidden="true" />
         </button>
       ) : (
-        <div
-          className={`voice-recording-pill ${phase}`}
-          role="group"
-          aria-label={t(isTranscribing ? "speech.transcribing" : "speech.recordingVoiceInput")}
-          aria-busy={busy}
-        >
-          <button
-            type="button"
-            className="voice-pill-btn voice-pill-cancel"
-            title={t("speech.cancelVoiceInput")}
-            aria-label={t("speech.cancelVoiceInput")}
-            onClick={() => {
-              const session = sessionRef.current;
-              if (session) closeSession(session, true);
-            }}
-          >
-            <X strokeWidth={2} aria-hidden="true" />
-          </button>
+        <div className={`voice-recording-pill ${phase}`} role="group"
+          aria-label={t("speech.recordingVoiceInput")} aria-busy={!isRecording}>
+          <button type="button" className="voice-pill-btn voice-pill-cancel" title={t("speech.cancelVoiceInput")}
+            aria-label={t("speech.cancelVoiceInput")} onClick={dismiss}><X /></button>
+          <span className={remaining <= 10 ? "voice-time warning" : "voice-time"}>{recordingTime(seconds)}</span>
           <div className="voice-waveform" aria-hidden="true">
             {levels.map((level, index) => (
-              <span
-                key={index}
-                className="voice-wave-bar"
-                style={{
-                  height: `${(WAVE_MIN_HEIGHT_PX + level * (WAVE_MAX_HEIGHT_PX - WAVE_MIN_HEIGHT_PX)).toFixed(1)}px`,
-                }}
-              />
+              <span key={index} className="voice-wave-bar" style={{ height: 2.5 + level * 13.5 }} />
             ))}
           </div>
-          <button
-            type="button"
-            className="voice-pill-btn voice-pill-confirm"
-            disabled={!isRecording}
-            title={t(isTranscribing ? "speech.transcribing" : "speech.confirmVoiceInput")}
-            aria-label={t(isTranscribing ? "speech.transcribing" : "speech.confirmVoiceInput")}
-            onClick={() => {
-              const session = sessionRef.current;
-              if (session) void finishRecording(session);
-            }}
-          >
-            {busy ? (
-              <LoaderCircle className="spin" strokeWidth={2} aria-hidden="true" />
-            ) : (
-              <Check strokeWidth={2.2} aria-hidden="true" />
-            )}
+          <button type="button" className="voice-pill-btn voice-pill-confirm" disabled={!isRecording}
+            title={action} aria-label={action} onClick={() => { if (session) void finishRecording(session); }}>
+            {isRecording ? <><Check />{action}</> : <LoaderCircle className="spin" />}
           </button>
         </div>
       )}
-      <span className="sr-only" role="status">
-        {isRecording ? t("speech.recordingVoiceInput") : isTranscribing ? t("speech.transcribing") : ""}
-      </span>
+      {session && phase !== "recover" && (
+        <div className="voice-popup voice-preview">
+          <strong role="status">{status}</strong> · {providerName}{preview && <> · {t("speech.previewLabel")}</>}
+          <div dir="auto">{preview || t(live ? "speech.previewHint" : "speech.localHint")}</div>
+        </div>
+      )}
+      {phase === "notice" && (
+        <div className="voice-popup" role="dialog" aria-label={t("speech.voiceInput")}>
+          <div>{explain} {t("speech.voiceHelp")}</div>
+          <div className="voice-actions">
+            <button type="button" autoFocus onClick={() => void startRecording(true, shortcutNotice.current)}>{t("speech.start")}</button>
+            {onOpenSpeechSettings && <button type="button" onClick={() => { dismiss(); onOpenSpeechSettings(); }}>{t("speech.openVoiceSettings")}</button>}
+            <button type="button" onClick={dismiss}>{t("common.cancel")}</button>
+          </div>
+        </div>
+      )}
       {error && (
-        <div className="voice-error-popover" role="alert">
-          <span className="voice-error-text" title={error}>
-            {error}
-          </span>
-          {onOpenSpeechSettings && (
-            <button
-              type="button"
-              className="voice-error-action"
-              onClick={() => {
-                setError(null);
-                onOpenSpeechSettings();
-              }}
-            >
-              {t("speech.openVoiceSettings")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="voice-error-close"
-            title={t("speech.dismissError")}
-            aria-label={t("speech.dismissError")}
-            onClick={() => setError(null)}
-          >
-            <X size={12} aria-hidden="true" />
-          </button>
+        <div className="voice-popup voice-error-popover">
+          <strong role="alert">{error} {preview && t("speech.partial")}</strong>
+          {preview && <div dir="auto">{preview}</div>}
+          {session?.audio && <div>{t("speech.retryHint")}</div>}
+          <div className="voice-actions">
+            {session?.audio && <button type="button" onClick={() => void finishRecording(session, "retry")}>{t("speech.retry")}</button>}
+            {session && preview && <button type="button" onClick={() => acceptText(session, preview, false)}>{t("speech.keep")}</button>}
+            {!session && <button type="button" onClick={() => void startRecording()}>{t("speech.recordAgain")}</button>}
+            {permission && <button type="button" onClick={async () => {
+              if (!await openMicrophoneSettings()) setError(t("speech.permissionPath"));
+            }}>{t("speech.systemSettings")}</button>}
+            {onOpenSpeechSettings && !permission && <button type="button" onClick={() => { dismiss(); onOpenSpeechSettings(); }}>{t("speech.openVoiceSettings")}</button>}
+            <button type="button" onClick={dismiss}>{t(session ? "speech.restore" : "speech.dismissError")}</button>
+          </div>
+        </div>
+      )}
+      {(hint || undo) && phase === "idle" && !error && (
+        <div className="voice-popup" role="status">
+          {hint} {undo && t("speech.cleaned")}
+          <div className="voice-actions">
+            {undo && <button type="button" onClick={() => { if (draft === undo.value) onDraft(undo.raw); dismiss(); }}>{t("speech.undo")}</button>}
+            <button type="button" onClick={dismiss}>{t("speech.dismissError")}</button>
+          </div>
         </div>
       )}
     </div>

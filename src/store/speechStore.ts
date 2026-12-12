@@ -13,6 +13,7 @@ import {
 import {
   speechPlayer,
   type SpeechPlaybackStatus,
+  type SpeechPlaybackSnapshot,
 } from "@/services/speech/player";
 import { useProviderStore } from "./providerStore";
 
@@ -24,6 +25,10 @@ interface SpeechState {
   speakingMessageId: string | null;
   playbackStatus: SpeechPlaybackStatus;
   playbackError?: string;
+  playback: SpeechPlaybackSnapshot;
+  capturing: boolean;
+  dictationRequest: number;
+  retryPlayback?: () => void;
   load(): Promise<void>;
   refresh(): Promise<void>;
   saveProvider(input: SpeechProviderConfigUpdate): Promise<SpeechProviderConfig>;
@@ -45,6 +50,8 @@ export const useSpeechStore = create<SpeechState>((set, get) => {
       speakingMessageId: snap.activeMessageId,
       playbackStatus: snap.status,
       playbackError: snap.error,
+      playback: snap,
+      ...(snap.status === "idle" ? { retryPlayback: undefined } : {}),
     });
   });
 
@@ -53,6 +60,9 @@ export const useSpeechStore = create<SpeechState>((set, get) => {
     loaded: false,
     loading: false,
     error: undefined,
+    capturing: false,
+    dictationRequest: 0,
+    playback: speechPlayer.getSnapshot(),
     speakingMessageId: null,
     playbackStatus: "idle",
     playbackError: undefined,
@@ -132,10 +142,14 @@ export const useSpeechStore = create<SpeechState>((set, get) => {
       if (!prefs || !prefs.activeTtsProvider) {
         throw new Error("TTS provider not configured");
       }
-      await speechPlayer.speakMessage(messageId, text, prefs);
+      if (get().capturing) return;
+      const pending = speechPlayer.speakMessage(messageId, text, prefs);
+      set({ retryPlayback: () => { void get().speakMessage(messageId, text).catch(() => {}); } });
+      await pending;
     },
 
     async playPreview(id, audio, mimeType) {
+      if (get().capturing) throw new Error("Microphone in use");
       const rate = get().config?.preferences.ttsPlaybackRate ?? 1.0;
       await speechPlayer.playPreview(id, audio, mimeType, rate);
     },

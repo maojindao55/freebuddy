@@ -350,7 +350,7 @@ export function ProvidersTab({ allowSpeech = false, openCatalog = false }: {
       {showSpeech && (
         <div className="speech-provider-additions">
           <button type="button" className="speech-btn" onClick={() => onPickPreset("dashscope-native")}>
-            <Plus size={14} />{t("speech.providers.dashscope.name")}
+            <Plus size={14} />{t("speech.dashscopeFull")}
           </button>
           {SPEECH_ONLY_PROVIDER_KINDS.map((kind) => (
             <button key={kind} type="button" className="speech-btn" onClick={() => setSelectedId(`speech:${kind}`)}>

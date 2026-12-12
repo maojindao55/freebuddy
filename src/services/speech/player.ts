@@ -5,12 +5,17 @@ import {
 } from "../../../electron/shared/speechText";
 import { speechClient, type SpeechPreferences } from "./client";
 
-export type SpeechPlaybackStatus = "idle" | "loading" | "playing" | "error";
+export type SpeechPlaybackStatus = "idle" | "loading" | "playing" | "paused" | "error";
 
 export interface SpeechPlaybackSnapshot {
   activeMessageId: string | null;
   status: SpeechPlaybackStatus;
   error?: string;
+  index?: number;
+  count?: number;
+  text?: string;
+  progress?: number;
+  rate?: number;
 }
 
 type PlaybackListener = (snapshot: SpeechPlaybackSnapshot) => void;
@@ -22,6 +27,39 @@ class SpeechPlaybackController {
   };
   private listeners = new Set<PlaybackListener>();
   private runToken = 0;
+  private paused = false;
+  private rate = 1;
+  private resumePending: (() => void) | null = null;
+  private startAudio: (() => void) | null = null;
+
+  pause(): void {
+    if (this.snapshot.status !== "loading" && this.snapshot.status !== "playing") return;
+    this.paused = true;
+    this.activeAudio?.pause();
+    this.emit({ ...this.snapshot, status: "paused" });
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    this.emit({ ...this.snapshot, status: this.activeAudio ? "playing" : "loading" });
+    this.resumePending?.();
+    this.startAudio?.();
+  }
+
+  setRate(rate: number): void {
+    if (!Number.isFinite(rate)) return;
+    this.rate = Math.min(2, Math.max(0.5, rate));
+    if (this.activeAudio) this.activeAudio.playbackRate = this.rate;
+    this.emit({ ...this.snapshot, rate: this.rate });
+  }
+
+  seek(fraction: number): void {
+    const audio = this.activeAudio;
+    if (audio && Number.isFinite(fraction) && Number.isFinite(audio.duration)) {
+      audio.currentTime = Math.max(0, Math.min(1, fraction)) * audio.duration;
+    }
+  }
   private activeAudio: HTMLAudioElement | null = null;
   private activeObjectUrl: string | null = null;
   private activeAudioReject: ((err?: unknown) => void) | null = null;
@@ -45,6 +83,8 @@ class SpeechPlaybackController {
 
   private cleanupAudio(): void {
     if (this.activeAudio) {
+      this.startAudio = null;
+      this.activeAudio.ontimeupdate = null;
       this.activeAudio.onended = null;
       this.activeAudio.onerror = null;
       try {
@@ -73,6 +113,9 @@ class SpeechPlaybackController {
 
   stop(): void {
     this.runToken += 1;
+    this.paused = false;
+    this.resumePending?.();
+    this.resumePending = null;
     const ids = [...this.inFlightRequestIds];
     this.inFlightRequestIds.clear();
     for (const id of ids) {
@@ -124,7 +167,18 @@ class SpeechPlaybackController {
       audio.onended = () => finish();
       audio.onerror = () => finish(new Error("Failed to decode or play synthesized audio"));
 
-      void audio.play().catch((err) => finish(err));
+      audio.ontimeupdate = () => {
+        if (this.activeAudio === audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+          this.emit({ ...this.snapshot, progress: audio.currentTime / audio.duration });
+        }
+      };
+      this.startAudio = () => {
+        void audio.play().catch((err) => {
+          if (this.activeAudio !== audio || this.paused) return;
+          if (err?.name !== "AbortError" || audio.paused) finish(err);
+        });
+      };
+      this.startAudio();
     });
   }
 
@@ -162,6 +216,7 @@ class SpeechPlaybackController {
     this.stop();
     const token = this.runToken;
 
+    this.rate = prefs.ttsPlaybackRate || 1;
     const cleaned = cleanTextForSpeech(rawText, {
       stripCodeBlocks: prefs.ttsStripCodeBlocks,
       stripMarkdown: prefs.ttsStripMarkdown,
@@ -200,11 +255,17 @@ class SpeechPlaybackController {
 
       for (let i = 0; i < chunks.length; i += 1) {
         if (this.runToken !== token) return;
-        this.emit({ activeMessageId: messageId, status: "loading" });
+        const part = { activeMessageId: messageId, index: i, count: chunks.length, text: chunks[i], progress: 0 };
+        this.emit({ ...part, rate: this.rate, status: this.paused ? "paused" : "loading" });
 
         const chunk = await nextPromise;
         if (this.runToken !== token) return;
         if (!chunk.ok) throw chunk.error;
+        while (this.paused && this.runToken === token) {
+          await new Promise<void>((resolve) => { this.resumePending = resolve; });
+          this.resumePending = null;
+        }
+        if (this.runToken !== token) return;
         const synthesized = chunk.result;
 
         // Prefetch the next chunk while playing the current one to keep speech seamless.
@@ -212,12 +273,12 @@ class SpeechPlaybackController {
           nextPromise = requestChunk(i + 1);
         }
 
-        this.emit({ activeMessageId: messageId, status: "playing" });
+        this.emit({ ...part, rate: this.rate, status: "playing" });
         await this.playSingleBuffer(
           token,
           synthesized.audio,
           synthesized.mimeType,
-          prefs.ttsPlaybackRate
+          this.rate
         );
       }
 
@@ -232,7 +293,7 @@ class SpeechPlaybackController {
         return;
       }
       this.emit({
-        activeMessageId: messageId,
+        ...this.snapshot,
         status: "error",
         error: message,
       });

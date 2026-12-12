@@ -962,11 +962,12 @@ export const MessageBubble = memo(function MessageBubble({
   const speechAvailable = speechClient.isAvailable();
   const speechLoaded = useSpeechStore((s) => s.loaded);
   const ttsReady = useSpeechProviderReady("tts");
+  const micActive = useSpeechStore(s => s.capturing);
   const isSpeakingLoading = useSpeechStore(
     (s) => s.speakingMessageId === message.id && s.playbackStatus === "loading"
   );
   const isSpeakingPlaying = useSpeechStore(
-    (s) => s.speakingMessageId === message.id && s.playbackStatus === "playing"
+    (s) => s.speakingMessageId === message.id && (s.playbackStatus === "playing" || s.playbackStatus === "paused")
   );
   const isSpeakingError = useSpeechStore(
     (s) => s.speakingMessageId === message.id && s.playbackStatus === "error"
@@ -988,8 +989,10 @@ export const MessageBubble = memo(function MessageBubble({
       useSpeechStore.getState().stopSpeaking();
       return;
     }
-    if (ttsReady) {
-      void useSpeechStore.getState().speakMessage(message.id, copyText).catch(() => {});
+    if (ttsReady && !micActive) {
+      const speech = useSpeechStore.getState();
+      if (isSpeakingError && speech.retryPlayback) speech.retryPlayback();
+      else void speech.speakMessage(message.id, copyText).catch(() => {});
     }
   };
   const runMetrics = useMemo(
@@ -1066,6 +1069,7 @@ export const MessageBubble = memo(function MessageBubble({
             <button
               type="button"
               className={`msg-action-btn${isSpeakingActive ? " speaking" : ""}${isSpeakingError ? " speech-error" : ""}`}
+              disabled={micActive && !isSpeakingActive}
               onClick={toggleSpeak}
               title={
                 isSpeakingLoading
@@ -1081,7 +1085,7 @@ export const MessageBubble = memo(function MessageBubble({
                   ? t("speech.synthesizing")
                   : isSpeakingPlaying
                     ? t("speech.stopReading")
-                    : t("speech.readAloud")
+                    : isSpeakingError ? t("speech.retryReading") : t("speech.readAloud")
               }
             >
               {isSpeakingLoading ? (

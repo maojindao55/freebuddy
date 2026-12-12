@@ -10,6 +10,7 @@ import { shellEnv } from "shell-env";
 import AdmZip from "adm-zip";
 
 import { registerCliIpc } from "./cli/ipc.js";
+import { getSpeechPreferences, saveSpeechPreferences } from "./speech/storage.js";
 import { registerSpeechIpc } from "./speech/ipc.js";
 import { shutdownCliProcesses } from "./cli/runtime.js";
 import { stopSnapshotProcess } from "./cli/turnFileSnapshotProcess.js";
@@ -1785,6 +1786,32 @@ function windowChromeOptions() {
     : {};
 }
 
+const voiceShortcut = "CommandOrControl+Shift+Y";
+let voiceShortcutRegistered = false;
+function setVoiceShortcut(enabled: boolean): boolean {
+  if (enabled === voiceShortcutRegistered) return true;
+  if (!enabled) {
+    globalShortcut.unregister(voiceShortcut);
+    voiceShortcutRegistered = false;
+    return true;
+  }
+  try {
+    voiceShortcutRegistered = globalShortcut.register(voiceShortcut, () => {
+      revealMainWindow();
+      const win = mainWindow;
+      if (!win || win.isDestroyed()) return;
+      const send = () => {
+        if (!win.isDestroyed()) safeSendToWebContents(win.webContents, "speech:toggleDictation", undefined);
+      };
+      if (win.webContents.isLoadingMainFrame()) win.webContents.once("did-finish-load", send);
+      else send();
+    });
+  } catch {
+    return false;
+  }
+  return voiceShortcutRegistered;
+}
+
 function revealMainWindow() {
   const win = mainWindow;
   if (!win || win.isDestroyed()) {
@@ -2399,9 +2426,15 @@ async function bootstrap(): Promise<void> {
   seedBuiltinDelegationTeams();
   configureDefaultSessionPermissions();
   registerCliIpc();
-  registerSpeechIpc(() => {
-    if (butlerChatWindow && !butlerChatWindow.isDestroyed()) {
-      safeSendToWebContents(butlerChatWindow.webContents, "speech:configChanged", undefined);
+  registerSpeechIpc((sender) => {
+    for (const win of [mainWindow, butlerChatWindow]) {
+      if (win && !win.isDestroyed() && win.webContents !== sender) {
+        safeSendToWebContents(win.webContents, "speech:configChanged", undefined);
+      }
+    }
+  }, setVoiceShortcut, (active) => {
+    for (const win of [mainWindow, butlerChatWindow]) {
+      if (win && !win.isDestroyed()) safeSendToWebContents(win.webContents, "speech:captureChanged", active);
     }
   });
   registerTaskNotificationIpc();
@@ -2499,6 +2532,11 @@ async function bootstrap(): Promise<void> {
       shortcut: butlerPreferences.mainWindowShortcut
     });
   }
+  if (getSpeechPreferences().voiceShortcut && !setVoiceShortcut(true)) {
+    saveSpeechPreferences({ voiceShortcut: false });
+    logMain().warn("speech", "dictation shortcut unavailable");
+  }
+  app.once("will-quit", () => setVoiceShortcut(false));
   initializeScheduledTaskScheduler(() =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : undefined
   );

@@ -1105,6 +1105,19 @@ const providers = {
 };
 
 const speech = {
+  onToggleDictation: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("speech:toggleDictation", handler);
+    return () => ipcRenderer.off("speech:toggleDictation", handler);
+  },
+  capture: (active: boolean) => ipcRenderer.invoke("speech:capture", active),
+  captureStatus: () => ipcRenderer.invoke("speech:captureStatus"),
+  onCaptureChanged: (cb: (active: boolean) => void) => {
+    const handler = (_event: unknown, active: boolean) => cb(active);
+    ipcRenderer.on("speech:captureChanged", handler);
+    return () => ipcRenderer.off("speech:captureChanged", handler);
+  },
+  openMicrophoneSettings: () => ipcRenderer.invoke("speech:openMicrophoneSettings"),
   onConfigChanged: (cb: () => void) => {
     const handler = () => cb();
     ipcRenderer.on("speech:configChanged", handler);

@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import { createChatController, type ChatPageData } from "../miniprogram/pages/chat/controller";
 import { createHomeController, type HomePageData } from "../miniprogram/pages/home/controller";
 import { createBriefController, type BriefPageData } from "../miniprogram/pages/brief/controller";
+import { MAX_MESSAGES_PER_THREAD } from "../miniprogram/stores/messageStore";
 import type {
   DailyBriefDetail,
   DailyBriefListItem
@@ -484,6 +485,45 @@ describe("briefFlow", () => {
     assert.equal(calls, 1);
     flow.dispose();
   });
+
+  test("rechecks the same host after upgrade and ignores an old pending rejection", async () => {
+    const h = createPageHarness();
+    await h.boot();
+    const host = h.stores.host.getState().host!;
+    const status = (appVersion: string, seconds: number) =>
+      h.stores.host.setHostStatus({
+        ...host, appVersion, serverTime: new Date(Date.parse(ISOTIME) + seconds * 1000).toISOString()
+      }, seconds * 1000);
+    const flow = h.connection.brief;
+    const date = "2026-12-10";
+    status("0.11.9", 1);
+    const list = flow.refreshList();
+    const detail = flow.refreshDetail(date);
+    const oldGet = h.requests("brief.get")[0]!;
+    h.hub.deliver(rpcFailureFrame(PAGE_HOST, h.requests("brief.list")[0]!.id as string, "method_not_allowed"));
+    await list;
+    assert.equal(flow.getState().unsupported, true);
+    status("0.11.9", 2);
+    await flow.refreshList({ force: true });
+    assert.equal(h.requests("brief.list").length, 1);
+
+    status("0.11.10", 3);
+    status("0.11.10", 4);
+    assert.equal(h.requests("brief.list").length, 2);
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, h.requests("brief.list")[1]!.id as string, {
+      items: [makeListItem("2026-12-11"), makeListItem(date)]
+    }));
+    await settle();
+    const newGet = h.requests("brief.get")[1]!;
+    assert.equal(paramsOf(newGet).localDate, date);
+    h.hub.deliver(rpcResponseFrame(PAGE_HOST, newGet.id as string, { brief: makeDetail(date) }));
+    await settle();
+    h.hub.deliver(rpcFailureFrame(PAGE_HOST, oldGet.id as string, "method_not_allowed"));
+    await detail;
+    assert.equal(flow.getState().unsupported, false);
+    assert.equal(flow.getState().details[date]?.status, "ready");
+    h.connection.dispose();
+  });
 });
 
 describe("HomeController, BriefController, and ChatController brief flows", () => {
@@ -761,6 +801,50 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
 
     controller.stop();
   });
+
+  for (const position of [101, MAX_MESSAGES_PER_THREAD, MAX_MESSAGES_PER_THREAD + 1]) {
+    test(`brief jump to message ${position} from the end respects the window even with short pages`, async () => {
+      const h = createPageHarness();
+      await h.boot();
+      const runtime = createRecordingPageRuntime();
+      const anchors: string[] = [];
+      const controller = createChatController({
+        connection: h.connection,
+        runtime,
+        conversationId: "c1",
+        initialMessageId: `msg_${position}`,
+        setData: () => {},
+        onScrollToAnchor: (anchor) => anchors.push(anchor)
+      });
+      controller.start();
+      // Large messages can fit fewer than the requested 20 items per frame.
+      const pageSize = 10;
+      const pages = Math.ceil(Math.min(position, MAX_MESSAGES_PER_THREAD) / pageSize);
+      for (let page = 0; page < pages; page += 1) {
+        const req = h.requests("message.list")[page]!;
+        const items = Array.from({ length: pageSize }, (_, index) => {
+          const n = (page + 1) * pageSize - index;
+          return messageSummary({
+            messageId: `msg_${n}`,
+            createdAt: new Date(Date.parse(ISOTIME) - n * 1000).toISOString()
+          });
+        });
+        h.hub.deliver(rpcResponseFrame(PAGE_HOST, req.id as string, { items, nextCursor: `cursor_${page + 1}` }));
+        await settle();
+      }
+      assert.equal(h.requests("message.list").length, pages);
+      assert.equal(runtime.scrollToBottomCount(), 0);
+      if (position <= MAX_MESSAGES_PER_THREAD) {
+        assert.deepEqual(anchors, [`msg_${position}`]);
+        assert.deepEqual(runtime.toasts, []);
+      } else {
+        assert.deepEqual(anchors, []);
+        assert.match(runtime.toasts[0]!, /超出最近/);
+      }
+      controller.stop();
+      h.connection.dispose();
+    });
+  }
 
   test("ChatController with initialMessageId auto-pages older messages and suppresses scrollToBottom", async () => {
     const h = createPageHarness();

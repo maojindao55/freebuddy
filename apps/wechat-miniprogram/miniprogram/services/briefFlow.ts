@@ -19,6 +19,7 @@ import type {
 } from "../protocol/remote.generated";
 import { createStore } from "../stores/createStore";
 import { pickDailyBriefDetail, pickDailyBriefListItem } from "../stores/entityFields";
+import type { HostStore } from "../stores/hostStore";
 import { createDefaultScheduler, type Scheduler } from "../utils/scheduler";
 import type { ReadRpcApi } from "./readRpc";
 import type { StorageSyncApi } from "./resumeCursorStorage";
@@ -31,6 +32,7 @@ export const MAX_CACHED_BRIEF_HOSTS = 8;
 
 const DEFAULT_LIST_REUSE_MS = 30_000;
 const DEFAULT_DETAIL_REUSE_MS = 15_000;
+const LATEST_DETAIL_KEY = "__latest__";
 const POLL_DELAYS_MS = [2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000, 5_000];
 
 export interface HostBriefCacheRecord {
@@ -82,6 +84,7 @@ export interface BriefFlowOptions {
   readonly reads: Pick<ReadRpcApi, "listDailyBriefs" | "getDailyBrief">;
   readonly writes: Pick<WriteRpcApi, "generateDailyBrief">;
   readonly getHostId: () => RemoteId | null;
+  readonly hostStore?: Pick<HostStore, "getState" | "subscribe">;
   readonly isOnline: () => boolean;
   readonly scheduler?: Scheduler;
   readonly nowMs?: () => number;
@@ -272,7 +275,8 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
   let disposed = false;
   let listReceivedAtMs = 0;
   let selectedDate = "";
-  let detailReceivedAtMs = new Map<string, number>();
+  const detailReceivedAtMs = new Map<string, number>();
+  let unsupportedVersion: string | undefined;
   let inFlightList: { hostId: RemoteId; promise: Promise<void> } | null = null;
   const inFlightDetails = new Map<string, { hostId: RemoteId; promise: Promise<void> }>();
   const inFlightGenerate = new Map<string, { hostId: RemoteId; promise: Promise<BriefGenerateOutcome> }>();
@@ -286,11 +290,53 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     }
   }
 
-  function clearAllPollTimers(): void {
+  function invalidateRequests(): void {
+    epoch += 1;
     for (const timer of pollTimers.values()) {
       scheduler.clearTimeout(timer);
     }
     pollTimers.clear();
+    listReceivedAtMs = 0;
+    detailReceivedAtMs.clear();
+    inFlightList = null;
+    inFlightDetails.clear();
+    inFlightGenerate.clear();
+  }
+
+  function hostVersion(hostId: RemoteId): string | undefined {
+    const host = options.hostStore?.getState().host;
+    return host?.hostId === hostId ? host.appVersion : undefined;
+  }
+
+  // A rejection applies only to the desktop build that handled the request.
+  // Recheck on a new version even if the page stayed open throughout the upgrade.
+  function recheckSupport(hostId: RemoteId): void {
+    const version = hostVersion(hostId);
+    if (disposed || !version || version === unsupportedVersion) return;
+    const startEpoch = epoch;
+    const date = selectedDate;
+    store.setState(() => ({ ...EMPTY_STATE, hostId, loadingList: options.isOnline() }));
+    void refreshListInternal().then(() => {
+      if (disposed || epoch !== startEpoch || options.getHostId() !== hostId || selectedDate !== date) return;
+      const target = date || store.getState().list[0]?.localDate;
+      if (target) void refreshDetailInternal(target === LATEST_DETAIL_KEY ? undefined : target);
+    });
+  }
+
+  const unsubscribeHost = options.hostStore?.subscribe(({ host }) => {
+    const current = store.getState();
+    if (current.unsupported && host && host.hostId === current.hostId && host.hostId === options.getHostId()) {
+      recheckSupport(host.hostId);
+    }
+  });
+
+  function markUnsupported(hostId: RemoteId, requestVersion: string | undefined): void {
+    // Retire concurrent reads so a late reply cannot hide a newly upgraded host.
+    invalidateRequests();
+    unsupportedVersion = requestVersion ?? hostVersion(hostId);
+    store.setState(() => ({ ...EMPTY_STATE, hostId, unsupported: true }));
+    // The host status may already have changed while this RPC was in flight.
+    recheckSupport(hostId);
   }
 
   function hydrateHost(hostId: RemoteId): BriefState {
@@ -386,6 +432,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     }
 
     const startEpoch = epoch;
+    const requestVersion = hostVersion(hostId);
     const promise = (async () => {
       store.setState((prev) => ({
         ...(prev.hostId === hostId ? prev : scoped(hostId)),
@@ -393,12 +440,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
         listFailed: false
       }));
       const result = await options.reads.listDailyBriefs(MAX_CACHED_BRIEF_LIST);
-      if (disposed || startEpoch !== epoch || options.getHostId() !== hostId) {
-        store.setState((prev) =>
-          prev.hostId === hostId ? { ...prev, loadingList: false } : prev
-        );
-        return;
-      }
+      if (disposed || startEpoch !== epoch || options.getHostId() !== hostId) return;
       if (result.ok) {
         const fetchedAt = nowMs();
         listReceivedAtMs = fetchedAt;
@@ -419,12 +461,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
         });
         if (nextState) persistHostState(hostId, nextState);
       } else if (result.error.code === "method_not_allowed") {
-        clearAllPollTimers();
-        store.setState(() => ({
-          ...EMPTY_STATE,
-          hostId,
-          unsupported: true
-        }));
+        markUnsupported(hostId, requestVersion);
       } else {
         store.setState((prev) => ({
           ...(prev.hostId === hostId ? prev : scoped(hostId)),
@@ -447,7 +484,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     if (disposed || hostId === null || !options.isOnline()) return;
     const base = scoped(hostId);
     if (base.unsupported) return;
-    const flightKey = localDate ?? "__latest__";
+    const flightKey = localDate ?? LATEST_DETAIL_KEY;
     const existing = inFlightDetails.get(flightKey);
     if (existing?.hostId === hostId) {
       // Switching A → B → A reuses A's request, but A owns the loading indicator again.
@@ -466,6 +503,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     }
 
     const startEpoch = epoch;
+    const requestVersion = hostVersion(hostId);
     const promise = (async () => {
       store.setState((prev) => ({
         ...(prev.hostId === hostId ? prev : scoped(hostId)),
@@ -529,12 +567,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
           persistHostState(hostId, nextState);
         }
       } else if (result.error.code === "method_not_allowed") {
-        clearAllPollTimers();
-        store.setState(() => ({
-          ...EMPTY_STATE,
-          hostId,
-          unsupported: true
-        }));
+        markUnsupported(hostId, requestVersion);
       } else {
         store.setState((prev) => ({
           ...(prev.hostId === hostId ? prev : scoped(hostId)),
@@ -567,7 +600,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
 
     refreshList: refreshListInternal,
     refreshDetail(localDate, refreshOptions) {
-      selectedDate = localDate ?? "__latest__";
+      selectedDate = localDate ?? LATEST_DETAIL_KEY;
       return refreshDetailInternal(localDate, refreshOptions);
     },
 
@@ -629,61 +662,34 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
     },
 
     onHostChanged(hostId) {
-      epoch += 1;
+      invalidateRequests();
       selectedDate = "";
-      clearAllPollTimers();
-      listReceivedAtMs = 0;
-      detailReceivedAtMs.clear();
-      inFlightList = null;
-      inFlightDetails.clear();
-      inFlightGenerate.clear();
       store.setState(() => (hostId === null ? EMPTY_STATE : hydrateHost(hostId)));
     },
 
     clearHostCache(hostId) {
       options.cache?.clearHost(hostId);
       if (store.getState().hostId === hostId) {
-        epoch += 1;
-        clearAllPollTimers();
-        listReceivedAtMs = 0;
-        detailReceivedAtMs.clear();
-        inFlightList = null;
-        inFlightDetails.clear();
-        inFlightGenerate.clear();
+        invalidateRequests();
         store.setState(() => EMPTY_STATE);
       }
     },
 
     clearAll() {
       options.cache?.clearAll();
-      epoch += 1;
-      clearAllPollTimers();
-      listReceivedAtMs = 0;
-      detailReceivedAtMs.clear();
-      inFlightList = null;
-      inFlightDetails.clear();
-      inFlightGenerate.clear();
+      invalidateRequests();
       store.setState(() => EMPTY_STATE);
     },
 
     reset() {
-      epoch += 1;
-      clearAllPollTimers();
-      listReceivedAtMs = 0;
-      detailReceivedAtMs.clear();
-      inFlightList = null;
-      inFlightDetails.clear();
-      inFlightGenerate.clear();
+      invalidateRequests();
       store.setState(() => EMPTY_STATE);
     },
 
     dispose() {
       disposed = true;
-      epoch += 1;
-      clearAllPollTimers();
-      inFlightList = null;
-      inFlightDetails.clear();
-      inFlightGenerate.clear();
+      unsubscribeHost?.();
+      invalidateRequests();
       store.setState(() => EMPTY_STATE);
     }
   };

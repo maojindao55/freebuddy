@@ -458,6 +458,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     reads,
     writes,
     getHostId: () => hostTarget.getHostId(),
+    hostStore: stores.host,
     isOnline: () => socket.getSnapshot().status === "online",
     scheduler: options.scheduler,
     cache: options.briefCache

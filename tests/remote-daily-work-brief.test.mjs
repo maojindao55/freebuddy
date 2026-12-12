@@ -329,7 +329,14 @@ test("AdminDispatcher handles brief.list and brief.get reads and rejects malform
 });
 
 test("TurnWriteDispatcher executes brief.generate under local owner caller context and enforces idempotency", async (t) => {
-  const database = new Database(":memory:");
+  let database;
+  try {
+    database = new Database(":memory:");
+  } catch (error) {
+    if (process.versions.electron) throw error;
+    t.skip("better-sqlite3 native binding unavailable; run with the Electron test runner");
+    return;
+  }
   installHostIdempotencySchema(database);
   t.after(() => database.close());
 

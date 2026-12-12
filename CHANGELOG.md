@@ -2,6 +2,27 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.10] - 2026-12-12
+
+### 新功能
+
+- add todo and return-to-brief workflow
+- redesign brief as editorial sheet and add plain-text copy
+- integrate daily work brief read and generation flows
+- add daily work brief workspace page
+
+### 问题修复
+
+- recover briefs on desktop upgrade and search the full chat window
+- stop clipping streamed markdown tables and code blocks
+- improve history navigation and reload behavior
+- polish desktop UI/UX, status views, and quick navigation
+- exclude code and config files from assistant deliverable attachments
+
+### 体验优化
+
+- simplify message expand and collapse toggle
+
 ## [0.11.9] - 2026-12-10
 
 ### 新功能

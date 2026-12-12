@@ -11,9 +11,9 @@
         <view class="md-code__head" wx:if="{{block.language}}">
           <text class="mono">{{block.language}}</text>
         </view>
-        <scroll-view class="md-code__scroll" scroll-x="{{true}}">
+        <view class="md-code__scroll">
           <text class="md-code__text mono" user-select="{{true}}">{{block.code}}</text>
-        </scroll-view>
+        </view>
       </view>
       <view class="md-list" wx:elif="{{block.type === 'list'}}">
         <view class="md-li" wx:for="{{block.items}}" wx:for-item="li">
@@ -26,7 +26,7 @@
       <view class="md-quote" wx:elif="{{block.type === 'quote'}}">
         <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span">{{span.text}}</text></text>
       </view>
-      <scroll-view class="md-table-scroll" scroll-x="{{true}}" wx:elif="{{block.type === 'table'}}">
+      <view class="md-table-scroll" wx:elif="{{block.type === 'table'}}">
         <view class="md-table">
           <view class="md-tr md-tr--head">
             <view class="md-th" wx:for="{{block.headers}}" wx:for-item="cell">
@@ -39,7 +39,7 @@
             </view>
           </view>
         </view>
-      </scroll-view>
+      </view>
       <view class="md-hr" wx:elif="{{block.type === 'hr'}}" />
     </block>
   </view>

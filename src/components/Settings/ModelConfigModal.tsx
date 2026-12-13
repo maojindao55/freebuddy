@@ -9,6 +9,7 @@ import {
   Check,
 } from "lucide-react";
 import type { ProviderModel } from "@/services/providers/types";
+import { tokenLimit } from "../../../electron/shared/modelTokenLimits";
 import {
   getModelBrand,
   inferModelCapabilities,
@@ -79,16 +80,13 @@ const ModelConfigDrawerContent: React.FC<ModelConfigDrawerContentProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    const ctxNum = parseInt(contextWindow.trim(), 10);
-    const maxNum = parseInt(maxTokens.trim(), 10);
-
     const updated: ProviderModel = {
       ...model,
       enabled,
       name: displayName.trim() || undefined,
       group: group.trim() || undefined,
-      contextWindow: !isNaN(ctxNum) && ctxNum > 0 ? ctxNum : undefined,
-      maxTokens: !isNaN(maxNum) && maxNum > 0 ? maxNum : undefined,
+      contextWindow: tokenLimit(contextWindow),
+      maxTokens: tokenLimit(maxTokens),
       supportsTools,
       supportsReasoning,
       supportsVision,
@@ -179,6 +177,8 @@ const ModelConfigDrawerContent: React.FC<ModelConfigDrawerContentProps> = ({
               <span>{t("providers.contextWindow")}</span>
               <input
                 type="number"
+                min={1}
+                max={Number.MAX_SAFE_INTEGER}
                 value={contextWindow}
                 onChange={(e) => setContextWindow(e.target.value)}
                 placeholder={t("providers.contextPlaceholder")}
@@ -204,6 +204,8 @@ const ModelConfigDrawerContent: React.FC<ModelConfigDrawerContentProps> = ({
               <span>{t("providers.maxTokens")}</span>
               <input
                 type="number"
+                min={1}
+                max={Number.MAX_SAFE_INTEGER}
                 value={maxTokens}
                 onChange={(e) => setMaxTokens(e.target.value)}
                 placeholder={t("providers.maxTokensPlaceholder")}

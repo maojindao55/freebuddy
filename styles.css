@@ -4231,6 +4231,13 @@ html[data-surface="butler-screen-ball"] #root {
   min-width: 0;
 }
 
+.settings-surface .byok-pi-limit,
+.modal .byok-pi-limit {
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+
 .settings-surface .byok-model-vision,
 .modal .byok-model-vision {
   display: inline-flex;

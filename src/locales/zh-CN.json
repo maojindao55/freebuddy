@@ -2355,6 +2355,9 @@
   "browser": {
     "title": "内置浏览器",
     "tabOverview": "概览",
+    "tabs": "浏览器标签页",
+    "newTab": "新建标签页",
+    "closeTab": "关闭「{{title}}」",
     "tabBrowser": "内置浏览器",
     "tabPreview": "内置浏览器",
     "previewBadge": "页面可用",

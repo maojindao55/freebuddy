@@ -76,6 +76,7 @@ class FakeWebContents {
     this.emit("did-navigate", null, url);
     this.emit("did-stop-loading");
   }
+  async executeJavaScriptInIsolatedWorld() { return this.scrollY; }
   async executeJavaScript(code) {
     this.evalCalls.push(code);
     return this.evalResults.get(code) ?? null;
@@ -506,4 +507,89 @@ test("conversation ids are validated before they can become view keys", () => {
   for (const bad of [undefined, null, "", "   ", 42, {}, "x".repeat(201)]) {
     assert.throws(() => service.requireConversationId(bad), /conversationId/);
   }
+});
+
+test("two tabs in one conversation stay independent across redirects, tools, popup requests and close", async () => {
+  const { service, recorded } = createHarness();
+  const win = new FakeBrowserWindow(1);
+  const first = { conversationId: A, tabId: "first" };
+  const second = { conversationId: A, tabId: "second" };
+  const input = { url: "https://a.test/", bounds: BOUNDS, navigationId: 1 };
+  await service.showNativeBrowserView(win, first, input);
+  const [a] = win.contentView.views;
+  await a.contents.loadURL("https://a.test/redirect");
+  a.contents.scrollY = 450;
+  await service.showNativeBrowserView(win, second, { ...input, url: "https://b.test/" });
+  const b = win.contentView.views[1];
+  assert.ok(recorded.sentStates.some(({ payload }) => payload.tabId === first.tabId && payload.scrollY === 450));
+  a.contents.evalResults.set("document.title", "original");
+  const result = await service.runNativeBrowserTool(win, first, {
+    action: "eval", params: { script: "document.title" },
+    page: { url: input.url, navigationId: 1 }
+  });
+  assert.equal(result.result, "original");
+  assert.equal(result.resolvedUrl, "https://a.test/redirect");
+  assert.equal(b.visible, true);
+  assert.equal(a.visible, false);
+  assert.deepEqual(b.contents.evalCalls, []);
+  const inFlight = service.runNativeBrowserTool(win, first, {
+    action: "eval", params: { script: "document.title" }
+  });
+  a.contents.openHandler({ url: "https://new.test/from-tool" });
+  assert.equal(recorded.sentStates.at(-1).payload.openUrl, "https://new.test/from-tool");
+  assert.equal(recorded.sentStates.at(-1).payload.tabId, first.tabId);
+  await inFlight;
+
+  await service.showNativeBrowserView(win, first, input);
+  assert.equal(a.contents.loadCount, 2, "selecting the tab preserves the redirect");
+  assert.equal(b.visible, false);
+  recorded.sentStates.length = 0;
+  assert.equal(a.contents.openHandler({ url: "file:///no" }).action, "deny");
+  assert.equal(b.contents.openHandler({ url: "https://background.test/" }).action, "deny");
+  assert.equal(recorded.sentStates.length, 0);
+  assert.equal(a.contents.openHandler({ url: "https://new.test/" }).action, "deny");
+  assert.equal(recorded.sentStates[0].payload.tabId, "first");
+  assert.equal(recorded.sentStates[0].payload.openUrl, "https://new.test/");
+  assert.equal(a.contents.getURL(), "https://a.test/redirect");
+
+  service.closeNativeBrowserView(win, second);
+  service.setNativeBrowserViewBounds(win, second, BOUNDS);
+  assert.equal(win.contentView.views.length, 1, "late resizes cannot reopen a closed tab");
+  assert.ok(b.contents.destroyed);
+  assert.equal(a.visible, true);
+  service.closeConversationBrowserViews(A);
+  assert.ok(a.contents.destroyed);
+  assert.equal(win.contentView.views.length, 0);
+  assert.throws(() => service.requireBrowserTab({ conversationId: A, tabId: "" }), /tabId/);
+});
+
+test("the global view budget evicts the oldest idle tab and protects active tool calls", async () => {
+  const { service, recorded, timers } = createHarness();
+  const win = new FakeBrowserWindow(1);
+  const tab = i => ({ conversationId: A, tabId: 'tab-' + i });
+  const n = service.MAX_LIVE_BROWSER_VIEWS;
+  const open = i => show(service, win, tab(i), 'https://a.test/' + i);
+  for (let i = 0; i < n; i++) await open(i);
+  const [first, second] = win.contentView.views;
+  let finish;
+  first.contents.evalResults.set("slow", new Promise(resolve => { finish = resolve; }));
+  const busy = service.runNativeBrowserTool(win, tab(0), { action: "eval", params: { script: "slow" } });
+  for (let i = 1; i < n; i++) service.getNativeBrowserViewState(win, tab(i));
+  await open(n);
+  assert.equal(win.contentView.views.length, n);
+  assert.ok(second.contents.destroyed);
+  assert.equal(recorded.sentStates.find(e => e.payload.discarded).payload.tabId, "tab-1");
+  timers.advance(service.NATIVE_BROWSER_VIEW_IDLE_MS + 1);
+  assert.equal(first.contents.destroyed, false);
+  finish("done");
+  assert.equal((await busy).result, "done");
+  timers.advance(service.NATIVE_BROWSER_VIEW_IDLE_MS + 1);
+  assert.ok(first.contents.destroyed);
+
+  const restored = await service.runNativeBrowserTool(win, tab(0), {
+    action: "eval", params: { script: "1" }, page: { url: "https://a.test/0", navigationId: 1 }
+  });
+  assert.equal(restored.resolvedUrl, "https://a.test/0");
+  assert.equal(service.getNativeBrowserViewState(win, tab(n)).visible, true);
+  assert.equal(service.getNativeBrowserViewState(win, tab(0)).visible, false);
 });

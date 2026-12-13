@@ -340,3 +340,45 @@ test("warm Browser credentials suspend between runs and rebind only within the s
     assert.equal(await call(), 401);
   } finally { unregisterBrowserToolSession("warm-old"); unregisterBrowserToolSession("warm-new"); }
 });
+
+test("browser tool session pins follow-up calls to its tab through UI selection changes", async () => {
+  setActiveBridgePort(17880);
+  const sent = [];
+  let active = "first";
+  const webContents = {
+    id: 108, isDestroyed: () => false, on: () => {}, once: () => {},
+    mainFrame: { isDestroyed: () => false, send: (_channel, event) => {
+      sent.push(event);
+      const tabId = event.params.tabId ?? (event.params.newTab ? "new" : active);
+      setImmediate(() => resolveBrowserToolRequest(webContents, {
+        requestId: event.requestId,
+        result: { ok: true, conversationId: event.conversationId, tabId }
+      }));
+    } }
+  };
+  const input = { taskSessionId: "tabs-old", conversationId: "chat", cwd: "", webContents };
+  const config = await registerBrowserToolSession(input);
+  const token = config.env.find(e => e.name === "FREEBUDDY_BROWSER_TOKEN").value;
+  const call = async (action, params = {}) => {
+    const req = Readable.from([JSON.stringify({ action, params })]);
+    Object.assign(req, { url: "/freebuddy/browser-tool", method: "POST", headers: { authorization: `Bearer ${token}` } });
+    await handleBrowserToolHttpRequest(req, { writeHead: code => assert.equal(code, 200), end: () => {} });
+    return sent.at(-1).params.tabId;
+  };
+  try {
+    assert.equal(await call("inspect"), undefined);
+    active = "second";
+    assert.equal(await call("tabs"), undefined);
+    assert.equal(await call("click"), "first");
+    assert.equal(await call("navigate", { newTab: true }), undefined);
+    assert.equal(await call("fill"), "new");
+    assert.equal(await call("inspect", { tabId: "second" }), "second");
+    assert.equal(await call("close"), "second");
+    suspendBrowserToolSession("tabs-old");
+    assert.equal(rebindBrowserToolSession("tabs-old", { ...input, taskSessionId: "tabs-new" }), true);
+    assert.equal(await call("inspect"), undefined);
+  } finally {
+    unregisterBrowserToolSession("tabs-old");
+    unregisterBrowserToolSession("tabs-new");
+  }
+});

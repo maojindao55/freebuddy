@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { discardBrowserSession } from "./browserStore";
 import { isConversationReadingVisible } from "./conversationReading";
 import { nanoid } from "nanoid";
 
@@ -1239,6 +1240,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       }
     }
     await cliClient.deleteConversation(id);
+    discardBrowserSession(id);
     set((s) => {
       const next = s.conversations.filter((c) => c.id !== id);
       const nextMessages = { ...s.messages };

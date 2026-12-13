@@ -89,7 +89,7 @@ https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 ### 🖥️ Integrated Workspaces & Review Surfaces
 
 - **Diff Review & Git Helpers:** Every turn summarizes modified files in an interactive card; click to inspect line-by-line diffs with syntax context, hunk folding, and one-click copy, plus one-click fast-forward pull on the current branch.
-- **Split-Pane Browser & DocStudio:** Preview local web servers, HTML, or Markdown side-by-side in the built-in browser, or open **DocStudio** to preview and co-edit Office / Markdown documents with an AI copilot. Supports **"Open with FreeBuddy"** directly from macOS Finder and the top-level Windows 11 Explorer context menu.
+- **Split-Pane Browser & DocStudio:** Open websites, local servers, HTML, and Markdown in separate tabs for each conversation. Tabs reload on demand after a restart. Use **DocStudio** to preview and co-edit Office or Markdown documents with an AI copilot. Supports **"Open with FreeBuddy"** directly from macOS Finder and the top-level Windows 11 Explorer context menu.
 
 <details>
 <summary>☕ Wait-Time Extras (FeedRSS Card & Code Whip)</summary>

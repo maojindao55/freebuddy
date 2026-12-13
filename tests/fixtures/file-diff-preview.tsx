@@ -14,7 +14,7 @@ import type { CliStreamItem } from "../../src/services/cli/parsers";
 void i18next.changeLanguage("zh-CN");
 useConversationStore.setState({ activeId: "diff-fixture" });
 useDetailLayoutStore.setState({ activeTab: "overview", detailCollapsed: true });
-useBrowserStore.setState({ byConv: { "diff-fixture": { cwd: "", ready: true, manualEntry: "http://127.0.0.1:5173/tests/fixtures/file-diff-browser.html", url: "http://127.0.0.1:5173/tests/fixtures/file-diff-browser.html", history: [], historyIndex: -1, reloadNonce: 0, loadState: "idle", updatedAt: "" } } });
+useBrowserStore.getState().navigate("diff-fixture", new URL("/tests/fixtures/file-diff-browser.html", location.href).href);
 const context = Array.from({ length: 16 }, (_, i) => `// unchanged context ${i + 1}`).join("\n");
 const items: CliStreamItem[] = [
   { kind: "file-edit", path: "src/Login.tsx", action: "update", oldText: `export function Login() {\n  const label = "登录";\n${context}\n  return <button>{label}</button>;\n}\n`, newText: `export function Login() {\n  const label = "立即登录";\n  const disabled = false;\n${context}\n  return <button disabled={disabled}>{label}</button>;\n}\n` },

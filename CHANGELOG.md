@@ -2,6 +2,26 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.13] - 2026-12-14
+
+### 新功能
+
+- support multiple tabs per conversation
+- safeguard dictation and add guided setup and playback controls
+- switch voice input to click-to-record with live waveform
+- add compatible audio endpoints and provider presets
+- configure voice capabilities per provider
+- add hold-to-talk dictation and streamline composer
+- add phase-1 ASR and TTS module for DeepSeek, DashScope, and Volcengine
+
+### 问题修复
+
+- honor per-model context windows and output limits
+- keep the microphone beside send and show dictation previews below drafts
+- clean up microphone capture and synchronize playback across windows
+- override flex-basis on speaker action icon so optical size matches neighbors
+- align action icons, float ASR error popover, and harden macOS mic capture
+
 ## [0.11.12] - 2026-12-13
 
 ### 问题修复

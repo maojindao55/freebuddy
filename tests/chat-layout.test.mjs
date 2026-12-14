@@ -326,6 +326,13 @@ test("composer exposes approval in context and keeps the new-task agent and mode
   assert.doesNotMatch(toolbar, /<ComposerApprovalSelect/);
   assert.match(context, /<ComposerApprovalSelect[^>]+onChange=\{onPermissionMode\}/);
   assert.match(chatContext, /<ComposerApprovalSelect[\s\S]+setApprovalMode\(conv\.id, next\)/);
+  assert.match(
+    chatContext,
+    /className="composer-context-trailing"[\s\S]*<ComposerWorkspaceMeta[\s\S]*className="composer-context-divider"[\s\S]*<ComposerApprovalSelect/
+  );
+  assert.match(stylesSource, /\.composer-context-trailing\s*\{[^}]*justify-content:\s*flex-end;/m);
+  assert.match(stylesSource, /\.composer-context-row \.composer-approval\s*\{[^}]*margin:\s*-2px -4px -2px 0;[^}]*font-size:\s*inherit;/m);
+  assert.doesNotMatch(stylesSource, /\.composer-workspace-meta\s*\{[^}]*max-width:\s*70%/m);
   assert.match(stylesSource, /@container composer \(max-width: 540px\)/);
 });
 

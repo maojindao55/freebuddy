@@ -10919,18 +10919,54 @@ button.new-task-context-control {
 }
 
 .composer-context-row > span {
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.composer-context-trailing {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.composer-context-divider {
+  width: 1px;
+  height: 11px;
+  flex: 0 0 auto;
+  background: var(--fb-border-strong);
+}
+
+.composer-context-row .composer-approval {
+  margin: -2px -4px -2px 0;
+  padding: 2px 4px;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.composer-context-row .composer-approval > svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.composer-context-row .composer-permission-select {
+  padding: 0 13px 0 0;
+  line-height: inherit;
+  background-position: calc(100% - 4px) 50%, 100% 50%;
 }
 
 .composer-workspace-meta {
   position: relative;
   display: flex;
   min-width: 0;
-  max-width: 70%;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
   justify-content: flex-end;
@@ -11008,7 +11044,7 @@ button.new-task-context-control {
   max-width: 100%;
   min-width: 0;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 0;
   border: 0;
   background: transparent;

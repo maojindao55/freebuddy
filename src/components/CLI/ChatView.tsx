@@ -3622,21 +3622,24 @@ export function ChatView({
         {variant !== "mini" && (
           <div className="composer-context-row">
             <span>{agentDisplayName}</span>
-            <ComposerWorkspaceMeta
-              key={conv.id}
-              conversation={conv}
-              project={conversationProject}
-              gitInfo={composerGitInfo}
-              running={running}
-            />
-            <ComposerApprovalSelect
-              value={permissionMode}
-              disabled={sending}
-              onChange={(next) => {
-                setPermissionMode(next);
-                void setApprovalMode(conv.id, next);
-              }}
-            />
+            <div className="composer-context-trailing">
+              <ComposerWorkspaceMeta
+                key={conv.id}
+                conversation={conv}
+                project={conversationProject}
+                gitInfo={composerGitInfo}
+                running={running}
+              />
+              <span className="composer-context-divider" aria-hidden="true" />
+              <ComposerApprovalSelect
+                value={permissionMode}
+                disabled={sending}
+                onChange={(next) => {
+                  setPermissionMode(next);
+                  void setApprovalMode(conv.id, next);
+                }}
+              />
+            </div>
           </div>
         )}
         {composerAccessory}

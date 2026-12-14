@@ -133,11 +133,12 @@ export function ComposerWorkspaceMeta({ conversation, project, gitInfo, running 
           ? <FolderLock aria-hidden="true" size={12} strokeWidth={1.8} />
           : <Folder aria-hidden="true" size={12} strokeWidth={1.8} />}
         <span className="composer-workspace-project-name">{name}</span>
-        <span className="composer-workspace-folder-count">· {folderCount}</span>
+        <span className="composer-workspace-separator" aria-hidden="true">·</span>
+        <span className="composer-workspace-folder-count">{folderCount}</span>
       </button>
     ) : (
       <span className="composer-workspace-context" title={workspaceTitle}>
-        {conversation.sourceCwd ? <FolderLock size={13} strokeWidth={1.8} aria-hidden="true" /> : null}
+        {conversation.sourceCwd ? <FolderLock size={12} strokeWidth={1.8} aria-hidden="true" /> : null}
         <span className="composer-workspace-name">{name}</span>
       </span>
     )}

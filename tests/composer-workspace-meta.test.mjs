@@ -42,7 +42,7 @@ test("active branch follows the retained project and directory count in both lan
     assert.match(text(html), /freebuddy-main · 1 (?:个目录|folder) · codex\/agent-runtime-metrics/);
     assert.match(html, /aria-haspopup="dialog"/);
     assert.match(html, /aria-expanded="false"/);
-    assert.match(html, /composer-workspace-folder-count/);
+    assert.match(html, /composer-workspace-project-name">freebuddy-main<\/span><span class="composer-workspace-separator" aria-hidden="true">·<\/span><span class="composer-workspace-folder-count">/);
     assert.match(html, /class="composer-branch-pull"/);
   }
   const running = await render({ running: true, gitInfo: { isGitRepository: true, currentBranch: "main", branches: [] } });

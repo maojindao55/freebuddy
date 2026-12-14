@@ -43,20 +43,19 @@ export function isWholeTaskRedelegate(
   return taskSimilarity(childTask, parentOrRootTask) >= threshold;
 }
 
-export type DelegationEventRoleRef = Pick<DelegationEvent, "agentId" | "roleLabel">;
+export type DelegationEventRoleRef = Pick<DelegationEvent, "roleId" | "agentId" | "roleLabel">;
 
-/** Map a persisted event to a roster role id (best-effort). */
+/** Only infer a legacy role when the agent and label identify exactly one role. */
 export function rosterIdForEvent(
   event: DelegationEventRoleRef,
   roster: DelegationRosterEntry[]
 ): string | undefined {
-  const exact = roster.find(
+  if (event.roleId) return roster.find((r) => r.id === event.roleId)?.id;
+  if (!event.roleLabel) return undefined;
+  const exact = roster.filter(
     (r) => r.agentId === event.agentId && r.label === event.roleLabel
   );
-  if (exact) return exact.id;
-  const byAgent = roster.filter((r) => r.agentId === event.agentId);
-  if (byAgent.length === 1) return byAgent[0]!.id;
-  return undefined;
+  return exact.length === 1 ? exact[0].id : undefined;
 }
 
 /** Events that belong to one roster role, even when several roles share an agentId. */
@@ -76,7 +75,7 @@ export function eventsForRosterRole<T extends DelegationEventRoleRef>(
 export function resolveActiveDelegationRoleId(opts: {
   roster: DelegationRosterEntry[];
   entryRoleId: string;
-  events: Array<Pick<DelegationEvent, "agentId" | "roleLabel" | "status" | "depth">>;
+  events: Array<DelegationEventRoleRef & Pick<DelegationEvent, "status" | "depth">>;
   runStatus?: string;
   liveStatus?: string;
 }): string | undefined {

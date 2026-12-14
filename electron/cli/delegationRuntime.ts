@@ -7,7 +7,6 @@ import {
   setDelegationRunStatus,
   insertDelegationEvent,
   updateDelegationEvent,
-  transitionDelegationEvent,
   listDelegationEvents,
   cancelActiveDelegationEvents,
   getDelegationRunOwnerId
@@ -33,10 +32,8 @@ import {
   type DelegateExecArgs,
   type DelegateExecResult
 } from "./delegationDispatch.js";
-import {
-  buildDelegateFollowUpTask,
-  buildDelegateTaskPrompt
-} from "./delegation/protocol/text.js";
+import { buildDelegateTaskPrompt } from "./delegation/protocol/text.js";
+import { rosterIdForEvent } from "./delegation/protocol/guards.js";
 import type { DelegateAgentRunner } from "./delegationRunner.js";
 import { logMain } from "../debugLog.js";
 import {
@@ -145,6 +142,7 @@ export class DelegationRuntime {
       eventId: string;
       parentEventId: string | null;
       depth: number;
+      roleId?: string | null;
       agentId: string;
       roleLabel: string;
       taskText: string;
@@ -339,6 +337,7 @@ export class DelegationRuntime {
     const rootEventId = insertDelegationEvent({
       runId,
       parentEventId: null,
+      roleId: entry.id,
       agentId: entry.agentId,
       agentName: entry.label,
       roleLabel: entry.label,
@@ -429,37 +428,8 @@ export class DelegationRuntime {
     if (!ctx) throw new Error("delegation run not found");
     this.refreshTeamFromDb(ctx);
 
-    const entry = ctx.roster.find((r) => r.id === ctx!.entryRoleId) ?? ctx.roster[0];
-    const events = listDelegationEvents(runId);
-    let root = events.find((e) => e.depth === 0);
-    if (!root) {
-      const rootEventId = insertDelegationEvent({
-        runId,
-        parentEventId: null,
-        agentId: entry.agentId,
-        agentName: entry.label,
-        roleLabel: entry.label,
-        taskText: userPrompt,
-        depth: 0,
-        canWrite: effectiveDelegationRoleCanWrite(ctx.policy, entry),
-        status: "running"
-      });
-      root = listDelegationEvents(runId).find((e) => e.id === rootEventId)!;
-    }
-    ctx.rootEventId = root.id;
-
     const orch = this.ensureOrchestrator(ctx);
-    if (!orch.state) orch.bindEntry(root.id);
-
-    const isParkedWaiting = Boolean(
-      orch.state &&
-      orch.state.nodes[root.id]?.status === "parked" &&
-      listDelegationEvents(runId).some(
-        (e) => e.parentEventId === root.id && (e.status === "running" || e.status === "pending")
-      )
-    );
-
-    if (!isParkedWaiting) {
+    if (!orch.isEntryWaiting()) {
       const activeSessions = this.activeSessionsByRun.get(runId);
       if (activeSessions && activeSessions.size > 0) {
         for (const sessionId of activeSessions) {
@@ -478,38 +448,13 @@ export class DelegationRuntime {
     this.killedRunIds.delete(runId);
     this.pausedRunIds.delete(runId);
 
-    const followUpTask = buildDelegateFollowUpTask(
-      root.taskText,
-      userPrompt,
-      root.status
-    );
-
-    // Reset root to running for the follow-up turn.
-    transitionDelegationEvent(root.id, "running", null, { allowReopen: true });
-
-    const prompt = buildDelegateTaskPrompt(
-      followUpTask,
-      ctx.roster,
-      entry.id,
-      0,
-      ctx.policy.maxDepth,
-      {
-        sharedInstructions: ctx.sharedInstructions,
-        roleInstructions: entry.instructions,
-        selfLabel: entry.label
-      }
-    );
-
-    const result = await orch.followUp({
-      entryNodeId: root.id,
-      entry,
-      prompt
-    });
-
+    const followUp = orch.prepareFollowUp(userPrompt);
+    ctx.rootEventId = followUp.entryNodeId;
+    const result = await orch.followUp(followUp);
     if (result.parked) return;
     if (this.killedRunIds.has(runId)) return;
     const status: DelegationEventStatus = result.error ? "failed" : "done";
-    updateDelegationEvent(root.id, {
+    updateDelegationEvent(followUp.entryNodeId, {
       status,
       resultSummary: result.error ?? result.summary
     });
@@ -893,6 +838,7 @@ export class DelegationRuntime {
         eventId: anchor.id,
         parentEventId: anchor.parentEventId,
         depth: anchor.depth,
+        roleId: anchor.roleId,
         agentId: anchor.agentId,
         roleLabel: anchor.roleLabel,
         taskText: anchor.taskText,
@@ -949,10 +895,8 @@ export class DelegationRuntime {
       return true;
     }
 
-    const role =
-      ctx.roster.find((r) => r.agentId === anchor.agentId && r.label === anchor.roleLabel) ??
-      ctx.roster.find((r) => r.label === anchor.roleLabel) ??
-      ctx.roster.find((r) => r.agentId === anchor.agentId);
+    const roleId = rosterIdForEvent(anchor, ctx.roster);
+    const role = ctx.roster.find((r) => r.id === roleId);
     if (!role) {
       await this.followUp(
         runId,
@@ -972,6 +916,7 @@ export class DelegationRuntime {
       const rootId = insertDelegationEvent({
         runId,
         parentEventId: null,
+        roleId: role.id,
         agentId: role.agentId,
         agentName: role.label,
         roleLabel: role.label,
@@ -1020,6 +965,7 @@ export class DelegationRuntime {
     const childId = insertDelegationEvent({
       runId,
       parentEventId: anchor.parentEventId,
+      roleId: role.id,
       agentId: role.agentId,
       agentName: role.label,
       roleLabel: role.label,

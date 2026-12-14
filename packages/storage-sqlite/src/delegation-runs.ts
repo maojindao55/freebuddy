@@ -195,6 +195,7 @@ export function rowToDelegationEvent(r: Record<string, unknown>): DelegationEven
     id: String(r.id),
     runId: String(r.run_id),
     parentEventId: (r.parent_event_id as string | null) ?? null,
+    roleId: (r.role_id as string | null) ?? null,
     agentId: String(r.agent_id),
     agentName: String(r.agent_name),
     roleLabel: String(r.role_label),
@@ -216,6 +217,7 @@ export type InsertDelegationEventInput = {
   id?: string;
   runId: string;
   parentEventId: string | null;
+  roleId?: string;
   agentId: string;
   agentName: string;
   roleLabel: string;
@@ -230,9 +232,9 @@ function createDelegationEventId(): string {
 }
 
 const INSERT_DELEGATION_EVENT_SQL = `INSERT INTO delegation_events
-  (id, run_id, parent_event_id, agent_id, agent_name, role_label,
+  (id, run_id, parent_event_id, role_id, agent_id, agent_name, role_label,
    task_text, depth, status, result_summary, can_write, accepted_at, started_at, ended_at)
- VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL)`;
+ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL)`;
 
 export function insertDelegationEvent(
   ctx: SqliteStoreContext,
@@ -251,6 +253,7 @@ export function insertDelegationEvent(
         id,
         input.runId,
         input.parentEventId,
+        input.roleId ?? null,
         input.agentId,
         input.agentName,
         input.roleLabel,
@@ -287,6 +290,7 @@ export function insertDelegationEventsAtomic(
           id,
           input.runId,
           input.parentEventId,
+          input.roleId ?? null,
           input.agentId,
           input.agentName,
           input.roleLabel,
@@ -480,7 +484,7 @@ export function listDelegationEvents(ctx: SqliteStoreContext, runId: string): De
   if (!callerCanAccessDelegationRun(ctx, runId)) return [];
   const rows = ctx.db
     .prepare(
-      "SELECT * FROM delegation_events WHERE run_id = ? ORDER BY COALESCE(accepted_at, started_at) ASC"
+      "SELECT * FROM delegation_events WHERE run_id = ? ORDER BY COALESCE(accepted_at, started_at) ASC, rowid ASC"
     )
     .all(runId) as Record<string, unknown>[];
   return rows.map(rowToDelegationEvent);

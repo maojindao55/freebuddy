@@ -63,17 +63,33 @@ export interface DelegateToolResponse {
 export type ListTeammatesResult = DelegateToolResponse;
 export type CheckResult = DelegateToolResponse;
 
+function delegationChain(
+  binding: DelegateToolBinding,
+  roster: DelegationRosterEntry[],
+  getEvent: (id: string) => DelegationEventRow | undefined = getDelegationEvent
+) {
+  const inRun = (id: string) => {
+    const event = getEvent(id);
+    return event?.runId === binding.runId ? event : undefined;
+  };
+  // The binding names the parent of a prospective child, i.e. the current turn.
+  // Its identity comes from the live binding. Only walk its actual ancestors.
+  const current = inRun(binding.parentEventId);
+  const banned = ancestorRosterIds({
+    selfRosterId: binding.selfAgentId,
+    parentEventId: current?.parentEventId ?? null,
+    getEvent: inRun,
+    roster
+  });
+  return { current, banned };
+}
+
 export function listTeammatesAction(
   binding: DelegateToolBinding,
   ctx: DelegateRunContext | undefined
 ): ListTeammatesResult {
   if (!ctx) return { ok: false, error: "run context not found" };
-  const banned = ancestorRosterIds({
-    selfRosterId: binding.selfAgentId,
-    parentEventId: binding.parentEventId,
-    getEvent: getDelegationEvent,
-    roster: ctx.roster
-  });
+  const { banned } = delegationChain(binding, ctx.roster);
   const teammates = ctx.roster
     .filter((r) => !banned.has(r.id))
     .map((r) => ({
@@ -246,24 +262,17 @@ export function decideDelegate(opts: {
     };
   }
 
-  const getEvent = opts.getEvent ?? getDelegationEvent;
-  const banned = ancestorRosterIds({
-    selfRosterId: binding.selfAgentId,
-    parentEventId: binding.parentEventId,
-    getEvent,
-    roster: ctx.roster
-  });
+  const { current, banned } = delegationChain(binding, ctx.roster, opts.getEvent);
   if (banned.has(teammate.id)) {
     return {
       ok: true,
       kind: "reject",
       status: "failed",
-      result: "cannot bounce to caller/ancestor (no ping-pong)"
+      result: `cannot bounce to caller/ancestor (no ping-pong): target=${teammate.id}, caller=${binding.selfAgentId}, event=${binding.parentEventId}`
     };
   }
 
-  const parentEvent = getEvent(binding.parentEventId);
-  const parentTask = parentEvent?.taskText ?? "";
+  const parentTask = current?.taskText ?? "";
   if (parentTask && isWholeTaskRedelegate(normalizedTask, parentTask)) {
     return {
       ok: true,
@@ -287,6 +296,7 @@ export function insertPendingChildEvent(opts: {
   return insertDelegationEvent({
     runId: opts.runId,
     parentEventId: opts.parentEventId,
+    roleId: opts.teammate.id,
     agentId: opts.teammate.agentId,
     agentName: opts.teammate.label,
     roleLabel: opts.teammate.label,
@@ -311,6 +321,7 @@ export function insertPendingChildEventsAtomic(
     items.map((item) => ({
       runId: item.runId,
       parentEventId: item.parentEventId,
+      roleId: item.teammate.id,
       agentId: item.teammate.agentId,
       agentName: item.teammate.label,
       roleLabel: item.teammate.label,

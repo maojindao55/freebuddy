@@ -66,6 +66,7 @@ export function createMemoryDelegationRepository(): DelegationRunRepository & {
         id: eventId,
         runId: input.runId,
         parentEventId: input.parentEventId,
+        roleId: input.roleId ?? null,
         agentId: input.agentId,
         agentName: input.agentName,
         roleLabel: input.roleLabel,

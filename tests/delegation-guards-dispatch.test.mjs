@@ -39,6 +39,26 @@ const policy = {
 const contextProvider = () => ({ roster, policy, teamId: "team-1", cwd: "/repo" });
 const tick = (ms) => new Promise((r) => setTimeout(r, ms));
 
+test("only ancestors in this run block a delegate, even with identical agent and label", async () => {
+  const { decideDelegate } = await import("../dist-electron/cli/delegation/protocol/tools.js");
+  const shared = roster.map((r) => ({ ...r, agentId: "shared", label: "Member" }));
+  const events = new Map([
+    ["current", { runId: "run", roleId: "r-impl", parentEventId: "ancestor" }],
+    ["ancestor", { runId: "run", roleId: "r-rev", parentEventId: "foreign" }],
+    ["foreign", { runId: "other", roleId: "r-fix", parentEventId: null }]
+  ]);
+  const decide = (teammateId) => decideDelegate({
+    binding: { runId: "run", parentEventId: "current", depth: 1, selfAgentId: "r-impl" },
+    ctx: { ...contextProvider(), roster: shared },
+    teammateId,
+    task: "Check the summary",
+    getEvent: (id) => events.get(id)
+  });
+  assert.match(decide("r-impl").result, /cannot delegate to self/);
+  assert.match(decide("r-rev").result, /no ping-pong/);
+  assert.equal(decide("r-fix").kind, "enqueue");
+});
+
 test("hard reject bounce to caller/ancestor", async (t) => {
   if (!bindingAvailable) { t.skip("better-sqlite3 unavailable"); return; }
   await withDb(async () => {

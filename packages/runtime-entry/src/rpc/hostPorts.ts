@@ -21,7 +21,7 @@ export type CachedAgent = {
 export interface HostPortController {
   prepare(): Promise<void>;
   hydrateWorkflow(runId: string): Promise<void>;
-  hydrateDelegation(runId: string): Promise<void>;
+  hydrateDelegation(runId: string, options?: { refreshTeam?: boolean }): Promise<void>;
   flush(): Promise<void>;
   cacheOwned(conversationId: string, value: boolean): void;
   cacheAgent(agent: CachedAgent): void;
@@ -123,17 +123,20 @@ export function createHostBackedPorts(peer: RuntimeRpcPeer): {
         );
       }
     },
-    async hydrateDelegation(runId: string) {
+    async hydrateDelegation(runId: string, options) {
       await controller.prepare();
-      if (delegationMemory.getRun(runId)) return;
-      const run = await invoke<DelegationRunRow | null>("delegation.repository.v1.getRun", [runId]);
-      if (!run) return;
-      delegationMemory.hydrateRun(run);
-      for (const event of (await invoke<DelegationEvent[]>(
-        "delegation.repository.v1.listEvents",
-        [runId]
-      )) ?? []) {
-        delegationMemory.hydrateEvent(event);
+      let run = delegationMemory.getRun(runId);
+      if (!run) {
+        const saved = await invoke<DelegationRunRow | null>("delegation.repository.v1.getRun", [runId]);
+        if (!saved) return;
+        delegationMemory.hydrateRun(saved);
+        run = saved;
+        const events = await invoke<DelegationEvent[]>("delegation.repository.v1.listEvents", [runId]);
+        for (const event of events ?? []) delegationMemory.hydrateEvent(event);
+      }
+      if (options?.refreshTeam && run.teamId) {
+        const team = await invoke<DelegationTeam | null>("delegation.team.v1.get", [run.teamId]);
+        if (team) controller.cacheTeam(team);
       }
     },
     async flush() {

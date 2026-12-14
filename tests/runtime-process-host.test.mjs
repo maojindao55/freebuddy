@@ -299,7 +299,7 @@ test("two fresh runtime processes sharing sqlite keep unique delegation ids", as
     );
     CREATE TABLE delegation_events (
       id TEXT PRIMARY KEY, run_id TEXT, parent_event_id TEXT, agent_id TEXT, agent_name TEXT,
-      role_label TEXT, task_text TEXT, depth INTEGER, status TEXT, result_summary TEXT,
+      role_id TEXT, role_label TEXT, task_text TEXT, depth INTEGER, status TEXT, result_summary TEXT,
       result_json TEXT, can_write INTEGER, accepted_at TEXT, started_at TEXT, ended_at TEXT,
       verdict TEXT, verdict_summary TEXT
     );

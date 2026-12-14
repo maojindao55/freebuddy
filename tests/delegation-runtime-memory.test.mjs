@@ -82,6 +82,29 @@ test("in-memory delegation runtime completes a nested-capable entry turn", async
   assert.match(request.prompt, /Implement and verify directly/);
 });
 
+test("runtime RPC refreshes a cached team before handing off the entry role", async () => {
+  const { createHostBackedPorts } = await import("../packages/runtime-entry/dist/rpc/hostPorts.js");
+  const { createDelegationServiceHandlers } = await import("../packages/runtime-entry/dist/rpc/serviceHandlers.js");
+  const team = { id: "t", entryRoleId: roster[0].id, policy, roster };
+  const { delegation, controller } = createHostBackedPorts({
+    async request(_method, { method }) {
+      if (method === "agent.list.v1") return roster.map((r) => ({ id: r.agentId, adapter: "codex-acp", agentName: r.label }));
+      if (method === "delegation.team.v1.get") return { ...team, entryRoleId: roster[1].id };
+      return null;
+    }
+  });
+  const agents = [];
+  delegation.executor = fakeExecutor((request) => agents.push(request.agentId));
+  controller.cacheTeam(team);
+  await controller.prepare();
+  const runtime = new DelegationRuntime(delegation);
+  const runId = await runtime.start({ goal: "Build", teamId: team.id, teamSnapshot: team });
+  const handlers = createDelegationServiceHandlers(runtime, controller);
+  await handlers["delegation.followUp"]({ runId, prompt: "Review" });
+  assert.deepEqual(agents, ["agent-a", "agent-b"]);
+  assert.deepEqual(delegation.repository.listEvents(runId).map((e) => e.roleId), ["r-impl", "r-rev"]);
+});
+
 test("in-memory runtime rejects a clean exit with no assistant output or artifact", async () => {
   const repository = createMemoryDelegationRepository();
   const runtime = new DelegationRuntime({

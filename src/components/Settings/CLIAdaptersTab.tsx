@@ -51,6 +51,7 @@ import { ProviderSelect } from "./ProviderSelect";
 import { cliAdapterDefinitions, type CLIAdapterDefinition } from "@/config/cliAdapters";
 import { runtimeVersionBelow } from "../../../electron/shared/cliRuntimeUpdate";
 import { isAntigravityBridgeBinary } from "../../../electron/shared/antigravity";
+import { tokenLimit } from "../../../electron/shared/modelTokenLimits";
 
 const CODEX_ACP_UPGRADE_REQUIRED = "codex-acp requires @agentclientprotocol/codex-acp";
 const BYOK_CONTEXT_WINDOW_MIN = 100000;
@@ -88,6 +89,7 @@ interface ByokModelDraft {
   id: string;
   name?: string;
   contextWindow?: number | string;
+  maxTokens?: number | string;
   supportsVision?: boolean;
 }
 
@@ -1386,13 +1388,7 @@ function EditOverridePanel({
   const [codexApiKey, setCodexApiKey] = useState("");
   const [byokModels, setByokModels] = useState<ByokModelDraft[]>(() => {
     if (selectedProvider?.models?.length) {
-      const active = selectedProvider.models.filter((m) => m.enabled !== false);
-      return active.map((m) => ({
-        id: m.id,
-        name: m.name ?? "",
-        contextWindow: m.contextWindow,
-        supportsVision: m.supportsVision
-      }));
+      return selectedProvider.models.filter((m) => m.enabled !== false);
     }
     if (savedByok?.models?.length) return savedByok.models;
     return parsedExtraArgs.model
@@ -1400,9 +1396,11 @@ function EditOverridePanel({
       : [];
   });
   const [byokContextWindow, setByokContextWindow] = useState(
-    savedClaudeByok?.contextWindow?.toString() ??
-      savedClaudeByok?.compaction?.window?.toString() ??
-      ""
+    isPi
+      ? savedPiByok?.contextWindow?.toString() ?? ""
+      : savedClaudeByok?.contextWindow?.toString() ??
+        savedClaudeByok?.compaction?.window?.toString() ??
+        ""
   );
   const [claudeCompactionEnabled, setClaudeCompactionEnabled] = useState(
     savedClaudeByok?.compaction?.enabled !== false
@@ -1464,14 +1462,7 @@ function EditOverridePanel({
   useEffect(() => {
     if (selectedProvider) {
       const active = selectedProvider.models.filter((m) => m.enabled !== false);
-      setByokModels(
-        active.map((m) => ({
-          id: m.id,
-          name: m.name ?? "",
-          contextWindow: m.contextWindow,
-          supportsVision: m.supportsVision
-        }))
-      );
+      setByokModels(active);
       if (!model.trim() && active[0]?.id) {
         setModel(active[0].id);
       }
@@ -1497,6 +1488,11 @@ function EditOverridePanel({
   const byokContextWindowInvalid =
     byokContextWindow.trim() !== "" &&
     parseByokContextWindow(byokContextWindow) === undefined;
+  const invalidPiLimits = isPi && codexByokEnabled && !selectedProvider && byokModels.some(
+    (entry) => [entry.contextWindow, entry.maxTokens].some(
+      (value) => value !== undefined && value !== "" && !tokenLimit(value)
+    )
+  );
   const byokBaseUrlPlaceholder = isClaude
     ? "https://api.anthropic.com"
     : isDeepSeek
@@ -1527,15 +1523,15 @@ function EditOverridePanel({
       .map((entry) => {
         const id = entry.id.trim();
         const name = entry.name?.trim();
-        const contextWindow =
-          entry.contextWindow !== undefined &&
-          String(entry.contextWindow).trim() !== ""
-            ? parseByokContextWindow(entry.contextWindow)
-            : undefined;
+        const contextWindow = isPi
+          ? tokenLimit(entry.contextWindow)
+          : parseByokContextWindow(entry.contextWindow);
+        const maxTokens = isPi ? tokenLimit(entry.maxTokens) : undefined;
         const model: CLIByokModel = {
           id,
           ...(name ? { name } : {}),
           ...(contextWindow !== undefined ? { contextWindow } : {}),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
           ...(isCodex
             ? { supportsVision: entry.supportsVision !== false }
             : isDeepSeek
@@ -1559,6 +1555,7 @@ function EditOverridePanel({
             id: m.id,
             ...(m.name ? { name: m.name } : {}),
             ...(m.contextWindow !== undefined ? { contextWindow: m.contextWindow } : {}),
+            ...(isPi && m.maxTokens !== undefined ? { maxTokens: m.maxTokens } : {}),
             ...(isCodex
               ? { supportsVision: m.supportsVision !== false }
               : isDeepSeek
@@ -1712,7 +1709,7 @@ function EditOverridePanel({
               apiKey: codexApiKey.trim() || undefined,
               apiKeyPreview: savedPiByok?.apiKeyPreview,
               models: normalizedByokModels,
-              contextWindow: parseByokContextWindow(byokContextWindow)
+              contextWindow: tokenLimit(byokContextWindow)
             }
         : undefined;
 
@@ -1997,14 +1994,7 @@ function EditOverridePanel({
                           setCodexBaseUrl(resolveProviderBaseUrl(p, nextTargetProto));
                           setCodexEnvKey(resolveProviderEnvKey(p, nextTargetProto));
                           const active = p.models.filter((m) => m.enabled !== false);
-                          setByokModels(
-                            active.map((m) => ({
-                              id: m.id,
-                              name: m.name ?? "",
-                              contextWindow: m.contextWindow,
-                              supportsVision: m.supportsVision
-                            }))
-                          );
+                          setByokModels(active);
                           if (!model.trim() && active[0]?.id) {
                             setModel(active[0].id);
                           }
@@ -2268,6 +2258,29 @@ function EditOverridePanel({
                             <Trash2 size={15} aria-hidden="true" />
                           </button>
                         )}
+                        {isPi && !selectedProvider && (["contextWindow", "maxTokens"] as const).map((field) => (
+                          <label className="byok-pi-limit" key={field}>
+                            {t(field === "contextWindow"
+                              ? "settings.cli.byok.modelContextWindowHeader"
+                              : "settings.cli.byok.modelMaxTokensHeader")}
+                            <input
+                              type="number"
+                              min={1}
+                              max={Number.MAX_SAFE_INTEGER}
+                              value={byokModel[field] ?? ""}
+                              placeholder={field === "contextWindow"
+                                ? t("settings.cli.byok.modelContextWindowPlaceholder")
+                                : "16384"}
+                              aria-invalid={String(byokModel[field] ?? "") !== "" && !tokenLimit(byokModel[field])}
+                              onChange={(event) => {
+                                const value = event.target.value;
+                                setByokModels((models) => models.map((entry, i) =>
+                                  i === index ? { ...entry, [field]: value } : entry
+                                ));
+                              }}
+                            />
+                          </label>
+                        ))}
                       </div>
                     ))}
                     {!selectedProvider && (
@@ -2498,7 +2511,12 @@ function EditOverridePanel({
 
       <div className="adapter-editor-actions modal-actions">
         <div className="adapter-save-feedback">
-          {saveStatus === "saved" && (
+          {invalidPiLimits && (
+            <span className="adapter-save-message error" role="alert">
+              {t("settings.cli.byok.invalidTokenLimit")}
+            </span>
+          )}
+          {!invalidPiLimits && saveStatus === "saved" && (
             <span className="adapter-save-message ok" role="status">
               ✓ {t("settings.cli.saveSuccess")}
             </span>
@@ -2508,7 +2526,7 @@ function EditOverridePanel({
               {t("settings.cli.saveFailed", { err: saveError })}
             </span>
           )}
-          {dirty && saveStatus === "idle" && (
+          {!invalidPiLimits && dirty && saveStatus === "idle" && (
             <span className="adapter-save-message warn" role="status">
               {t("settings.cli.unsavedChanges")}
             </span>
@@ -2526,7 +2544,7 @@ function EditOverridePanel({
           type="button"
           className="primary adapter-save-btn"
           onClick={onSave}
-          disabled={saveStatus === "saving" || !dirty}
+          disabled={saveStatus === "saving" || !dirty || invalidPiLimits}
         >
           {saveStatus === "saving"
             ? t("common.saving")

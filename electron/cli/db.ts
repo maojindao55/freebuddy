@@ -1,5 +1,5 @@
 import Database, { type Database as DB } from "better-sqlite3";
-import { app } from "electron";
+import { electronModule } from "../shared/electronModule.js";
 import path from "node:path";
 import fs from "node:fs";
 import {
@@ -11,6 +11,15 @@ import { pruneOldLogs, LOG_RETENTION_DAYS } from "../shared/debugLogCore.js";
 
 let dbInstance: DB | null = null;
 
+// `ELECTRON_RUN_AS_NODE` intentionally exposes the Electron package as its
+// executable path. Database tests inject their database before this is read,
+// so defer the real Electron-only lookup until a persistent database is needed.
+function electronAppPath(name: Parameters<NonNullable<ReturnType<typeof electronModule>>["app"]["getPath"]>[0]): string {
+  const app = electronModule()?.app;
+  if (!app) throw new Error("Electron app APIs are unavailable before database initialization");
+  return app.getPath(name);
+}
+
 export function setDbForTest(db: DB | null): void {
   dbInstance = db;
 }
@@ -18,7 +27,7 @@ export function setDbForTest(db: DB | null): void {
 export function getDb(): DB {
   if (dbInstance) return dbInstance;
 
-  const dir = path.join(app.getPath("userData"), "freebuddy");
+  const dir = path.join(electronAppPath("userData"), "freebuddy");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, "freebuddy.db");
 
@@ -51,7 +60,7 @@ export function getDb(): DB {
 }
 
 export function getDataDir(): string {
-  const dir = path.join(app.getPath("userData"), "freebuddy");
+  const dir = path.join(electronAppPath("userData"), "freebuddy");
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -1463,6 +1472,46 @@ export function migrate(db: DB) {
   for (const name of ["asr_mode", "tts_mode"]) {
     if (!speechColumns.some((column) => column.name === name)) {
       db.exec(`ALTER TABLE speech_provider_connections ADD COLUMN ${name} TEXT`);
+    }
+  }
+
+  // ---- Daily Work Brief (cross-conversation day rollup) ----
+  // owner_id '' = local desktop owner (SQLite UNIQUE treats NULLs as distinct).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS daily_work_briefs (
+      id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL DEFAULT '',
+      local_date TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'idle',
+      source TEXT NOT NULL DEFAULT 'rule',
+      headline TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      items_json TEXT NOT NULL DEFAULT '[]',
+      conversation_count INTEGER NOT NULL DEFAULT 0,
+      message_count INTEGER NOT NULL DEFAULT 0,
+      metrics_json TEXT NOT NULL DEFAULT '{}',
+      warning TEXT,
+      warning_detail TEXT,
+      error TEXT,
+      notified_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(owner_id, local_date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_daily_work_briefs_date
+      ON daily_work_briefs(local_date DESC);
+  `);
+  const briefColumns = new Set(
+    (db.prepare("PRAGMA table_info(daily_work_briefs)").all() as Array<{ name: string }>)
+      .map((column) => column.name)
+  );
+  for (const [name, definition] of [
+    ["metrics_json", "TEXT NOT NULL DEFAULT '{}'"],
+    ["warning", "TEXT"],
+    ["warning_detail", "TEXT"]
+  ]) {
+    if (!briefColumns.has(name)) {
+      db.exec(`ALTER TABLE daily_work_briefs ADD COLUMN ${name} ${definition}`);
     }
   }
 

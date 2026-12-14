@@ -131,7 +131,8 @@ test("Browser MCP exposes bounded general collection tools", async (t) => {
       "browser_open",
       "browser_report",
       "browser_screenshot",
-      "browser_scroll"
+      "browser_scroll",
+      "browser_tabs"
     ]
   );
 

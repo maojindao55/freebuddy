@@ -1,0 +1,9 @@
+{
+  "reason": "host revoke must reject unknown fields including accessToken in the JSON body; admin auth is the Bearer header",
+  "reject": "schema",
+  "def": "HostRevokeRequest",
+  "body": {
+    "hostId": "host_fixture_001",
+    "accessToken": "tok_fixture_must_not_appear_in_revoke_body_value"
+  }
+}

@@ -61,13 +61,20 @@ import type {
   ConversationContextReference,
   ConversationDigest,
   ConversationDigestChangedEvent,
+  DailyWorkBrief,
+  DailyWorkBriefChangedEvent,
+  DailyWorkBriefConfig,
+  DailyWorkBriefConfigState,
   ConversationDigestConfig,
   ConversationDigestConfigState,
   ConversationTopicSearchHit,
+  NativeBrowserTab,
+  NativeBrowserPage,
   BrowserToolAction,
   BrowserToolResult,
   NativeBrowserBounds,
-  NativeBrowserState
+  NativeBrowserState,
+  NativeBrowserStateEvent
 } from "./types";
 import type { CLIAdapterDefinition, CLIAdapterId } from "@/config/cliAdapters";
 import { addPluginHostCompatibility } from "@/utils/pluginMentions";
@@ -89,10 +96,7 @@ export const cliClient = {
     return Boolean(window.freebuddy?.cli);
   },
   supportsNativeBrowser(): boolean {
-    return (
-      window.freebuddy?.platform !== "web" &&
-      typeof window.freebuddy?.cli?.showNativeBrowser === "function"
-    );
+    return typeof window.freebuddy?.cli?.showNativeBrowser === "function";
   },
 
   listAdapters(): Promise<CLIAdapterDefinition[]> {
@@ -128,10 +132,7 @@ export const cliClient = {
     return api().antigravityUsage();
   },
   supportsCliAccounts(): boolean {
-    return (
-      window.freebuddy?.platform !== "web" &&
-      typeof window.freebuddy?.cli?.getAccountsState === "function"
-    );
+    return typeof window.freebuddy?.cli?.getAccountsState === "function";
   },
   getAccountsState(adapter: string): Promise<CliAgentSystemAccountState> {
     const cli = window.freebuddy?.cli;
@@ -396,10 +397,55 @@ export const cliClient = {
     if (!fn) return Promise.resolve(null);
     return fn(patch);
   },
+  getDailyWorkBrief(localDate?: string): Promise<DailyWorkBrief | null> {
+    const fn = window.freebuddy?.cli?.getDailyWorkBrief;
+    if (!fn) return Promise.resolve(null);
+    return fn(localDate);
+  },
+  listDailyWorkBriefs(limit?: number): Promise<DailyWorkBrief[]> {
+    const fn = window.freebuddy?.cli?.listDailyWorkBriefs;
+    if (!fn) return Promise.resolve([]);
+    return fn(limit);
+  },
+  generateDailyWorkBrief(args?: {
+    localDate?: string;
+    force?: boolean;
+  }): Promise<DailyWorkBrief | null> {
+    const fn = window.freebuddy?.cli?.generateDailyWorkBrief;
+    if (!fn) return Promise.resolve(null);
+    return fn(args);
+  },
+  resolveDailyWorkBriefJump(args: {
+    conversationId?: string;
+    topicId?: string;
+    startMessageId?: string;
+  }): Promise<{ conversationId: string; messageId?: string } | null> {
+    const fn = window.freebuddy?.cli?.resolveDailyWorkBriefJump;
+    if (!fn) return Promise.resolve(null);
+    return fn(args);
+  },
+  getDailyWorkBriefConfig(): Promise<DailyWorkBriefConfigState | null> {
+    const fn = window.freebuddy?.cli?.getDailyWorkBriefConfig;
+    if (!fn) return Promise.resolve(null);
+    return fn();
+  },
+  setDailyWorkBriefConfig(
+    patch: Partial<DailyWorkBriefConfig>
+  ): Promise<DailyWorkBriefConfigState | null> {
+    const fn = window.freebuddy?.cli?.setDailyWorkBriefConfig;
+    if (!fn) return Promise.resolve(null);
+    return fn(patch);
+  },
   onConversationDigestChanged(
     cb: (event: ConversationDigestChangedEvent) => void
   ): () => void {
     const fn = window.freebuddy?.cli?.onConversationDigestChanged;
+    return fn ? fn(cb) : () => {};
+  },
+  onDailyWorkBriefChanged(
+    cb: (event: DailyWorkBriefChangedEvent) => void
+  ): () => void {
+    const fn = window.freebuddy?.cli?.onDailyWorkBriefChanged;
     return fn ? fn(cb) : () => {};
   },
   getConversation(id: string): Promise<Conversation | undefined> {
@@ -548,7 +594,7 @@ export const cliClient = {
   },
   isMessageQueueAvailable(): boolean {
     const host = window.freebuddy?.cli;
-    return window.freebuddy?.platform !== "web" && Boolean(host && Object.hasOwn(host, "listMessageQueues") && typeof host.listMessageQueues === "function");
+    return Boolean(host && Object.hasOwn(host, "listMessageQueues") && typeof host.listMessageQueues === "function");
   },
   listMessageQueues() { return api().listMessageQueues(); },
   getMessageQueue(id: string) { return api().getMessageQueue(id); },
@@ -611,37 +657,46 @@ export const cliClient = {
   openBrowserExternal(url: string): Promise<boolean> {
     return api().openBrowserExternal(url);
   },
-  showNativeBrowser(url: string, bounds: NativeBrowserBounds): Promise<NativeBrowserState> {
-    return api().showNativeBrowser({ url, bounds });
+  showNativeBrowser(
+    tab: NativeBrowserTab,
+    page: NativeBrowserPage,
+    bounds?: NativeBrowserBounds
+  ): Promise<NativeBrowserState> {
+    return api().showNativeBrowser(tab, { ...page, bounds });
   },
-  setNativeBrowserBounds(bounds: NativeBrowserBounds): Promise<NativeBrowserState> {
-    return api().setNativeBrowserBounds(bounds);
+  setNativeBrowserBounds(
+    tab: NativeBrowserTab,
+    bounds: NativeBrowserBounds
+  ): Promise<NativeBrowserState> {
+    return api().setNativeBrowserBounds(tab, bounds);
   },
-  hideNativeBrowser(): Promise<NativeBrowserState> {
-    return api().hideNativeBrowser();
+  hideNativeBrowser(tab: NativeBrowserTab): Promise<NativeBrowserState> {
+    return api().hideNativeBrowser(tab);
   },
-  navigateNativeBrowser(url: string): Promise<NativeBrowserState> {
-    return api().navigateNativeBrowser(url);
+  navigateNativeBrowser(tab: NativeBrowserTab, url: string): Promise<NativeBrowserState> {
+    return api().navigateNativeBrowser(tab, url);
   },
-  goBackNativeBrowser(): Promise<NativeBrowserState> {
-    return api().goBackNativeBrowser();
+  goBackNativeBrowser(tab: NativeBrowserTab): Promise<NativeBrowserState> {
+    return api().goBackNativeBrowser(tab);
   },
-  goForwardNativeBrowser(): Promise<NativeBrowserState> {
-    return api().goForwardNativeBrowser();
+  goForwardNativeBrowser(tab: NativeBrowserTab): Promise<NativeBrowserState> {
+    return api().goForwardNativeBrowser(tab);
   },
-  reloadNativeBrowser(): Promise<NativeBrowserState> {
-    return api().reloadNativeBrowser();
+  reloadNativeBrowser(tab: NativeBrowserTab): Promise<NativeBrowserState> {
+    return api().reloadNativeBrowser(tab);
   },
   runNativeBrowserTool(
+    tab: NativeBrowserTab,
     action: BrowserToolAction,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    page: NativeBrowserPage
   ): Promise<Partial<BrowserToolResult>> {
-    return api().runNativeBrowserTool({ action, params });
+    return api().runNativeBrowserTool(tab, { action, params, page });
   },
-  getNativeBrowserState(): Promise<NativeBrowserState> {
-    return api().getNativeBrowserState();
+  getNativeBrowserState(tab: NativeBrowserTab): Promise<NativeBrowserState> {
+    return api().getNativeBrowserState(tab);
   },
-  onNativeBrowserState(cb: (state: NativeBrowserState) => void): () => void {
+  onNativeBrowserState(cb: (state: NativeBrowserStateEvent) => void): () => void {
     return api().onNativeBrowserState(cb);
   },
   ensureAgentGuides(

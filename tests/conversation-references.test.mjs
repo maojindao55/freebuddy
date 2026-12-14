@@ -111,6 +111,10 @@ test("delegation runner resolves actual conversation snapshots and exposes them 
     export const updateMessage = () => {};
     export const safeSendToWebContents = () => {};
     export const serializeStreamItemsForPersist = items => JSON.stringify(items);
+    export const extractYieldRequestIds = () => [];
+    export const isYieldDelegateToolCall = () => false;
+    export const sameYieldRequestIdSet = () => false;
+    export const takeAcceptedDelegateYieldReceipt = () => undefined;
   `);
   const runnerSource = compile("../electron/cli/delegationRunner.ts").replace(/from\s+["']([^"']+)["']/g,
     (_, path) => `from ${JSON.stringify(path.startsWith("node:") || path === "@freebuddy/agent-runtime" ? import.meta.resolve(path) : mockUrl)}`);

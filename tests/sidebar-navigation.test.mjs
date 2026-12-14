@@ -22,7 +22,6 @@ test("workspace shortcuts live in Settings by default and can be pinned to the s
   const settings = read("../src/components/Settings/SettingsModal.tsx");
   const general = read("../src/components/Settings/GeneralTab.tsx");
   const store = read("../src/store/settingsStore.ts");
-  const policy = read("../electron/shared/remoteChannelPolicy.ts");
 
   assert.match(app, /<SidebarNavigation/);
   assert.match(app, /workspaceView=\{workspaceView\}/);
@@ -70,16 +69,15 @@ test("workspace shortcuts live in Settings by default and can be pinned to the s
 
   assert.match(store, /SIDEBAR_PINNED_ITEMS_SETTING_KEY/);
   assert.match(store, /sidebarPinnedItems/);
-  assert.match(policy, /"ui\.sidebarPinnedItems"/);
 });
 
-test("sidebar navigation pinning helpers default unconfigured users to todos, teams, and freebie while preserving explicit empty configs", async () => {
+test("sidebar navigation pinning helpers default unconfigured users to todos, daily brief, teams, and freebie while preserving explicit empty configs", async () => {
   const nav = await loadTs("../src/config/sidebarNavigation.ts");
   const presence = await loadTs("../electron/uiPresence.ts");
   const en = JSON.parse(read("../src/locales/en.json"));
   const zh = JSON.parse(read("../src/locales/zh-CN.json"));
 
-  const expectedDefault = ["todos", "workflowTeams", "freebie"];
+  const expectedDefault = ["todos", "dailyBrief", "workflowTeams", "freebie"];
   assert.deepEqual(nav.DEFAULT_PINNED_SIDEBAR_ITEMS, expectedDefault);
   assert.deepEqual(nav.normalizePinnedSidebarItems(null), expectedDefault);
   assert.deepEqual(nav.normalizePinnedSidebarItems(undefined), expectedDefault);
@@ -115,7 +113,7 @@ test("sidebar navigation pinning helpers default unconfigured users to todos, te
   assert.deepEqual(items, ["todos", "scheduledTasks", "workflowTeams"]);
 
   // UI presence accepts all newly added Settings tabs.
-  for (const tab of ["todos", "scheduledTasks", "workflowTeams", "freebie"]) {
+  for (const tab of ["todos", "dailyBrief", "scheduledTasks", "workflowTeams", "freebie"]) {
     assert.ok(
       presence.parseMainWindowPresence({
         workspaceView: "chat",
@@ -148,6 +146,34 @@ test("sidebar navigation pinning helpers default unconfigured users to todos, te
     assert.ok(locale.general?.sidebarOrderLabel);
     assert.ok(locale.general?.sidebarResetDefault);
   }
+});
+
+test("sidebar pinned migration adds daily brief once for existing custom sidebars", async () => {
+  const nav = await loadTs("../src/config/sidebarNavigation.ts");
+
+  // Custom list: inserted in canonical position, migration recorded.
+  let result = nav.migratePinnedSidebarItems('["todos","workflowTeams"]', null);
+  assert.deepEqual(result, {
+    items: ["todos", "dailyBrief", "workflowTeams"],
+    migrations: ["dailyBrief"],
+    changed: true
+  });
+
+  // Custom reordered list: appended to keep the user's order.
+  result = nav.migratePinnedSidebarItems('["freebie","todos"]', "[]");
+  assert.deepEqual(result.items, ["freebie", "todos", "dailyBrief"]);
+
+  // Already applied: a later unpin sticks.
+  result = nav.migratePinnedSidebarItems('["todos"]', '["dailyBrief"]');
+  assert.deepEqual(result, { items: ["todos"], migrations: ["dailyBrief"], changed: false });
+
+  // Unconfigured users get it from defaults; explicitly emptied sidebars stay empty.
+  result = nav.migratePinnedSidebarItems(null, null);
+  assert.deepEqual(result.items, [...nav.DEFAULT_PINNED_SIDEBAR_ITEMS]);
+  assert.equal(result.changed, true);
+  result = nav.migratePinnedSidebarItems("[]", null);
+  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.migrations, ["dailyBrief"]);
 });
 
 test("team primary navigation opens the team workspace", () => {

@@ -103,10 +103,6 @@ test("all attachment whitelists and the web picker accept Office extensions", ()
     chatAttachments: fs.readFileSync(
       new URL("../src/utils/chatAttachments.ts", import.meta.url),
       "utf8"
-    ),
-    webPreload: fs.readFileSync(
-      new URL("../public/web-preload.js", import.meta.url),
-      "utf8"
     )
   };
 
@@ -131,19 +127,24 @@ test("all attachment whitelists and the web picker accept Office extensions", ()
       new RegExp(`\\b${ext}:\\s*"`),
       `chatAttachments DOCUMENT_MIME must map .${ext}`
     );
-    assert.match(
-      sources.webPreload,
-      new RegExp(`\\.${ext}`),
-      `web-preload accept attribute must include .${ext}`
+  }
+});
+
+test("resolveManagedBufferAttachment accepts ZIP-backed OOXML payloads (.docx/.xlsx/.pptx) and blocks MIME spoofing", async () => {
+  const { resolveManagedBufferAttachment } = await loadManagedBufferValidation();
+  const pkZip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00]);
+  for (const [ext, mime] of OFFICE_CASES.filter(([ext]) => ext.endsWith("x"))) {
+    assert.deepEqual(
+      resolveManagedBufferAttachment(`deliverable.${ext}`, mime, pkZip),
+      { extension: ext, mimeType: mime }
+    );
+    assert.deepEqual(
+      resolveManagedBufferAttachment(`deliverable.${ext}`, "application/octet-stream", pkZip),
+      { extension: ext, mimeType: mime }
+    );
+    assert.deepEqual(
+      resolveManagedBufferAttachment(`deliverable.${ext}`, "image/png", pkZip),
+      { reason: "unsupported_type" }
     );
   }
-
-  const picker = sources.webPreload.slice(
-    sources.webPreload.indexOf("function pickAttachmentFiles")
-  );
-  assert.match(
-    picker,
-    /input\.accept\s*=/,
-    "web file picker must set an accept attribute"
-  );
 });

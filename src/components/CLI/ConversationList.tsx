@@ -32,7 +32,6 @@ import {
   Folder,
   FolderInput,
   FolderOpen,
-  Gamepad2,
   ArrowDownUp,
   LoaderCircle,
   LayoutGrid,
@@ -51,7 +50,6 @@ import {
 import { AgentAvatar } from "./AgentAvatar";
 import { EditableConversationTitle, useConversationVisibleTitle } from "./conversationTitle";
 import { ProjectFormModal } from "./ProjectFormModal";
-import { useDetailLayoutStore } from "@/store/detailLayoutStore";
 import {
   PROJECT_LIST_LIMIT,
   PROJECT_PREVIEW_LIMIT,
@@ -278,21 +276,11 @@ const ConversationRow = memo(function ConversationRow({
           }
         }}
       >
-        {conversation.kind === "game" ? (
-          <span
-            className="conv-item-avatar flex items-center justify-center text-amber-500 font-bold"
-            title={t("game.sessionTitle")}
-            style={{ display: "inline-flex", alignItems: "center", justifyContent: "center" }}
-          >
-            <Gamepad2 size={16} />
-          </span>
-        ) : (
-          <AgentAvatar
-            adapter={conversation.adapter}
-            className="conv-item-avatar"
-            fallback={<MessageSquare aria-hidden="true" />}
-          />
-        )}
+        <AgentAvatar
+          adapter={conversation.adapter}
+          className="conv-item-avatar"
+          fallback={<MessageSquare aria-hidden="true" />}
+        />
         <div className="conv-item-main">
           <div className="conv-item-title-row">
             {conversation.pinned && (
@@ -806,13 +794,8 @@ export function ConversationList({
       }
       if (onOpenConversation) onOpenConversation(id);
       else void setActive(id);
-      const conv = conversations.find((c) => c.id === id);
-      if (conv?.kind === "game") {
-        useDetailLayoutStore.getState().setActiveTab("preview");
-        useDetailLayoutStore.getState().setDetailCollapsed(false);
-      }
     },
-    [setActive, conversations, unreadOnly, onOpenConversation]
+    [setActive, unreadOnly, onOpenConversation]
   );
   const handleDelete = useCallback(
     (id: string, title: string) => {

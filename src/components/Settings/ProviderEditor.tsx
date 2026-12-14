@@ -35,6 +35,7 @@ import {
   inferContextWindow,
   inferModelCapabilities,
   inferModelGroup,
+  mergeFetchedModels,
 } from "@/services/providers/modelUtils";
 import { ProviderBrandIcon } from "./ProviderBrandIcon";
 import { SpeechProviderPanel } from "./SpeechProviderPanel";
@@ -424,26 +425,7 @@ export function ProviderEditor({
         return;
       }
       const fetchedModelIds = res.models;
-      setModels((prev) => {
-        const existingMap = new Map(prev.map((m) => [m.id, m]));
-        const result: ProviderModel[] = [...prev];
-        for (const id of fetchedModelIds) {
-          if (!existingMap.has(id)) {
-            const defaultCtx = inferContextWindow(id);
-            const caps = inferModelCapabilities(id);
-            result.push({
-              id,
-              contextWindow: defaultCtx,
-              supportsTools: caps.tools,
-              supportsReasoning: caps.reasoning,
-              supportsVision: caps.vision,
-              group: inferModelGroup(id),
-              enabled: false,
-            });
-          }
-        }
-        return result;
-      });
+      setModels((prev) => mergeFetchedModels(prev, fetchedModelIds, res.endpoints?.[0]?.modelLimits));
       setModelMessage({
         type: "success",
         text: t("providers.fetchSuccess", { count: fetchedModelIds.length }),

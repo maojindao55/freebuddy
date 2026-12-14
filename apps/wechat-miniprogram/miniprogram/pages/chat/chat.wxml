@@ -1,0 +1,630 @@
+<template name="mdBlocks">
+  <view class="md">
+    <block wx:for="{{blocks}}" wx:for-item="block">
+      <view class="md-h md-h--{{block.level}}" wx:if="{{block.type === 'heading'}}">
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span">{{span.text}}</text></text>
+      </view>
+      <view class="md-p" wx:elif="{{block.type === 'paragraph'}}">
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span">{{span.text}}</text></text>
+      </view>
+      <view class="md-code" wx:elif="{{block.type === 'code'}}">
+        <view class="md-code__head" wx:if="{{block.language}}">
+          <text class="mono">{{block.language}}</text>
+        </view>
+        <view class="md-code__scroll">
+          <text class="md-code__text mono" user-select="{{true}}">{{block.code}}</text>
+        </view>
+      </view>
+      <view class="md-list" wx:elif="{{block.type === 'list'}}">
+        <view class="md-li" wx:for="{{block.items}}" wx:for-item="li">
+          <text class="md-li__marker">{{li.marker}}</text>
+          <view class="md-li__body">
+            <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{li.spans}}" wx:for-item="span">{{span.text}}</text></text>
+          </view>
+        </view>
+      </view>
+      <view class="md-quote" wx:elif="{{block.type === 'quote'}}">
+        <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{block.spans}}" wx:for-item="span">{{span.text}}</text></text>
+      </view>
+      <view class="md-table-scroll" wx:elif="{{block.type === 'table'}}">
+        <view class="md-table">
+          <view class="md-tr md-tr--head">
+            <view class="md-th" wx:for="{{block.headers}}" wx:for-item="cell">
+              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span">{{span.text}}</text></text>
+            </view>
+          </view>
+          <view class="md-tr" wx:for="{{block.rows}}" wx:for-item="row">
+            <view class="md-td" wx:for="{{row}}" wx:for-item="cell">
+              <text user-select="{{true}}"><text class="md-span md-span--{{span.type}}" wx:for="{{cell}}" wx:for-item="span">{{span.text}}</text></text>
+            </view>
+          </view>
+        </view>
+      </view>
+      <view class="md-hr" wx:elif="{{block.type === 'hr'}}" />
+    </block>
+  </view>
+</template>
+
+<import src="/templates/usage.wxml" />
+
+<template name="agentAvatar">
+  <image wx:if="{{agent.iconSrc}}" class="msg__agent-avatar" src="{{agent.iconSrc}}" mode="aspectFit"
+    webp="{{true}}" data-key="{{agent.iconKey}}" binderror="onAgentAvatarError" />
+  <view wx:else class="msg__agent-avatar msg__agent-avatar--fallback"><text>✦</text></view>
+</template>
+
+<view class="theme-root theme--{{theme}}">
+<view class="chat-header" style="padding-top: {{headerInsets.top}}px;">
+  <view class="chat-header__row" style="height: {{headerInsets.height}}px; padding-right: {{headerInsets.right}}px;">
+    <view
+      class="chat-header__back"
+      hover-class="chat-header__back--hover"
+      hover-stay-time="100"
+      role="button"
+      aria-label="返回"
+      bindtap="onBack"
+    >
+      <image
+        class="chat-header__back-icon"
+        mode="aspectFit"
+        src="/assets/icons/nav-back-{{theme || 'light'}}.png"
+        aria-hidden="true"
+      />
+      <text class="chat-header__title">{{title || '会话'}}</text>
+    </view>
+    <button class="btn btn--ghost btn--sm chat-header__model" wx:if="{{canSend}}" disabled="{{!canPickModel}}"
+      aria-label="选择模型" bindtap="onOpenModelPicker">
+      <text class="chat-header__model-name">{{modelPicker.current.name || (modelPicker.loading ? '读取中…' : '模型')}}</text>
+      <view class="chat-header__model-arrow" aria-hidden="true" />
+    </button>
+  </view>
+</view>
+
+<view class="page chat-page">
+  <view class="banner banner--{{banner.tone}} {{banner.floating ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}"
+    style="top: {{headerInsets.top + headerInsets.height + 8}}px;">
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{banner.label}}</view>
+      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
+    </view>
+  </view>
+
+  <view class="chat-bar" wx:if="{{modeLabel || hasMore}}">
+    <view class="chat-bar__meta" wx:if="{{modeLabel}}">
+      <text class="mono">{{subtitle}}</text>
+      <text class="chat-bar__sep">·</text>
+      <text>{{modeLabel}}</text>
+    </view>
+    <button
+      wx:if="{{hasMore}}"
+      class="btn btn--ghost btn--sm chat-bar__older"
+      disabled="{{!loadOlderEnabled}}"
+      bindtap="onLoadOlder"
+    >加载更早消息</button>
+  </view>
+
+  <view class="callout callout--error chat-callout" wx:if="{{error}}">
+    <text>{{error}}</text>
+  </view>
+
+  <view class="callout callout--warn chat-callout" wx:if="{{truncated}}">
+    <text>更早的消息已超出本地窗口，未缓存。</text>
+  </view>
+
+  <view class="loading-bar" wx:if="{{loading && !messages.length}}">
+    <text class="muted">正在加载消息…</text>
+  </view>
+
+  <view class="empty-box" wx:if="{{empty}}">
+    <view class="empty-title">暂无消息</view>
+    <view class="empty-desc">{{emptyMessage}}</view>
+  </view>
+
+  <view class="stream" wx:if="{{messages.length}}">
+    <view class="msg-wrap msg-wrap--{{item.role}}" wx:for="{{messages}}" wx:key="renderKey" id="msg-{{item.anchorId}}">
+      <view
+        wx:if="{{item.hasBubble !== false}}"
+        class="msg msg--{{item.role}} {{highlightedMessageId === item.id ? 'msg--jump-highlight' : ''}}"
+      >
+        <view class="msg__meta">
+          <template wx:if="{{item.agent}}" is="agentAvatar" data="{{agent: item.agent}}" />
+          <text class="msg__role">{{item.roleLabel}}</text>
+          <view class="conv-spinner conv-spinner--sm" wx:if="{{item.running}}" aria-hidden="true" />
+          <text class="msg__time mono" wx:if="{{item.at}}">{{item.at}}</text>
+        </view>
+        <view class="msg__waiting" wx:if="{{item.waiting}}">
+          <text>思考中…</text>
+        </view>
+        <template is="mdBlocks" data="{{blocks: item.blocks}}" wx:elif="{{item.blocks && item.blocks.length}}" />
+        <text class="msg__text" user-select="{{true}}" wx:elif="{{item.text}}">{{item.text}}</text>
+        <view class="msg-attachments" wx:if="{{item.fileAttachments && item.fileAttachments.length}}">
+          <view class="msg-att-file" wx:for="{{item.fileAttachments}}" wx:for-item="att" wx:key="attachmentId">
+            <view
+              class="msg-att-file__main"
+              data-id="{{att.attachmentId}}"
+              data-key="{{item.id}}"
+              bindtap="onOpenMessageAttachment"
+            >
+              <view class="msg-att-file__badge">
+                <text>{{att.badgeLabel}}</text>
+              </view>
+              <view class="msg-att-file__info">
+                <text class="msg-att-file__name">{{att.name}}</text>
+                <text class="msg-att-file__size">{{att.sizeLabel}}</text>
+              </view>
+            </view>
+            <button
+              class="btn btn--ghost btn--sm msg-att-file__share"
+              data-id="{{att.attachmentId}}"
+              data-key="{{item.id}}"
+              bindtap="onForwardMessageAttachment"
+            >转发</button>
+          </view>
+        </view>
+        <view class="msg__footer" wx:if="{{item.expandable || item.clippedByClient || item.truncated}}">
+          <view
+            wx:if="{{item.expandable}}"
+            class="msg__expand {{item.collapsed ? '' : 'msg__expand--expanded'}}"
+            hover-class="msg__expand--hover"
+            hover-stay-time="80"
+            role="button"
+            aria-label="{{item.expandLabel}}"
+            data-id="{{item.id}}"
+            bindtap="onToggleMessageExpand"
+          >
+            <text>{{item.expandLabel}}</text>
+            <view class="icon-chevron msg__expand-chevron {{item.collapsed ? '' : 'msg__expand-chevron--up'}}" aria-hidden="true" />
+          </view>
+          <text class="msg__truncated" wx:if="{{item.truncated}}">该条内容已被主机截断</text>
+          <text class="msg__truncated" wx:elif="{{item.clippedByClient}}">内容过长，仅展示前 20,000 字</text>
+        </view>
+      </view>
+      <view wx:else class="msg__meta msg__meta--outside">
+        <template wx:if="{{item.agent}}" is="agentAvatar" data="{{agent: item.agent}}" />
+        <text class="msg__role">{{item.roleLabel}}</text>
+        <view class="conv-spinner conv-spinner--sm" wx:if="{{item.running}}" aria-hidden="true" />
+        <text class="msg__time mono" wx:if="{{item.at}}">{{item.at}}</text>
+      </view>
+      <view
+        wx:if="{{item.imageAttachments && item.imageAttachments.length}}"
+        class="msg-images msg-images--{{item.role}} {{item.imageAttachments.length > 1 ? 'msg-images--grid' : ''}} {{item.hasBubble === false && highlightedMessageId === item.id ? 'msg-images--jump-highlight' : ''}}"
+      >
+        <view
+          wx:for="{{item.imageAttachments}}"
+          wx:for-item="att"
+          wx:key="attachmentId"
+          class="msg-img-card {{item.imageAttachments.length > 1 ? 'msg-img-card--grid' : 'msg-img-card--single'}}"
+          hover-class="msg-img-card--hover"
+          hover-stay-time="80"
+          data-id="{{att.attachmentId}}"
+          data-key="{{item.id}}"
+          bindtap="onPreviewMessageImage"
+        >
+          <image
+            wx:if="{{att.renderUrl}}"
+            class="msg-img {{item.imageAttachments.length > 1 ? 'msg-img--grid' : 'msg-img--single'}}"
+            src="{{att.renderUrl}}"
+            mode="{{item.imageAttachments.length > 1 ? 'aspectFill' : 'widthFix'}}"
+            lazy-load="{{true}}"
+            data-id="{{att.attachmentId}}"
+            data-key="{{item.id}}"
+            binderror="onMessageImageError"
+          />
+          <view wx:elif="{{att.loadFailed}}" class="msg-img msg-img--loading msg-img--failed {{item.imageAttachments.length > 1 ? 'msg-img--grid' : 'msg-img--single'}}">
+            <text class="msg-img__retry">加载失败 · 点此重试</text>
+            <text class="msg-img__name">{{att.name}}</text>
+          </view>
+          <view wx:else class="msg-img msg-img--loading {{item.imageAttachments.length > 1 ? 'msg-img--grid' : 'msg-img--single'}}">
+            <view class="conv-spinner conv-spinner--sm" aria-hidden="true" />
+            <text class="msg-img__name">{{att.name}}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <block wx:if="{{activeRun}}">
+    <view class="run-status" wx:if="{{!activeRun.isRunning || activeRun.stopping || activeRun.canConfirmStop}}">
+      <view class="run-status__label" wx:if="{{activeRun.isRunning}}">
+        <view class="conv-spinner conv-spinner--sm" aria-hidden="true" />
+        <text>{{activeRun.stopping ? '正在停止…' : activeRun.statusLabel}}</text>
+      </view>
+      <view class="run-status__label" wx:else>
+        <view class="dot {{activeRun.status === 'failed' ? 'dot--error' : 'dot--neutral'}}" />
+        <text>{{activeRun.statusLabel}}</text>
+      </view>
+      <button
+        class="btn btn--secondary btn--sm run-status__confirm"
+        wx:if="{{canSend && activeRun.canConfirmStop}}"
+        bindtap="onConfirmStop"
+      >确认结果</button>
+    </view>
+    <view class="callout callout--error run-status__error" wx:if="{{activeRun.errorMessage}}">
+      <text>{{activeRun.errorMessage}}</text>
+    </view>
+    <text class="run-hint" wx:if="{{activeRun.stopHint}}">{{activeRun.stopHint}}</text>
+  </block>
+
+  <view class="card decision-card" wx:if="{{decisions.length}}">
+    <view class="card-head">
+      <text class="section-title">{{canSend ? '待处理审批' : '待处理审批（只读）'}}</text>
+      <view class="badge badge--warn">{{decisions.length}}</view>
+    </view>
+    <view class="decision {{index === 0 ? 'decision--first' : ''}}" wx:for="{{decisions}}" wx:key="decisionId">
+      <view class="decision__meta">
+        <text class="decision__kind">{{item.kindLabel}}</text>
+        <text class="decision__tool mono" wx:if="{{item.tool}}">{{item.tool}}</text>
+      </view>
+      <text class="decision__summary" user-select="{{true}}">{{item.summary}}</text>
+      <view class="decision-actions" wx:if="{{canSend}}">
+        <button
+          class="btn btn--primary btn--sm decision-actions__btn"
+          wx:if="{{canSend && item.status === 'pending'}}"
+          disabled="{{!item.canRespond}}"
+          data-id="{{item.decisionId}}"
+          data-kind="{{item.kind}}"
+          bindtap="onApproveDecision"
+        >允许</button>
+        <button
+          class="btn btn--secondary btn--sm decision-actions__btn"
+          wx:if="{{canSend && item.status === 'pending'}}"
+          disabled="{{!item.canRespond}}"
+          data-id="{{item.decisionId}}"
+          data-kind="{{item.kind}}"
+          bindtap="onDenyDecision"
+        >拒绝</button>
+        <button
+          class="btn btn--secondary btn--sm decision-actions__btn"
+          wx:if="{{canSend && item.canConfirm}}"
+          data-id="{{item.decisionId}}"
+          bindtap="onConfirmDecision"
+        >确认结果</button>
+      </view>
+      <text class="decision__hint" wx:if="{{item.hint}}">{{item.hint}}</text>
+    </view>
+  </view>
+
+  <view class="chat-dock" wx:if="{{canSend || usagePill}}">
+    <view class="chat-dock__usage" wx:if="{{usagePill}}">
+      <view
+        class="usage-pill usage-pill--{{usagePill.tone}}"
+        hover-class="row--hover"
+        role="button"
+        aria-label="查看 {{usagePill.detail.name}} 用量"
+        bindtap="onOpenUsage"
+      >
+        <view class="dot dot--{{usagePill.tone}}" />
+        <text class="usage-pill__text">{{usagePill.text}}</text>
+        <view class="icon-chevron icon-chevron--right usage-pill__arrow" />
+      </view>
+    </view>
+
+    <view class="composer-bar" wx:if="{{canSend}}">
+      <button
+        class="btn btn--ghost composer__attach {{attachmentPickerOpen ? 'composer__attach--open' : ''}}"
+        disabled="{{!canAttach}}"
+        aria-label="添加图片或文件"
+        bindtap="onOpenAttachPicker"
+      >
+        <view class="icon-plus composer__attach-icon" aria-hidden="true" />
+      </button>
+
+      <view
+        class="composer-shell {{composerFocused ? 'composer-shell--focused' : ''}} {{draftAttachments.length || composerMultiline ? 'composer-shell--expanded' : ''}} {{activeRun.isRunning ? 'composer-shell--running' : ''}}"
+      >
+        <scroll-view class="composer-attachments" scroll-x="{{true}}" wx:if="{{draftAttachments.length}}">
+          <view class="composer-attachments__row">
+            <view
+              class="draft-att {{item.isImage && item.previewUrl && item.status !== 'error' ? 'draft-att--photo' : ''}} draft-att--{{item.status}}"
+              wx:for="{{draftAttachments}}"
+              wx:key="localId"
+            >
+              <block wx:if="{{item.isImage && item.previewUrl && item.status !== 'error'}}">
+                <image class="draft-att__photo" src="{{item.previewUrl}}" mode="aspectFill" />
+                <view class="draft-att__photo-mask" wx:if="{{item.status === 'uploading'}}">
+                  <view class="conv-spinner conv-spinner--sm" aria-hidden="true" />
+                </view>
+                <view
+                  class="draft-att__photo-remove"
+                  hover-class="row--hover"
+                  role="button"
+                  aria-label="移除图片"
+                  data-id="{{item.localId}}"
+                  bindtap="onRemoveDraftAttachment"
+                >
+                  <view class="icon-close draft-att__photo-remove-icon" aria-hidden="true" />
+                </view>
+              </block>
+              <block wx:else>
+                <image
+                  wx:if="{{item.isImage && item.previewUrl}}"
+                  class="draft-att__thumb"
+                  src="{{item.previewUrl}}"
+                  mode="aspectFill"
+                />
+                <view wx:else class="draft-att__thumb draft-att__thumb--file">
+                  <text>FILE</text>
+                </view>
+                <view class="draft-att__meta">
+                  <text class="draft-att__name">{{item.name}}</text>
+                  <text class="draft-att__status {{item.status === 'error' ? 'draft-att__status--error' : ''}}">{{item.statusLabel}}</text>
+                </view>
+                <view
+                  wx:if="{{item.status === 'error'}}"
+                  class="draft-att__retry"
+                  hover-class="row--hover"
+                  role="button"
+                  data-id="{{item.localId}}"
+                  bindtap="onRetryDraftAttachment"
+                >重试</view>
+                <view
+                  class="draft-att__remove"
+                  hover-class="row--hover"
+                  role="button"
+                  aria-label="移除附件"
+                  data-id="{{item.localId}}"
+                  bindtap="onRemoveDraftAttachment"
+                >
+                  <view class="icon-close draft-att__remove-icon" aria-hidden="true" />
+                </view>
+              </block>
+            </view>
+          </view>
+        </scroll-view>
+
+        <view class="composer" wx:if="{{canSend}}">
+          <textarea
+            class="composer__input {{composerScrollable ? 'composer__input--scrollable' : ''}}"
+            value="{{draft}}"
+            placeholder="{{activeRun.isRunning ? 'Agent 正在回复…' : (draftAttachments.length ? '添加说明，或点右侧直接发送…' : '输入消息…')}}"
+            placeholder-class="input-placeholder"
+            placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+            maxlength="32768"
+            auto-height="{{!composerScrollable}}"
+            fixed="{{true}}"
+            show-confirm-bar="{{false}}"
+            disable-default-padding="{{true}}"
+            cursor-spacing="28"
+            confirm-type="send"
+            confirm-hold="{{false}}"
+            disabled="{{sendPhase === 'sending' || sendPhase === 'unknown'}}"
+            bindfocus="onComposerFocus"
+            bindblur="onComposerBlur"
+            bindlinechange="onComposerLineChange"
+            bindinput="onDraftInput"
+            bindconfirm="onSend"
+          />
+          <button
+            wx:if="{{activeRun.isRunning}}"
+            class="btn btn--danger composer__action composer__action--stop"
+            disabled="{{!activeRun.canStop}}"
+            aria-label="{{activeRun.stopping ? '停止中' : '停止回复'}}"
+            bindtap="onStopRun"
+          >
+            <view class="composer__stop-icon" aria-hidden="true" />
+          </button>
+          <button
+            wx:elif="{{draftAttachments.length}}"
+            class="btn btn--primary composer__action composer__action--send"
+            disabled="{{!canSubmit}}"
+            aria-label="{{sendPhase === 'sending' ? '发送中' : '发送消息'}}"
+            bindtap="onSend"
+          >
+            <text aria-hidden="true">{{sendPhase === 'sending' ? '…' : '↑'}}</text>
+          </button>
+        </view>
+      </view>
+    </view>
+
+    <text class="composer__hint" wx:if="{{canSend && sendHint}}">{{sendHint}}</text>
+  </view>
+
+  <view class="model-picker" wx:if="{{canSend && modelPicker.open}}">
+    <view class="model-picker__backdrop" bindtap="onCloseModelPicker" />
+    <view class="model-picker__panel">
+      <view class="model-picker__header">
+        <text>选择模型</text>
+        <button class="btn btn--ghost btn--sm" disabled="{{modelPicker.saving}}" bindtap="onCloseModelPicker">关闭</button>
+      </view>
+      <text class="model-picker__hint" wx:if="{{modelPicker.loading}}">正在读取模型…</text>
+      <text class="model-picker__hint" wx:elif="{{modelPicker.saving}}">正在切换模型…</text>
+      <text class="model-picker__hint model-picker__hint--error" wx:elif="{{modelPicker.error}}">{{modelPicker.error}}</text>
+      <text class="model-picker__hint" wx:elif="{{!modelPicker.models.length}}">当前 Agent 未提供可切换的模型</text>
+      <scroll-view wx:if="{{!modelPicker.loading && modelPicker.models.length}}" scroll-y="{{true}}"
+        style="height: {{modelPicker.models.length > 5 ? 390 : modelPicker.models.length * 78}}rpx;">
+        <button wx:for="{{modelPicker.models}}" wx:key="modelId" class="model-picker__option"
+          disabled="{{!canPickModel}}" data-id="{{item.modelId}}" bindtap="onSelectModel">
+          <text class="model-picker__name">{{item.name}}</text>
+          <text class="model-picker__current" wx:if="{{item.modelId === modelPicker.current.modelId}}">当前</text>
+        </button>
+      </scroll-view>
+      <button class="btn btn--secondary btn--sm" wx:if="{{modelPicker.error && !modelPicker.saving}}"
+        disabled="{{!canPickModel}}" bindtap="onOpenModelPicker">重新读取</button>
+    </view>
+  </view>
+
+  <view class="model-picker" wx:if="{{usageSheetOpen && usagePill}}">
+    <view class="model-picker__backdrop" bindtap="onCloseUsage" />
+    <view class="model-picker__panel usage-sheet__panel">
+      <view class="model-picker__header">
+        <view class="usage-sheet__title">
+          <image
+            wx:if="{{usagePill.detail.iconSrc}}"
+            class="usage-avatar"
+            src="{{usagePill.detail.iconSrc}}"
+            mode="aspectFit"
+            webp="{{true}}"
+            data-key="{{usagePill.detail.iconKey}}"
+            binderror="onAgentAvatarError"
+          />
+          <image
+            wx:else
+            class="usage-avatar usage-avatar--fallback"
+            src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+            mode="aspectFit"
+          />
+          <text>{{usagePill.detail.name}} 用量</text>
+          <view class="badge badge--muted usage-plan" wx:if="{{usagePill.detail.planLabel}}">{{usagePill.detail.planLabel}}</view>
+        </view>
+        <view class="usage-sheet__actions">
+          <button class="btn btn--ghost btn--sm" disabled="{{usagePill.loading}}" bindtap="onRefreshUsage">{{usagePill.loading ? '刷新中…' : '刷新'}}</button>
+          <button class="btn btn--ghost btn--sm" bindtap="onCloseUsage">关闭</button>
+        </view>
+      </view>
+      <scroll-view class="usage-sheet__body" scroll-y="{{true}}">
+        <template is="usageDetail" data="{{provider: usagePill.detail}}" />
+      </scroll-view>
+      <text class="usage-sheet__updated" wx:if="{{usagePill.updatedText}}">{{usagePill.updatedText}}</text>
+    </view>
+  </view>
+
+  <view
+    class="digest-rail {{digestRail.scrubbing ? 'digest-rail--scrubbing' : ''}}"
+    wx:if="{{digestRail.visible && !digestSheet.open}}"
+    role="button"
+    aria-label="需求目录，点击查看全部，按住上下拖动快速预览"
+    bindtouchstart="onDigestRailTouchStart"
+    catchtouchmove="onDigestRailTouchMove"
+    bindtouchend="onDigestRailTouchEnd"
+    bindtouchcancel="onDigestRailTouchCancel"
+  >
+    <view
+      wx:for="{{digestRail.ticks}}"
+      wx:key="topicId"
+      class="digest-rail__tick digest-rail__tick--{{item.scale}} {{item.isActive && !digestRail.scrubbing ? 'digest-rail__tick--current' : ''}}"
+    />
+  </view>
+
+  <view class="digest-preview" wx:if="{{digestRail.preview}}">
+    <view class="digest-preview__head">
+      <view class="digest-dot digest-dot--{{digestRail.preview.status}}" />
+      <text class="digest-preview__title">{{digestRail.preview.title}}</text>
+      <text class="digest-preview__index mono">{{digestRail.preview.indexLabel}}</text>
+    </view>
+    <text class="digest-preview__summary" wx:if="{{digestRail.preview.summary}}">{{digestRail.preview.summary}}</text>
+    <view class="digest-preview__meta" wx:if="{{digestRail.preview.turnLabel || digestRail.preview.filesText || digestRail.preview.status !== 'done'}}">
+      <text class="digest-preview__status digest-preview__status--{{digestRail.preview.status}}" wx:if="{{digestRail.preview.status !== 'done'}}">{{digestRail.preview.statusLabel}}</text>
+      <text class="digest-preview__turns" wx:if="{{digestRail.preview.turnLabel}}">{{digestRail.preview.turnLabel}}</text>
+      <text class="digest-preview__files mono" wx:if="{{digestRail.preview.filesText}}">{{digestRail.preview.filesText}}</text>
+    </view>
+  </view>
+
+  <view class="model-picker" wx:if="{{digestSheet.open}}">
+    <view class="model-picker__backdrop" bindtap="onCloseDigest" />
+    <view class="model-picker__panel digest-sheet__panel">
+      <view class="model-picker__header">
+        <view class="digest-sheet__title">
+          <text>{{digestSheet.title}}</text>
+          <text class="digest-sheet__count mono">{{digestSheet.count}}</text>
+          <view class="badge {{digestSheet.isLlm ? 'badge--ok' : 'badge--muted'}} digest-sheet__source">
+            <view class="conv-spinner conv-spinner--sm" wx:if="{{digestSheet.isBusy}}" aria-hidden="true" />
+            <text>{{digestSheet.sourceLabel}}</text>
+          </view>
+        </view>
+        <view
+          class="digest-sheet__close"
+          hover-class="digest-sheet__close--hover"
+          hover-stay-time="80"
+          role="button"
+          aria-label="关闭需求目录"
+          bindtap="onCloseDigest"
+        >
+          <view class="icon-close" aria-hidden="true" />
+        </view>
+      </view>
+      <scroll-view class="digest-sheet__body" scroll-y="{{true}}">
+        <view class="digest-sheet__list">
+          <view
+            wx:for="{{digestSheet.topics}}"
+            wx:key="topicId"
+            class="digest-item {{item.isCurrent ? 'digest-item--current' : ''}}"
+            hover-class="digest-item--hover"
+            hover-stay-time="80"
+            role="button"
+            data-id="{{item.topicId}}"
+            bindtap="onSelectDigestTopic"
+          >
+            <view class="digest-item__head">
+              <view class="digest-dot digest-dot--{{item.status}}" />
+              <text class="digest-item__title">{{item.title}}</text>
+              <text class="digest-item__turns" wx:if="{{item.turnLabel}}">{{item.turnLabel}}</text>
+              <text class="digest-item__jumping" wx:if="{{digestSheet.jumpingTopicId === item.topicId}}">定位中…</text>
+              <text class="digest-item__status digest-item__status--{{item.status}}" wx:elif="{{item.status !== 'done'}}">{{item.statusLabel}}</text>
+            </view>
+            <text class="digest-item__summary" wx:if="{{item.summary}}">{{item.summary}}</text>
+            <text class="digest-item__files mono" wx:if="{{item.filesText}}">{{item.filesText}}</text>
+          </view>
+        </view>
+      </scroll-view>
+      <text class="digest-sheet__hint" wx:if="{{digestSheet.hint}}">{{digestSheet.hint}}</text>
+    </view>
+  </view>
+
+  <view class="model-picker attach-sheet" wx:if="{{canSend && attachmentPickerOpen}}">
+    <view class="model-picker__backdrop attach-sheet__backdrop" bindtap="onCloseAttachPicker" />
+    <view class="model-picker__panel attach-sheet__panel">
+      <view class="attach-sheet__grabber" aria-hidden="true" />
+      <view class="attach-sheet__header">
+        <view class="attach-sheet__heading">
+          <text class="attach-sheet__title">发送图片或文件</text>
+          <text class="attach-sheet__subtitle">单文件 ≤ 5 MB · 图片自动压缩 · 最多 10 个</text>
+        </view>
+        <view
+          class="digest-sheet__close"
+          hover-class="digest-sheet__close--hover"
+          hover-stay-time="80"
+          role="button"
+          aria-label="关闭添加附件"
+          bindtap="onCloseAttachPicker"
+        >
+          <view class="icon-close" aria-hidden="true" />
+        </view>
+      </view>
+      <view class="attach-sheet__list">
+        <view
+          class="attach-card"
+          hover-class="attach-card--hover"
+          hover-stay-time="80"
+          role="button"
+          bindtap="onPickImageAttachment"
+        >
+          <view class="attach-icon attach-icon--image" aria-hidden="true">
+            <view class="attach-glyph-photo" />
+          </view>
+          <view class="attach-card__body">
+            <text class="attach-card__title">拍摄或从相册选择图片</text>
+            <text class="attach-card__desc">支持相机拍照与手机相册多选图片</text>
+          </view>
+          <view class="icon-chevron icon-chevron--right attach-card__arrow" aria-hidden="true" />
+        </view>
+        <view
+          class="attach-card"
+          hover-class="attach-card--hover"
+          hover-stay-time="80"
+          role="button"
+          bindtap="onPickFileAttachment"
+        >
+          <view class="attach-icon attach-icon--file" aria-hidden="true">
+            <view class="attach-glyph-doc" />
+          </view>
+          <view class="attach-card__body">
+            <text class="attach-card__title">从微信聊天选择图片或文件</text>
+            <text class="attach-card__desc">聊天记录中的图片、PDF、Office、代码等</text>
+          </view>
+          <view class="icon-chevron icon-chevron--right attach-card__arrow" aria-hidden="true" />
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <view class="readonly-footer" wx:if="{{!canSend && readonlyNotice}}">
+    <text class="muted">{{readonlyNotice}}</text>
+  </view>
+
+  <view
+    class="chat-dock-spacer {{usagePill ? 'chat-dock-spacer--with-usage' : ''}} {{canSend ? 'chat-dock-spacer--composer' : ''}} {{canSend && draftAttachments.length ? 'chat-dock-spacer--attachments' : ''}}"
+    wx:if="{{canSend || usagePill}}"
+  />
+</view>
+</view>

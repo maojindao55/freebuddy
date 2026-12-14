@@ -482,7 +482,9 @@ export class McpOAuthService {
       const sdkFetch = this.sdkFetch(controller.signal, new Set([checkedUrl(metadata.token_endpoint).href]));
       const tokens = await raceAbort(refreshAuthorization(record.issuer, {
         metadata, clientInformation: record.clientInformation!, refreshToken: record.tokens!.refresh_token!,
-        resource: resource && record.discovery.resourceMetadata ? record.discovery.resourceMetadata.resource : resource,
+        resource: resource && record.discovery.resourceMetadata?.resource
+          ? checkedUrl(String(record.discovery.resourceMetadata.resource))
+          : resource,
         fetchFn: async (input, init) => {
           const response = await sdkFetch(input, init);
           // A server outage must not invalidate a grant, even if an upstream

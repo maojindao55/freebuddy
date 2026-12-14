@@ -8,7 +8,7 @@ import { cliClient } from "@/services/cli/client";
 import { useAgentBridgeStore } from "@/store/agentBridgeStore";
 import { useConversationStore } from "@/store/conversationStore";
 import { useDetailLayoutStore } from "@/store/detailLayoutStore";
-import { remoteBrowserOrigin, useBrowserStore } from "@/store/browserStore";
+import { browserTab, nativePage, remoteBrowserOrigin, useBrowserStore } from "@/store/browserStore";
 
 const NATIVE_BROWSER_TOOL_ACTIONS = new Set<BrowserToolEvent["action"]>([
   "inspect",
@@ -30,9 +30,16 @@ export function AgentBridgeListener() {
   const notify = useAgentBridgeStore((s) => s.notify);
 
   useEffect(() => {
-    const captureRect = () => {
-      const element = document.querySelector<HTMLElement>(".browser-frame-wrap, .draft-frame-wrap");
-      if (!element) return undefined;
+    // Stay subscribed even if the detail panel is unmounted. Hidden tabs can
+    // navigate, finish loading or be discarded independently of the visible tab.
+    const offNativeState = window.freebuddy?.cli?.onNativeBrowserState?.(event =>
+      useBrowserStore.getState().receiveNativeState(event)
+    );
+
+    const captureRect = (tabId: string) => {
+      const panel = document.querySelector<HTMLElement>(".browser-tab-panel:not([hidden])");
+      const element = panel?.querySelector<HTMLElement>(".browser-frame-wrap, .draft-frame-wrap");
+      if (!element || panel?.dataset.tabId !== tabId) return undefined;
       const rect = element.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) return undefined;
       return {
@@ -46,20 +53,24 @@ export function AgentBridgeListener() {
     const browserResult = (
       conversationId: string,
       cwd: string,
+      tabId: string | undefined,
       overrides: Partial<BrowserToolResult> = {}
     ): BrowserToolResult => {
       const browserState = useBrowserStore.getState();
-      const entry = browserState.byConv[conversationId];
+      const session = browserState.byConv[conversationId];
+      const entry = browserTab(session, tabId);
       const activeId = useConversationStore.getState().activeId;
       const visible =
-        activeId === conversationId &&
+        Boolean(entry) && session?.activeTabId === entry?.tabId &&
+        activeId === conversationId && !useDetailLayoutStore.getState().detailCollapsed &&
         useDetailLayoutStore.getState().activeTab === "preview";
       return {
-        ok: entry?.loadState !== "error",
+        ok: Boolean(entry) && entry?.loadState !== "error",
+        tabId: entry?.tabId,
         conversationId,
         cwd,
         target: entry?.manualEntry,
-        resolvedUrl: browserState.nativeUrls[conversationId] || entry?.url,
+        resolvedUrl: entry?.nativeUrl || entry?.url,
         loadState: entry?.loadState ?? "idle",
         visible,
         error: entry?.error,
@@ -70,9 +81,10 @@ export function AgentBridgeListener() {
 
     const waitForBrowser = async (
       conversationId: string,
+      tabId: string,
       timeoutMs = 8_000
     ): Promise<void> => {
-      const current = useBrowserStore.getState().byConv[conversationId];
+      const current = browserTab(useBrowserStore.getState().byConv[conversationId], tabId);
       if (current?.loadState === "ready" || current?.loadState === "error") return;
       await new Promise<void>((resolve) => {
         let settled = false;
@@ -84,8 +96,8 @@ export function AgentBridgeListener() {
           resolve();
         };
         const unsubscribe = useBrowserStore.subscribe((state) => {
-          const entry = state.byConv[conversationId];
-          if (entry?.loadState === "ready" || entry?.loadState === "error") {
+          const entry = browserTab(state.byConv[conversationId], tabId);
+          if (!entry || entry.loadState === "ready" || entry?.loadState === "error") {
             finish();
           }
         });
@@ -95,89 +107,81 @@ export function AgentBridgeListener() {
 
     const handleBrowserTool = async (event: BrowserToolEvent) => {
       const { requestId, conversationId, cwd, action, params } = event;
+      let tabId: string | undefined;
+      const resultForTab = (overrides: Partial<BrowserToolResult> = {}) =>
+        browserResult(conversationId, cwd, tabId, overrides);
       let result: BrowserToolResult;
       try {
         await useBrowserStore.getState().ensureFor(conversationId, cwd);
-        const requestedTarget =
-          typeof params.url === "string"
-            ? params.url.trim()
-            : typeof params.target === "string"
-              ? params.target.trim()
-              : "";
-        const browserState = useBrowserStore.getState();
-        const currentTarget =
-          browserState.nativeUrls[conversationId] ||
-          browserState.byConv[conversationId]?.manualEntry;
-        const usesNativeBrowser = Boolean(
-          cliClient.supportsNativeBrowser() && remoteBrowserOrigin(currentTarget)
-        );
-
-        if (action === "navigate" || action === "show" || action === "open") {
-          const target = requestedTarget;
-          if (target) {
-            useBrowserStore.getState().navigate(conversationId, target);
-          }
-          const isActive = useConversationStore.getState().activeId === conversationId;
-          const shouldOpen = params.open !== false;
-          if (isActive && shouldOpen) {
-            useDetailLayoutStore.getState().setActiveTab("preview");
-          }
-          const entry = useBrowserStore.getState().byConv[conversationId];
-          if (!entry?.url) {
-            result = browserResult(conversationId, cwd, {
-              ok: false,
-              error:
-                "Browser has no resolvable target. Provide a valid URL, localhost dev server, or workspace file path."
-            });
-          } else if (params.waitForReady !== false && isActive) {
-            await waitForBrowser(conversationId);
-            result = browserResult(conversationId, cwd, {
-              message: "Browser navigated successfully."
-            });
-          } else {
-            result = browserResult(conversationId, cwd, {
-              message:
-                isActive || !shouldOpen
-                  ? "Browser navigated successfully."
-                  : "Browser target updated for a background conversation; it will be visible when that conversation is opened."
-            });
-          }
-        } else if (usesNativeBrowser && NATIVE_BROWSER_TOOL_ACTIONS.has(action)) {
-          const nativeResult = await cliClient.runNativeBrowserTool(action, params);
-          if (nativeResult.resolvedUrl) {
-            useBrowserStore.getState().setNativeBrowserUrl(conversationId, nativeResult.resolvedUrl);
-          }
-          result = browserResult(conversationId, cwd, {
-            ...nativeResult,
-            ok: true
+        const store = useBrowserStore.getState();
+        const session = store.byConv[conversationId];
+        const active = useConversationStore.getState().activeId === conversationId;
+        const navigation = action === "navigate" || action === "show" || action === "open";
+        const target = typeof params.url === "string" ? params.url.trim()
+          : typeof params.target === "string" ? params.target.trim() : "";
+        const focus = active && params.open !== false && params.visible !== false;
+        if (params.tabId !== undefined && typeof params.tabId !== "string") throw new Error("Invalid tabId.");
+        if (navigation && params.newTab === true) {
+          if (!target || params.tabId !== undefined) throw new Error("Provide a URL and omit tabId to create a new tab.");
+          tabId = store.newTab(conversationId, target, focus);
+        } else {
+          tabId = params.tabId ?? session.activeTabId;
+          if (!browserTab(session, tabId)) throw new Error("Browser tab closed or unknown. Use browser_tabs to select another tab.");
+          if (navigation && target) store.navigate(conversationId, target, tabId);
+        }
+        const entry = browserTab(useBrowserStore.getState().byConv[conversationId], tabId);
+        if (!entry) throw new Error("Browser tab is no longer open.");
+        const tab = { conversationId, tabId: entry.tabId };
+        const native = cliClient.supportsNativeBrowser() && remoteBrowserOrigin(entry.manualEntry);
+        if (action === "tabs") {
+          result = resultForTab({
+            ok: true,
+            tabs: session.tabs.map(item => ({
+              tabId: item.tabId, title: item.title, url: item.nativeUrl || item.manualEntry || "",
+              active: item.tabId === session.activeTabId
+            }))
           });
+        } else if (action === "close") {
+          store.closeTab(conversationId, entry.tabId);
+          result = { ok: true, conversationId, cwd, tabId, visible: false };
+        } else if (navigation) {
+          if (focus) {
+            store.selectTab(conversationId, entry.tabId);
+            const layout = useDetailLayoutStore.getState();
+            layout.setActiveTab("preview");
+            if (layout.detailCollapsed) layout.setDetailCollapsed(false);
+          }
+          if (!entry.url) throw new Error("Provide a URL, localhost dev server, or workspace file path.");
+          if (native && !focus) {
+            const loading = cliClient.showNativeBrowser(tab, nativePage(entry));
+            if (params.waitForReady !== false) await loading;
+            else void loading.catch(() => {});
+          } else if (focus && params.waitForReady !== false) {
+            await waitForBrowser(conversationId, entry.tabId);
+          }
+          result = resultForTab();
+        } else if (native && NATIVE_BROWSER_TOOL_ACTIONS.has(action)) {
+          const nativeResult = await cliClient.runNativeBrowserTool(tab, action, params, nativePage(entry));
+          result = resultForTab({ ...nativeResult, ok: true });
         } else if (action === "inspect" || action === "screenshot") {
-          result = browserResult(conversationId, cwd, {
-            captureRect: params.screenshot === true || action === "screenshot" ? captureRect() : undefined
+          const visible = resultForTab().visible;
+          result = resultForTab({
+            captureRect: visible && (params.screenshot === true || action === "screenshot") ? captureRect(entry.tabId) : undefined
           });
         } else if (action === "report") {
-          const message =
-            typeof params.message === "string" ? params.message.trim() : "";
+          const message = typeof params.message === "string" ? params.message.trim() : "";
           if (message) notify(message);
-          result = browserResult(conversationId, cwd, {
-            ok: Boolean(message),
-            message: message || undefined,
+          result = resultForTab({
+            ok: Boolean(message), message: message || undefined,
             error: message ? undefined : "Browser report requires a message."
           });
         } else {
-          result = browserResult(conversationId, cwd, {
-            ok: true
-          });
+          throw new Error("This action requires an HTTP(S) tab in the desktop browser.");
         }
       } catch (error) {
-        result = browserResult(conversationId, cwd, {
-          ok: false,
-          error: (error as Error)?.message || String(error)
-        });
+        result = { ok: false, conversationId, cwd, tabId, error: (error as Error)?.message || String(error) };
       }
-      if (window.freebuddy?.window?.resolveBrowserTool) {
-        await window.freebuddy.window.resolveBrowserTool({ requestId, result });
-      }
+      await window.freebuddy?.window?.resolveBrowserTool?.({ requestId, result });
     };
 
     const setTarget = (to: string | undefined, openPreview: boolean) => {
@@ -236,6 +240,7 @@ export function AgentBridgeListener() {
     });
 
     return () => {
+      offNativeState?.();
       offBridge?.();
       offBrowserTool?.();
     };

@@ -48,13 +48,13 @@ test("agent tools operate on the native browser contents instead of the renderer
   for (const action of ["inspect", "get_dom", "click", "fill", "scroll", "eval", "extract"]) {
     assert.ok(nativeService.includes(`input.action === "${action}"`));
   }
-  assert.match(listener, /cliClient\.runNativeBrowserTool\(action, params\)/);
+  // Tool calls are scoped to the requesting conversation's own view.
+  assert.match(listener, /cliClient\.runNativeBrowserTool\(tab, action, params, nativePage\(entry\)\)/);
   assert.match(toolService, /if \(enriched\.screenshot\) return enriched/);
 });
 
-test("native browser IPC stays desktop-only", () => {
+test("native browser IPC channels are registered", () => {
   const ipc = read("electron/cli/ipc.ts");
-  const policy = read("electron/shared/remoteChannelPolicy.ts");
   for (const channel of [
     "cli:showNativeBrowser",
     "cli:setNativeBrowserBounds",
@@ -62,8 +62,7 @@ test("native browser IPC stays desktop-only", () => {
     "cli:navigateNativeBrowser",
     "cli:runNativeBrowserTool"
   ]) {
-    assert.ok(ipc.includes(`registerHandler(\"${channel}\"`) || ipc.includes(`\"${channel}\"`));
-    assert.ok(policy.includes(`\"${channel}\"`));
+    assert.ok(ipc.includes(`registerHandler("${channel}"`) || ipc.includes(`"${channel}"`));
   }
 });
 
@@ -93,5 +92,5 @@ test("native browser tool calls return resolvedUrl and update store", () => {
   assert.match(nativeService, /pendingNavigationUrl/);
   assert.match(nativeService, /resolvedUrl,/);
   assert.match(nativeService, /effectiveUrl/);
-  assert.match(listener, /useBrowserStore\.getState\(\)\.setNativeBrowserUrl\(conversationId, nativeResult\.resolvedUrl\)/);
+  assert.match(listener, /useBrowserStore\.getState\(\)\.receiveNativeState\(event\)/);
 });

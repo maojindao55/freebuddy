@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Dropdown, Input, Modal } from "antd";
 import {
   Archive, ArrowRight, CheckCircle2, Circle, CircleAlert, Clock3, Folder,
-  FolderInput, Gamepad2, LayoutGrid, List, ListTodo, LoaderCircle, Maximize, MessageSquare,
+  FolderInput, LayoutGrid, List, ListTodo, LoaderCircle, Maximize, MessageSquare,
   Minimize, MoreHorizontal, PauseCircle, Pencil, Pin, PinOff, Plus, RefreshCw,
   Search, Square, Trash2, X
 } from "lucide-react";
@@ -189,7 +189,7 @@ const ConversationTaskCard = memo(function ConversationTaskCard({
         </Dropdown>
       </div>
       <div className="ctp-identity">
-        {conversation.kind === "game" ? <span className="ctp-avatar"><Gamepad2 size={20} /></span> : <AgentAvatar adapter={conversation.adapter} agentId={conversation.agentId} className="ctp-avatar" fallback={<MessageSquare size={20} />} />}
+        <AgentAvatar adapter={conversation.adapter} agentId={conversation.agentId} className="ctp-avatar" fallback={<MessageSquare size={20} />} />
         <span className="ctp-agent" title={conversation.agentName}>{conversation.agentName}</span>
         {model && <span className="ctp-model" title={model}>{model}</span>}
         {project && <span className="ctp-project" title={conversationDisplayCwd(conversation) || project}><Folder size={15} aria-hidden="true" /><span>{project}</span></span>}

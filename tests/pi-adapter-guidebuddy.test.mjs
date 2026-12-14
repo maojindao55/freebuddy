@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getAgentIconId } from "../dist-electron/shared/agentPresentation.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -17,13 +18,9 @@ test("Pi logo SVG asset exists and has valid XML structure", () => {
 });
 
 test("agentIcon config maps built-in adapter icons", () => {
-  const agentIconTs = fs.readFileSync(
-    path.join(rootDir, "src", "config", "agentIcon.tsx"),
-    "utf8"
-  );
-  assert.match(agentIconTs, /"devin-acp":\s*"Devin"/);
-  assert.match(agentIconTs, /"pi-acp":\s*"Pi"/);
-  assert.match(agentIconTs, /pi:\s*"Pi"/);
+  assert.equal(getAgentIconId("devin-acp"), "Devin");
+  assert.equal(getAgentIconId("pi-acp"), "Pi");
+  assert.equal(getAgentIconId("pi"), "Pi");
 });
 
 test("lobehubAvatarUrl intercepts Pi icon and returns bundled SVG asset", () => {

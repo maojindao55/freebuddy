@@ -24,7 +24,6 @@ const MCP_RESERVED_NAMES = new Set([
   "freebuddy-butler",
   "freebuddy-context",
   "freebuddy-delegate",
-  "freebuddy-game",
   "freebuddy-skills",
   "freebuddy-workspace-fs"
 ]);

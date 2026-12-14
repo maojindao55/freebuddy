@@ -22,7 +22,7 @@ export function DetailColumn({
 }) {
   const { t } = useTranslation();
   const activeId = useConversationStore((s) => s.activeId);
-  const entry = useBrowserStore((s) =>
+  const browserSession = useBrowserStore((s) =>
     activeId ? s.byConv[activeId] : undefined
   );
   const activeTab = useDetailLayoutStore((s) => s.activeTab);
@@ -53,10 +53,10 @@ export function DetailColumn({
     const openingDiff = useDetailLayoutStore.getState().activeTab === "diff"
       && useFileDiffStore.getState().selection?.conversationId === activeId;
     const docMode = conv?.kind === "doc-studio";
-    if (previousId.current !== activeId || (!openingDiff && (conv?.kind === "game" || docMode))) {
-      if (!openingDiff || conv?.kind === "game" || docMode) {
+    if (previousId.current !== activeId || (!openingDiff && docMode)) {
+      if (!openingDiff || docMode) {
         useDetailLayoutStore.getState().setActiveTab(
-          docMode ? "document" : conv?.kind === "game" ? "preview" : "overview"
+          docMode ? "document" : "overview"
         );
       }
     }
@@ -64,7 +64,7 @@ export function DetailColumn({
     void useBrowserStore.getState().ensureFor(activeId, conv?.cwd);
   }, [activeId]);
 
-  const previewAvailable = Boolean(entry?.url);
+  const previewAvailable = browserSession?.tabs.some(tab => Boolean(tab.url));
 
   const onResizeStart = (e: MouseEvent) => {
     e.preventDefault();

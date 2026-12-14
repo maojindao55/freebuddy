@@ -91,6 +91,38 @@ export function getTask(id: string): CliTaskRow | undefined {
   return rowToTask(row);
 }
 
+export function listTaskConversationIds(taskIds: readonly string[]): Map<string, string> {
+  const uniqueIds = Array.from(
+    new Set(taskIds.filter((id): id is string => typeof id === "string" && id.length > 0))
+  );
+  const result = new Map<string, string>();
+  if (uniqueIds.length === 0) return result;
+  const placeholders = uniqueIds.map(() => "?").join(", ");
+  const caller = getCallerUserId();
+  const params: string[] = [...uniqueIds];
+  let ownerClause = "";
+  if (caller && !isCallerAdmin()) {
+    ownerClause = "AND c.owner_id = ?";
+    params.push(caller);
+  }
+  const rows = getDb()
+    .prepare(
+      `SELECT m.task_id, m.conversation_id
+       FROM conversation_messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.task_id IN (${placeholders})
+         ${ownerClause}
+       ORDER BY m.rowid DESC`
+    )
+    .all(...params) as Array<{ task_id: string; conversation_id: string }>;
+  for (const row of rows) {
+    if (!result.has(row.task_id)) {
+      result.set(row.task_id, row.conversation_id);
+    }
+  }
+  return result;
+}
+
 export interface CliTaskLogEntry {
   ts: string;
   type: string;

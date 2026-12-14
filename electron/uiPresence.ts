@@ -5,13 +5,15 @@ export type MainWorkspaceView =
   | "scheduledTasks"
   | "workflowTeams"
   | "usage"
-  | "freebie";
+  | "freebie"
+  | "dailyBrief";
 
 export type MainSettingsTab =
   | "todos"
   | "scheduledTasks"
   | "workflowTeams"
   | "freebie"
+  | "dailyBrief"
   | "general"
   | "cli"
   | "providers"
@@ -46,6 +48,13 @@ export interface MainWindowPresence {
     result: "success" | "failure";
     completedAt: string;
   }>;
+  unreadConversations?: Record<
+    string,
+    {
+      kind: "message" | "success" | "failure";
+      at: string;
+    }
+  >;
   unreadCount: number;
   updatedAt: string;
 }
@@ -66,7 +75,8 @@ const WORKSPACE_VIEWS = new Set<MainWorkspaceView>([
   "scheduledTasks",
   "workflowTeams",
   "usage",
-  "freebie"
+  "freebie",
+  "dailyBrief"
 ]);
 
 const SETTINGS_TABS = new Set<MainSettingsTab>([
@@ -74,6 +84,7 @@ const SETTINGS_TABS = new Set<MainSettingsTab>([
   "scheduledTasks",
   "workflowTeams",
   "freebie",
+  "dailyBrief",
   "general",
   "cli",
   "providers",
@@ -195,6 +206,49 @@ export function parseMainWindowPresence(
     }
   }
 
+  let unreadConversations: MainWindowPresence["unreadConversations"];
+  if (
+    value.unreadConversations !== null &&
+    value.unreadConversations !== undefined
+  ) {
+    if (
+      typeof value.unreadConversations !== "object" ||
+      Array.isArray(value.unreadConversations)
+    ) {
+      return null;
+    }
+    const entries = Object.entries(
+      value.unreadConversations as Record<string, unknown>
+    );
+    if (entries.length > 200) {
+      return null;
+    }
+    unreadConversations = {};
+    for (const [convId, rawEntry] of entries) {
+      if (
+        !isNonEmptyString(convId) ||
+        !rawEntry ||
+        typeof rawEntry !== "object" ||
+        Array.isArray(rawEntry)
+      ) {
+        return null;
+      }
+      const entry = rawEntry as Record<string, unknown>;
+      if (
+        (entry.kind !== "message" &&
+          entry.kind !== "success" &&
+          entry.kind !== "failure") ||
+        !isNonEmptyString(entry.at)
+      ) {
+        return null;
+      }
+      unreadConversations[convId] = {
+        kind: entry.kind,
+        at: entry.at
+      };
+    }
+  }
+
   // unreadCount is optional for backward compatibility with older renderers
   // that don't send it yet; default to 0 when missing or invalid.
   let unreadCount = 0;
@@ -213,6 +267,7 @@ export function parseMainWindowPresence(
     streaming: value.streaming,
     runningTasks,
     completedUnreadTasks,
+    ...(unreadConversations !== undefined ? { unreadConversations } : {}),
     unreadCount,
     updatedAt: value.updatedAt
   };
@@ -261,6 +316,45 @@ export function getMainWindowPresence(): MainWindowPresence | null {
 
 export function clearMainWindowPresence(): void {
   latestPresence = null;
+}
+
+export function markMainWindowConversationRead(conversationId: string): boolean {
+  if (!latestPresence || !isNonEmptyString(conversationId)) return false;
+  const hadCompletedUnread = latestPresence.completedUnreadTasks.some(
+    (task) => task.id === conversationId
+  );
+  const hadUnreadEntry =
+    latestPresence.unreadConversations !== undefined &&
+    Object.prototype.hasOwnProperty.call(
+      latestPresence.unreadConversations,
+      conversationId
+    );
+  if (!hadCompletedUnread && !hadUnreadEntry) return false;
+
+  const completedUnreadTasks = hadCompletedUnread
+    ? latestPresence.completedUnreadTasks.filter(
+        (task) => task.id !== conversationId
+      )
+    : latestPresence.completedUnreadTasks;
+  let unreadConversations = latestPresence.unreadConversations;
+  if (hadUnreadEntry && unreadConversations) {
+    const nextUnread = { ...unreadConversations };
+    delete nextUnread[conversationId];
+    unreadConversations = nextUnread;
+  }
+  const unreadCount =
+    unreadConversations !== undefined
+      ? Object.keys(unreadConversations).length
+      : Math.max(0, latestPresence.unreadCount - (hadCompletedUnread ? 1 : 0));
+
+  latestPresence = {
+    ...latestPresence,
+    completedUnreadTasks,
+    ...(unreadConversations !== undefined ? { unreadConversations } : {}),
+    unreadCount,
+    updatedAt: new Date().toISOString()
+  };
+  return true;
 }
 
 export function formatMainWindowPresenceSummary(

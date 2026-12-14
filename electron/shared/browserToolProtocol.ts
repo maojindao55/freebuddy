@@ -1,4 +1,5 @@
 export type BrowserToolAction =
+  | "tabs"
   | "navigate"
   | "inspect"
   | "screenshot"
@@ -15,6 +16,40 @@ export type BrowserToolAction =
   | "show";
 
 export type BrowserLoadState = "idle" | "loading" | "ready" | "error";
+
+export interface NativeBrowserTab {
+  conversationId: string;
+  tabId: string;
+}
+
+export interface NativeBrowserHistory {
+  urls: string[];
+  index: number;
+}
+
+export interface NativeBrowserPage {
+  url: string;
+  navigationId: number;
+  history?: NativeBrowserHistory;
+  scrollY?: number;
+}
+
+export interface NativeBrowserState {
+  url: string;
+  title: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  isLoading: boolean;
+  visible: boolean;
+}
+
+export interface NativeBrowserStateEvent extends NativeBrowserState, NativeBrowserTab {
+  navigationId: number;
+  history?: NativeBrowserHistory;
+  scrollY?: number;
+  openUrl?: string;
+  discarded?: boolean;
+}
 
 export interface BrowserCaptureRect {
   x: number;
@@ -50,6 +85,8 @@ export interface BrowserToolResult {
   ok: boolean;
   conversationId: string;
   cwd: string;
+  tabId?: string;
+  tabs?: Array<{ tabId: string; title: string; url: string; active: boolean }>;
   target?: string;
   resolvedUrl?: string;
   loadState?: BrowserLoadState;

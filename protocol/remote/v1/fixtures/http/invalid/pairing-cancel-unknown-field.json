@@ -1,0 +1,12 @@
+{
+  "reason": "pairing cancel must not re-send publicKey; Relay verifies with the key stored at start",
+  "reject": "schema",
+  "def": "PairingCancelRequest",
+  "body": {
+    "hostId": "host_fixture_001",
+    "pairingId": "pair_fixture_001",
+    "secretHash": "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+    "proof": "LK_Uu95DR4gIdIgR1Dj4PB37gfap_2J0v_xbsBOyGBzV4FrLIzePO2ALh4meiU1jWSSXblIlRKLUQS380i0YAg",
+    "publicKey": "lOhSPcVH0HCbHmoHOAIYvjzEOt2BRSwiZcnwdrE8w3o"
+  }
+}

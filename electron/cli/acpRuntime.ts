@@ -32,7 +32,10 @@ import {
   selectAcpSessionStartMode,
   selectAcpAuthMethod,
   credentialFileLoginMethod,
+  extractYieldRequestIds,
   isAcpMissingCredentialMessage,
+  isYieldDelegateToolCall,
+  sameYieldRequestIdSet,
   skipsAuthenticateRpc,
   shouldDropReplayPhaseAgentChunk,
   shouldSuppressAcpReplayByPhase,
@@ -54,6 +57,7 @@ import {
   type AcpAuthMethod,
   type AcpMessage,
   type AcpSessionMeta,
+  type AcpStreamItem,
   type AcpRequestId,
   type ConfigOptionItem
 } from "./acp.js";
@@ -96,10 +100,6 @@ import {
   suspendBrowserToolSession
 } from "../browserToolService.js";
 import {
-  registerGameToolSession,
-  unregisterGameToolSession
-} from "../gameToolService.js";
-import {
   registerSkillToolSession,
   unregisterSkillToolSession
 } from "../skillToolService.js";
@@ -108,6 +108,7 @@ import {
   unregisterButlerToolSession
 } from "../butlerToolService.js";
 import {
+  getAcceptedDelegateYieldReceipt,
   registerDelegateToolSession,
   unregisterDelegateToolSession
 } from "../delegationToolService.js";
@@ -237,7 +238,7 @@ function contextWindowExceededAfterResetError(err: unknown): Error {
 
 export interface AcpRuntimeInput {
   child: ChildProcessByStdio<Writable, Readable, Readable>;
-  webContents: WebContents;
+  webContents?: WebContents | null;
   args: CliRunArgs;
   pid: number;
   logStream: fs.WriteStream | null;
@@ -314,7 +315,9 @@ export async function runAcpAgent({
   };
   metrics?.enableAutomaticSpeed(args.adapter === "pi-acp" ? "native" : "stream");
   let finished = false;
+  let donePublished = false;
   let yieldRequested = false;
+  const observedYieldCalls = new Map<string, { requestIds?: string[]; completed: boolean }>();
   let promptStarted = false;
   let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
   let inactivityFired = false;
@@ -334,7 +337,9 @@ export async function runAcpAgent({
   const redactMcpLog = (text: string) =>
     mcpSecretValues.length > 0 ? redactSecrets(text, mcpSecretValues) : text;
   let officeFileForSession: string | null = null;
-  const standaloneDocStudio = isDocStudioWindowSender(webContents);
+  const standaloneDocStudio = webContents
+    ? isDocStudioWindowSender(webContents)
+    : false;
   let contextResetAttempted = false;
   let emptySessionResetAttempted = false;
   let nonRetryableUpstreamError: string | undefined;
@@ -625,7 +630,6 @@ export async function runAcpAgent({
     running.delete(args.sessionId);
     if (keepWarm) suspendBrowserToolSession(args.sessionId);
     else unregisterBrowserToolSession(args.sessionId);
-    unregisterGameToolSession(args.sessionId);
     unregisterSkillToolSession(args.sessionId);
     unregisterButlerToolSession(args.sessionId);
     unregisterDelegateToolSession(args.sessionId);
@@ -643,6 +647,7 @@ export async function runAcpAgent({
       ...(agentInfo?.version ? { agentVersion: agentInfo.version } : {})
     });
     const publishFinished = () => {
+      donePublished = true;
       if (errorMessage) emit({ type: "error", message: errorMessage });
       emit({ type: "done", exitCode });
       // DocStudio save events (standalone window or embedded in the main
@@ -663,7 +668,7 @@ export async function runAcpAgent({
           }
           for (const filePath of savedOfficeFiles) {
             try {
-              webContents.send?.("docStudio:fileSavedAs", { filePath });
+              webContents?.send?.("docStudio:fileSavedAs", { filePath });
             } catch {
               break;
             }
@@ -756,7 +761,123 @@ export async function runAcpAgent({
   };
   updateRunningProcess();
 
+  const hasYieldItemError = (items: readonly AcpStreamItem[]): boolean => {
+    const parsePayload = (text: string): unknown => {
+      const trimmed = text.trim();
+      if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return undefined;
+      try {
+        return JSON.parse(trimmed);
+      } catch {
+        return undefined;
+      }
+    };
+    const isRejectedJson = (payload: unknown): boolean => {
+      if (!payload) return false;
+      if (Array.isArray(payload)) {
+        return payload.some(
+          (entry) =>
+            entry &&
+            typeof entry === "object" &&
+            typeof (entry as { text?: unknown }).text === "string" &&
+            isRejectedJson(parsePayload((entry as { text: string }).text))
+        );
+      }
+      if (typeof payload !== "object") return false;
+      const obj = payload as Record<string, unknown>;
+      if (obj.ok === false || obj.isError === true) return true;
+      if (obj.error !== undefined && obj.error !== null) return true;
+      if (obj.result && typeof obj.result === "object") {
+        const resultObj = obj.result as Record<string, unknown>;
+        if (resultObj.isError === true) return true;
+        if (Array.isArray(resultObj.content) && isRejectedJson(resultObj.content)) return true;
+      }
+      return false;
+    };
+    for (const item of items) {
+      if (item.kind === "error") return true;
+      if (item.kind === "tool-result") {
+        if (item.isError === true) return true;
+        if (typeof item.content === "string" && isRejectedJson(parsePayload(item.content))) return true;
+      }
+      if (item.kind === "tool-call") {
+        if (item.isError === true) return true;
+        if (typeof item.output === "string" && isRejectedJson(parsePayload(item.output))) return true;
+        if (Array.isArray(item.toolOutputs) && hasYieldItemError(item.toolOutputs)) return true;
+      }
+      if (item.kind === "text" && typeof item.content === "string" && isRejectedJson(parsePayload(item.content))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const handlePostYieldUpdate = (line: string) => {
+    const msg = parseAcpLine(line);
+    if (msg?.method !== "session/update") return;
+    const update = msg.params?.update;
+    if (String(update?.sessionUpdate ?? "") !== "tool_call_update") return;
+    const toolCallId = update?.toolCallId == null ? "" : String(update.toolCallId).trim();
+    if (!toolCallId) return;
+    if (String(update?.status ?? "").toLowerCase() !== "completed") return;
+
+    const tracked = observedYieldCalls.get(toolCallId);
+    if (tracked?.completed) return;
+    if (!tracked && !isYieldDelegateToolCall({ tool: update.title, input: update.rawInput })) return;
+
+    const receipt = getAcceptedDelegateYieldReceipt(args.sessionId);
+    const callIds = extractYieldRequestIds(update.rawInput) ?? tracked?.requestIds;
+    const expectedReqIds = receipt?.requestedIds?.length ? receipt.requestedIds : undefined;
+    const expectedResIds = receipt?.response?.request_ids?.length
+      ? receipt.response.request_ids
+      : undefined;
+    const matchesExpected = (ids: readonly string[] | undefined): boolean =>
+      Boolean(
+        ids &&
+          ((expectedReqIds && sameYieldRequestIdSet(ids, expectedReqIds)) ||
+            (expectedResIds && sameYieldRequestIdSet(ids, expectedResIds)))
+      );
+
+    if (receipt && (expectedReqIds || expectedResIds)) {
+      if (callIds) {
+        if (!matchesExpected(callIds)) return;
+      } else {
+        const anotherMatches = [...observedYieldCalls.entries()].some(
+          ([id, info]) => id !== toolCallId && matchesExpected(info.requestIds)
+        );
+        const incompleteCount = [...observedYieldCalls.values()].filter((v) => !v.completed).length;
+        if (anotherMatches || incompleteCount !== 1) return;
+      }
+    } else if (!receipt) {
+      if (!tracked || observedYieldCalls.size !== 1) return;
+    }
+
+    const sessionId =
+      typeof msg.params?.sessionId === "string" ? msg.params.sessionId : activeAcpSessionId;
+    const timing = promptStarted ? toolActivity.observe(update) : undefined;
+    const items = acpUpdateToItems(update, sessionId, args.adapter, {
+      legacyAgyBridge: args.adapter === "agy-acp" && isAntigravityBridgeBinary(args.binary)
+    }).map((item) => (item.kind === "tool-call" && timing ? { ...item, ...timing } : item));
+
+    const hasCompletedCall = items.some(
+      (item) =>
+        item.kind === "tool-call" &&
+        item.id === toolCallId &&
+        item.status === "completed" &&
+        item.isError !== true
+    );
+    if (!hasCompletedCall || hasYieldItemError(items)) return;
+
+    observedYieldCalls.set(toolCallId, { requestIds: callIds, completed: true });
+    appendLog(logStream, "stdout", redactMcpLog(compactAcpStdoutLine(line)));
+    emit({ type: "items", items });
+  };
+
   const handleAcpLine = (line: string) => {
+    if (donePublished || (finished && !yieldRequested)) return;
+    if (yieldRequested) {
+      handlePostYieldUpdate(line);
+      return;
+    }
     const arrivedAt = metrics?.now();
     const msg = parseAcpLine(line);
     const replayPhaseSuppressionEnabled = suppressReplayByPhase();
@@ -906,6 +1027,20 @@ export async function runAcpAgent({
         legacyAgyBridge: args.adapter === "agy-acp" && isAntigravityBridgeBinary(args.binary)
       }).map(item =>
         item.kind === "tool-call" && timing ? { ...item, ...timing } : item);
+      if (promptStarted && /^tool_call(?:_update)?$/.test(updateType)) {
+        for (const item of items) {
+          if (item.kind !== "tool-call" || !item.id) continue;
+          const prev = observedYieldCalls.get(item.id);
+          if (prev || isYieldDelegateToolCall(item as unknown as Record<string, unknown>)) {
+            observedYieldCalls.set(item.id, {
+              requestIds: extractYieldRequestIds(item.input) ?? prev?.requestIds,
+              completed:
+                Boolean(prev?.completed) ||
+                (item.status === "completed" && item.isError !== true)
+            });
+          }
+        }
+      }
       piTurn?.observe(items, updateType === "tool_call" ? msg.params?.update?.toolCallId : undefined);
       metrics?.observe(items, arrivedAt);
       // Some tool calls render as plans / edits instead of tool-call items.
@@ -1239,11 +1374,12 @@ export async function runAcpAgent({
     lastToolCommand = "";
     rlOut = readline.createInterface({ input: child.stdout });
     rlOut.on("line", (line) => {
-      if (epoch === connectionEpoch) handleAcpLine(line);
+      if (epoch !== connectionEpoch || donePublished || (finished && !yieldRequested)) return;
+      handleAcpLine(line);
     });
     rlErr = readline.createInterface({ input: child.stderr });
     rlErr.on("line", (line) => {
-      if (epoch !== connectionEpoch) return;
+      if (epoch !== connectionEpoch || finished || yieldRequested) return;
       const safeLine = redactMcpLog(line);
       appendLog(logStream, "stderr", safeLine);
       if (
@@ -1590,6 +1726,7 @@ export async function runAcpAgent({
     inactivityReprieves = 0;
     activeToolCallIds.clear();
     activeToolNames.clear();
+    observedYieldCalls.clear();
     toolActivity.clear();
     // Replay suppression remains active on resumed sessions until the first
     // live chunk or non-replayed tool call signals real generation.
@@ -1816,7 +1953,7 @@ export async function runAcpAgent({
         const browserInput = {
           taskSessionId: args.sessionId, conversationId: args.conversationId,
           // Preserve the user's explicit workspace boundary.
-          cwd: args.cwd ?? "", webContents,
+          cwd: args.cwd ?? "", ...(webContents ? { webContents } : {}),
         };
         const previousRunId = warmConnection?.previousRunId;
         const rebound = warmConnection?.browserServer && previousRunId &&
@@ -1824,23 +1961,6 @@ export async function runAcpAgent({
         const browserServer = rebound ? warmConnection!.browserServer! : await registerBrowserToolSession(browserInput);
         if (warmConnection) warmConnection.browserServer = browserServer;
         mcpServers.push(browserServer);
-      }
-      if (args.conversationId) {
-        const conv = getConversation(args.conversationId);
-        const isGameSession =
-          conv?.kind === "game" ||
-          args.skills?.some((s) => s.id === "game-arena" || s.name === "game-arena");
-        if (isGameSession) {
-          const gameType = (conv?.metadata?.gameType as any) || "gomoku";
-          mcpServers.push(
-            await registerGameToolSession({
-              taskSessionId: args.sessionId,
-              conversationId: args.conversationId,
-              gameType,
-              webContents
-            })
-          );
-        }
       }
       if (args.skills?.length) {
         mcpServers.push(registerSkillToolSession(args.sessionId, args.skills));
@@ -1851,7 +1971,7 @@ export async function runAcpAgent({
             taskSessionId: args.sessionId,
             agentId: args.agentId,
             userId: getCallerUserId(),
-            webContents
+            webContents: webContents ?? undefined
           })
         );
       }
@@ -1865,7 +1985,7 @@ export async function runAcpAgent({
             selfAgentId: args.delegation.selfAgentId,
             selfLabel: args.delegation.selfLabel,
             ownerId: getCallerUserId(),
-            webContents
+            webContents: webContents ?? undefined
           })
         );
       }
@@ -2393,7 +2513,7 @@ export async function runAcpAgent({
           binary: args.binary,
           approvalMode: args.approvalMode,
           ownerUserId: getCallerUserId(),
-          webContents,
+          webContents: webContents ?? undefined,
           running,
           activeToolCallIds
         });

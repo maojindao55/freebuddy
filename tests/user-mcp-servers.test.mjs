@@ -42,46 +42,7 @@ async function makeDbWithMigration() {
   return db;
 }
 
-// Test 1: Remote channel policy for MCP server channels
-test("MCP server IPC channels are admin-only (not accessible to remote users)", async () => {
-  const { classifyRemoteChannel, isRemoteChannelCallable } =
-    await transpileAndImport("shared/remoteChannelPolicy.ts");
-
-  const mcpChannels = [
-    "mcpServers:list",
-    "mcpServers:get",
-    "mcpServers:create",
-    "mcpServers:update",
-    "mcpServers:delete",
-    "mcpServers:setEnabled",
-    "mcpServers:selfCheck",
-    "mcpServers:oauthStatus",
-    "mcpServers:authorize",
-    "mcpServers:disconnect",
-    "cli:getConversationMcpServerIds",
-    "cli:setConversationMcpServerIds",
-  ];
-
-  for (const channel of mcpChannels) {
-    assert.equal(
-      classifyRemoteChannel(channel),
-      "adminOnly",
-      `${channel} should be admin-only`
-    );
-    assert.equal(
-      isRemoteChannelCallable(channel, false),
-      false,
-      `${channel} should not be callable by remote non-admin users`
-    );
-    assert.equal(
-      isRemoteChannelCallable(channel, true),
-      true,
-      `${channel} should be callable by admin users`
-    );
-  }
-});
-
-// Test 2: MCP servers DB CRUD operations
+// Test 1: MCP servers DB CRUD operations
 test("MCP servers DB CRUD roundtrip", async (t) => {
   if (!bindingAvailable) {
     t.skip("better-sqlite3 native binding unavailable under this Node");
@@ -1002,14 +963,7 @@ test("runtime skips unresolved commands and literal cwd placeholders", async (t)
   );
 });
 
-test("remote guard strips mcpServerIds from run and transfer", () => {
-  const guard = fs.readFileSync(
-    new URL("cli/remoteInvokeGuard.ts", electronDir),
-    "utf8"
-  );
-  assert.match(guard, /channel === "cli:run"\) delete next\.mcpServerIds/);
-  assert.match(guard, /channel === "cli:transferConversation"/);
-  assert.match(guard, /delete next\.mcpServerIds/);
+test("host MCP IPC handlers enforce host access", () => {
   const ipc = fs.readFileSync(new URL("cli/ipc.ts", electronDir), "utf8");
   assert.match(ipc, /assertHostMcpAccess\(\)/);
   assert.match(ipc, /canUseHostMcp\(\)/);

@@ -151,7 +151,7 @@ function stripInlineMedia(text: string): string {
   );
 }
 
-function stripMarkdownForPreview(text: string): string {
+export function stripMarkdownForPreview(text: string): string {
   return text
     .replace(/!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
@@ -161,7 +161,7 @@ function stripMarkdownForPreview(text: string): string {
     .replace(/(^|\s)#{1,6}\s+/g, "$1");
 }
 
-function clipLine(value: string, max: number): string {
+export function clipLine(value: string, max: number): string {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (!normalized) return "";
   const chars = Array.from(normalized);
@@ -177,7 +177,7 @@ function clipMultiline(value: string, max: number): string {
   return `${chars.slice(0, Math.max(1, max - 1)).join("")}…`;
 }
 
-function firstMeaningfulLine(text: string): string {
+export function firstMeaningfulLine(text: string): string {
   for (const line of text.split(/\r?\n/)) {
     const cleaned = line
       .replace(/^#+\s*/, "")

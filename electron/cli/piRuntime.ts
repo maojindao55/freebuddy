@@ -270,11 +270,8 @@ export function ensurePiAcpLauncher(input: {
  * by resolvePiByokEnv in cli/store.ts) — never baked into the file, so key
  * rotation needs no file rewrite and secrets never touch disk in plaintext.
  *
- * - When baseUrl is set: registers a new provider "freebuddy-relay" speaking
- *   OpenAI-compatible chat completions with the declared model list.
- * - When baseUrl is empty: only sets the key env name hint on the built-in
- *   provider match (pi reads standard provider env vars natively, so this
- *   case is handled by env injection alone and the extension is a no-op).
+ * Use the catalog exposed by the running Pi version for missing context
+ * windows. Explicit relay limits take precedence over built-in defaults.
  */
 export const PI_BYOK_EXTENSION_FILE_NAME = "freebuddy-byok.js";
 
@@ -283,6 +280,8 @@ export const PI_BYOK_EXTENSION_SOURCE = `/**
  * Config arrives via the FREEBUDDY_PI_BYOK environment variable (JSON).
  * Do not edit; FreeBuddy rewrites this file when needed.
  */
+import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
+
 export default function (pi) {
   const raw = process.env.FREEBUDDY_PI_BYOK;
   if (!raw) return;
@@ -295,6 +294,19 @@ export default function (pi) {
   }
   if (!config?.enabled) return;
   const models = Array.isArray(config.models) ? config.models : [];
+  const limit = value => Number.isSafeInteger(value) && value > 0 ? value : undefined;
+  const defaultWindow = limit(config.contextWindow);
+  const windows = new Map();
+  if (!defaultWindow && models.some(model => !limit(model.contextWindow))) {
+    // Match complete IDs only. Relays can expose the same ID with different limits.
+    for (const provider of getBuiltinProviders()) {
+      for (const { id, contextWindow } of getBuiltinModels(provider)) {
+        if (limit(contextWindow)) {
+          windows.set(id, Math.min(windows.get(id) ?? Infinity, contextWindow));
+        }
+      }
+    }
+  }
   const envVar = config.envKey || "FREEBUDDY_PI_RELAY_KEY";
   const apiKey = envVar.startsWith("$") ? envVar : ("$" + envVar);
   pi.registerProvider("freebuddy-relay", {
@@ -307,8 +319,8 @@ export default function (pi) {
       reasoning: false,
       input: model.supportsVision ? ["text", "image"] : ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: Number(model.contextWindow) || 128000,
-      maxTokens: 16384
+      contextWindow: limit(model.contextWindow) ?? defaultWindow ?? windows.get(model.id) ?? 128000,
+      maxTokens: limit(model.maxTokens) ?? 16384
     }))
   });
 }

@@ -289,8 +289,7 @@ test("renderer and Electron bridge wire mentions without changing attachment pro
       new URL("../src/store/conversationStore.ts", import.meta.url),
       "utf8"
     ),
-    styles: fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8"),
-    webPreload: fs.readFileSync(new URL("../public/web-preload.js", import.meta.url), "utf8")
+    styles: fs.readFileSync(new URL("../styles.css", import.meta.url), "utf8")
   };
   assert.equal((files.chatView.match(/useWorkspaceFileMentions\(\{/g) ?? []).length, 2);
   assert.match(files.chatView, /roots:\s*conversationMentionRoots/);
@@ -298,7 +297,6 @@ test("renderer and Electron bridge wire mentions without changing attachment pro
   assert.match(files.mentionHook, /searchWorkspaceFiles\(cwd, activeMention\.query, 24, searchRoots\)/);
   assert.match(files.mentionHook, /selectMatch\(selected, \{ drillDown: event\.key === "Tab" \}\)/);
   assert.match(files.mentionMenu, /match\.kind === "directory"/);
-  assert.match(files.webPreload, /roots: roots/);
   assert.match(files.messageBubble, /splitPluginMentions\(content\)/);
   assert.match(files.messageBubble, /splitWorkspaceFileMentions\(segment\.value\)/);
   assert.match(

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { resolveAgentDisplayName } from "../dist-electron/shared/agentPresentation.js";
 
 const settingsSource = fs.readFileSync(
   new URL("../src/components/Settings/CLIAdaptersTab.tsx", import.meta.url),
@@ -230,7 +231,9 @@ test("coding agent settings let only cloned agents rename their display label", 
   assert.match(settingsSource, /\{isClone && \(\s*<label[^>]*>[\s\S]*settings\.cli\.name/s);
   assert.equal(conversationStoreSource.includes("syncConversationAgentNames"), true);
   assert.equal(conversationStoreSource.includes("updateConversationAgentName"), true);
-  assert.equal(agentDisplaySource.includes("normalized !== adapterLabel"), true);
+  assert.match(agentDisplaySource, /return resolveAgentDisplayName\(agentName,/);
+  assert.equal(resolveAgentDisplayName("Release Captain", "Codex"), "Release Captain");
+  assert.equal(resolveAgentDisplayName(undefined, "Codex"), "Codex");
   assert.match(conversationStoreSource, /agentId:\s*member\.id,\s*agentName:\s*member\.name,\s*adapter:\s*member\.cli\.adapter/s);
   assert.equal(zhLocale.settings.cli.name, "名称");
   assert.equal(enLocale.settings.cli.name, "Name");

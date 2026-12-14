@@ -1,0 +1,7 @@
+{
+  "expect": "verify_fail",
+  "reason": "pairingId changed after signing",
+  "publicKeyRawBase64url": "lOhSPcVH0HCbHmoHOAIYvjzEOt2BRSwiZcnwdrE8w3o",
+  "signatureBase64url": "LK_Uu95DR4gIdIgR1Dj4PB37gfap_2J0v_xbsBOyGBzV4FrLIzePO2ALh4meiU1jWSSXblIlRKLUQS380i0YAg",
+  "canonicalUtf8": "freebuddy-remote-pairing-cancel-v1\nhostId:host_fixture_001\npairingId:pair_tampered_001\nsecretHash:qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g\n"
+}

@@ -123,42 +123,14 @@ test("conversation mutations and handoff exports enforce ownership", () => {
   }
 });
 
-test("game IPC handlers enforce conversation ownership", () => {
-  const main = read("../electron/main.ts");
-  for (const channel of [
-    "game:getState",
-    "game:playerMove",
-    "game:agentMove",
-    "game:resetGame",
-    "game:playerResign"
-  ]) {
-    const start = main.indexOf(`"${channel}"`);
-    assert.ok(start > 0, `${channel} is registered`);
-    const next = main.indexOf("registerHandler(", start + 1);
-    const body = next > 0 ? main.slice(start, next) : main.slice(start);
-    assert.match(
-      body,
-      /requireOwnedConversation/,
-      `${channel} checks conversation ownership`
-    );
-  }
-});
-
-test("enabling remote access backfills legacy ownership immediately", () => {
-  const remoteControl = read("../electron/cli/remoteControl.ts");
+test("enabling cloud remote access backfills legacy ownership immediately", () => {
   const main = read("../electron/main.ts");
   const backfill = read("../electron/cli/ownerBackfill.ts");
 
-  const setEnabled = remoteControl.slice(remoteControl.indexOf('"remote:setEnabled"'));
-  assert.match(
-    setEnabled,
-    /applyOwnerBackfill\(user\.id\)/,
-    "remote:setEnabled backfills right after the owner is created"
-  );
   assert.match(
     main,
     /applyOwnerBackfill\(user\.id\)/,
-    "startup backfills after ensureOwnerUser creates the owner"
+    "startup/connect backfills after ensureOwnerUser creates the owner"
   );
   assert.match(backfill, /backfillMissingOwners/);
   assert.match(backfill, /backfillScheduledTaskOwners/);
@@ -181,13 +153,6 @@ test("scheduled runs execute under the task owner's identity", () => {
     /requireOwnedScheduledTask\(taskId\)/,
     "run history is scoped to the task owner"
   );
-});
-
-test("the remote invoke bridge runs handlers under the session user's identity", () => {
-  const server = read("../electron/webUIServer.ts");
-  assert.match(server, /sessionUserId\(extractBearerToken/, "resolves userId from the bearer token");
-  assert.match(server, /sessionUserId\(readSessionCookie/, "resolves userId from the session cookie");
-  assert.match(server, /runAsCaller\(userId/, "wraps localInvoke in the caller's identity");
 });
 
 test("desktop invokes run under the owner identity", () => {

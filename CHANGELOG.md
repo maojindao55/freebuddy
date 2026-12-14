@@ -2,6 +2,154 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.12] - 2026-12-13
+
+### 问题修复
+
+- package the brief schema so packaged write requests validate
+
+## [0.11.11] - 2026-12-12
+
+### 问题修复
+
+- 修复每日工作简报数据库测试的运行环境不匹配，确保 SQLite 用例在 Electron 下完整执行，恢复跨平台发布构建。
+
+## [0.11.10] - 2026-12-12
+
+### 新功能
+
+- add todo and return-to-brief workflow
+- redesign brief as editorial sheet and add plain-text copy
+- integrate daily work brief read and generation flows
+- add daily work brief workspace page
+
+### 问题修复
+
+- recover briefs on desktop upgrade and search the full chat window
+- stop clipping streamed markdown tables and code blocks
+- improve history navigation and reload behavior
+- polish desktop UI/UX, status views, and quick navigation
+- exclude code and config files from assistant deliverable attachments
+
+### 体验优化
+
+- simplify message expand and collapse toggle
+
+## [0.11.9] - 2026-12-10
+
+### 新功能
+
+- support attachments, async image previews, and refined mini-program chat UX
+
+## [0.11.8] - 2026-12-08
+
+### 新功能
+
+- add an approval-gated deploy for the M4 relay
+- add conversation digest rail and bottom sheet
+
+## [0.11.7] - 2026-12-08
+
+### 新功能
+
+- paginate chat newest-first, collapse long history, and preserve scroll anchor
+- add computers page, polish overview UX, and cache usage on expired tokens
+
+### 问题修复
+
+- give each conversation its own native browser view
+- register the window closed handler once per window
+- recover the native browser view after its web contents closes
+- give each window its own native browser view
+
+## [0.11.6] - 2026-12-06
+
+### 新功能
+
+- polish post-claim profile onboarding and sync desktop displayName on reconnect
+- support WeChat universal-link QR pairing and owner profile display
+- reconnect the paired host as soon as the system resumes
+- keep the desktop awake while cloud remote is connected
+
+### 问题修复
+
+- honor 256 KiB WS read limit in Relay and bound message.list page size
+- reset resume backoff, guard terminal resume, and refine sleep toggle card
+- keep legacy hosts online during usage refresh
+- remember the prevent-sleep preference across failed settings reads
+- release the sleep blocker without reading settings, label it as requested
+
+## [0.11.5] - 2026-12-05
+
+### 新功能
+
+- show Codex and Antigravity usage on Home and Chat
+
+### 问题修复
+
+- refine agent usage UI, 5h priority, and refresh lifecycle
+- stop the connection banner from shaking pages on weak networks
+
+## [0.11.4] - 2026-12-05
+
+### 问题修复
+
+- enforce UTF-8 byte limits and RemoteId guards across host and relay
+
+## [0.11.3] - 2026-12-04
+
+### 其他更新
+
+- 常规维护与稳定性改进
+
+## [0.11.2] - 2026-12-04
+
+### 其他更新
+
+- 常规维护与稳定性改进
+
+## [0.11.1] - 2026-12-04
+
+### 新功能
+
+- polish running indicators and optimize chat streaming smoothness
+- polish desktop mobile UI, harden relay limits, and sync miniprogram updates
+- sync read state, desktop runs, task lifecycle, and large message projection
+
+## [0.11.0] - 2026-12-03
+
+### 新功能
+
+- 支持通过微信小程序安全连接 FreeBuddy 桌面端。扫码绑定电脑后，可续写会话、查看实时回复、处理权限审批和停止运行。
+- 支持在小程序中按项目浏览会话、选择 Agent 新建会话、切换模型，以及恢复断线期间完成的运行结果。
+- 增加可交互的演示模式，方便体验配对后的会话与审批流程。
+
+### 稳定性
+
+- 改进断线后的状态同步和写入结果确认，减少重复提交。
+- 修复微信小程序重复关闭 WebSocket 时出现的错误，并启用组件按需注入。
+
+### 功能调整
+
+- 移除旧局域网 WebUI 和对战大厅。远程会话操作现可通过微信小程序使用。
+
+## [0.10.75] - 2026-12-03
+
+### 其他更新
+
+- 常规维护与稳定性改进
+
+## [0.10.74] - 2026-12-03
+
+### 新功能
+
+- support importing MCP servers via scheme links
+
+### 问题修复
+
+- scope yield finalization to accepted receipt
+- preserve yield_to_delegates completion across ACP adapters
+
 ## [0.10.73] - 2026-11-25
 
 ### 新功能

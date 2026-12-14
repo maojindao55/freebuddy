@@ -1,9 +1,11 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
   ArrowRight,
   ExternalLink,
+  FileText,
+  Plus,
   Globe,
   Lock,
   Maximize2,
@@ -15,7 +17,7 @@ import {
 import { cliClient } from "@/services/cli/client";
 import type { FeedItem } from "@/services/feed/types";
 import { useConversationStore } from "@/store/conversationStore";
-import { useBrowserStore } from "@/store/browserStore";
+import { useBrowserStore, type BrowserEntry } from "@/store/browserStore";
 
 export type BrowserViewport = "responsive" | "desktop" | "tablet" | "mobile";
 
@@ -30,6 +32,74 @@ const MAX_ZOOM = 8;
 
 function isRemoteHttpUrl(value: string | undefined): value is string {
   return /^https?:\/\//i.test(value ?? "");
+}
+
+function tabLabel(tab: BrowserEntry, fallback: string): string {
+  if (tab.title.trim()) return tab.title.trim();
+  const target = tab.nativeUrl || tab.manualEntry;
+  if (!target) return fallback;
+  try {
+    const url = new URL(target);
+    if (/^https?:$/.test(url.protocol)) return url.host;
+    const path = url.searchParams.get("path") || url.pathname;
+    return decodeURIComponent(path.split("/").pop() || target);
+  } catch {
+    return target.split(/[\\/]/).pop() || target;
+  }
+}
+
+export function BrowserTabs({ conversationId }: { conversationId: string }) {
+  const { t } = useTranslation();
+  const session = useBrowserStore(state => state.byConv[conversationId]);
+  const list = useRef<HTMLDivElement>(null);
+  const { newTab, closeTab, selectTab } = useBrowserStore.getState();
+  useEffect(() => {
+    list.current?.querySelector('.browser-tab.active')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [session?.activeTabId, session?.tabs.length]);
+
+  if (!session) return null;
+  return (
+    <div className="browser-tab-strip">
+      <div className="browser-tabs" role="tablist" aria-label={t("browser.tabs")} ref={list}>
+        {session.tabs.map((tab, index) => {
+          const active = tab.tabId === session.activeTabId;
+          const label = tabLabel(tab, t("browser.newTab"));
+          const Icon = !tab.manualEntry || isRemoteHttpUrl(tab.manualEntry) ? Globe : FileText;
+          const close = () => closeTab(conversationId, tab.tabId);
+          return (
+            <div key={tab.tabId} role="presentation" className={`browser-tab${active ? " active" : ""}`}
+              onAuxClick={event => { if (event.button === 1) close(); }}>
+              <button type="button" role="tab" aria-selected={active} tabIndex={active ? 0 : -1}
+                className="browser-tab-select" title={tab.nativeUrl || tab.manualEntry || label}
+                onClick={() => selectTab(conversationId, tab.tabId)}
+                onKeyDown={event => {
+                  const length = session.tabs.length;
+                  const next = event.key === "ArrowRight" ? (index + 1) % length
+                    : event.key === "ArrowLeft" ? (index + length - 1) % length
+                    : event.key === "Home" ? 0 : event.key === "End" ? length - 1 : -1;
+                  if (next >= 0) {
+                    event.preventDefault();
+                    selectTab(conversationId, session.tabs[next].tabId);
+                    list.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+                  } else if (event.key === "Delete") {
+                    close();
+                  }
+                }}>
+                <Icon size={13} aria-hidden />
+                <span>{label}</span>
+              </button>
+              <button type="button" className="browser-tab-action" tabIndex={active ? 0 : -1}
+                aria-label={t("browser.closeTab", { title: label })} title={t("browser.closeTab", { title: label })}
+                onClick={close}><X size={13} /></button>
+            </div>
+          );
+        })}
+      </div>
+      <button type="button" className="browser-tab-action browser-tab-add"
+        title={t("browser.newTab")} aria-label={t("browser.newTab")}
+        onClick={() => newTab(conversationId)}><Plus size={16} /></button>
+    </div>
+  );
 }
 
 export function BrowserToolbar({
@@ -168,6 +238,8 @@ export function BrowserToolbar({
           </span>
           <input
             type="text"
+            autoFocus={!target && !url}
+            aria-label={t("browser.addressPlaceholder")}
             className="browser-omnibar-input"
             value={displayAddress}
             placeholder={t("browser.addressPlaceholder")}

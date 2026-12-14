@@ -1,4 +1,5 @@
 import type { ProviderModel } from "./types";
+import type { ModelTokenLimits } from "../../../electron/shared/modelTokenLimits";
 
 export interface ModelBrandMeta {
   name: string;
@@ -343,6 +344,42 @@ export function inferContextWindow(
 ): number | undefined {
   if (configured && configured > 0) return configured;
   return undefined;
+}
+
+/** Refresh missing limits without replacing local overrides or enabling new models. */
+export function mergeFetchedModels(
+  current: ProviderModel[],
+  ids: string[],
+  limits: ModelTokenLimits[] = [],
+): ProviderModel[] {
+  const byId = new Map(current.map(model => [model.id, model]));
+  const advertised = new Map(limits.map(model => [model.id, model]));
+  for (const id of ids) {
+    const existing = byId.get(id);
+    const info = advertised.get(id);
+    if (existing) {
+      if (info) {
+        byId.set(id, {
+          ...existing,
+          contextWindow: existing.contextWindow ?? info.contextWindow,
+          maxTokens: existing.maxTokens ?? info.maxTokens,
+        });
+      }
+      continue;
+    }
+    const caps = inferModelCapabilities(id);
+    byId.set(id, {
+      id,
+      contextWindow: info?.contextWindow ?? inferContextWindow(id),
+      maxTokens: info?.maxTokens,
+      supportsTools: caps.tools,
+      supportsReasoning: caps.reasoning,
+      supportsVision: caps.vision,
+      group: inferModelGroup(id),
+      enabled: false,
+    });
+  }
+  return [...byId.values()];
 }
 
 export function inferModelGroup(modelId: string, customGroup?: string): string {

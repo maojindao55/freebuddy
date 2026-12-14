@@ -12,7 +12,6 @@ const exporter = read("../electron/debugLogExport.ts");
 const ipc = read("../electron/cli/ipc.ts");
 const preload = read("../electron/preload.ts");
 const types = read("../src/types/freebuddy.d.ts");
-const remotePolicy = read("../electron/shared/remoteChannelPolicy.ts");
 const en = JSON.parse(read("../src/locales/en.json"));
 const zh = JSON.parse(read("../src/locales/zh-CN.json"));
 
@@ -57,7 +56,6 @@ test("self-check writes full logs to a temporary directory", () => {
   assert.match(ipc, /debugLogs:prepareSelfCheck/);
   assert.match(preload, /prepareSelfCheck:/);
   assert.match(types, /prepareSelfCheck:/);
-  assert.match(remotePolicy, /"debugLogs:prepareSelfCheck"/);
 });
 
 test("diagnostic prompt contains the temporary directory path, not log contents", () => {

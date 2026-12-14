@@ -110,4 +110,13 @@ test("Browser MCP exposes structured tools and forwards calls to FreeBuddy", asy
       params: { screenshot: true, console: true, includeHtml: false }
     }
   ]);
+
+  assert.ok(toolNames.includes("browser_tabs"));
+  await client.callTool({ name: "browser_tabs", arguments: {} });
+  await client.callTool({ name: "browser_open", arguments: { url: "https://second.test/", newTab: true } });
+  await client.callTool({ name: "browser_fill", arguments: { tabId: "one", selector: "input", text: "test" } });
+  await client.callTool({ name: "browser_close", arguments: { tabId: "two" } });
+  assert.deepEqual(calls.slice(-4).map(({ action, params }) => [action, params.tabId, params.newTab]), [
+    ["tabs", undefined, undefined], ["navigate", undefined, true], ["fill", "one", undefined], ["close", "two", undefined]
+  ]);
 });

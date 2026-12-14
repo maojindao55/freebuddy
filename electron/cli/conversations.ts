@@ -1,6 +1,6 @@
 import { getDb } from "./db.js";
+import { electronModule } from "../shared/electronModule.js";
 import { acpProcessPool } from "./acpProcessPool.js";
-import { BrowserWindow } from "electron";
 import { removeDocStudioEmbeddedConversation } from "../docStudioWindowRegistry.js";
 import {
   discardManagedAttachmentIfUnreferenced,
@@ -25,6 +25,8 @@ import {
   type RemoteWorkspace
 } from "./remoteWorkspaces.js";
 import { safeSendToWebContents } from "./ipcSend.js";
+import { broadcastEvent } from "../eventBus.js";
+import { markMainWindowConversationRead } from "../uiPresence.js";
 import { supportsMessageQueue } from "../shared/messageQueueTypes.js";
 import {
   IPC_LIST_MESSAGES_PAGE_SIZE,
@@ -37,6 +39,7 @@ let notifyMessagesChangedHandler: ((conversationId: string) => void) | null = nu
 let notifyScheduledTasksChangedHandler: (() => void) | null = null;
 let notifyTurnFinishedHandler: ((conversationId: string) => void) | null = null;
 let notifyConversationDeletedHandler: ((conversationId: string) => void) | null = null;
+let notifyConversationReadHandler: ((conversationId: string) => void) | null = null;
 
 export function bindConversationNotifier(
   fn: ((conversationId: string) => void) | null
@@ -62,12 +65,39 @@ export function bindConversationDeletedNotifier(
   notifyConversationDeletedHandler = fn;
 }
 
-export function notifyConversationsChanged(): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (win.isDestroyed()) continue;
-    safeSendToWebContents(win.webContents, "conversations://changed", {
-      at: Date.now()
-    });
+export function bindConversationReadNotifier(
+  fn: ((conversationId: string) => void) | null
+): void {
+  notifyConversationReadHandler = fn;
+}
+
+export function notifyConversationRead(conversationId: string): void {
+  markMainWindowConversationRead(conversationId);
+  try {
+    notifyConversationReadHandler?.(conversationId);
+  } catch {
+    /* isolated */
+  }
+  const BrowserWindow = electronModule()?.BrowserWindow;
+  const windows = BrowserWindow?.getAllWindows().filter((win) => !win.isDestroyed()) ?? [];
+  const payload = { conversationId, at: Date.now() };
+  if (windows.length === 0) {
+    broadcastEvent("conversations://read", payload);
+  }
+  for (const win of windows) {
+    safeSendToWebContents(win.webContents, "conversations://read", payload);
+  }
+}
+
+export function notifyConversationsChanged(conversationId?: string): void {
+  const BrowserWindow = electronModule()?.BrowserWindow;
+  const windows = BrowserWindow?.getAllWindows().filter((win) => !win.isDestroyed()) ?? [];
+  const payload = { at: Date.now(), ...(conversationId ? { conversationId } : {}) };
+  if (windows.length === 0) {
+    broadcastEvent("conversations://changed", payload);
+  }
+  for (const win of windows) {
+    safeSendToWebContents(win.webContents, "conversations://changed", payload);
   }
 }
 
@@ -83,7 +113,7 @@ export interface ChatAttachment {
 }
 
 export type ConversationTitleSource = "default" | "prompt" | "agent" | "user";
-export type ConversationKind = "default" | "game" | "workflow" | "scheduled" | string;
+export type ConversationKind = "default" | "workflow" | "scheduled" | string;
 
 export interface Conversation {
   id: string;
@@ -713,6 +743,9 @@ export interface ListConversationsArgs {
   archived?: boolean;
   agentId?: string;
   limit?: number;
+  /** Keep the desktop's to-dos and open chat even when outside the recent window. */
+  includeTodos?: boolean;
+  includeId?: string;
   ownerId?: string | null;
 }
 
@@ -730,13 +763,22 @@ export function listConversations(args: ListConversationsArgs = {}): Conversatio
     where.push("c.owner_id = ?");
     params.push(owner);
   }
+  const scope = where.join(" AND ");
+  const order = "c.pinned DESC, c.pinned_at DESC, COALESCE(c.last_message_at, c.updated_at) DESC";
+  // Use the same ownership, archive and agent filters for both sets of rows.
+  const includeExtra = args.includeTodos || args.includeId;
   const sql = `
     SELECT c.*, u.username AS owner_username
     FROM conversations c
     LEFT JOIN remote_users u ON u.id = c.owner_id
-    WHERE ${where.join(" AND ")}
-    ORDER BY c.pinned DESC, c.pinned_at DESC, COALESCE(c.last_message_at, c.updated_at) DESC
-    LIMIT ?`;
+    WHERE ${scope}
+    ${includeExtra ? `AND (
+      (? = 1 AND c.todo = 1) OR c.id = ? OR
+      c.id IN (SELECT c.id FROM conversations c WHERE ${scope} ORDER BY ${order} LIMIT ?)
+    )` : ""}
+    ORDER BY ${order}
+    ${includeExtra ? "" : "LIMIT ?"}`;
+  if (includeExtra) params.push(args.includeTodos ? 1 : 0, args.includeId ?? null, ...params);
   params.push(args.limit ?? 200);
   const workspaceCache = new Map<string, RemoteWorkspace[]>();
   return (getDb().prepare(sql).all(...params) as any[]).map((row) =>
@@ -776,17 +818,15 @@ export function renameConversation(
   titleSource?: ConversationTitleSource | null
 ): void {
   const now = new Date().toISOString();
-  if (titleSource) {
-    getDb()
-      .prepare(
-        `UPDATE conversations SET title = ?, title_source = ?, updated_at = ? WHERE id = ?`
-      )
-      .run(title, titleSource, now, id);
-  } else {
-    getDb()
-      .prepare(`UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?`)
-      .run(title, now, id);
-  }
+  // Remote caches compare updatedAt strictly. Two title writes in one millisecond
+  // still need distinct versions.
+  getDb()
+    .prepare(
+      `UPDATE conversations SET title = ?, title_source = COALESCE(?, title_source),
+        updated_at = MAX(?, COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', updated_at, '+0.001 seconds'), ''))
+       WHERE id = ?`
+    )
+    .run(title, titleSource || null, now, id);
 }
 
 export function updateConversationAgentName(
@@ -882,7 +922,7 @@ function touchConversation(id: string, lastMessageAt?: string) {
   const now = new Date().toISOString();
   getDb()
     .prepare(
-      `UPDATE conversations SET updated_at = ?, last_message_at = COALESCE(?, last_message_at) WHERE id = ?`
+      `UPDATE conversations SET updated_at = MAX(updated_at, ?), last_message_at = COALESCE(?, last_message_at) WHERE id = ?`
     )
     .run(now, lastMessageAt ?? now, id);
 }
@@ -1008,8 +1048,13 @@ export function recoverInterruptedMessages(): number {
 // upgrade refuse to start while any related row is running, so those orphans
 // would block the agent forever.
 export function recoverInterruptedTasks(): number {
+  const db = getDb();
+  const runningIds = (
+    db.prepare(`SELECT id FROM cli_tasks WHERE status = 'running'`).all() as Array<{ id: string }>
+  ).map((row) => row.id);
+  if (runningIds.length === 0) return 0;
   const now = new Date().toISOString();
-  const result = getDb()
+  const result = db
     .prepare(
       `UPDATE cli_tasks
        SET status = 'failed',
@@ -1019,6 +1064,9 @@ export function recoverInterruptedTasks(): number {
        WHERE status = 'running'`
     )
     .run(now, now);
+  for (const taskId of runningIds) {
+    broadcastEvent("tasks://changed", { taskId });
+  }
   return result.changes;
 }
 
@@ -1042,6 +1090,48 @@ export function listMessages(conversationId: string): ConversationMessage[] {
     )
     .all(conversationId) as any[];
   return rows.map(rowToMessage);
+}
+
+export interface ListMessagesPageBeforeOptions {
+  limit: number;
+  beforeCreatedAt?: string;
+  beforeSequence?: number;
+}
+
+export interface ListMessagesPageBeforeResult {
+  /** Ordered newest-first (DESC by created_at, rowid) so callers can apply a byte budget from the newest edge. */
+  messages: ConversationMessage[];
+  hasMore: boolean;
+}
+
+export function listMessagesPageBefore(
+  conversationId: string,
+  options: ListMessagesPageBeforeOptions
+): ListMessagesPageBeforeResult {
+  const limit = Math.max(1, Math.min(100, Math.floor(options.limit)));
+  const params: unknown[] = [conversationId];
+  let where = "conversation_id = ?";
+  if (
+    options.beforeCreatedAt !== undefined &&
+    options.beforeSequence !== undefined &&
+    Number.isSafeInteger(options.beforeSequence)
+  ) {
+    where += " AND (created_at < ? OR (created_at = ? AND rowid < ?))";
+    params.push(options.beforeCreatedAt, options.beforeCreatedAt, options.beforeSequence);
+  }
+  const rows = getDb()
+    .prepare(
+      `SELECT *, rowid AS message_sequence FROM conversation_messages
+       WHERE ${where}
+       ORDER BY created_at DESC, rowid DESC
+       LIMIT ?`
+    )
+    .all(...params, limit + 1) as any[];
+  const hasMore = rows.length > limit;
+  return {
+    messages: rows.slice(0, limit).map(rowToMessage),
+    hasMore
+  };
 }
 
 export interface ListMessagesIpcOptions {

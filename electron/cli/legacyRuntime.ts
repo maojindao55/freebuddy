@@ -8,9 +8,10 @@ import { updateRuntimeRun } from "./check.js";
 import { saveToolSession } from "./store.js";
 import {
   appendLog,
+  finishTaskAfterChildExit,
   maybeCaptureSessionId,
+  retryTaskAfterChildExit,
   setTaskToolSessionId,
-  updateTaskStatus,
   type CliEvent,
   type CliRunArgs,
   type Running
@@ -34,6 +35,7 @@ export interface LegacyRuntimeInput {
   emit: (e: CliEvent) => void;
   metrics?: RunMetricsCollector;
   resumed?: boolean;
+  retainTaskRecovery?: (recover: () => boolean) => void;
 }
 
 export function runLegacyCliAgent({
@@ -47,7 +49,8 @@ export function runLegacyCliAgent({
   capturedSessions,
   emit,
   metrics,
-  resumed
+  resumed,
+  retainTaskRecovery
 }: LegacyRuntimeInput): void {
   running.set(args.sessionId, { child, pid, cancel: () => metrics?.requestOutcome("cancelled") });
   const mode = getAdapterDefinition(args.adapter)?.streamMode ?? "raw";
@@ -103,20 +106,44 @@ export function runLegacyCliAgent({
     }, args.timeoutMs);
   }
 
+  let closeHandled = false;
   child.on("close", (code) => {
+    if (closeHandled) return;
+    closeHandled = true;
     if (timer) clearTimeout(timer);
     const exitCode = code ?? -1;
     running.delete(args.sessionId);
-    appendLog(logStream, "system", `exit code=${exitCode}`);
+    try { appendLog(logStream, "system", `exit code=${exitCode}`); } catch { /* best-effort log write */ }
+    const expectedStatus = exitCode === 0 ? "done" : "failed";
+    let status: "done" | "failed" | "killed" = expectedStatus;
+    const retainRecovery = () => {
+      try {
+        retainTaskRecovery?.(() => retryTaskAfterChildExit(args.sessionId, exitCode));
+      } catch {
+        /* The accepted headless claim remains held until task state can be reconciled. */
+      }
+    };
+    try {
+      const persistedStatus = finishTaskAfterChildExit(args.sessionId, exitCode);
+      if (persistedStatus === "done" || persistedStatus === "failed" || persistedStatus === "killed") {
+        status = persistedStatus;
+      } else if (persistedStatus === "running") {
+        retainRecovery();
+      }
+    } catch {
+      retainRecovery();
+    }
+    try {
+      updateRuntimeRun(
+        args.adapter,
+        status === "failed" ? `exit ${exitCode}` : undefined
+      );
+    } catch {
+      /* A storage outage must not suppress the one terminal runtime event. */
+    }
     emit({ type: "done", exitCode });
     // The WebUI broadcaster needs the owner mapping while delivering done.
     clearSessionOwner(args.sessionId);
-    const status = exitCode === 0 ? "done" : "failed";
-    updateTaskStatus(args.sessionId, status, exitCode);
-    updateRuntimeRun(
-      args.adapter,
-      status === "failed" ? `exit ${exitCode}` : undefined
-    );
 
     const captured = capturedSessions.get(args.sessionId);
     if (captured && toolSessionScope) {
@@ -124,6 +151,6 @@ export function runLegacyCliAgent({
       setTaskToolSessionId(args.sessionId, captured);
     }
     capturedSessions.delete(args.sessionId);
-    logStream?.end();
+    try { logStream?.end(); } catch { /* best-effort log close */ }
   });
 }

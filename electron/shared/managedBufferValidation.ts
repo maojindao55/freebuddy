@@ -41,6 +41,7 @@ const ATTACHMENT_EXTENSIONS = new Set([
 ]);
 
 const BINARY_ATTACHMENT_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "pdf", "zip"]);
+const ZIP_CONTAINER_EXTENSIONS = new Set(["zip", "docx", "xlsx", "pptx"]);
 
 function attachmentMimeFromExtension(extension: string): string {
   switch (extension.toLowerCase()) {
@@ -233,6 +234,19 @@ export function resolveManagedBufferAttachment(
   const detected = detectMagicBinaryType(buffer);
 
   if (detected) {
+    if (
+      detected.extension === "zip" &&
+      nameExtension &&
+      ZIP_CONTAINER_EXTENSIONS.has(nameExtension)
+    ) {
+      if (!mimeTypeCompatibleWithExtension(normalizedMime, nameExtension)) {
+        return { reason: "unsupported_type" };
+      }
+      return {
+        extension: nameExtension,
+        mimeType: attachmentMimeFromExtension(nameExtension)
+      };
+    }
     if (nameExtension && !extensionsEquivalent(nameExtension, detected.extension)) {
       return { reason: "unsupported_type" };
     }

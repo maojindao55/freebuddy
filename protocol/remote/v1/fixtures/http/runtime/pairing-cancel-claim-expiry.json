@@ -1,0 +1,158 @@
+{
+  "scenario": "pairing_cancel_claim_expiry",
+  "description": "Cancel and claim serialize on one pairing row. Logical expiry (expiresAt <= serverTime) is not_found even if the row is not garbage-collected. Pairing HTTP must never use request_expired.",
+  "forbiddenErrorCodes": ["request_expired"],
+  "cases": [
+    {
+      "id": "cancel_wins_then_claim",
+      "given": {
+        "pairingState": "unclaimed",
+        "rowPresent": true,
+        "expiresAt": "2026-09-01T10:05:00.000Z",
+        "serverTime": "2026-09-01T10:01:00.000Z"
+      },
+      "winner": "cancel",
+      "cancel": {
+        "request": {
+          "def": "PairingCancelRequest",
+          "body": {
+            "hostId": "host_fixture_001",
+            "pairingId": "pair_fixture_001",
+            "secretHash": "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+            "proof": "LK_Uu95DR4gIdIgR1Dj4PB37gfap_2J0v_xbsBOyGBzV4FrLIzePO2ALh4meiU1jWSSXblIlRKLUQS380i0YAg"
+          }
+        },
+        "outcome": {
+          "kind": "success",
+          "def": "PairingCancelResponse",
+          "body": {
+            "pairingId": "pair_fixture_001",
+            "cancelled": true
+          }
+        }
+      },
+      "claim": {
+        "request": {
+          "def": "PairingClaimRequest",
+          "body": {
+            "pairingId": "pair_fixture_001",
+            "secret": "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE"
+          }
+        },
+        "outcome": {
+          "kind": "error",
+          "def": "HttpError",
+          "body": {
+            "code": "not_found",
+            "message": "Pairing is not available",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "claim_wins_then_cancel",
+      "given": {
+        "pairingState": "unclaimed",
+        "rowPresent": true,
+        "expiresAt": "2026-09-01T10:05:00.000Z",
+        "serverTime": "2026-09-01T10:01:00.000Z"
+      },
+      "winner": "claim",
+      "claim": {
+        "request": {
+          "def": "PairingClaimRequest",
+          "body": {
+            "pairingId": "pair_fixture_001",
+            "secret": "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE"
+          }
+        },
+        "outcome": {
+          "kind": "success",
+          "def": "PairingClaimResponse",
+          "body": {
+            "hostId": "host_fixture_001",
+            "keyId": "key_fixture_001",
+            "displayName": "Fixture Mac"
+          }
+        }
+      },
+      "cancel": {
+        "request": {
+          "def": "PairingCancelRequest",
+          "body": {
+            "hostId": "host_fixture_001",
+            "pairingId": "pair_fixture_001",
+            "secretHash": "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+            "proof": "LK_Uu95DR4gIdIgR1Dj4PB37gfap_2J0v_xbsBOyGBzV4FrLIzePO2ALh4meiU1jWSSXblIlRKLUQS380i0YAg"
+          }
+        },
+        "outcome": {
+          "kind": "error",
+          "def": "HttpError",
+          "body": {
+            "code": "conflict",
+            "message": "Pairing is already claimed",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "expired_not_gc_claim",
+      "given": {
+        "pairingState": "unclaimed",
+        "rowPresent": true,
+        "expiresAt": "2026-09-01T10:05:00.000Z",
+        "serverTime": "2026-09-01T10:05:00.000Z"
+      },
+      "claim": {
+        "request": {
+          "def": "PairingClaimRequest",
+          "body": {
+            "pairingId": "pair_fixture_001",
+            "secret": "cGFpcmluZy1zZWNyZXQtZml4dHVyZS1ieXRlcy0zMiE"
+          }
+        },
+        "outcome": {
+          "kind": "error",
+          "def": "HttpError",
+          "body": {
+            "code": "not_found",
+            "message": "Pairing is not available",
+            "retryable": false
+          }
+        }
+      }
+    },
+    {
+      "id": "expired_not_gc_cancel",
+      "given": {
+        "pairingState": "unclaimed",
+        "rowPresent": true,
+        "expiresAt": "2026-09-01T10:05:00.000Z",
+        "serverTime": "2026-09-01T10:05:00.000Z"
+      },
+      "cancel": {
+        "request": {
+          "def": "PairingCancelRequest",
+          "body": {
+            "hostId": "host_fixture_001",
+            "pairingId": "pair_fixture_001",
+            "secretHash": "qgeEI70okEszmn4i2gOEyYGCheOGTlxBG1o4eOmOC8g",
+            "proof": "LK_Uu95DR4gIdIgR1Dj4PB37gfap_2J0v_xbsBOyGBzV4FrLIzePO2ALh4meiU1jWSSXblIlRKLUQS380i0YAg"
+          }
+        },
+        "outcome": {
+          "kind": "error",
+          "def": "HttpError",
+          "body": {
+            "code": "not_found",
+            "message": "Pairing is not available",
+            "retryable": false
+          }
+        }
+      }
+    }
+  ]
+}

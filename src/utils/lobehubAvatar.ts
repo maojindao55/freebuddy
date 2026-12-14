@@ -1,23 +1,10 @@
 import { getLobeIconCDN } from "@lobehub/icons";
+import { parseLobehubAvatar } from "../../electron/shared/agentPresentation";
 import piLogoUrl from "../../assets/pi-logo.svg";
 // Official ZCode icon: https://zcode.z.ai/favicon-192x192.png?v=20260707-transparent
 import zcodeLogoUrl from "../../assets/zcode-logo.png";
 
-const LOBEHUB_AVATAR_PREFIX = "lobehub:";
-
-export function isLobehubAvatar(value?: string | null): boolean {
-  return !!value?.startsWith(LOBEHUB_AVATAR_PREFIX);
-}
-
-export function encodeLobehubAvatar(iconId: string): string {
-  return `${LOBEHUB_AVATAR_PREFIX}${iconId}`;
-}
-
-export function parseLobehubAvatar(value?: string | null): string | null {
-  if (!isLobehubAvatar(value)) return null;
-  const id = value!.slice(LOBEHUB_AVATAR_PREFIX.length);
-  return id || null;
-}
+export { encodeLobehubAvatar, isLobehubAvatar, parseLobehubAvatar } from "../../electron/shared/agentPresentation";
 
 export function lobehubAvatarUrl(iconId: string): string {
   const normalized = iconId.toLowerCase();

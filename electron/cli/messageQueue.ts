@@ -12,7 +12,11 @@ import type {
 } from "../shared/messageQueueTypes.js";
 
 const LEASE_MS = 45_000;
-const claims = new Map<string, ConversationSendClaim & { windowId: number; expires: number; running: boolean; done?: boolean; cancelled: boolean; failed: boolean }>();
+const HEADLESS_SEND_WINDOW_ID = -1;
+const claims = new Map<string, ConversationSendClaim & {
+  windowId: number; expires: number; running: boolean; done?: boolean;
+  cancelled: boolean; failed: boolean; terminalRecoveries?: Set<() => boolean>
+}>();
 const editors = new Map<string, { id: string; token: string; windowId: number; expires: number }>();
 const attachmentSchema = z.object({
   id: z.string().min(1), kind: z.enum(["image", "document", "code"]),
@@ -60,7 +64,15 @@ export function pauseMessageQueue(id: string, reason = "stopped"): void {
 
 function expireLeases(id: string) {
   const claim = claims.get(id);
-  if (claim && !claim.running && claim.expires < Date.now()) {
+  const headlessTerminalPending = Boolean(claim && claim.windowId === HEADLESS_SEND_WINDOW_ID && claim.done && (() => {
+    const persisted = getDb().prepare(`SELECT m.status AS message_status, t.status AS task_status
+      FROM conversation_messages m LEFT JOIN cli_tasks t ON t.id = m.task_id
+      WHERE m.conversation_id = ? AND m.task_id = ? AND m.role = 'assistant' LIMIT 1`)
+      .get(id, claim.sessionId) as { message_status: string; task_status: string | null } | undefined;
+    return !persisted || !["done", "failed", "killed"].includes(persisted.message_status) ||
+      (persisted.task_status !== null && !["done", "failed", "killed"].includes(persisted.task_status));
+  })());
+  if (claim && !claim.running && !claim.terminalRecoveries?.size && !headlessTerminalPending && claim.expires < Date.now()) {
     claims.delete(id);
     clearSessionOwner(claim.sessionId);
     getDb().prepare("UPDATE conversation_message_queue SET claim_token = NULL WHERE conversation_id = ? AND claim_token = ?").run(id, claim.sessionId);
@@ -78,13 +90,51 @@ function expireLeases(id: string) {
 }
 
 function databaseBusy(id: string): boolean {
-  return Boolean(getDb().prepare(`SELECT 1 FROM conversation_messages m JOIN cli_tasks t ON t.id = m.task_id
-    WHERE m.conversation_id = ? AND t.status IN ('starting', 'running') LIMIT 1`).get(id));
+  return Boolean(getDb().prepare(`SELECT 1 FROM conversation_messages m LEFT JOIN cli_tasks t ON t.id = m.task_id
+    WHERE m.conversation_id = ? AND m.role = 'assistant'
+      AND (m.status IN ('starting', 'running') OR t.status IN ('starting', 'running')) LIMIT 1`).get(id));
+}
+
+function releaseCompletedClaim(id: string): void {
+  const claim = claims.get(id);
+  if (!claim?.done) return;
+  if (claim.terminalRecoveries?.size) {
+    const recoveries = claim.terminalRecoveries;
+    claim.terminalRecoveries = undefined;
+    const pending = new Set<() => boolean>();
+    for (const recover of recoveries) {
+      try {
+        if (!recover()) pending.add(recover);
+      } catch {
+        pending.add(recover);
+        // Keep the accepted lease. A later queue read or send claim retries once.
+      }
+    }
+    claim.terminalRecoveries = pending.size ? pending : undefined;
+  }
+  if (claim.terminalRecoveries?.size) return;
+  if (claims.get(id) !== claim) return;
+  const persisted = getDb().prepare(`SELECT m.status AS message_status, t.status AS task_status
+    FROM conversation_messages m LEFT JOIN cli_tasks t ON t.id = m.task_id
+    WHERE m.conversation_id = ? AND m.task_id = ? AND m.role = 'assistant' LIMIT 1`)
+    .get(id, claim.sessionId) as { message_status: string; task_status: string | null } | undefined;
+  if (!persisted || !["done", "failed", "killed"].includes(persisted.message_status) ||
+      (persisted.task_status !== null && !["done", "failed", "killed"].includes(persisted.task_status))) return;
+  if (persisted.message_status !== "done") {
+    pauseMessageQueue(id, persisted.message_status === "killed" ? "stopped" : "failed");
+  }
+  if (claim.queueId) {
+    getDb().prepare("UPDATE conversation_message_queue SET claim_token = NULL WHERE conversation_id = ? AND claim_token = ?")
+      .run(id, claim.sessionId);
+  }
+  claims.delete(id);
+  clearSessionOwner(claim.sessionId);
 }
 
 export function getMessageQueue(id: string): MessageQueueSnapshot {
   const conversation = owned(id);
   const supported = supportsMessageQueue(conversation);
+  releaseCompletedClaim(id);
   expireLeases(id);
   let row = getDb().prepare("SELECT paused, reason, error FROM conversation_queue_state WHERE conversation_id = ?").get(id) as { paused: number; reason: string | null; error: string | null } | undefined;
   const rows = getDb().prepare("SELECT * FROM conversation_message_queue WHERE conversation_id = ? ORDER BY sequence").all(id) as Array<{
@@ -176,10 +226,11 @@ export function claimConversationSend(input: ConversationSendClaim, windowId: nu
   const conversation = owned(input.conversationId);
   if (conversation.archived) return false;
   if (!input.sessionId || typeof input.sessionId !== "string" || input.sessionId.length > 128) throw new Error("message_queue_invalid_session");
+  releaseCompletedClaim(input.conversationId);
   expireLeases(input.conversationId);
   const current = claims.get(input.conversationId);
   if (current) {
-    if (current.sessionId !== input.sessionId || current.windowId !== windowId || current.cancelled) return false;
+    if (current.sessionId !== input.sessionId || current.windowId !== windowId || current.cancelled || current.done || current.failed) return false;
     current.expires = Date.now() + LEASE_MS;
     return true;
   }
@@ -224,6 +275,21 @@ export function acceptConversationSend(input: ConversationSendClaim, windowId: n
   claim.running = true;
 }
 
+/** Reserve the same per-conversation send lease for a main-process headless turn. */
+export function claimHeadlessConversationSend(input: ConversationSendClaim): boolean {
+  return claimConversationSend(input, HEADLESS_SEND_WINDOW_ID);
+}
+
+/** Mark a headless send as launched after its messages have been persisted. */
+export function acceptHeadlessConversationSend(input: ConversationSendClaim): void {
+  acceptConversationSend(input, HEADLESS_SEND_WINDOW_ID);
+}
+
+/** Release an unlaunched headless send when local preparation fails. */
+export function releaseHeadlessConversationSend(input: ConversationSendClaim): void {
+  releaseConversationSend(input, HEADLESS_SEND_WINDOW_ID);
+}
+
 export function conversationSendEvent(id: string, sessionId: string, event: CliEvent): void {
   const claim = claims.get(id);
   if (!claim || claim.sessionId !== sessionId) return;
@@ -232,22 +298,35 @@ export function conversationSendEvent(id: string, sessionId: string, event: CliE
     pauseMessageQueue(id, "failed");
   }
   if (event.type === "done") {
-    if (event.exitCode !== 0 || claim.failed || claim.cancelled) pauseMessageQueue(id, claim.cancelled ? "stopped" : "failed");
     // The next turn must also see the persisted answer, including errors parsed
     // from raw stdout by the renderer. Hold until cli:updateMessage commits it.
     claim.done = true;
     claim.running = false;
     claim.expires = Date.now() + LEASE_MS;
+    if (event.exitCode !== 0 || claim.failed || claim.cancelled) pauseMessageQueue(id, claim.cancelled ? "stopped" : "failed");
   }
 }
 
+/** Keep an accepted headless claim while terminal persistence is unavailable. */
+export function retainHeadlessConversationSendRecovery(
+  input: ConversationSendClaim,
+  recover: () => boolean
+): void {
+  const claim = claims.get(input.conversationId);
+  if (!claim || claim.sessionId !== input.sessionId || claim.windowId !== HEADLESS_SEND_WINDOW_ID) return;
+  claim.done = true;
+  claim.running = false;
+  claim.expires = Number.POSITIVE_INFINITY;
+  claim.terminalRecoveries ??= new Set();
+  claim.terminalRecoveries.add(recover);
+}
+
 export function acknowledgeConversationSend(messageId: string): void {
-  const message = getDb().prepare("SELECT conversation_id, task_id, status FROM conversation_messages WHERE id = ? AND role = 'assistant'").get(messageId) as { conversation_id: string; task_id: string; status: string } | undefined;
-  if (!message || !["done", "failed", "killed"].includes(message.status)) return;
+  const message = getDb().prepare("SELECT conversation_id, task_id FROM conversation_messages WHERE id = ? AND role = 'assistant'").get(messageId) as { conversation_id: string; task_id: string } | undefined;
+  if (!message) return;
   const claim = claims.get(message.conversation_id);
   if (!claim?.done || claim.sessionId !== message.task_id) return;
-  if (message.status !== "done") pauseMessageQueue(message.conversation_id, message.status === "killed" ? "stopped" : "failed");
-  claims.delete(message.conversation_id);
+  releaseCompletedClaim(message.conversation_id);
 }
 
 export function cancelConversationSend(sessionId: string): void {

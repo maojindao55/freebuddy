@@ -119,9 +119,15 @@ test("known collaboration tools have useful labels and unknown tool names stay o
     mcp__freebuddy__skills_skill_load: "loadSkill",
     mcp_freebuddy_delegate_list_teammates: "listTeammates",
     mcp_freebuddy_delegate_delegate: "delegateTask",
-    mcp_freebuddy_delegate_yield_to_delegates: "waitDelegates"
+    mcp_freebuddy_delegate_yield_to_delegates: "waitDelegates",
+    "mcp__freebuddy-delegate__yield_to_delegates": "waitDelegates",
+    "freebuddy-delegate: yield_to_delegates": "waitDelegates",
+    delegate_yield_to_delegates: "waitDelegates",
+    "freebuddy-delegate: delegate": "delegateTask",
+    "freebuddy-delegate: list_teammates": "listTeammates"
   };
   for (const [name, action] of Object.entries(actions)) assert.equal(helpers.formatPanelActivity(activity(name), labelKey), `conversationPanel.activity.${action}`);
+  assert.equal(helpers.formatPanelActivity(activity("mcp_other_server_yield_to_delegates"), labelKey), "conversationPanel.activity.callTool");
   assert.equal(helpers.formatPanelActivity(activity("mcp_unfamiliar_service_secret_internal_tool"), labelKey), "conversationPanel.activity.callTool");
   assert.equal(helpers.formatPanelActivity(activity("very_long_internal_tool_identifier"), labelKey), "conversationPanel.activity.callTool");
   assert.equal(helpers.formatPanelActivity(activity("Error: /Users/person/hidden/path and stack trace", { kind: "error", status: "failed" }), labelKey), "conversationPanel.activity.error");

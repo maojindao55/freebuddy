@@ -116,7 +116,7 @@ v1 必须定义以下判别联合：
 
 失败响应使用 `ok: false` 和 `{ code, message, retryable, details? }`。`message` 面向开发/界面提示但不得包含秘密、堆栈或原始内部异常。
 
-### v1 方法注册表
+### 一期方法范围
 
 方法必须是领域级的，禁止加入 `ipc.invoke`、`shell.exec`、`fs.*` 或可传任意 channel/binary 的等价方法。
 
@@ -150,13 +150,10 @@ v1 必须定义以下判别联合：
 - `workflow.stop`
 - `delegation.start`
 - `delegation.stop`
-- `terminal.create`
-- `terminal.input`
-- `terminal.resize`
-- `terminal.snapshot`
-- `terminal.close`
 
 每个方法必须在 schema 中定义 params/result，声明 read/write、默认超时、是否可自动重试、是否需要 idempotency key 和所产生的事件。未注册方法返回 `method_not_allowed`。
+
+**兼容性保留：** M7 已取消。既有 `terminal.*` 方法、事件、schema 和 fixtures 保留在 v1 协议中。桌面端的远控方法白名单拒绝这些请求，小程序没有对应入口。
 
 ### 领域事件
 
@@ -171,7 +168,6 @@ v1 必须定义以下判别联合：
 - `task.updated|log.appended`
 - `workflow.updated`
 - `delegation.updated`
-- `terminal.opened|output|closed`
 
 `run.stream` 的 `data.item` 采用 `packages/cli-stream` 可表达的公共 `CliStreamItem` 子集，并在 schema 中逐项枚举；不得直接透传未经约束的内部对象。
 
@@ -195,7 +191,7 @@ v1 必须定义以下判别联合：
 ### 限制
 
 - 单 frame 最大 256 KiB。
-- 文本/终端流单 chunk 最大 32 KiB；更大内容必须分片。
+- 文本流单 chunk 最大 32 KiB；更大内容必须分片。
 - 列表使用 cursor 分页，不能依赖无限数组。
 - ID、method、event name、错误 message 均设置明确长度上限。
 - 二进制内容不进 v1 JSON；文件预览/上传留给后续独立设计。
@@ -256,7 +252,7 @@ protocol/remote/v1/
 │   ├── run.schema.json
 │   ├── decision.schema.json
 │   ├── workflow.schema.json
-│   └── terminal.schema.json
+│   └── terminal.schema.json  # v1 兼容性保留
 └── fixtures/
     ├── valid/
     ├── invalid/

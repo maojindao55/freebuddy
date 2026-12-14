@@ -4,6 +4,8 @@ import { cliClient } from "@/services/cli/client";
 import {
   DEFAULT_PINNED_SIDEBAR_ITEMS,
   SIDEBAR_PINNED_ITEMS_SETTING_KEY,
+  SIDEBAR_PINNED_MIGRATIONS_SETTING_KEY,
+  migratePinnedSidebarItems,
   movePinnedSidebarItem,
   normalizePinnedSidebarItems,
   serializePinnedSidebarItems,
@@ -153,8 +155,31 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const storedSidebarPinned = await cliClient
       .getSetting(SIDEBAR_PINNED_ITEMS_SETTING_KEY)
       .catch(() => null);
-    const sidebarPinnedItems = normalizePinnedSidebarItems(storedSidebarPinned);
+    const storedSidebarMigrations = await cliClient
+      .getSetting(SIDEBAR_PINNED_MIGRATIONS_SETTING_KEY)
+      .catch(() => null);
+    const migration = migratePinnedSidebarItems(
+      storedSidebarPinned,
+      storedSidebarMigrations
+    );
+    const sidebarPinnedItems = migration.items;
     writeLocalSidebarPinnedItems(sidebarPinnedItems);
+    if (migration.changed) {
+      void Promise.all([
+        cliClient.setSetting(
+          SIDEBAR_PINNED_MIGRATIONS_SETTING_KEY,
+          JSON.stringify(migration.migrations)
+        ),
+        sidebarPinnedItems.length > 0 && storedSidebarPinned
+          ? cliClient.setSetting(
+              SIDEBAR_PINNED_ITEMS_SETTING_KEY,
+              serializePinnedSidebarItems(sidebarPinnedItems)
+            )
+          : Promise.resolve()
+      ]).catch(() => {
+        // Retried on next launch if host persistence is unavailable.
+      });
+    }
     const butlerPreferences =
       typeof window.freebuddy?.butlerBuddy?.getPreferences === "function"
         ? await window.freebuddy.butlerBuddy.getPreferences().catch(() => undefined)

@@ -152,13 +152,19 @@ function activityFile(activity: PanelActivity, cwd?: string): string | undefined
 }
 
 function knownToolLabel(target: string): ActivityLabel | undefined {
-  const name = target.trim().toLowerCase().replace(/[:.]+/g, "_").replace(/_+/g, "_");
+  const name = target
+    .trim()
+    .toLowerCase()
+    .replace(/^tool\s*:\s*/i, "")
+    .replace(/[\s:/.-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .replace(/_+/g, "_");
   const actions: [RegExp, string][] = [
     [/(?:^|_)freebuddy_(?:skills_)?skill_list$/, "listSkills"],
     [/(?:^|_)freebuddy_(?:skills_)?skill_load$/, "loadSkill"],
     [/(?:^|_)freebuddy_(?:delegate_)?list_teammates$/, "listTeammates"],
     [/(?:^|_)freebuddy_(?:delegate_)?delegate$/, "delegateTask"],
-    [/(?:^|_)freebuddy_(?:delegate_)?yield_to_delegates$/, "waitDelegates"]
+    [/^(?:(?:mcp_)?(?:freebuddy_)?(?:delegate_)?)?yield_to_delegates$/, "waitDelegates"]
   ];
   const action = actions.find(([pattern]) => pattern.test(name));
   return action ? { key: `conversationPanel.activity.${action[1]}` } : undefined;

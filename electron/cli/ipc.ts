@@ -4,6 +4,14 @@ import {
   acceptConversationSend, acknowledgeConversationSend, cancelConversationSend, changeMessageQueue, claimConversationSend,
   conversationSendEvent, getMessageQueue, listMessageQueues, pauseMessageQueue, releaseConversationSend
 } from "./messageQueue.js";
+import {
+  cancelDesktopRun,
+  finishDesktopRunForMessage,
+  markDesktopRunStopped,
+  onDesktopRunEvent,
+  startDesktopRun
+} from "../remote/desktopRuns.js";
+import { getOwnerUser } from "./users.js";
 import type { ConversationSendClaim, MessageQueueCommand } from "../shared/messageQueueTypes.js";
 import { appendRendererLogEntries } from "../debugLog.js";
 import {
@@ -26,6 +34,14 @@ import {
   searchConversationTopics,
   setConversationDigestConfig
 } from "./conversationDigest.js";
+import {
+  generateDailyWorkBrief,
+  getDailyWorkBrief,
+  getDailyWorkBriefConfigState,
+  listDailyWorkBriefs,
+  resolveDailyWorkBriefJump,
+  setDailyWorkBriefConfig
+} from "./dailyWorkBrief.js";
 import { listMessageFileEdits, readMessageFileEdit, readFileEditBlob, readFileEditSnapshot, readTurnFileSnapshotForHandoff } from "./fileEditBlobs.js";
 import { cliCheck, cliCheckUpdates, prepareCliUpgrade, verifyCliUpgrade, cliInstall, cliInstallStream, listRuntimes } from "./check.js";
 import type { CliRuntimeUpdateRequest, CliUpgradePlan } from "../shared/cliRuntimeUpdate.js";
@@ -179,6 +195,9 @@ import {
   hideNativeBrowserView,
   navigateNativeBrowserView,
   reloadNativeBrowserView,
+  requireBrowserTab,
+  closeNativeBrowserView,
+  closeConversationBrowserViews,
   runNativeBrowserTool,
   setNativeBrowserViewBounds,
   showNativeBrowserView,
@@ -231,7 +250,7 @@ import {
 } from "./skillMarket.js";
 import type { SkillMarketProviderId } from "./skillTypes.js";
 import { resolveBrowserToolRequest } from "../browserToolService.js";
-import type { BrowserToolResolution } from "../shared/browserToolProtocol.js";
+import type { BrowserToolResolution, NativeBrowserPage } from "../shared/browserToolProtocol.js";
 import {
   logoutAcpAgent,
   probeAcpAuthentication,
@@ -328,6 +347,12 @@ import {
 
 function senderWindow(event: IpcMainInvokeEvent): BrowserWindow | null {
   return BrowserWindow.fromWebContents(event.sender);
+}
+
+function requireSenderWindow(event: IpcMainInvokeEvent): BrowserWindow {
+  const win = senderWindow(event);
+  if (!win) throw new Error("no sender window");
+  return win;
 }
 
 function nativePluginAgent(value: unknown): NativePluginAgent {
@@ -1124,13 +1149,29 @@ export function registerCliIpc() {
       }
     }
     // Don't await: spawn returns immediately, streaming continues via events.
-    if (args.conversationId) acceptConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+    if (args.conversationId) {
+      acceptConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+      startDesktopRun({
+        runId: args.sessionId,
+        conversationId: args.conversationId,
+        ownerId: conversation?.ownerId ?? getCallerUserId() ?? getOwnerUser()?.id ?? undefined,
+        agentId: runArgs.agentId ?? conversation?.agentId,
+        cwd: runArgs.cwd,
+        workspaceRoots: runArgs.workspaceRoots
+      });
+    }
     void cliRun(win.webContents, runArgs, (e) => {
-      if (args.conversationId) conversationSendEvent(args.conversationId, args.sessionId, e);
+      if (args.conversationId) {
+        conversationSendEvent(args.conversationId, args.sessionId, e);
+        onDesktopRunEvent(args.sessionId, e);
+      }
     }).catch((error) => {
       const message = (error as Error)?.message || String(error);
       console.error(`[cli] run failed for ${args.sessionId}:`, error);
-      if (args.conversationId) conversationSendEvent(args.conversationId, args.sessionId, { type: "done", exitCode: -1 });
+      if (args.conversationId) {
+        conversationSendEvent(args.conversationId, args.sessionId, { type: "done", exitCode: -1 });
+        onDesktopRunEvent(args.sessionId, { type: "done", exitCode: -1 });
+      }
       safeSendToWebContents(
         win.webContents,
         channelName(args.sessionId),
@@ -1145,7 +1186,10 @@ export function registerCliIpc() {
     });
     return { sessionId: args.sessionId };
     } catch (error) {
-      if (args.conversationId) releaseConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+      if (args.conversationId) {
+        releaseConversationSend({ conversationId: args.conversationId, sessionId: args.sessionId }, event.sender.id);
+        cancelDesktopRun(args.sessionId);
+      }
       throw error;
     }
   });
@@ -1162,6 +1206,7 @@ export function registerCliIpc() {
   registerHandler("cli:kill", (_e, sessionId: string) => {
     if (!callerCanControlSession(sessionId)) return false;
     cancelConversationSend(sessionId);
+    markDesktopRunStopped(sessionId);
     const killed = cliKill(sessionId);
     // A live run clears its owner after broadcasting its terminal event.
     // Clean up here only when there is no process that can do so.
@@ -1302,7 +1347,7 @@ export function registerCliIpc() {
       // external browser can load all resources (HTML, CSS, JS) normally.
       if (filePath.includes("app.asar") || filePath.includes("app.asar.unpacked")) {
         try {
-          const tempBase = path.join(os.tmpdir(), "freebuddy-games");
+          const tempBase = path.join(os.tmpdir(), "freebuddy-browser-preview");
           const relFromDist = filePath.split(/[\\/]app\.asar[\\/]dist[\\/]/i)[1] || rel;
           const targetTempFile = path.join(tempBase, relFromDist);
           const targetTempDir = path.dirname(targetTempFile);
@@ -1344,38 +1389,63 @@ export function registerCliIpc() {
 
   registerHandler(
     "cli:showNativeBrowser",
-    (event, args: { url?: unknown; bounds?: NativeBrowserViewBounds } | undefined) => {
-      const win = senderWindow(event);
-      if (!win) throw new Error("no sender window");
-      if (typeof args?.url !== "string" || !args.bounds) {
-        throw new Error("url and bounds are required");
+    (
+      event,
+      tab: unknown,
+      args: (NativeBrowserPage & { bounds?: NativeBrowserViewBounds }) | undefined
+    ) => {
+      const win = requireSenderWindow(event);
+      const target = requireBrowserTab(tab);
+      if (typeof args?.url !== "string") {
+        throw new Error("url is required");
       }
-      return showNativeBrowserView(win, { url: args.url, bounds: args.bounds });
+      return showNativeBrowserView(win, target, args);
     }
   );
-  registerHandler("cli:setNativeBrowserBounds", (event, bounds: NativeBrowserViewBounds) => {
-    const win = senderWindow(event);
-    if (!win) throw new Error("no sender window");
-    return setNativeBrowserViewBounds(win, bounds);
-  });
-  registerHandler("cli:hideNativeBrowser", () => hideNativeBrowserView());
-  registerHandler("cli:navigateNativeBrowser", (_event, url: string) =>
-    navigateNativeBrowserView(url)
+  registerHandler(
+    "cli:setNativeBrowserBounds",
+    (event, tab: unknown, bounds: NativeBrowserViewBounds) => {
+      const win = requireSenderWindow(event);
+      return setNativeBrowserViewBounds(win, requireBrowserTab(tab), bounds);
+    }
   );
-  registerHandler("cli:goBackNativeBrowser", () => goBackNativeBrowserView());
-  registerHandler("cli:goForwardNativeBrowser", () => goForwardNativeBrowserView());
-  registerHandler("cli:reloadNativeBrowser", () => reloadNativeBrowserView());
+  registerHandler("cli:closeNativeBrowser", (event, tab: unknown) =>
+    closeNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
+  );
+  registerHandler("cli:hideNativeBrowser", (event, tab: unknown) =>
+    hideNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
+  );
+  registerHandler("cli:navigateNativeBrowser", (event, tab: unknown, url: string) =>
+    navigateNativeBrowserView(
+      requireSenderWindow(event),
+      requireBrowserTab(tab),
+      url
+    )
+  );
+  registerHandler("cli:goBackNativeBrowser", (event, tab: unknown) =>
+    goBackNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
+  );
+  registerHandler("cli:goForwardNativeBrowser", (event, tab: unknown) =>
+    goForwardNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
+  );
+  registerHandler("cli:reloadNativeBrowser", (event, tab: unknown) =>
+    reloadNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
+  );
   registerHandler(
     "cli:runNativeBrowserTool",
     (
-      _event,
-      input: { action?: unknown; params?: Record<string, unknown> } | undefined
+      event,
+      tab: unknown,
+      input: { page?: NativeBrowserPage; action?: unknown; params?: Record<string, unknown> } | undefined
     ) => {
+      const win = requireSenderWindow(event);
+      const target = requireBrowserTab(tab);
       if (typeof input?.action !== "string") {
         throw new Error("native browser action is required");
       }
-      return runNativeBrowserTool({
-        action: input.action as Parameters<typeof runNativeBrowserTool>[0]["action"],
+      return runNativeBrowserTool(win, target, {
+        page: input.page,
+        action: input.action as Parameters<typeof runNativeBrowserTool>[2]["action"],
         params:
           input.params && typeof input.params === "object" && !Array.isArray(input.params)
             ? input.params
@@ -1383,7 +1453,9 @@ export function registerCliIpc() {
       });
     }
   );
-  registerHandler("cli:getNativeBrowserState", () => getNativeBrowserViewState());
+  registerHandler("cli:getNativeBrowserState", (event, tab: unknown) =>
+    getNativeBrowserViewState(requireSenderWindow(event), requireBrowserTab(tab))
+  );
 
   // ---- Projects ----------------------------------------------------------
 
@@ -1476,6 +1548,47 @@ export function registerCliIpc() {
         minUserTurns?: number;
       }
     ) => setConversationDigestConfig(patch ?? {})
+  );
+  registerHandler("cli:getDailyWorkBrief", (_e, localDate?: string) =>
+    getDailyWorkBrief(localDate)
+  );
+  registerHandler("cli:listDailyWorkBriefs", (_e, limit?: number) =>
+    listDailyWorkBriefs(limit)
+  );
+  registerHandler(
+    "cli:resolveDailyWorkBriefJump",
+    (
+      _e,
+      args?: {
+        conversationId?: string;
+        topicId?: string;
+        startMessageId?: string;
+      }
+    ) => resolveDailyWorkBriefJump(args ?? {})
+  );
+  registerHandler(
+    "cli:generateDailyWorkBrief",
+    (_e, args?: { localDate?: string; force?: boolean }) =>
+      generateDailyWorkBrief({
+        localDate: args?.localDate,
+        force: args?.force === true,
+        trigger: "manual"
+      })
+  );
+  registerHandler("cli:getDailyWorkBriefConfig", () =>
+    getDailyWorkBriefConfigState()
+  );
+  registerHandler(
+    "cli:setDailyWorkBriefConfig",
+    (
+      _e,
+      patch: {
+        enabled?: boolean;
+        scope?: "yesterday" | "today";
+        timeLocal?: string;
+        notify?: boolean;
+      }
+    ) => setDailyWorkBriefConfig(patch ?? {})
   );
   registerHandler("cli:getConversation", (_e, id: string) =>
     requireOwnedConversation(id)
@@ -1757,7 +1870,7 @@ export function registerCliIpc() {
     ) => {
       if (!requireOwnedConversation(args.id)) return;
       renameConversation(args.id, args.title, args.titleSource);
-      notifyConversationsChanged();
+      notifyConversationsChanged(args.id);
     }
   );
   registerHandler(
@@ -1865,6 +1978,7 @@ export function registerCliIpc() {
     if (!requireOwnedConversation(id)) return;
     const transcriptPath = getHandoffBriefByTarget(id)?.transcript?.path;
     deleteConversation(id);
+    closeConversationBrowserViews(id);
     deleteHandoffTranscriptSnapshot(getDataDir(), transcriptPath);
     for (const orphanPath of deleteUnreferencedConversationContextSnapshots()) {
       deleteHandoffTranscriptSnapshot(getDataDir(), orphanPath);
@@ -1982,7 +2096,10 @@ export function registerCliIpc() {
   registerHandler("cli:updateMessage", (_e, input: UpdateMessageInput) => {
     if (!callerCanAccessMessage(input.id)) return;
     updateMessage(input);
-    if (input.status === "done" || input.status === "failed" || input.status === "killed") acknowledgeConversationSend(input.id);
+    if (input.status === "done" || input.status === "failed" || input.status === "killed") {
+      acknowledgeConversationSend(input.id);
+      finishDesktopRunForMessage(input.id, input.status);
+    }
   });
 
   registerHandler("settings:get", (_e, key: string) => getSetting(key));

@@ -112,7 +112,7 @@ export const useCliExecutorStore = create<State>((set, get) => ({
   },
 
   async checkUpdates(adapter, force = false) {
-    if (!cliClient.isAvailable() || window.freebuddy?.platform === "web") return;
+    if (!cliClient.isAvailable()) return;
     const resolved = get().resolve(adapter);
     if (!resolved?.runtime?.installed || !resolved.runtime.updateCheckSupported) return;
     await cliClient.checkUpdates({ adapter: resolved.baseAdapter ?? resolved.id,

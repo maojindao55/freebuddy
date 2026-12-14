@@ -1,3 +1,4 @@
+import { tokenLimit, type ModelTokenLimits } from "../shared/modelTokenLimits.js";
 import { getProvider, getProviderApiKey, recordProviderHealth, type ProviderProtocol } from "./providers.js";
 
 export interface ProviderEndpointTestResult {
@@ -6,6 +7,7 @@ export interface ProviderEndpointTestResult {
   ok: boolean;
   latencyMs: number;
   models?: string[];
+  modelLimits?: ModelTokenLimits[];
   error?: string;
 }
 
@@ -144,6 +146,29 @@ async function probeMessageFallback(
   return { ok: false, error: `HTTP ${lastStatus}` };
 }
 
+function readModelList(data: unknown): Pick<ProviderEndpointTestResult, "models" | "modelLimits"> {
+  const entries = Array.isArray(data) ? data : (data as { data?: unknown } | null)?.data;
+  if (!Array.isArray(entries)) return {};
+  const models: string[] = [];
+  const modelLimits: ModelTokenLimits[] = [];
+  for (const entry of entries) {
+    const id = String(entry?.id || "").trim();
+    if (!id) continue;
+    models.push(id);
+    // Only forward advertised limits. Model responses may contain arbitrary provider data.
+    const contextWindow = tokenLimit(
+      entry.contextWindow ?? entry.context_window ?? entry.top_provider?.context_length ?? entry.context_length
+    );
+    const maxTokens = tokenLimit(
+      entry.maxTokens ?? entry.max_output_tokens ?? entry.max_completion_tokens ??
+      entry.top_provider?.max_completion_tokens ?? entry.max_tokens
+    );
+    if (contextWindow || maxTokens) modelLimits.push({ id, contextWindow, maxTokens });
+    if (models.length === 300) break;
+  }
+  return { models, modelLimits };
+}
+
 async function probeSingleEndpoint(
   endpoint: "openai" | "anthropic",
   baseUrl: string,
@@ -190,22 +215,11 @@ async function probeSingleEndpoint(
     if (!res.ok) {
       return { endpoint, baseUrl: cleanUrl, ok: false, latencyMs, error: `HTTP ${res.status}` };
     }
-    let models: string[] | undefined;
+    let listing: Pick<ProviderEndpointTestResult, "models" | "modelLimits"> = {};
     try {
-      const data = (await res.json()) as { data?: Array<{ id?: string }> } | Array<{ id?: string }>;
-      if (data && Array.isArray((data as { data?: Array<{ id?: string }> }).data)) {
-        models = (data as { data: Array<{ id?: string }> }).data
-          .map((m) => String(m?.id || "").trim())
-          .filter(Boolean)
-          .slice(0, 300);
-      } else if (Array.isArray(data)) {
-        models = data
-          .map((m) => String(m?.id || "").trim())
-          .filter(Boolean)
-          .slice(0, 300);
-      }
+      listing = readModelList(await res.json());
     } catch { /* 有些站 /models 非标准，忽略 */ }
-    return { endpoint, baseUrl: cleanUrl, ok: true, latencyMs, models };
+    return { endpoint, baseUrl: cleanUrl, ok: true, latencyMs, ...listing };
   } catch (e) {
     return {
       endpoint,

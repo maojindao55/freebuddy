@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { discardBrowserSession } from "./browserStore";
 import { isConversationReadingVisible } from "./conversationReading";
 import { nanoid } from "nanoid";
 
@@ -118,7 +119,7 @@ export interface ConversationState {
   currentUser: { username: string; isOwner: boolean } | null;
 
   load(): Promise<void>;
-  refreshList(): Promise<void>;
+  refreshList(includeId?: string): Promise<void>;
   refreshMembers(): void;
   reloadMemberRuntimeOverrides(): Promise<void>;
   setMemberRuntimeOverride(memberId: string, runtimeKey: string): Promise<void>;
@@ -725,18 +726,12 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       MEMBER_RUNTIME_OVERRIDES_KEY
     );
     const members = buildConversationMembers(memberRuntimeOverrides);
-    const list = await cliClient.listConversations({ archived: false });
+    const stored = getStoredActiveId();
+    const list = await cliClient.listConversations({
+      archived: false, includeTodos: true, includeId: get().activeId || stored
+    });
     const synced = syncConversationAgentNames(list, members);
     persistSyncedConversationAgentNames(synced);
-    try {
-      const me = await window.freebuddy?.remote?.whoami();
-      if (me?.username) {
-        set({ currentUser: { username: me.username, isOwner: !!me.isOwner } });
-      }
-    } catch {
-      // current user unavailable; non-fatal
-    }
-    const stored = getStoredActiveId();
     const cur = get().activeId || stored;
     const matchedCur =
       cur && synced.conversations.some((c) => c.id === cur) ? cur : undefined;
@@ -760,10 +755,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     });
   },
 
-  async refreshList() {
+  async refreshList(includeId = get().activeId) {
     if (!cliClient.isAvailable()) return;
     const members = buildConversationMembers(get().memberRuntimeOverrides);
-    const list = await cliClient.listConversations({ archived: false });
+    const list = await cliClient.listConversations({ archived: false, includeTodos: true, includeId });
     const synced = syncConversationAgentNames(list, members);
     persistSyncedConversationAgentNames(synced);
     set({ members, conversations: synced.conversations });
@@ -817,7 +812,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     if (id && typeof window !== "undefined" &&
       (typeof document === "undefined" || document.documentElement.dataset.surface !== "doc-studio")) {
       const conversation = get().conversations.find((item) => item.id === id);
-      if (conversation?.kind === "doc-studio" && window.freebuddy?.platform !== "web") {
+      if (conversation?.kind === "doc-studio") {
         // A conversation docked into this window's embedded viewer must stay
         // embedded; only undocked ones pop the standalone DocStudio window.
         const embedded = await window.freebuddy?.docStudio?.isConversationEmbedded?.(id)?.catch(() => false) ?? false;
@@ -1245,6 +1240,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       }
     }
     await cliClient.deleteConversation(id);
+    discardBrowserSession(id);
     set((s) => {
       const next = s.conversations.filter((c) => c.id !== id);
       const nextMessages = { ...s.messages };

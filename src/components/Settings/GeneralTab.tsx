@@ -2,6 +2,7 @@ import {
   AlarmClock,
   AlertCircle,
   AppWindow,
+  CalendarCheck,
   Check,
   ChevronDown,
   ChevronUp,
@@ -15,7 +16,7 @@ import {
   Sparkles,
   UsersRound
 } from "lucide-react";
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import {
   DEFAULT_PINNED_SIDEBAR_ITEMS,
@@ -44,6 +45,7 @@ const SIDEBAR_SHORTCUT_ICON: Record<
   ComponentType<{ size?: number | string; strokeWidth?: number }>
 > = {
   todos: ListTodo,
+  dailyBrief: CalendarCheck,
   scheduledTasks: AlarmClock,
   workflowTeams: UsersRound,
   freebie: Gift
@@ -114,7 +116,11 @@ function shortcutTokens(shortcut: string): string[] {
 
 type ShortcutRecordingTarget = "chat" | "mainWindow" | null;
 
-export function GeneralTab() {
+export function GeneralTab({
+  focusSection
+}: {
+  focusSection?: { key: number; id: string };
+} = {}) {
   const { t } = useTranslation();
   const language = useSettingsStore((s) => s.language);
   const setLanguage = useSettingsStore((s) => s.setLanguage);
@@ -154,6 +160,15 @@ export function GeneralTab() {
   const providers = useProviderStore((s) => s.providers);
   const [digestState, setDigestState] =
     useState<ConversationDigestConfigState | null>(null);
+  const lastScrolledKeyRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!focusSection || focusSection.key === lastScrolledKeyRef.current) return;
+    const el = document.getElementById(focusSection.id);
+    if (!el) return;
+    lastScrolledKeyRef.current = focusSection.key;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [focusSection, digestState]);
 
   useEffect(() => {
     if (!cliClient.isAvailable()) return;
@@ -599,7 +614,10 @@ export function GeneralTab() {
             <>
               <div className="butler-settings-divider" />
 
-              <div className="butler-settings-row">
+              <div
+                id="conversation-digest-settings"
+                className="butler-settings-row"
+              >
                 <span className="butler-settings-row-icon" aria-hidden="true">
                   <Sparkles size={18} strokeWidth={1.8} />
                 </span>

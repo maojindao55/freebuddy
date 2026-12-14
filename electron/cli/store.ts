@@ -1,4 +1,5 @@
-import { safeStorage } from "electron";
+import { electronModule } from "../shared/electronModule.js";
+import { tokenLimit } from "../shared/modelTokenLimits.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -72,6 +73,7 @@ export interface CLIByokModel {
   id: string;
   name?: string;
   contextWindow?: number;
+  maxTokens?: number;
   supportsVision?: boolean;
 }
 
@@ -112,6 +114,29 @@ const SAFE_STORAGE_PREFIX = "safe:";
 const FALLBACK_STORAGE_PREFIX = "base64:";
 const secretDecryptCache = new Map<string, string>();
 
+type SafeStorageApi = Pick<
+  typeof import("electron").safeStorage,
+  "isEncryptionAvailable" | "encryptString" | "decryptString"
+>;
+
+// ELECTRON_RUN_AS_NODE exposes Electron as its executable path. Domain reads
+// import this module but do not need secrets, so defer real Electron API access
+// until a secret operation is requested. Missing APIs must never select the
+// legacy base64 branch: only Electron's actual unavailable-encryption result
+// retains that existing compatibility behavior.
+function getSafeStorage(): SafeStorageApi {
+  const storage = electronModule()?.safeStorage;
+  if (
+    !storage ||
+    typeof storage.isEncryptionAvailable !== "function" ||
+    typeof storage.encryptString !== "function" ||
+    typeof storage.decryptString !== "function"
+  ) {
+    throw new Error("Electron safeStorage API is unavailable");
+  }
+  return storage;
+}
+
 export function redactApiKey(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return "";
@@ -121,15 +146,16 @@ export function redactApiKey(value: string): string {
 
 export function isSecretStorageAvailable(): boolean {
   try {
-    return safeStorage.isEncryptionAvailable();
+    return getSafeStorage().isEncryptionAvailable();
   } catch {
     return false;
   }
 }
 
 export function encryptSecret(value: string): string {
-  if (safeStorage.isEncryptionAvailable()) {
-    return `${SAFE_STORAGE_PREFIX}${safeStorage.encryptString(value).toString("base64")}`;
+  const storage = getSafeStorage();
+  if (storage.isEncryptionAvailable()) {
+    return `${SAFE_STORAGE_PREFIX}${storage.encryptString(value).toString("base64")}`;
   }
   return `${FALLBACK_STORAGE_PREFIX}${Buffer.from(value, "utf8").toString("base64")}`;
 }
@@ -140,7 +166,7 @@ export function decryptSecret(value: string | undefined): string | undefined {
   if (cached !== undefined) return cached;
   try {
     if (value.startsWith(SAFE_STORAGE_PREFIX)) {
-      const decrypted = safeStorage.decryptString(
+      const decrypted = getSafeStorage().decryptString(
         Buffer.from(value.slice(SAFE_STORAGE_PREFIX.length), "base64")
       );
       secretDecryptCache.set(value, decrypted);
@@ -321,7 +347,7 @@ function normalizeByokContextWindow(value: unknown): number | undefined {
 
 function normalizeByokModels(
   models: CLIByokModel[] | undefined,
-  options: { defaultSupportsVision?: boolean } = {}
+  options: { defaultSupportsVision?: boolean; pi?: boolean } = {}
 ): CLIByokModel[] {
   const seen = new Set<string>();
   const normalized: CLIByokModel[] = [];
@@ -330,7 +356,10 @@ function normalizeByokModels(
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const name = model.name?.trim();
-    const contextWindow = normalizeByokContextWindow(model.contextWindow);
+    const contextWindow = options.pi
+      ? tokenLimit(model.contextWindow)
+      : normalizeByokContextWindow(model.contextWindow);
+    const maxTokens = options.pi ? tokenLimit(model.maxTokens) : undefined;
     const supportsVision =
       typeof model.supportsVision === "boolean"
         ? model.supportsVision
@@ -339,6 +368,7 @@ function normalizeByokModels(
       id,
       ...(name ? { name } : {}),
       ...(contextWindow ? { contextWindow } : {}),
+      ...(maxTokens ? { maxTokens } : {}),
       ...(supportsVision !== undefined ? { supportsVision } : {})
     });
   }
@@ -677,6 +707,13 @@ export async function ensureCodexChatBridge(): Promise<void> {
   await startResponsesBridge();
 }
 
+function piModelConfig(byok: CLIPiByokConfig) {
+  return {
+    models: normalizeByokModels(byok.models, { pi: true }),
+    contextWindow: tokenLimit(byok.contextWindow)
+  };
+}
+
 function normalizePiByokForStorage(
   id: string,
   input: CLIPiByokConfig | undefined
@@ -701,8 +738,7 @@ function normalizePiByokForStorage(
       ...(input.protocol ? { protocol: input.protocol } : {}),
       ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
       ...(input.envKey?.trim() ? { envKey: input.envKey.trim() } : {}),
-      ...(input.models?.length ? { models: normalizeByokModels(input.models) } : {}),
-      ...(input.contextWindow !== undefined ? { contextWindow: normalizeByokContextWindow(input.contextWindow) } : {})
+      ...piModelConfig(input)
     };
   }
   const apiKey = input.apiKey?.trim();
@@ -717,8 +753,7 @@ function normalizePiByokForStorage(
     providerId: input.providerId?.trim() || "proxy",
     baseUrl: input.baseUrl?.trim(),
     envKey: input.envKey?.trim() || "OPENAI_API_KEY",
-    models: normalizeByokModels(input.models),
-    ...(input.contextWindow !== undefined ? { contextWindow: normalizeByokContextWindow(input.contextWindow) } : {}),
+    ...piModelConfig(input),
     apiKeyPreview,
     apiKeyEncrypted
   };
@@ -1319,7 +1354,7 @@ export function resolvePiByokEnv(
       : undefined);
   if (!byok?.enabled) return undefined;
   const apiKey = byokApiKeyOf(byok);
-  const models = normalizeByokModels(byok.models);
+  const { models, contextWindow } = piModelConfig(byok);
   const model =
     selectedModel?.trim() ||
     models[0]?.id;
@@ -1357,13 +1392,8 @@ export function resolvePiByokEnv(
     baseUrl,
     envKey: "FREEBUDDY_PI_RELAY_KEY",
     api,
-    models: models.map((model) => ({
-      id: model.id,
-      name: model.name ?? model.id,
-      contextWindow: model.contextWindow,
-      supportsVision: model.supportsVision
-    })),
-    contextWindow: byok.contextWindow,
+    models,
+    contextWindow,
     defaultModel: model?.replace(/^freebuddy-relay\//, "")
   });
   return env;
@@ -1434,6 +1464,7 @@ export function cliByokModelSignature(
 ): string {
   const overrideId = agentId.startsWith("cli-") ? agentId.slice(4) : agentId;
   const byok = resolveByokForAdapter(overrideId, adapter);
+  if (adapter === "pi-acp" && byok) return JSON.stringify(piModelConfig(byok));
   return JSON.stringify(
     adapter === "codex-acp"
       ? normalizeCodexByokModels(byok?.models)

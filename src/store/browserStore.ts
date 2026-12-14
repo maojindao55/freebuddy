@@ -1,25 +1,20 @@
 import { create } from "zustand";
 
-import type { BrowserLoadState } from "@/services/cli/types";
-import {
-  attachmentPreviewUrl,
-  withWebMediaAuth
-} from "@/utils/chatAttachments";
+import type {
+  BrowserLoadState, NativeBrowserHistory, NativeBrowserPage, NativeBrowserStateEvent
+} from "@/services/cli/types";
 
 export interface BrowserEntry {
-  cwd: string;
-  /** User/agent-set preview target: relative path, local file, or HTTP(S) URL. */
+  tabId: string;
+  title: string;
   manualEntry?: string;
-  /** Navigation history for back/forward. */
   history: string[];
   historyIndex: number;
-  /** Entry resolution finished. */
-  ready: boolean;
-  /** Bumped to force the frame to reload. */
   reloadNonce: number;
-  /** Fully composed preview url, empty when no target. */
   url: string;
-  /** Renderer-observed load state used by Browser MCP tool. */
+  nativeUrl?: string;
+  nativeHistory?: NativeBrowserHistory;
+  scrollY?: number;
   loadState: BrowserLoadState;
   error?: string;
   updatedAt: string;
@@ -27,21 +22,26 @@ export interface BrowserEntry {
 
 export type DraftPreviewEntry = BrowserEntry;
 
+interface BrowserSession {
+  cwd: string;
+  activeTabId: string;
+  tabs: BrowserEntry[];
+}
+
 interface BrowserState {
-  byConv: Record<string, BrowserEntry>;
-  timers: Record<string, ReturnType<typeof setTimeout>>;
-  nativeUrls: Record<string, string>;
+  byConv: Record<string, BrowserSession>;
   ensureFor(convId: string, cwd: string | undefined): Promise<void>;
-  navigate(convId: string, target: string): void;
+  newTab(convId: string, target?: string, activate?: boolean): string;
+  selectTab(convId: string, tabId: string): void;
+  closeTab(convId: string, tabId: string): void;
+  removeSession(convId: string): void;
+  navigate(convId: string, target: string, tabId?: string): void;
   goBack(convId: string): void;
   goForward(convId: string): void;
-  setManualEntry(convId: string, rel: string): void;
-  setPreviewTarget(convId: string, target: string): void;
-  clearManualEntry(convId: string): void;
-  reload(convId: string): void;
+  reload(convId: string, tabId?: string): void;
   scheduleReload(convId: string, delay?: number): void;
-  setLoadState(convId: string, state: BrowserLoadState, error?: string): void;
-  setNativeBrowserUrl(convId: string, url: string): void;
+  setLoadState(convId: string, loadState: BrowserLoadState, error?: string, tabId?: string): void;
+  receiveNativeState(event: NativeBrowserStateEvent): void;
 }
 
 /** Absolute local files previewed via freebuddy-file (images, PDF). */
@@ -59,10 +59,6 @@ const LOCAL_FILE_PREVIEW_EXTENSIONS = new Set([
 
 /** Absolute HTML/Markdown previewed via freebuddy-browser with the file's directory as root. */
 const LOCAL_BROWSER_DOCUMENT_EXTENSIONS = new Set(["html", "htm", "md"]);
-
-function isWebPlatform(): boolean {
-  return typeof window !== "undefined" && window.freebuddy?.platform === "web";
-}
 
 function withBrowserNonce(target: string, nonce: number): string {
   const url = new URL(target);
@@ -193,11 +189,6 @@ export function splitAbsoluteLocalFile(target: string): { root: string; rel: str
 
 function filePreviewUrl(target: string, nonce: number): string {
   const normalized = target.trim().replace(/\\/g, "/");
-  if (isWebPlatform()) {
-    return withWebMediaAuth(attachmentPreviewUrl(normalized), {
-      freebuddyBrowser: String(nonce)
-    });
-  }
   const url = new URL("freebuddy-file://open");
   url.searchParams.set("path", normalized);
   url.searchParams.set("freebuddyBrowser", String(nonce));
@@ -207,12 +198,6 @@ function filePreviewUrl(target: string, nonce: number): string {
 function browserRenderUrl(root: string, rel: string, nonce: number): string {
   const encodedRoot = encodeURIComponent(root);
   const encodedRel = rel.split("/").map(encodeURIComponent).join("/");
-  if (isWebPlatform()) {
-    return withWebMediaAuth(
-      `/api/browser-render/${encodedRoot}/${encodedRel}`,
-      { v: String(nonce) }
-    );
-  }
   return `freebuddy-browser://render/${encodedRoot}/${encodedRel}?v=${nonce}`;
 }
 
@@ -241,31 +226,6 @@ export function pathFromFileUrl(target: string): string | null {
     return stripLocalPathAnchor(pathname).replace(/\\/g, "/");
   } catch {
     return null;
-  }
-}
-
-export function isBundledGameType(value: unknown): value is "gomoku" | "xiangqi" {
-  return value === "gomoku" || value === "xiangqi";
-}
-
-/**
- * Preview target for the packaged Gomoku / Xiangqi boards.
- * Packaged Electron loads `file://.../app.asar/dist/index.html`, which the
- * built-in browser cannot iframe; convert that to an absolute path so
- * `composeBrowserUrl` serves it through `freebuddy-browser` without a workspace.
- * WebUI / Vite keep a same-origin HTTP URL under `/games/`.
- */
-export function bundledGameEntry(gamePath: string): string {
-  const rel = `games/${gamePath}/index.html`;
-  if (typeof window === "undefined") return `/${rel}`;
-  if (isWebPlatform()) {
-    return new URL(`/${rel}`, `${window.location.origin}/`).href;
-  }
-  try {
-    const href = new URL(rel, window.location.href).href;
-    return pathFromFileUrl(href) || href;
-  } catch {
-    return `/${rel}`;
   }
 }
 
@@ -332,9 +292,6 @@ export function composeBrowserUrl(
       if (!LOCAL_FILE_PREVIEW_EXTENSIONS.has(ext)) {
         return composeBrowserUrl(cwd, filePath, nonce);
       }
-      if (isWebPlatform()) {
-        return filePreviewUrl(filePath, nonce);
-      }
     }
     return withBrowserNonce(normalized, nonce);
   }
@@ -368,242 +325,261 @@ export function composeBrowserUrl(
 
 export const composeDraftPreviewUrl = composeBrowserUrl;
 
-function entryOf(entry: BrowserEntry | undefined): string | null | undefined {
-  if (!entry) return null;
-  return entry.manualEntry;
+export function browserTab(session?: BrowserSession, tabId = session?.activeTabId) {
+  return session?.tabs.find(tab => tab.tabId === tabId);
 }
 
-export const useBrowserStore = create<BrowserState>((set, get) => ({
-  byConv: {},
-  timers: {},
-  nativeUrls: {},
+export function nativePage(tab: BrowserEntry): NativeBrowserPage {
+  return {
+    url: tab.nativeUrl || tab.url,
+    navigationId: tab.reloadNonce,
+    scrollY: tab.scrollY,
+    history: tab.nativeHistory
+  };
+}
 
-  async ensureFor(convId, cwd) {
-    const normalizedCwd = normalizeBrowserCwd(cwd);
-    const prev = get().byConv[convId];
-    if (prev && isSameBrowserCwd(prev.cwd, normalizedCwd) && prev.ready) return;
-    set((s) => {
-      const existing = s.byConv[convId];
-      const effectiveCwd = normalizedCwd || normalizeBrowserCwd(existing?.cwd);
-      const preserve = shouldPreserveManualEntry(
-        existing?.cwd,
-        normalizedCwd,
-        existing?.manualEntry
-      );
-      const manualEntry = preserve ? existing?.manualEntry : undefined;
-      const nonce = preserve ? existing?.reloadNonce ?? 0 : 0;
-      const history = existing?.history?.length
-        ? existing.history
-        : manualEntry
-          ? [manualEntry]
-          : [];
-      const historyIndex =
-        existing?.historyIndex ?? (history.length ? history.length - 1 : -1);
-      return {
-        nativeUrls: {
-          ...s.nativeUrls,
-          [convId]: ""
-        },
-        byConv: {
-          ...s.byConv,
-          [convId]: {
-            cwd: effectiveCwd,
-            manualEntry,
-            history,
-            historyIndex,
-            ready: true,
-            reloadNonce: nonce,
-            url: composeBrowserUrl(effectiveCwd, manualEntry, nonce),
-            loadState: manualEntry ? existing?.loadState ?? "loading" : "idle",
-            error: existing?.error,
-            updatedAt: existing?.updatedAt ?? new Date().toISOString()
-          }
-        }
-      };
-    });
-  },
+function emptyTab(): BrowserEntry {
+  return {
+    tabId: crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join("-"),
+    title: "", history: [], historyIndex: -1,
+    reloadNonce: 0, url: "", loadState: "idle", updatedAt: new Date().toISOString()
+  };
+}
 
-  navigate(convId, target) {
-    const normalized = normalizeBrowserTarget(target);
-    if (!normalized) return;
-    set((s) => {
-      const entry = s.byConv[convId];
-      const cwd = normalizeBrowserCwd(entry?.cwd);
-      const nonce = (entry?.reloadNonce ?? 0) + 1;
-      const prevHistory = entry?.history ?? [];
-      const prevIndex = entry?.historyIndex ?? -1;
-      // Slice history up to current index and append new target
-      const newHistory = [...prevHistory.slice(0, prevIndex + 1), normalized];
-      const newIndex = newHistory.length - 1;
-      return {
-        nativeUrls: {
-          ...s.nativeUrls,
-          [convId]: ""
-        },
-        byConv: {
-          ...s.byConv,
-          [convId]: {
-            cwd,
-            manualEntry: normalized,
-            history: newHistory,
-            historyIndex: newIndex,
-            ready: true,
-            reloadNonce: nonce,
-            url: composeBrowserUrl(cwd, normalized, nonce),
-            loadState: "loading",
-            error: undefined,
-            updatedAt: new Date().toISOString()
-          }
-        }
-      };
-    });
-  },
+function blankSession(cwd: string): BrowserSession {
+  const tab = emptyTab();
+  return { cwd, activeTabId: tab.tabId, tabs: [tab] };
+}
 
-  goBack(convId) {
-    const entry = get().byConv[convId];
-    if (!entry || entry.historyIndex <= 0) return;
-    const targetIndex = entry.historyIndex - 1;
-    const target = entry.history[targetIndex];
-    if (!target) return;
-    set((s) => {
-      const current = s.byConv[convId];
-      if (!current) return s;
-      const nonce = current.reloadNonce + 1;
-      return {
-        byConv: {
-          ...s.byConv,
-          [convId]: {
-            ...current,
-            manualEntry: target,
-            historyIndex: targetIndex,
-            reloadNonce: nonce,
-            url: composeBrowserUrl(current.cwd, target, nonce),
-            loadState: "loading",
-            error: undefined,
-            updatedAt: new Date().toISOString()
-          }
-        }
-      };
-    });
-  },
+function withTarget(tab: BrowserEntry, cwd: string, history: string[], historyIndex: number): BrowserEntry {
+  const manualEntry = history[historyIndex];
+  const reloadNonce = tab.reloadNonce + 1;
+  return {
+    tabId: tab.tabId, title: "", manualEntry, history, historyIndex, reloadNonce,
+    url: composeBrowserUrl(cwd, manualEntry, reloadNonce),
+    loadState: manualEntry ? "loading" : "idle", updatedAt: new Date().toISOString()
+  };
+}
 
-  goForward(convId) {
-    const entry = get().byConv[convId];
-    if (!entry || entry.historyIndex >= entry.history.length - 1) return;
-    const targetIndex = entry.historyIndex + 1;
-    const target = entry.history[targetIndex];
-    if (!target) return;
-    set((s) => {
-      const current = s.byConv[convId];
-      if (!current) return s;
-      const nonce = current.reloadNonce + 1;
-      return {
-        byConv: {
-          ...s.byConv,
-          [convId]: {
-            ...current,
-            manualEntry: target,
-            historyIndex: targetIndex,
-            reloadNonce: nonce,
-            url: composeBrowserUrl(current.cwd, target, nonce),
-            loadState: "loading",
-            error: undefined,
-            updatedAt: new Date().toISOString()
-          }
-        }
-      };
-    });
-  },
+const storageKey = (convId: string) => `freebuddy.browser.tabs.v1.${convId}`;
 
-  setManualEntry(convId, rel) {
-    get().navigate(convId, rel);
-  },
-
-  setPreviewTarget(convId, target) {
-    get().navigate(convId, target);
-  },
-
-  clearManualEntry(convId) {
-    set((s) => {
-      const entry = s.byConv[convId];
-      if (!entry?.manualEntry) return s;
-      const nonce = entry.reloadNonce + 1;
-      return {
-        byConv: {
-          ...s.byConv,
-          [convId]: {
-            ...entry,
-            manualEntry: undefined,
-            reloadNonce: nonce,
-            url: composeBrowserUrl(entry.cwd, undefined, nonce),
-            loadState: "idle",
-            error: undefined,
-            updatedAt: new Date().toISOString()
-          }
-        }
-      };
-    });
-  },
-
-  reload(convId) {
-    set((s) => {
-      const entry = s.byConv[convId];
-      if (!entry || !entry.url) return s;
-      const nonce = entry.reloadNonce + 1;
-      return {
-        byConv: {
-          ...s.byConv,
-          [convId]: {
-            ...entry,
-            reloadNonce: nonce,
-            url: composeBrowserUrl(entry.cwd, entryOf(entry), nonce),
-            loadState: "loading",
-            error: undefined,
-            updatedAt: new Date().toISOString()
-          }
-        }
-      };
-    });
-  },
-
-  scheduleReload(convId, delay = 300) {
-    const timers = get().timers;
-    if (timers[convId]) clearTimeout(timers[convId]);
-    const t = setTimeout(() => {
-      set((s) => {
-        const next = { ...s.timers };
-        delete next[convId];
-        return { timers: next };
-      });
-      get().reload(convId);
-    }, delay);
-    set((s) => ({ timers: { ...s.timers, [convId]: t } }));
-  },
-
-  setLoadState(convId, loadState, error) {
-    set((s) => {
-      const entry = s.byConv[convId];
-      if (!entry) return s;
-      return {
-        byConv: {
-          ...s.byConv,
-          [convId]: {
-            ...entry,
-            loadState,
-            error: error || undefined,
-            updatedAt: new Date().toISOString()
-          }
-        }
-      };
-    });
-  },
-
-  setNativeBrowserUrl(convId, url) {
-    set((state) => ({
-      nativeUrls: {
-        ...state.nativeUrls,
-        [convId]: url
-      }
-    }));
+function safeTarget(value: string) {
+  if (!/^https?:/i.test(value)) return true;
+  try {
+    const url = new URL(value);
+    return !url.username && !url.password;
+  } catch {
+    return false;
   }
-}));
+}
+
+function saveSession(convId: string, session?: BrowserSession) {
+  try {
+    if (typeof window === "undefined" || window.freebuddy?.platform === "web") return;
+    if (!session || (session.tabs.length === 1 && !session.tabs[0].manualEntry)) {
+      localStorage.removeItem(storageKey(convId));
+      return;
+    }
+    const tabs = session.tabs.map(({ tabId, title, history, historyIndex, nativeUrl, nativeHistory, scrollY }) => ({
+      tabId, title: title.slice(0, 512), historyIndex,
+      history: history.map(target => safeTarget(target) ? target : ""),
+      nativeUrl: nativeUrl && safeTarget(nativeUrl) ? nativeUrl : undefined,
+      nativeHistory, scrollY
+    }));
+    localStorage.setItem(storageKey(convId), JSON.stringify({
+      cwd: session.cwd, activeTabId: session.activeTabId, tabs
+    }));
+  } catch {
+    // Storage can be unavailable or full. Live tabs are still usable.
+  }
+}
+
+function restoreSession(convId: string, cwd: string): BrowserSession {
+  try {
+    if (typeof window === "undefined" || window.freebuddy?.platform === "web") return blankSession(cwd);
+    const saved = JSON.parse(localStorage.getItem(storageKey(convId)) || "null") as BrowserSession | null;
+    if (!saved?.tabs?.length) return blankSession(cwd);
+    const ids = new Set<string>();
+    const tabs: BrowserEntry[] = [];
+    for (const item of saved.tabs) {
+      if (typeof item?.tabId !== "string" || !/^[\w-]{1,100}$/.test(item.tabId) || ids.has(item.tabId) ||
+          !Array.isArray(item.history) || !item.history.every(value => typeof value === "string") ||
+          !Number.isInteger(item.historyIndex) || item.historyIndex < -1 || item.historyIndex >= item.history.length) continue;
+      ids.add(item.tabId);
+      const tab = withTarget({ ...emptyTab(), tabId: item.tabId }, cwd, item.history, item.historyIndex);
+      if (!shouldPreserveManualEntry(saved.cwd, cwd, tab.manualEntry) && tab.manualEntry) continue;
+      tab.loadState = "idle";
+      if (typeof item.title === "string") tab.title = item.title;
+      if (remoteBrowserOrigin(tab.manualEntry) && remoteBrowserOrigin(item.nativeUrl)) {
+        tab.nativeUrl = item.nativeUrl;
+        if (Number.isFinite(item.scrollY)) tab.scrollY = item.scrollY;
+        const history = item.nativeHistory;
+        if (history && Array.isArray(history.urls) && history.urls[history.index] === item.nativeUrl &&
+            history.urls.every(url => typeof url === "string" && remoteBrowserOrigin(url))) {
+          tab.nativeHistory = history;
+        }
+      }
+      tabs.push(tab);
+    }
+    if (tabs.length) return {
+      cwd, tabs, activeTabId: tabs.find(tab => tab.tabId === saved.activeTabId)?.tabId ?? tabs[0].tabId
+    };
+  } catch {
+    // Ignore invalid snapshots.
+  }
+  return blankSession(cwd);
+}
+
+function closeView(conversationId: string, tabId: string) {
+  if (typeof window === "undefined") return;
+  void window.freebuddy?.cli?.closeNativeBrowser?.({ conversationId, tabId }).catch(() => {});
+}
+
+const reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function cancelReload(tab: BrowserEntry) {
+  clearTimeout(reloadTimers.get(tab.tabId));
+  reloadTimers.delete(tab.tabId);
+}
+
+export const useBrowserStore = create<BrowserState>((set, get) => {
+  function commit(convId: string, session: BrowserSession, persist = true) {
+    if (persist) saveSession(convId, session);
+    set(state => ({ byConv: { ...state.byConv, [convId]: session } }));
+  }
+
+  function update(convId: string, tab: BrowserEntry, persist = true) {
+    const session = get().byConv[convId];
+    if (!session) return;
+    const tabs = session.tabs.map(item => item.tabId === tab.tabId ? tab : item);
+    commit(convId, { ...session, tabs }, persist);
+  }
+
+  function move(convId: string, delta: number) {
+    const session = get().byConv[convId];
+    const tab = browserTab(session);
+    if (!tab || !tab.history[tab.historyIndex + delta]) return;
+    update(convId, withTarget(tab, session.cwd, tab.history, tab.historyIndex + delta));
+  }
+
+  return {
+    byConv: {},
+
+    async ensureFor(convId, cwd) {
+      const normalized = normalizeBrowserCwd(cwd);
+      const session = get().byConv[convId];
+      if (!session) {
+        commit(convId, restoreSession(convId, normalized), false);
+      } else if (normalized && !isSameBrowserCwd(session.cwd, normalized)) {
+        const tabs = session.tabs.map(tab => {
+          if (!tab.manualEntry) return tab;
+          if (!shouldPreserveManualEntry(session.cwd, normalized, tab.manualEntry)) return emptyTab();
+          return { ...tab, url: composeBrowserUrl(normalized, tab.manualEntry, tab.reloadNonce) };
+        });
+        const activeIndex = session.tabs.findIndex(tab => tab.tabId === session.activeTabId);
+        commit(convId, { cwd: normalized, activeTabId: tabs[activeIndex].tabId, tabs });
+      }
+    },
+
+    newTab(convId, target, activate = true) {
+      const session = get().byConv[convId] ?? restoreSession(convId, "");
+      const normalized = normalizeBrowserTarget(target);
+      const tab = normalized ? withTarget(emptyTab(), session.cwd, [normalized], 0) : emptyTab();
+      commit(convId, {
+        ...session, tabs: [...session.tabs, tab],
+        activeTabId: activate ? tab.tabId : session.activeTabId
+      });
+      return tab.tabId;
+    },
+
+    selectTab(convId, tabId) {
+      const session = get().byConv[convId];
+      if (!browserTab(session, tabId) || session.activeTabId === tabId) return;
+      commit(convId, { ...session, activeTabId: tabId });
+    },
+
+    closeTab(convId, tabId) {
+      const session = get().byConv[convId];
+      const tab = browserTab(session, tabId);
+      if (!tab) return;
+      cancelReload(tab);
+      const tabs = session.tabs.filter(item => item !== tab);
+      const next = tabs[session.tabs.indexOf(tab)] ?? tabs[tabs.length - 1];
+      commit(convId, next ? {
+        ...session, tabs, activeTabId: tabId === session.activeTabId ? next.tabId : session.activeTabId
+      } : blankSession(session.cwd));
+      closeView(convId, tabId);
+    },
+
+    removeSession(convId) {
+      const byConv = { ...get().byConv };
+      byConv[convId]?.tabs.forEach(cancelReload);
+      delete byConv[convId];
+      saveSession(convId);
+      set({ byConv });
+    },
+
+    navigate(convId, target, tabId) {
+      const normalized = normalizeBrowserTarget(target);
+      if (!normalized) return;
+      if (!get().byConv[convId]) commit(convId, restoreSession(convId, ""), false);
+      const session = get().byConv[convId];
+      const tab = browserTab(session, tabId);
+      if (!tab) return;
+      cancelReload(tab);
+      if (remoteBrowserOrigin(tab.manualEntry) && !remoteBrowserOrigin(normalized)) closeView(convId, tab.tabId);
+      const history = [...tab.history.slice(0, tab.historyIndex + 1), normalized].slice(-50);
+      update(convId, withTarget(tab, session.cwd, history, history.length - 1));
+    },
+
+    goBack: convId => move(convId, -1),
+    goForward: convId => move(convId, 1),
+
+    reload(convId, tabId) {
+      const session = get().byConv[convId];
+      const tab = browserTab(session, tabId);
+      if (!tab?.url) return;
+      update(convId, withTarget(tab, session.cwd, tab.history, tab.historyIndex), false);
+    },
+
+    scheduleReload(convId, delay = 300) {
+      const tab = browserTab(get().byConv[convId]);
+      if (!tab?.url || remoteBrowserOrigin(tab.manualEntry)) return;
+      cancelReload(tab);
+      reloadTimers.set(tab.tabId, setTimeout(() => {
+        reloadTimers.delete(tab.tabId);
+        get().reload(convId, tab.tabId);
+      }, delay));
+    },
+
+    setLoadState(convId, loadState, error, tabId) {
+      const tab = browserTab(get().byConv[convId], tabId);
+      if (!tab || (tab.loadState === loadState && tab.error === error)) return;
+      update(convId, { ...tab, loadState, error, updatedAt: new Date().toISOString() }, false);
+    },
+
+    receiveNativeState(event) {
+      const { conversationId, tabId, navigationId, url, title } = event;
+      const session = get().byConv[conversationId];
+      const tab = browserTab(session, tabId);
+      if (!tab || tab.reloadNonce !== navigationId || !remoteBrowserOrigin(tab.manualEntry)) return;
+      if (event.openUrl) {
+        get().newTab(conversationId, event.openUrl, tabId === session.activeTabId);
+        return;
+      }
+      const nativeUrl = remoteBrowserOrigin(url) ? url : tab.nativeUrl;
+      const loadState = event.discarded ? "idle" : event.isLoading ? "loading" : "ready";
+      const nativeHistory = event.history ?? tab.nativeHistory;
+      const scrollY = event.scrollY ?? (nativeUrl === tab.nativeUrl ? tab.scrollY : undefined);
+      const changed = scrollY !== tab.scrollY || tab.nativeUrl !== nativeUrl || tab.title !== title || nativeHistory !== tab.nativeHistory;
+      if (!changed && tab.loadState === loadState) return;
+      update(conversationId, {
+        ...tab, title, nativeUrl, nativeHistory, scrollY, loadState,
+        error: undefined, updatedAt: new Date().toISOString()
+      }, changed);
+    }
+  };
+});
+
+export function discardBrowserSession(conversationId: string) {
+  useBrowserStore.getState().removeSession(conversationId);
+}

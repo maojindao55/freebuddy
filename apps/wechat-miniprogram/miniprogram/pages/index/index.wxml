@@ -1,0 +1,356 @@
+<view class="theme-root theme--{{theme}}">
+<view class="page connect-page {{!devToolsOnly && !hasCredential ? 'connect-page--welcome' : ''}}">
+  <block wx:if="{{!devToolsOnly}}">
+  <block wx:if="{{credentialMode === 'wechat' && hasCredential}}">
+    <view class="card connect-status-card">
+      <view class="connect-shield-box connect-shield-box--ok">
+        <image
+          class="connect-shield-icon"
+          mode="aspectFit"
+          src="/assets/icons/shield-ok-{{theme}}.png"
+        />
+      </view>
+      <view class="row-main">
+        <view class="connect-status__title-row">
+          <text class="connect-status__title">微信已登录</text>
+          <text class="connect-env-tag" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
+        </view>
+        <view class="connect-status__desc">选择下方电脑进入远程会话，或扫码连接新电脑</view>
+      </view>
+    </view>
+
+    <view class="group-label connect-section-head">
+      <view class="connect-section-title">
+        <text>可连接的电脑</text>
+        <text class="mono" wx:if="{{computers.length > 0}}">{{computers.length}}</text>
+      </view>
+      <text
+        class="connect-refresh-link"
+        hover-class="row--hover"
+        wx:if="{{!findingComputers}}"
+        bindtap="onFindComputers"
+      >刷新</text>
+    </view>
+
+    <view class="card card--list connect-list-card">
+      <view class="connect-state-box" wx:if="{{findingComputers}}" aria-live="polite">
+        <view class="dot dot--ok dot--pulse" />
+        <text class="muted">正在查找已连接的电脑…</text>
+      </view>
+
+      <view class="connect-error-box" wx:elif="{{computersError}}" aria-live="polite">
+        <view class="callout callout--error">{{computersError}}</view>
+        <button class="btn btn--primary" bindtap="onFindComputers">重新加载</button>
+      </view>
+
+      <block wx:elif="{{computers.length}}">
+        <view class="connect-computer-list">
+          <view
+            class="connect-computer-row"
+            hover-class="connect-computer-row--hover"
+            wx:for="{{computers}}"
+            wx:key="hostId"
+            data-id="{{item.hostId}}"
+            bindtap="onSelectComputer"
+          >
+            <view class="dot {{item.online ? 'dot--ok' : 'dot--neutral'}}" />
+            <view class="row-main">
+              <view class="connect-computer-row__name">{{item.displayName}}</view>
+              <view class="connect-computer-row__meta">{{item.online ? '在线 · 点击即可进入' : '离线 · 电脑端未在线'}}</view>
+            </view>
+            <view class="connect-computer-row__right">
+              <view class="badge badge--ok" wx:if="{{item.hostId === selectedHostId}}">当前</view>
+              <view class="icon-chevron icon-chevron--right connect-computer-row__arrow" />
+            </view>
+          </view>
+        </view>
+        <view class="connect-footer-action" hover-class="row--hover" bindtap="onOpenPairing">
+          <view class="icon-plus icon-plus--sm connect-footer-action__icon" />
+          <text class="connect-footer-action__text">扫码连接新电脑</text>
+        </view>
+      </block>
+
+      <view class="connect-empty-box" wx:else>
+        <view class="empty-box">
+          <view class="empty-title">暂未绑定电脑</view>
+          <view class="empty-desc">在电脑端 FreeBuddy 打开「连接手机」即可扫码配对。</view>
+        </view>
+        <button class="btn btn--primary connect-empty-cta" bindtap="onOpenPairing">扫码连接电脑</button>
+        <button class="btn btn--secondary connect-empty-cta" bindtap="onStartDemo">先用演示电脑体验</button>
+      </view>
+    </view>
+  </block>
+
+  <block wx:elif="{{credentialMode === 'dev' && hasCredential}}">
+    <view class="card connect-status-card">
+      <view class="connect-shield-box connect-shield-box--warn">
+        <image
+          class="connect-shield-icon"
+          mode="aspectFit"
+          src="/assets/icons/shield-warn-{{theme}}.png"
+        />
+      </view>
+      <view class="row-main">
+        <view class="connect-status__title-row">
+          <text class="connect-status__title">{{devDesktopActive ? '本机开发版直连' : '本地 DEV 直连'}}</text>
+          <text class="connect-env-tag" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
+        </view>
+        <view class="connect-status__desc">{{devDesktopActive ? '仅用于本机联调，断开后可切换为微信登录' : message}}</view>
+      </view>
+    </view>
+
+    <view class="card connect-actions-card">
+      <button
+        class="btn btn--primary"
+        wx:if="{{canEnterConsole}}"
+        bindtap="onEnterConsole"
+      >进入开发控制台</button>
+      <button
+        class="btn btn--secondary"
+        wx:if="{{!devDesktopActive}}"
+        disabled="{{!wechatActionEnabled}}"
+        bindtap="onWechatLogin"
+      >{{wechatActionLabel}}</button>
+    </view>
+  </block>
+
+  <view class="welcome-shell" wx:else>
+    <view class="welcome-hero">
+      <view class="welcome-brand">
+        <view class="welcome-brand__halo" />
+        <image
+          class="welcome-brand__icon"
+          mode="aspectFit"
+          src="/assets/icons/brand-app-icon.png"
+        />
+      </view>
+      <view class="welcome-hero__title">{{title}}</view>
+      <text
+        class="welcome-hero__subtitle"
+        aria-live="polite"
+      >{{wechatTone === 'warn' || wechatTone === 'error' ? '用手机继续电脑上的 FreeBuddy 会话。' : message}}</text>
+    </view>
+
+    <view class="welcome-features">
+      <view class="welcome-feature">
+        <view class="welcome-feature__icon-wrap">
+          <image
+            class="welcome-feature__icon"
+            mode="aspectFit"
+            src="/assets/icons/welcome-chat-{{theme}}.png"
+          />
+        </view>
+        <view class="welcome-feature__body">
+          <view class="welcome-feature__title">续写电脑端会话</view>
+          <view class="welcome-feature__desc">同步查看运行中与未读的 Agent 对话，随时接力发送</view>
+        </view>
+      </view>
+
+      <view class="welcome-feature">
+        <view class="welcome-feature__icon-wrap">
+          <image
+            class="welcome-feature__icon"
+            mode="aspectFit"
+            src="/assets/icons/welcome-approval-{{theme}}.png"
+          />
+        </view>
+        <view class="welcome-feature__body">
+          <view class="welcome-feature__title">随时处理权限审批</view>
+          <view class="welcome-feature__desc">电脑端等待确认时，手机直接批准或拒绝</view>
+        </view>
+      </view>
+
+      <view class="welcome-feature">
+        <view class="welcome-feature__icon-wrap">
+          <image
+            class="welcome-feature__icon"
+            mode="aspectFit"
+            src="/assets/icons/welcome-scan-{{theme}}.png"
+          />
+        </view>
+        <view class="welcome-feature__body">
+          <view class="welcome-feature__title">扫码安全配对</view>
+          <view class="welcome-feature__desc">仅授权连接你自己的电脑，随时可一键撤销</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="welcome-bottom">
+      <view
+        class="callout {{wechatTone === 'error' ? 'callout--error' : 'callout--warn'}} welcome-alert"
+        wx:if="{{wechatTone === 'warn' || wechatTone === 'error'}}"
+        aria-live="polite"
+      >{{message}}</view>
+      <button
+        class="btn btn--primary welcome-cta"
+        disabled="{{!wechatActionEnabled}}"
+        bindtap="onWechatLogin"
+      >{{wechatActionLabel}}</button>
+      <button
+        class="btn btn--secondary welcome-demo-cta"
+        bindtap="onStartDemo"
+      >先体验演示模式</button>
+      <view class="welcome-footnote">登录后可扫码绑定你的 FreeBuddy 桌面端</view>
+    </view>
+  </view>
+
+  <view
+    class="card connect-logout-card"
+    wx:if="{{canSignOut && !findingComputers}}"
+    hover-class="connect-logout-card--hover"
+    bindtap="onSignOut"
+  >
+    <text class="connect-logout-card__text">{{credentialMode === 'dev' ? '断开开发连接' : '退出登录'}}</text>
+  </view>
+  </block>
+
+  <view
+    class="connect-dev-toggle {{!hasCredential ? 'connect-dev-toggle--welcome' : ''}}"
+    hover-class="row--hover"
+    wx:if="{{!devToolsOnly && (devDesktopVisible || devVisible)}}"
+    bindtap="onToggleDeveloperTools"
+  >
+    <text class="connect-dev-toggle__label">开发者调试连接</text>
+    <view class="connect-dev-toggle__right">
+      <text class="connect-dev-toggle__state" wx:if="{{hasCredential}}">{{showDeveloperTools ? '收起' : '展开'}}</text>
+      <view class="icon-chevron connect-dev-toggle__chevron {{showDeveloperTools ? 'connect-dev-toggle__chevron--open' : ''}}" />
+    </view>
+  </view>
+
+  <view class="card card--warn" wx:if="{{showDeveloperTools && devDesktopVisible}}">
+    <view class="card-head">
+      <text class="section-title">连接本机开发版</text>
+      <text class="section-toggle__meta" bindtap="onToggleDevDesktopHint">{{showDevDesktopHint ? "收起说明" : "说明"}}</text>
+    </view>
+
+    <view class="dev-hint-box" wx:if="{{showDevDesktopHint}}">
+      <text class="muted">{{devDesktopNotice}}</text>
+      <text class="muted">仅 develop · 支持终端 `--lan` 扫码或固定 loopback；令牌只留在逻辑层内存，不写入 Page.data。</text>
+    </view>
+
+    <button
+      class="btn btn--primary dev-scan-btn"
+      disabled="{{devDesktopScanning || devDesktopConnecting}}"
+      bindtap="onScanDevDesktopLan"
+    >{{devDesktopScanning ? "正在打开扫码…" : devDesktopConnecting ? "正在连接…" : "扫码直连本机（--lan）"}}</button>
+
+    <view class="dev-or-divider">
+      <text class="muted">或手动粘贴临时令牌</text>
+    </view>
+
+    <view class="field">
+      <view class="field-head">
+        <text class="field-label">启动端临时令牌</text>
+        <text class="field-ok" wx:if="{{devDesktopHasToken}}">已输入</text>
+      </view>
+      <input
+        wx:if="{{devDesktopInputVisible}}"
+        class="input mono"
+        placeholder-class="input-placeholder"
+        placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+        password="{{true}}"
+        placeholder="粘贴桌面启动时复制的临时令牌"
+        bindinput="onDevDesktopTokenInput"
+        bindblur="onDevDesktopTokenBlur"
+        bindconfirm="onDevDesktopTokenInput"
+      />
+    </view>
+
+    <view class="dev-lan-box">
+      <view class="section-toggle" bindtap="onToggleDevDesktopLan">
+        <text class="muted">真机局域网调试（--lan）</text>
+        <text class="section-toggle__meta">{{showDevDesktopLan ? "使用本机回环" : "填电脑 IP"}}</text>
+      </view>
+      <view class="dev-lan-box__body" wx:if="{{showDevDesktopLan}}">
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+          value="{{devDesktopLanHost}}"
+          placeholder="电脑内网 IP，如 192.168.1.20"
+          bindinput="onDevDesktopLanHostInput"
+        />
+        <text class="muted">固定端口 29082；真机需与电脑同 Wi-Fi 并在右上角开启「打开调试」。</text>
+      </view>
+    </view>
+
+    <view class="callout callout--error dev-error" wx:if="{{devDesktopError}}">
+      <text>{{devDesktopError}}</text>
+    </view>
+
+    <button
+      class="btn {{devDesktopHasToken ? 'btn--primary' : 'btn--secondary'}}"
+      disabled="{{devDesktopConnecting}}"
+      bindtap="onConnectDevDesktop"
+    >{{devDesktopConnecting ? "正在连接…" : "连接本机开发版"}}</button>
+  </view>
+
+  <view class="card card--warn" wx:if="{{showDeveloperTools && devVisible}}">
+    <view class="card-head">
+      <view class="dev-title">
+        <text class="section-title">本地 DEV 直连</text>
+        <text class="muted dev-subtitle">非微信管理员登录</text>
+      </view>
+      <button
+        class="btn btn--sm {{devArmed ? 'btn--danger' : 'btn--secondary'}}"
+        bindtap="onToggleArm"
+      >{{devArmed ? "关闭入口" : "开启入口"}}</button>
+    </view>
+
+    <view class="callout callout--warn" wx:if="{{!devArmed && devBlockMessage}}">
+      <text>{{devBlockMessage}}</text>
+    </view>
+
+    <view class="dev-body" wx:if="{{devArmed}}">
+      <text class="muted">{{devNotice}}</text>
+
+      <view class="field">
+        <text class="field-label">本机 Relay 端点（只读）</text>
+        <text class="mono-tag">{{devSocketUrl}}</text>
+      </view>
+
+      <view class="field">
+        <text class="field-label">主机 ID</text>
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+          value="{{hostIdInput}}"
+          placeholder="例如 host-1"
+          bindinput="onHostIdInput"
+        />
+      </view>
+
+      <view class="field">
+        <text class="field-label">DEV 操作令牌（仅内存）</text>
+        <input
+          class="input mono"
+          placeholder-class="input-placeholder"
+          placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+          password="{{true}}"
+          value="{{tokenField}}"
+          placeholder="粘贴 Relay DEV 操作令牌"
+          bindinput="onTokenInput"
+        />
+        <text class="muted dev-field-hint">{{tokenFieldHint}}</text>
+        <view class="badge badge--ok dev-ready" wx:if="{{devHasToken}}">
+          令牌已就绪 {{devTokenMask}}
+        </view>
+      </view>
+
+      <view class="btn-row">
+        <button
+          class="btn btn--secondary"
+          disabled="{{!canSaveToken}}"
+          bindtap="onSaveToken"
+        >保存令牌</button>
+        <button
+          class="btn btn--primary"
+          disabled="{{!canConnect}}"
+          bindtap="onConnect"
+        >连接本机 Relay</button>
+      </view>
+    </view>
+  </view>
+</view>
+</view>

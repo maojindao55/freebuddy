@@ -1,24 +1,67 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { build } from "esbuild";
 import { getParser } from "@freebuddy/cli-stream";
 
+const testDirectory = fileURLToPath(new URL(".", import.meta.url));
+let moduleCounter = 0;
+
 async function loadConversationUtils() {
-  const source = fs.readFileSync(
+  const { outputFiles: [output] } = await build({
+    entryPoints: [fileURLToPath(new URL("../src/store/conversationUtils.ts", import.meta.url))],
+    bundle: true,
+    packages: "external",
+    format: "esm",
+    write: false
+  });
+  const temporaryDirectory = fs.mkdtempSync(
+    path.join(testDirectory, ".conversation-utils-")
+  );
+  const modulePath = path.join(temporaryDirectory, "conversationUtils.mjs");
+  fs.writeFileSync(modulePath, output.text);
+  try {
+    moduleCounter += 1;
+    return await import(`${pathToFileURL(modulePath).href}?${moduleCounter}`);
+  } finally {
+    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+test("renderer stream utilities re-export the sole shared accumulator", async () => {
+  const renderer = await loadConversationUtils();
+  const shared = await import("../packages/cli-stream/dist/index.js");
+  const rendererSource = fs.readFileSync(
     new URL("../src/store/conversationUtils.ts", import.meta.url),
     "utf8"
   );
-  const output = ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.ES2022,
-      target: ts.ScriptTarget.ES2022
-    }
-  }).outputText.replace(
-    '"@freebuddy/cli-stream"', JSON.stringify(import.meta.resolve("@freebuddy/cli-stream"))
+  const accumulatorSource = fs.readFileSync(
+    new URL("../packages/cli-stream/src/accumulator.ts", import.meta.url),
+    "utf8"
   );
-  return import(`data:text/javascript;base64,${Buffer.from(output).toString("base64")}`);
-}
+  const chunks = [
+    [{ kind: "text", role: "assistant", content: "Hello", messageId: "m-1" }],
+    [{ kind: "text", role: "assistant", content: " world", append: true, messageId: "m-1" }]
+  ];
+  const rendererItems = chunks.reduce(renderer.appendItems, []);
+  const sharedItems = chunks.reduce(shared.appendItems, []);
+
+  assert.match(rendererSource, /\} from "@freebuddy\/cli-stream";/);
+  assert.doesNotMatch(rendererSource, /function\s+appendItems\b/);
+  assert.equal(
+    (accumulatorSource.match(/function\s+appendItems\b/g) ?? []).length,
+    1
+  );
+  assert.equal(renderer.appendItems, shared.appendItems);
+  assert.deepEqual(rendererItems, sharedItems);
+  assert.equal(
+    renderer.plainAssistantText(rendererItems),
+    shared.plainAssistantText(sharedItems)
+  );
+});
 
 test("tool timing survives partial output and completion merges", async () => {
   const { appendItems } = await loadConversationUtils();
@@ -29,24 +72,6 @@ test("tool timing survives partial output and completion merges", async () => {
   assert.equal(final[0].startedAt, 100);
   assert.equal(final[0].lastProgressAt, 300);
   assert.equal(final[0].status, "completed");
-});
-
-test("Claude partial output and final snapshots share block identity without duplicating text or thinking", async () => {
-  const { appendItems } = await loadConversationUtils();
-  const parser = getParser("claude-json");
-  const ctx = {};
-  const events = [
-    { type: "stream_event", event: { type: "message_start", message: { id: "native-message" } } },
-    { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "thought" } } },
-    { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hello" } } },
-    { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: " world" } } },
-    { type: "assistant", message: { id: "native-message", content: [{ type: "thinking", thinking: "thought" }, { type: "text", text: "hello world" }] } }
-  ];
-  let items = [];
-  for (const event of events) items = appendItems(items, parser.parseStdoutLine(JSON.stringify(event), ctx));
-  assert.equal(items.filter(item => item.kind === "text").length, 1);
-  assert.equal(items.find(item => item.kind === "text").content, "hello world");
-  assert.equal(items.filter(item => item.kind === "thinking").length, 1);
 });
 
 test("appendItems coalesces repeated updates for the same tool result", async () => {
@@ -343,132 +368,6 @@ test("shouldApplyAgentSessionTitle respects titleSource state machine", async ()
   );
 });
 
-test("skill announcement session titles are not applied or shown as conversation titles", async () => {
-  const {
-    shouldApplyAgentSessionTitle,
-    isInternalSkillAnnouncementTitle,
-    isDelegationConversation,
-    displayConversationTitle,
-    buildDelegationConversationTitle,
-    recoverConversationTitleFromMessages
-  } = await loadConversationUtils();
-
-  const leaked =
-    "[FreeBuddy active skills] - delegation (1.4.0): Collaborate with teammate agents in a self-organizing delegation run. Discover teammates and delegate sub-tasks asynchronously; the system ...";
-
-  assert.equal(isInternalSkillAnnouncementTitle(leaked), true);
-  assert.equal(
-    isInternalSkillAnnouncementTitle(
-      "delegation (1.4.0): Collaborate with teammate agents in a self-organizing delegation run."
-    ),
-    true
-  );
-  assert.equal(isInternalSkillAnnouncementTitle("Fix the login bug"), false);
-  assert.equal(isDelegationConversation({ kind: "delegation", title: "Fix cwd" }), true);
-  assert.equal(isDelegationConversation({ title: leaked }), true);
-  assert.equal(
-    isDelegationConversation({ title: "[FreeBuddy active skills] - verify-change (1.0.0): checks" }),
-    false
-  );
-
-  assert.equal(
-    shouldApplyAgentSessionTitle(
-      { title: "你怎么在这个工作区搞的", titleSource: "prompt" },
-      [],
-      leaked
-    ),
-    false
-  );
-  assert.equal(
-    shouldApplyAgentSessionTitle(
-      { title: "Codex · project", agentName: "Codex", cwd: "/tmp/project", titleSource: "default" },
-      [],
-      "Fix workspace mapping"
-    ),
-    true
-  );
-
-  assert.equal(
-    displayConversationTitle(
-      { title: leaked, agentName: "Codex", cwd: "/tmp/zombie-workspace" },
-      "自组织团队会话"
-    ),
-    "自组织团队会话"
-  );
-  assert.equal(
-    displayConversationTitle({
-      title: leaked,
-      agentName: "Codex",
-      cwd: "/tmp/zombie-workspace"
-    }),
-    "Codex · zombie-workspace"
-  );
-  assert.equal(
-    displayConversationTitle({
-      title: "你怎么在这个工作区搞的",
-      agentName: "Codex",
-      cwd: "/tmp/zombie-workspace"
-    }),
-    "你怎么在这个工作区搞的"
-  );
-  assert.equal(
-    displayConversationTitle({
-      title: "工作区映射",
-      titleSource: "user",
-      agentName: "Codex",
-      cwd: "/tmp/zombie-workspace"
-    }),
-    "工作区映射"
-  );
-
-  assert.equal(
-    buildDelegationConversationTitle("自组织：实现+评审", "你怎么在这个工作区搞的 没在我选的目录呢？"),
-    "你怎么在这个工作区搞的 没在我选的目录呢？"
-  );
-  assert.equal(
-    buildDelegationConversationTitle("自组织：实现+评审", leaked),
-    "自组织：实现+评审"
-  );
-  assert.equal(
-    recoverConversationTitleFromMessages(
-      { title: leaked, titleSource: "agent", agentName: "Codex", cwd: "/tmp/zombie-workspace" },
-      [{ role: "user", content: "你怎么在这个工作区搞的 没在我选的目录呢？" }]
-    ),
-    "你怎么在这个工作区搞的 没在我选的目录呢？"
-  );
-  assert.equal(
-    recoverConversationTitleFromMessages(
-      { title: "My custom name", titleSource: "user" },
-      [{ role: "user", content: "ignore me" }]
-    ),
-    undefined
-  );
-});
-
-test("user conversation titles are sanitized and kept as custom names", async () => {
-  const {
-    sanitizeUserConversationTitle,
-    USER_CONVERSATION_TITLE_MAX,
-    displayConversationTitle
-  } = await loadConversationUtils();
-
-  assert.equal(sanitizeUserConversationTitle("  修复  登录  "), "修复 登录");
-  assert.equal(sanitizeUserConversationTitle("\n\t"), "");
-  assert.equal(
-    Array.from(sanitizeUserConversationTitle("😀".repeat(90))).length,
-    USER_CONVERSATION_TITLE_MAX
-  );
-  assert.equal(
-    displayConversationTitle({
-      title: "[FreeBuddy active skills] - keep my name",
-      titleSource: "user",
-      agentName: "Codex",
-      cwd: "/tmp/project"
-    }),
-    "[FreeBuddy active skills] - keep my name"
-  );
-});
-
 test("agent session titles do not override custom conversation titles", async () => {
   const { feedArticleTitleFromMessages, shouldApplyAgentSessionTitle } =
     await loadConversationUtils();
@@ -515,7 +414,7 @@ test("stored assistant messages reuse appendItems normalization", () => {
   );
 
   assert.match(source, /import \{ appendItems \} from "@\/store\/conversationUtils"/);
-  assert.match(source, /return appendItems\(\[\], items\.flatMap/);
+  assert.match(source, /return appendItems\(\[\], items\.flatMap\(item =>/);
 });
 
 test("appendItems upserts enriched tool calls by toolCallId", async () => {
@@ -1010,18 +909,6 @@ test("appendItems upserts terminal embed snapshots by terminalId", async () => {
   ]);
 });
 
-test("terminal snapshots persist inside their owning tool without duplicate terminal blocks", async () => {
-  const { appendItems } = await loadConversationUtils();
-  const initial = [{ kind: "tool-call", id: "pi-tool", tool: "git status", toolKind: "execute",
-    toolOutputs: [{ kind: "terminal-embed", terminalId: "pi-tool" }] }];
-  const live = appendItems(initial, [{ kind: "terminal-embed", terminalId: "pi-tool", output: "first\n", running: true }]);
-  const completed = appendItems(live, [{ kind: "terminal-embed", terminalId: "pi-tool", output: "first\nlast\n", running: false, exited: true, exitCode: 0 }]);
-  assert.equal(completed.length, 1);
-  assert.equal(completed[0].toolOutputs.length, 1);
-  assert.deepEqual(completed[0].toolOutputs[0], { kind: "terminal-embed", terminalId: "pi-tool", output: "first\nlast\n", running: false, exited: true, exitCode: 0 });
-  assert.equal(initial[0].toolOutputs[0].output, undefined);
-});
-
 test("collectStreamMessageIds gathers ids from stored assistant snapshots", async () => {
   const { collectStreamMessageIds } = await loadConversationUtils();
 
@@ -1251,6 +1138,162 @@ test("buildOrphanFollowupContext returns undefined when there is no prior histor
   );
 });
 
+test("Claude partial output and final snapshots share block identity without duplicating text or thinking", async () => {
+  const { appendItems } = await loadConversationUtils();
+  const parser = getParser("claude-json");
+  const ctx = {};
+  const events = [
+    { type: "stream_event", event: { type: "message_start", message: { id: "native-message" } } },
+    { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "thought" } } },
+    { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "hello" } } },
+    { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: " world" } } },
+    { type: "assistant", message: { id: "native-message", content: [{ type: "thinking", thinking: "thought" }, { type: "text", text: "hello world" }] } }
+  ];
+  let items = [];
+  for (const event of events) items = appendItems(items, parser.parseStdoutLine(JSON.stringify(event), ctx));
+  assert.equal(items.filter(item => item.kind === "text").length, 1);
+  assert.equal(items.find(item => item.kind === "text").content, "hello world");
+  assert.equal(items.filter(item => item.kind === "thinking").length, 1);
+});
+
+test("skill announcement session titles are not applied or shown as conversation titles", async () => {
+  const {
+    shouldApplyAgentSessionTitle,
+    isInternalSkillAnnouncementTitle,
+    isDelegationConversation,
+    displayConversationTitle,
+    buildDelegationConversationTitle,
+    recoverConversationTitleFromMessages
+  } = await loadConversationUtils();
+
+  const leaked =
+    "[FreeBuddy active skills] - delegation (1.4.0): Collaborate with teammate agents in a self-organizing delegation run. Discover teammates and delegate sub-tasks asynchronously; the system ...";
+
+  assert.equal(isInternalSkillAnnouncementTitle(leaked), true);
+  assert.equal(
+    isInternalSkillAnnouncementTitle(
+      "delegation (1.4.0): Collaborate with teammate agents in a self-organizing delegation run."
+    ),
+    true
+  );
+  assert.equal(isInternalSkillAnnouncementTitle("Fix the login bug"), false);
+  assert.equal(isDelegationConversation({ kind: "delegation", title: "Fix cwd" }), true);
+  assert.equal(isDelegationConversation({ title: leaked }), true);
+  assert.equal(
+    isDelegationConversation({ title: "[FreeBuddy active skills] - verify-change (1.0.0): checks" }),
+    false
+  );
+
+  assert.equal(
+    shouldApplyAgentSessionTitle(
+      { title: "你怎么在这个工作区搞的", titleSource: "prompt" },
+      [],
+      leaked
+    ),
+    false
+  );
+  assert.equal(
+    shouldApplyAgentSessionTitle(
+      { title: "Codex · project", agentName: "Codex", cwd: "/tmp/project", titleSource: "default" },
+      [],
+      "Fix workspace mapping"
+    ),
+    true
+  );
+
+  assert.equal(
+    displayConversationTitle(
+      { title: leaked, agentName: "Codex", cwd: "/tmp/zombie-workspace" },
+      "自组织团队会话"
+    ),
+    "自组织团队会话"
+  );
+  assert.equal(
+    displayConversationTitle({
+      title: leaked,
+      agentName: "Codex",
+      cwd: "/tmp/zombie-workspace"
+    }),
+    "Codex · zombie-workspace"
+  );
+  assert.equal(
+    displayConversationTitle({
+      title: "你怎么在这个工作区搞的",
+      agentName: "Codex",
+      cwd: "/tmp/zombie-workspace"
+    }),
+    "你怎么在这个工作区搞的"
+  );
+  assert.equal(
+    displayConversationTitle({
+      title: "工作区映射",
+      titleSource: "user",
+      agentName: "Codex",
+      cwd: "/tmp/zombie-workspace"
+    }),
+    "工作区映射"
+  );
+
+  assert.equal(
+    buildDelegationConversationTitle("自组织：实现+评审", "你怎么在这个工作区搞的 没在我选的目录呢？"),
+    "你怎么在这个工作区搞的 没在我选的目录呢？"
+  );
+  assert.equal(
+    buildDelegationConversationTitle("自组织：实现+评审", leaked),
+    "自组织：实现+评审"
+  );
+  assert.equal(
+    recoverConversationTitleFromMessages(
+      { title: leaked, titleSource: "agent", agentName: "Codex", cwd: "/tmp/zombie-workspace" },
+      [{ role: "user", content: "你怎么在这个工作区搞的 没在我选的目录呢？" }]
+    ),
+    "你怎么在这个工作区搞的 没在我选的目录呢？"
+  );
+  assert.equal(
+    recoverConversationTitleFromMessages(
+      { title: "My custom name", titleSource: "user" },
+      [{ role: "user", content: "ignore me" }]
+    ),
+    undefined
+  );
+});
+
+test("user conversation titles are sanitized and kept as custom names", async () => {
+  const {
+    sanitizeUserConversationTitle,
+    USER_CONVERSATION_TITLE_MAX,
+    displayConversationTitle
+  } = await loadConversationUtils();
+
+  assert.equal(sanitizeUserConversationTitle("  修复  登录  "), "修复 登录");
+  assert.equal(sanitizeUserConversationTitle("\n\t"), "");
+  assert.equal(
+    Array.from(sanitizeUserConversationTitle("😀".repeat(90))).length,
+    USER_CONVERSATION_TITLE_MAX
+  );
+  assert.equal(
+    displayConversationTitle({
+      title: "[FreeBuddy active skills] - keep my name",
+      titleSource: "user",
+      agentName: "Codex",
+      cwd: "/tmp/project"
+    }),
+    "[FreeBuddy active skills] - keep my name"
+  );
+});
+
+test("terminal snapshots persist inside their owning tool without duplicate terminal blocks", async () => {
+  const { appendItems } = await loadConversationUtils();
+  const initial = [{ kind: "tool-call", id: "pi-tool", tool: "git status", toolKind: "execute",
+    toolOutputs: [{ kind: "terminal-embed", terminalId: "pi-tool" }] }];
+  const live = appendItems(initial, [{ kind: "terminal-embed", terminalId: "pi-tool", output: "first\n", running: true }]);
+  const completed = appendItems(live, [{ kind: "terminal-embed", terminalId: "pi-tool", output: "first\nlast\n", running: false, exited: true, exitCode: 0 }]);
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].toolOutputs.length, 1);
+  assert.deepEqual(completed[0].toolOutputs[0], { kind: "terminal-embed", terminalId: "pi-tool", output: "first\nlast\n", running: false, exited: true, exitCode: 0 });
+  assert.equal(initial[0].toolOutputs[0].output, undefined);
+});
+
 test("visibleConversationSlice keeps the newest messages", async () => {
   const { visibleConversationSlice } = await loadConversationUtils();
   const messages = Array.from({ length: 5 }, (_, i) => ({ id: String(i) }));
@@ -1380,7 +1423,6 @@ test("mergeToolCalls preserves specific tool name when update provides generic f
   assert.equal(merged.tool, "replace_file_content");
   assert.equal(merged.status, "completed");
 });
-
 
 test("run metrics upsert one summary per execution without replacing reported usage", async () => {
   const { appendItems, capPersistedStreamItems } = await loadConversationUtils();

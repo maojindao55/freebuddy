@@ -87,9 +87,11 @@ export interface CLIClaudeCompactionConfig {
 export interface CLIByokModel {
   id: string;
   name?: string;
-  /** Per-model context window (tokens) written into the Codex model catalog. */
+  /** Per-model context window in tokens. */
   contextWindow?: number;
-  /** Whether Codex may send image inputs and use image-reading tools. */
+  /** Maximum output tokens per response for Pi. */
+  maxTokens?: number;
+  /** Whether this model accepts image inputs. */
   supportsVision?: boolean;
 }
 
@@ -224,95 +226,11 @@ export interface SessionConfigProbeInput {
   configOptionOverrides?: Record<string, string>;
 }
 
-export type BrowserToolAction =
-  | "navigate"
-  | "inspect"
-  | "screenshot"
-  | "click"
-  | "fill"
-  | "type"
-  | "scroll"
-  | "eval"
-  | "get_dom"
-  | "extract"
-  | "report"
-  | "open"
-  | "close"
-  | "show";
-
-export type BrowserLoadState = "idle" | "loading" | "ready" | "error";
-
-export interface NativeBrowserBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface NativeBrowserState {
-  url: string;
-  title: string;
-  canGoBack: boolean;
-  canGoForward: boolean;
-  isLoading: boolean;
-  visible: boolean;
-}
-
-export interface BrowserCaptureRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface BrowserScreenshot {
-  mimeType: "image/png";
-  data: string;
-  width: number;
-  height: number;
-}
-
-export interface BrowserConsoleEntry {
-  level: "debug" | "info" | "warning" | "error";
-  message: string;
-  source?: string;
-  line?: number;
-  timestamp: string;
-}
-
-export interface BrowserToolEvent {
-  requestId: string;
-  conversationId: string;
-  cwd: string;
-  action: BrowserToolAction;
-  params: Record<string, unknown>;
-}
-
-export interface BrowserToolResult {
-  ok: boolean;
-  conversationId: string;
-  cwd: string;
-  target?: string;
-  resolvedUrl?: string;
-  loadState?: BrowserLoadState;
-  visible?: boolean;
-  message?: string;
-  error?: string;
-  updatedAt?: string;
-  diagnostics?: { console: BrowserConsoleEntry[] };
-  screenshot?: BrowserScreenshot;
-  screenshotError?: string;
-  /** Renderer-only capture hint, stripped before the result reaches the agent. */
-  captureRect?: BrowserCaptureRect;
-  dom?: string;
-  result?: unknown;
-  rows?: unknown[];
-}
-
-export interface BrowserToolResolution {
-  requestId: string;
-  result: BrowserToolResult;
-}
+export type {
+  BrowserToolAction, BrowserLoadState, BrowserCaptureRect, BrowserScreenshot, BrowserConsoleEntry,
+  BrowserToolEvent, BrowserToolResult, BrowserToolResolution, NativeBrowserTab, NativeBrowserPage,
+  NativeBrowserHistory, NativeBrowserState, NativeBrowserStateEvent, BrowserCaptureRect as NativeBrowserBounds
+} from "../../../electron/shared/browserToolProtocol";
 
 export interface CliPermissionOption {
   optionId: string;
@@ -710,7 +628,7 @@ export interface ProjectInput {
   primaryPath: string;
 }
 
-export type ConversationKind = "default" | "game" | "workflow" | "scheduled" | string;
+export type ConversationKind = "default" | "workflow" | "scheduled" | string;
 
 export interface Conversation {
   id: string;
@@ -802,6 +720,8 @@ export interface ListConversationsArgs {
   archived?: boolean;
   agentId?: string;
   limit?: number;
+  includeTodos?: boolean;
+  includeId?: string;
 }
 
 export interface AppendMessageInput {
@@ -1124,3 +1044,17 @@ export interface ConversationDigestChangedEvent {
   source: ConversationDigestSource;
   updatedAt: string;
 }
+
+export type {
+  DailyWorkBrief,
+  DailyWorkBriefChangedEvent,
+  DailyWorkBriefConfig,
+  DailyWorkBriefConfigState,
+  DailyWorkBriefItem,
+  DailyWorkBriefItemKind,
+  DailyWorkBriefMetrics,
+  DailyWorkBriefScope,
+  DailyWorkBriefSource,
+  DailyWorkBriefStatus,
+  DailyWorkBriefWarning
+} from "../../../electron/shared/dailyWorkBriefTypes";

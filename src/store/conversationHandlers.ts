@@ -1,4 +1,5 @@
 import i18next from "i18next";
+import { sessionTitleFromItems } from "../../electron/shared/conversationTitle";
 import type { CliEvent } from "@/services/cli/types";
 import type {
   CliStreamItem,
@@ -40,20 +41,6 @@ function sanitizeIncomingItems(items: CliStreamItem[]): CliStreamItem[] {
   return sanitizeStreamItems(items, (image) =>
     useImagePreviewStore.getState().register(image)
   );
-}
-
-function sessionTitleFromItems(items: CliStreamItem[]): string | undefined {
-  for (let i = items.length - 1; i >= 0; i -= 1) {
-    const item = items[i];
-    if (
-      item.kind === "session" &&
-      typeof item.title === "string" &&
-      item.title.trim().length > 0
-    ) {
-      return item.title.trim();
-    }
-  }
-  return undefined;
 }
 
 function applyConversationTitle(

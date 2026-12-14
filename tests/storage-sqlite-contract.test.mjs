@@ -68,7 +68,7 @@ test("memory and sqlite workflow repositories share create/get/update contracts"
     );
     CREATE TABLE delegation_events (
       id TEXT PRIMARY KEY, run_id TEXT, parent_event_id TEXT, agent_id TEXT, agent_name TEXT,
-      role_label TEXT, task_text TEXT, depth INTEGER, status TEXT, result_summary TEXT,
+      role_id TEXT, role_label TEXT, task_text TEXT, depth INTEGER, status TEXT, result_summary TEXT,
       result_json TEXT, can_write INTEGER, accepted_at TEXT, started_at TEXT, ended_at TEXT,
       verdict TEXT, verdict_summary TEXT
     );
@@ -184,7 +184,7 @@ test("sqlite insertDelegationEvent rethrows foreign key failures", async (t) => 
     );
     CREATE TABLE delegation_events (
       id TEXT PRIMARY KEY, run_id TEXT NOT NULL, parent_event_id TEXT, agent_id TEXT,
-      agent_name TEXT, role_label TEXT, task_text TEXT, depth INTEGER, status TEXT,
+      agent_name TEXT, role_id TEXT, role_label TEXT, task_text TEXT, depth INTEGER, status TEXT,
       result_summary TEXT, result_json TEXT, can_write INTEGER, accepted_at TEXT,
       started_at TEXT, ended_at TEXT, verdict TEXT, verdict_summary TEXT,
       FOREIGN KEY(run_id) REFERENCES workflow_runs(id) ON DELETE CASCADE
@@ -241,7 +241,7 @@ test("sqlite delegation reopen resets attempt start time and clears end time", a
     );
     CREATE TABLE delegation_events (
       id TEXT PRIMARY KEY, run_id TEXT NOT NULL, parent_event_id TEXT, agent_id TEXT,
-      agent_name TEXT, role_label TEXT, task_text TEXT, depth INTEGER, status TEXT,
+      agent_name TEXT, role_id TEXT, role_label TEXT, task_text TEXT, depth INTEGER, status TEXT,
       result_summary TEXT, result_json TEXT, can_write INTEGER, accepted_at TEXT,
       started_at TEXT, ended_at TEXT, verdict TEXT, verdict_summary TEXT
     );

@@ -212,14 +212,14 @@ export function createDelegationServiceHandlers(
     },
     async "delegation.resumeRun"(params) {
       const { runId } = body<{ runId: string }>(params);
-      await controller.hydrateDelegation(runId);
+      await controller.hydrateDelegation(runId, { refreshTeam: true });
       const ok = await runtime.resumeRun(runId);
       await controller.flush();
       return ok;
     },
     async "delegation.followUp"(params) {
       const { runId, prompt } = body<{ runId: string; prompt: string }>(params);
-      await controller.hydrateDelegation(runId);
+      await controller.hydrateDelegation(runId, { refreshTeam: true });
       void runtime.followUp(runId, prompt).finally(() => {
         void controller.flush();
       });

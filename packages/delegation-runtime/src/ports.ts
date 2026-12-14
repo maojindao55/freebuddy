@@ -20,6 +20,7 @@ export interface InsertDelegationEventInput {
   id?: string;
   runId: string;
   parentEventId: string | null;
+  roleId?: string;
   agentId: string;
   agentName: string;
   roleLabel: string;

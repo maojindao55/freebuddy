@@ -18,7 +18,7 @@ async function withDb(fn) {
   const { seedBuiltinSkills } = await import("../dist-electron/cli/skills.js");
   seedBuiltinSkills();
   try {
-    await fn();
+    await fn(db);
   } finally {
     setDbForTest(null);
     db.close();
@@ -83,6 +83,79 @@ test("follow-up uses edited team entry after deleting the old agent, including a
     assert.match(calls.at(-1).prompt, /Continue after restart/);
   });
 });
+
+const sharedRoster = [roster[0], { ...roster[1], agentId: roster[0].agentId }];
+for (const [scenario, initial, next, entry, target, legacy] of [
+  ["switch entry with shared agent", sharedRoster, sharedRoster, "r-rev", "r-impl"],
+  ["switch entry with distinct agents", roster, roster, "r-rev", "r-impl"],
+  ["switch entry on a legacy run", sharedRoster, sharedRoster, "r-rev", "r-impl", true],
+  ["rebind entry leaving a single role on the old agent", sharedRoster,
+    [{ ...roster[0], agentId: "replacement" }, sharedRoster[1]], "r-impl", "r-rev"]
+]) {
+  test(`followUp after team edit: ${scenario}`, async (t) => {
+    if (!bindingAvailable) { t.skip("better-sqlite3 unavailable"); return; }
+    await withDb(async (db) => {
+      const { DelegationRuntime } = await import("../dist-electron/cli/delegationRuntime.js");
+      const { dispatchDelegateAction } = await import("../dist-electron/cli/delegationDispatch.js");
+      const { insertDelegationTeam, updateDelegationTeam } = await import("../dist-electron/cli/delegationTeams.js");
+      const { listDelegationEvents } = await import("../dist-electron/cli/delegationRuns.js");
+      const teamSnapshot = { ...snap, roster: initial };
+      const teamId = "edited-team";
+      insertDelegationTeam({ id: teamId, name: "Team", enabled: true, source: "user", ...teamSnapshot });
+      const turns = [];
+      let attempt = false;
+      let offered, delegated, bounce;
+      const deps = {
+        resolveAgent: (id) => ({ adapter: "codex-acp", agentName: id }),
+        runAgent: async (args) => {
+          const binding = { ...args.delegation, token: "test", taskSessionId: args.sessionId };
+          turns.push(binding);
+          if (attempt && binding.depth === 0) {
+            attempt = false;
+            offered = await dispatchDelegateAction(binding, "list_teammates", {});
+            delegated = await dispatchDelegateAction(binding, "delegate", {
+              teammate_id: target, task: "Check the first scene"
+            });
+          } else if (binding.depth === 1) {
+            bounce = await dispatchDelegateAction(binding, "delegate", {
+              teammate_id: entry, task: "Polish the dialogue"
+            });
+          }
+          return { summary: "done", exitCode: 0, error: null };
+        }
+      };
+      const rt = new DelegationRuntime(deps);
+      const runId = await rt.start({ goal: "Produce a video", teamId, teamSnapshot });
+      if (legacy) db.prepare("UPDATE delegation_events SET role_id = NULL WHERE run_id = ?").run(runId);
+      const [original] = listDelegationEvents(runId);
+      assert.equal(original.roleId, legacy ? null : teamSnapshot.entryRoleId);
+      updateDelegationTeam(teamId, { roster: next, entryRoleId: entry });
+      attempt = true;
+      await rt.followUp(runId, "Continue");
+      assert.equal(delegated?.status, "pending", delegated?.result);
+      assert.deepEqual(offered.teammates.map((r) => r.id), [target]);
+      assert.equal(bounce?.status, "failed");
+      assert.match(bounce.result, /no ping-pong/);
+      assert.ok(bounce.result.includes(`target=${entry}`));
+      assert.ok(bounce.result.includes(`caller=${target}`));
+      assert.deepEqual(turns.map((turn) => turn.selfAgentId), ["r-impl", entry, target, entry]);
+
+      const currentId = turns[1].parentEventId;
+      assert.notEqual(currentId, original.id);
+      await new DelegationRuntime(deps).followUp(runId, "Summarize");
+      assert.equal(turns.at(-1).parentEventId, currentId);
+      const events = listDelegationEvents(runId);
+      assert.deepEqual(events.find((e) => e.id === original.id), original);
+      const root = events.find((e) => e.id === currentId);
+      assert.equal(root.roleId, entry);
+      assert.equal(root.agentId, next.find((r) => r.id === entry).agentId);
+      assert.equal(root.taskText, original.taskText);
+      const child = events.find((e) => e.id === delegated.request_id);
+      assert.equal(child.roleId, target);
+      assert.equal(child.parentEventId, root.id);
+    });
+  });
+}
 
 test("followUp after completed run parks on delegate and wakes with result", async (t) => {
   if (!bindingAvailable) { t.skip(); return; }
@@ -320,8 +393,11 @@ test("followUp during an initial park is queued without prematurely completing t
     const { getDelegationRun, listDelegationEvents } = await import(
       "../dist-electron/cli/delegationRuns.js"
     );
+    const { insertDelegationTeam, updateDelegationTeam } = await import("../dist-electron/cli/delegationTeams.js");
+    insertDelegationTeam({ id: "t", name: "Team", enabled: true, source: "user", ...snap });
 
     const entryPrompts = [];
+    const entryRoles = [];
     let releaseChild;
     const childGate = new Promise((resolve) => { releaseChild = resolve; });
     const rt = new DelegationRuntime({
@@ -334,6 +410,7 @@ test("followUp during an initial park is queued without prematurely completing t
       runAgent: async (args) => {
         if (args.delegation.depth === 0) {
           entryPrompts.push(args.prompt);
+          entryRoles.push(args.delegation.selfAgentId);
           if (entryPrompts.length === 1) {
             await dispatchDelegateAction(
               {
@@ -365,6 +442,7 @@ test("followUp during an initial park is queued without prematurely completing t
     const entryDrive = rt.runEntry(runId, "implement");
     await tick(30);
 
+    updateDelegationTeam("t", { entryRoleId: "r-rev" });
     await rt.followUp(runId, "also verify the release notes");
     assert.equal(entryPrompts.length, 1, "parked follow-up must not re-enter the entry agent");
     assert.equal(getDelegationRun(runId).status, "running");
@@ -380,5 +458,8 @@ test("followUp during an initial park is queued without prematurely completing t
     assert.match(entryPrompts[1], /review complete/);
     assert.match(entryPrompts[1], /also verify the release notes/);
     assert.equal(getDelegationRun(runId).status, "completed");
+    assert.deepEqual(entryRoles, ["r-impl", "r-impl"]);
+    await rt.followUp(runId, "Now summarize the changes");
+    assert.deepEqual(entryRoles, ["r-impl", "r-impl", "r-rev"]);
   });
 });

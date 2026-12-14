@@ -10,10 +10,7 @@ import type {
   DelegationRosterEntry
 } from "@freebuddy/protocol/delegation";
 import { effectiveDelegationRoleCanWrite } from "@freebuddy/protocol/delegation";
-import {
-  buildDelegateFollowUpTask,
-  buildDelegateTaskPrompt
-} from "@freebuddy/delegation-core";
+import { buildDelegateTaskPrompt } from "@freebuddy/delegation-core";
 import type { DelegationRuntimePorts } from "./ports.js";
 import { DelegationOrchestrator } from "./orchestrator.js";
 
@@ -185,6 +182,7 @@ export class DelegationRuntime {
     const rootEventId = this.ports.repository.insertEvent({
       runId,
       parentEventId: null,
+      roleId: entry.id,
       agentId: entry.agentId,
       agentName: entry.label,
       roleLabel: entry.label,
@@ -276,58 +274,26 @@ export class DelegationRuntime {
   }
 
   async followUp(runId: string, userPrompt: string): Promise<void> {
-    let ctx = this.contexts.get(runId) ?? this.loadContextFromRepo(runId);
+    const ctx = this.contexts.get(runId) ?? this.loadContextFromRepo(runId);
     if (!ctx) throw new Error("delegation run not found");
     this.killedRunIds.delete(runId);
     this.pausedRunIds.delete(runId);
-    const entry = ctx.roster.find((r) => r.id === ctx.entryRoleId) ?? ctx.roster[0];
-    if (!entry) throw new Error("team has no entry role");
-    const events = this.ports.repository.listEvents(runId);
-    let root = events.find((event) => event.depth === 0);
-    if (!root) {
-      const rootEventId = this.ports.repository.insertEvent({
-        runId,
-        parentEventId: null,
-        agentId: entry.agentId,
-        agentName: entry.label,
-        roleLabel: entry.label,
-        taskText: userPrompt,
-        depth: 0,
-        canWrite: effectiveDelegationRoleCanWrite(ctx.policy, entry),
-        status: "running"
-      });
-      root = this.ports.repository.getEvent(rootEventId);
+    const team = this.ports.getTeam(ctx.teamId);
+    if (team) {
+      ctx.roster = team.roster;
+      ctx.sharedInstructions = team.sharedInstructions;
+      ctx.policy = team.policy;
+      ctx.entryRoleId = team.entryRoleId;
+      ctx.orchestrator?.syncTeamSnapshot(team);
     }
-    if (!root) throw new Error("delegation root event missing");
-    ctx.rootEventId = root.id;
     const orch = this.ensureOrchestrator(ctx);
-    const followUpTask = buildDelegateFollowUpTask(
-      root.taskText,
-      userPrompt,
-      root.status
-    );
-    this.ports.repository.transitionEvent(root.id, "running", null, { allowReopen: true });
-    const prompt = buildDelegateTaskPrompt(
-      followUpTask,
-      ctx.roster,
-      entry.id,
-      0,
-      ctx.policy.maxDepth,
-      {
-        sharedInstructions: ctx.sharedInstructions,
-        roleInstructions: entry.instructions,
-        selfLabel: entry.label
-      }
-    );
-    const result = await orch.followUp({
-      entryNodeId: root.id,
-      entry,
-      prompt
-    });
+    const followUp = orch.prepareFollowUp(userPrompt);
+    ctx.rootEventId = followUp.entryNodeId;
+    const result = await orch.followUp(followUp);
     if (result.parked) return;
     if (this.killedRunIds.has(runId)) return;
     const status: DelegationEventStatus = result.error ? "failed" : "done";
-    this.ports.repository.updateEvent(root.id, {
+    this.ports.repository.updateEvent(followUp.entryNodeId, {
       status,
       resultSummary: result.error ?? result.summary
     });

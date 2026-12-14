@@ -1,11 +1,15 @@
 import type { DelegationEvent } from "@freebuddy/protocol/delegation";
+import { effectiveDelegationRoleCanWrite } from "@freebuddy/protocol/delegation";
 import {
+  buildDelegateFollowUpTask,
+  buildDelegateTaskPrompt,
   buildDelegateWakePrompt,
   createInitialBusState,
   ensureChildNode,
   markChildTurning,
   reduce,
-  resolveEffectiveWakeVerdict
+  resolveEffectiveWakeVerdict,
+  rosterIdForEvent
 } from "@freebuddy/delegation-core";
 import type { DelegationRosterEntry, DelegationPolicy } from "@freebuddy/protocol/delegation";
 import type { BusEffect, BusState, DelegateWakeInfo } from "@freebuddy/delegation-core";
@@ -231,12 +235,9 @@ export class DelegationOrchestrator {
         reason: "missing_state", hasNode: Boolean(node), hasParent: Boolean(parent), hasChild: Boolean(child) });
       return;
     }
+    const roleId = rosterIdForEvent(parent, this.opts.roster);
     const role =
-      this.opts.roster.find(
-        (candidate) =>
-          candidate.agentId === parent.agentId && candidate.label === parent.roleLabel
-      ) ??
-      this.opts.roster.find((candidate) => candidate.agentId === parent.agentId) ??
+      this.opts.roster.find((candidate) => candidate.id === roleId) ??
       this.opts.roster.find((candidate) => candidate.id === this.opts.entryRoleId) ??
       this.opts.roster[0];
     if (!role) {
@@ -579,19 +580,63 @@ export class DelegationOrchestrator {
     return { summary: lastSummary, error: lastError };
   }
 
+  isEntryWaiting(): boolean {
+    const id = this.bus?.entryNodeId;
+    return !!id && this.bus?.nodes[id]?.status === "parked" &&
+      this.opts.repository.listPendingChildEvents(this.opts.runId, id).length > 0;
+  }
+
+  /** Keep the conversation and task, but never attach a new entry to the old role's tree. */
+  prepareFollowUp(userPrompt: string) {
+    const { repository, runId, roster, entryRoleId, policy, sharedInstructions } = this.opts;
+    const entry = roster.find((r) => r.id === entryRoleId) ?? roster[0];
+    if (!entry) throw new Error("team has no entry role");
+    if (this.isEntryWaiting()) {
+      // The parked turn will resume as its original role. Queue just the user's text.
+      return { entryNodeId: this.bus!.entryNodeId, entry, prompt: userPrompt };
+    }
+
+    const previous = this.bus
+      ? repository.getEvent(this.bus.entryNodeId)
+      : repository.listEvents(runId).filter((event) => event.depth === 0).at(-1);
+    const taskText = previous?.taskText ?? userPrompt;
+    const task = buildDelegateFollowUpTask(taskText, userPrompt, previous?.status);
+    let entryNodeId: string;
+    if (previous && previous.roleId === entry.id &&
+        previous.agentId === entry.agentId && previous.roleLabel === entry.label) {
+      entryNodeId = previous.id;
+      repository.transitionEvent(entryNodeId, "running", null, { allowReopen: true });
+    } else {
+      entryNodeId = repository.insertEvent({
+        runId,
+        parentEventId: null,
+        roleId: entry.id,
+        agentId: entry.agentId,
+        agentName: entry.label,
+        roleLabel: entry.label,
+        taskText,
+        depth: 0,
+        canWrite: effectiveDelegationRoleCanWrite(policy, entry),
+        status: "running"
+      });
+    }
+    const prompt = buildDelegateTaskPrompt(task, roster, entry.id, 0, policy.maxDepth, {
+      sharedInstructions,
+      roleInstructions: entry.instructions,
+      selfLabel: entry.label
+    });
+    return { entryNodeId, entry, prompt };
+  }
+
   async followUp(opts: {
     entryNodeId: string;
     entry: DelegationRosterEntry;
     prompt: string;
   }): Promise<OrchestratorTurnResult> {
-    if (!this.bus) {
+    if (this.bus?.entryNodeId !== opts.entryNodeId) {
       this.bindEntry(opts.entryNodeId);
     }
-    const entry = this.bus!.nodes[opts.entryNodeId];
-    if (
-      entry?.status === "parked" &&
-      this.opts.repository.listPendingChildEvents(this.opts.runId, opts.entryNodeId).length > 0
-    ) {
+    if (this.isEntryWaiting()) {
       this.queueFollowUp(opts.entryNodeId, opts.prompt);
       return { summary: "follow-up queued while delegates are running", error: null, parked: true };
     }

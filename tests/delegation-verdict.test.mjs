@@ -96,7 +96,7 @@ test("submit_verdict writes and check_delegate_result returns it", async (t) => 
   });
 });
 
-test("migrate adds verdict columns to legacy delegation_events", async (t) => {
+test("migrate adds role id and verdict columns to legacy delegation_events", async (t) => {
   if (!bindingAvailable) { t.skip("better-sqlite3 unavailable"); return; }
   const db = new Database(":memory:");
   db.pragma("foreign_keys = ON");
@@ -123,6 +123,7 @@ test("migrate adds verdict columns to legacy delegation_events", async (t) => {
   `);
   migrate(db);
   const cols = db.prepare("PRAGMA table_info(delegation_events)").all().map((c) => c.name);
+  assert.ok(cols.includes("role_id"), "role_id column missing after legacy migrate");
   assert.ok(cols.includes("verdict"), "verdict column missing after legacy migrate");
   assert.ok(cols.includes("verdict_summary"), "verdict_summary column missing after legacy migrate");
 

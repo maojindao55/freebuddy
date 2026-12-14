@@ -185,6 +185,8 @@ export interface DelegationEvent {
   id: string;
   runId: string;
   parentEventId: string | null;
+  /** Stable roster identity. Older events only recorded agentId and roleLabel. */
+  roleId?: string | null;
   agentId: string;
   agentName: string;
   roleLabel: string;

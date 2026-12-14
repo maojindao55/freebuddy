@@ -1088,6 +1088,7 @@ export function migrate(db: DB) {
       id TEXT PRIMARY KEY,
       run_id TEXT NOT NULL,
       parent_event_id TEXT,
+      role_id TEXT,
       agent_id TEXT,
       agent_name TEXT,
       role_label TEXT,
@@ -1111,6 +1112,9 @@ export function migrate(db: DB) {
   const delegationEventCols = db
     .prepare("PRAGMA table_info(delegation_events)")
     .all() as Array<{ name: string }>;
+  if (!delegationEventCols.some((c) => c.name === "role_id")) {
+    db.exec("ALTER TABLE delegation_events ADD COLUMN role_id TEXT");
+  }
   if (!delegationEventCols.some((c) => c.name === "verdict")) {
     db.exec("ALTER TABLE delegation_events ADD COLUMN verdict TEXT");
   }

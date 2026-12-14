@@ -52,6 +52,20 @@ async function load() {
   return import("../packages/delegation-core/dist/index.js");
 }
 
+test("event identity survives role edits and legacy events require a unique exact match", async () => {
+  const { rosterIdForEvent } = await load();
+  const saved = event({ roleId: "role-coord" });
+  const edited = [
+    { ...roster[0], label: "New name", agentId: "other-agent" },
+    { ...roster[1], label: roster[0].label }
+  ];
+  assert.equal(rosterIdForEvent(saved, edited), "role-coord");
+  assert.equal(rosterIdForEvent(saved, [edited[1]]), undefined);
+  assert.equal(rosterIdForEvent(event({ roleId: null }), roster), "role-coord");
+  assert.equal(rosterIdForEvent(event({}), [roster[1]]), undefined);
+  assert.equal(rosterIdForEvent(event({}), [roster[0], edited[1]]), undefined);
+});
+
 test("shared CLI adapter: only the running child role is live, not sibling roles", async () => {
   const { resolveActiveDelegationRoleId, eventsForRosterRole } = await load();
   const events = [

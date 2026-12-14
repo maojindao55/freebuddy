@@ -2370,6 +2370,9 @@
   "browser": {
     "title": "Built-in Browser",
     "tabOverview": "Overview",
+    "tabs": "Browser tabs",
+    "newTab": "New tab",
+    "closeTab": "Close {{title}}",
     "tabBrowser": "Browser",
     "tabPreview": "Browser",
     "previewBadge": "Page ready",

@@ -7,6 +7,9 @@ import type { FeedItem } from "@/services/feed/types";
 import { cliClient } from "@/services/cli/client";
 import { useConversationStore } from "@/store/conversationStore";
 import {
+  browserTab,
+  nativePage,
+  type BrowserEntry,
   remoteBrowserOrigin,
   splitAbsoluteLocalFile,
   useBrowserStore
@@ -17,7 +20,7 @@ import {
   clipFeedTitle,
   isFeedInterpretConversation
 } from "../Feeds/feedInterpretation";
-import { BrowserToolbar, type BrowserViewport } from "./BrowserToolbar";
+import { BrowserTabs, BrowserToolbar, type BrowserViewport } from "./BrowserToolbar";
 import { MarkdownText } from "../CLI/StreamItem";
 
 const EMPTY_MESSAGES: ConversationMessage[] = [];
@@ -218,6 +221,76 @@ function extractLastFileEditPath(
 }
 
 export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => void; visible?: boolean }) {
+  const activeId = useConversationStore(state => state.activeId);
+  const cwd = useConversationStore(state => state.conversations.find(c => c.id === state.activeId)?.cwd);
+  const session = useBrowserStore(state => activeId ? state.byConv[activeId] : undefined);
+  const liveItems = useConversationStore(state => state.activeId ? state.live[state.activeId]?.items : undefined);
+  const messages = useConversationStore(state =>
+    state.activeId ? state.messages[state.activeId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES
+  );
+  const lastEditPath = useMemo(() => extractLastFileEditPath(liveItems, messages), [liveItems, messages]);
+
+  useEffect(() => {
+    if (activeId) void useBrowserStore.getState().ensureFor(activeId, cwd);
+  }, [activeId, cwd]);
+
+  useEffect(() => {
+    if (!activeId || !lastEditPath) return;
+    const ext = lastEditPath.split(".").pop()?.toLowerCase();
+    useBrowserStore.getState().scheduleReload(activeId, ext === "css" || ext === "html" || ext === "htm" ? 120 : 450);
+  }, [activeId, lastEditPath]);
+
+  const entry = browserTab(session);
+  // Local dev servers and HTML files use iframes. Keep a small, separate
+  // cache while this conversation's panel is mounted so form edits survive
+  // a quick tab switch. Never mount every tab from a saved session.
+  const [localTabs, setLocalTabs] = useState<string[]>([]);
+  const localId = visible && entry?.url && !remoteBrowserOrigin(entry.manualEntry) &&
+    (/^https?:/i.test(entry.url) || /\.html?(?:[?#]|$)/i.test(entry.manualEntry ?? ""))
+    ? entry.tabId : undefined;
+  useEffect(() => {
+    if (!localId) return;
+    setLocalTabs(ids => [...ids.filter(id => id !== localId), localId].slice(-4));
+  }, [localId]);
+  const expireLocalTab = useCallback((tabId: string) => {
+    setLocalTabs(ids => ids.filter(id => id !== tabId));
+  }, []);
+
+  if (!activeId || !entry || !session) return null;
+  return (
+    <div className="browser-canvas draft-canvas">
+      <BrowserTabs conversationId={activeId} />
+      {session.tabs.map(item => {
+        const selected = item.tabId === entry.tabId;
+        const cached = localTabs.includes(item.tabId) && !remoteBrowserOrigin(item.manualEntry);
+        if (!(selected && visible) && !cached) return null;
+        return (
+          <div key={item.tabId} className="browser-tab-panel" data-tab-id={item.tabId}
+            role="tabpanel" hidden={!selected || !visible}>
+            <BrowserPage activeId={activeId} entry={item} cwd={cwd} messages={messages}
+              visible={selected && visible} onClose={onClose} onExpire={expireLocalTab} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function BrowserPage({ activeId, entry, cwd, messages, visible, onClose, onExpire }: {
+  activeId: string;
+  entry: BrowserEntry;
+  cwd?: string;
+  messages: ConversationMessage[];
+  visible: boolean;
+  onClose?: () => void;
+  onExpire: (tabId: string) => void;
+}) {
+  useEffect(() => {
+    if (visible) return;
+    const timer = window.setTimeout(() => onExpire(entry.tabId), 10 * 60_000);
+    return () => window.clearTimeout(timer);
+  }, [visible, entry.tabId, onExpire]);
+
   const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -233,7 +306,6 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const nativeHostRef = useRef<HTMLDivElement | null>(null);
-  const lastNativeTarget = useRef<{ conversationId: string | undefined; target: string } | null>(null);
   const [nativeBrowserState, setNativeBrowserState] = useState<NativeBrowserState>(
     EMPTY_NATIVE_BROWSER_STATE
   );
@@ -252,27 +324,13 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
     observer.observe(bodyRef.current);
     return () => observer.disconnect();
   }, []);
-  const activeId = useConversationStore((s) => s.activeId);
-  const conversations = useConversationStore((s) => s.conversations);
-  const cwd = useConversationStore((s) => {
-    const conv = s.conversations.find((c) => c.id === s.activeId);
-    return conv?.cwd;
-  });
-  const liveItems = useConversationStore((s) =>
-    s.activeId ? s.live[s.activeId]?.items : undefined
-  );
-  const messages = useConversationStore((s) =>
-    s.activeId ? s.messages[s.activeId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES
-  );
+  const active = useConversationStore(state => state.conversations.find(conv => conv.id === activeId));
+  const tab = useMemo(() => ({ conversationId: activeId, tabId: entry.tabId }), [activeId, entry.tabId]);
   const members = useConversationStore((s) => s.members);
   const newConversation = useConversationStore((s) => s.newConversation);
   const sendMessage = useConversationStore((s) => s.sendMessage);
   const feedItems = useFeedStore((s) => s.items);
   const markInterpreted = useFeedStore((s) => s.markInterpreted);
-  const entry = useBrowserStore((s) =>
-    activeId ? s.byConv[activeId] : undefined
-  );
-  const active = conversations.find((conv) => conv.id === activeId);
   const hasEntry = Boolean(entry?.url);
   const isMarkdown = isMarkdownTarget(entry?.manualEntry, entry?.url);
   const isImage = isImageBrowserTarget(entry?.manualEntry, entry?.url);
@@ -303,119 +361,72 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
     : Boolean(entry && entry.history && entry.historyIndex < entry.history.length - 1);
 
   useEffect(() => {
-    if (!activeId) return;
-    void useBrowserStore.getState().ensureFor(activeId, cwd);
-  }, [activeId, cwd]);
-
-  const lastEditPath = useMemo(
-    () => extractLastFileEditPath(liveItems, messages),
-    [liveItems, messages]
-  );
-
-  useEffect(() => {
-    if (!activeId || !lastEditPath) return;
-    const ext = lastEditPath.split(".").pop()?.toLowerCase();
-    const delay = ext === "css" || ext === "html" || ext === "htm" ? 120 : 450;
-    useBrowserStore.getState().scheduleReload(activeId, delay);
-  }, [activeId, lastEditPath]);
-
-  useEffect(() => {
     if (!entry?.url) return;
     setIsLoading(true);
     setError(null);
     setMarkdown(null);
     setDocumentText(null);
-    if (activeId) {
-      useBrowserStore.getState().setLoadState(activeId, "loading");
-    }
-  }, [activeId, entry?.url]);
+    useBrowserStore.getState().setLoadState(activeId, "loading", undefined, entry.tabId);
+  }, [activeId, entry.tabId, entry?.url]);
 
   useEffect(() => {
     if (!activeId || !entry?.url || !isExternalOnly) return;
     setIsLoading(false);
-    useBrowserStore.getState().setLoadState(activeId, "ready");
+    useBrowserStore.getState().setLoadState(activeId, "ready", undefined, entry.tabId);
   }, [activeId, entry?.url, isExternalOnly]);
 
   useEffect(() => {
-    if (!nativeBrowserAvailable) return;
-    return cliClient.onNativeBrowserState((state) => {
-      // Events arrive for every conversation view in this window; only the
-      // active conversation's view is the one being displayed here.
-      if (activeId && state.conversationId !== activeId) return;
+    if (!visible || !isNativeRemote) return;
+    const target = tab;
+    const navigationId = entry.reloadNonce;
+    const off = cliClient.onNativeBrowserState(state => {
+      if (state.conversationId !== activeId || state.tabId !== target.tabId || state.navigationId !== navigationId) return;
       setNativeBrowserState(state);
-      if (!activeId || !isNativeRemote) return;
-      if (state.url) {
-        useBrowserStore.getState().setNativeBrowserUrl(activeId, state.url);
-      }
       setIsLoading(state.isLoading);
-      useBrowserStore
-        .getState()
-        .setLoadState(activeId, state.isLoading ? "loading" : "ready");
     });
-  }, [activeId, isNativeRemote, nativeBrowserAvailable]);
-
-  useEffect(() => {
-    if (!visible || !nativeBrowserAvailable || !isNativeRemote || !entry?.manualEntry || !activeId) {
-      if (nativeBrowserAvailable && activeId) void cliClient.hideNativeBrowser(activeId);
-      setNativeBrowserState(EMPTY_NATIVE_BROWSER_STATE);
-      return;
-    }
 
     let cancelled = false;
-    const syncNativeBrowser = async (navigate: boolean) => {
+    let shown = false;
+    const syncNativeBrowser = async () => {
       const host = nativeHostRef.current;
       if (!host || cancelled) return;
       const rect = host.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) return;
-      const bounds = {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height
-      };
+      const bounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
       try {
-        const previous = lastNativeTarget.current;
-        const resumeUrl = activeId && previous?.conversationId === activeId && previous.target === entry.manualEntry
-          ? useBrowserStore.getState().nativeUrls[activeId]
-          : undefined;
-        if (navigate) lastNativeTarget.current = { conversationId: activeId, target: entry.manualEntry! };
-        const state = navigate
-          ? await cliClient.showNativeBrowser(activeId, resumeUrl || entry.manualEntry!, bounds)
-          : await cliClient.setNativeBrowserBounds(activeId, bounds);
-        if (!cancelled) {
-          setNativeBrowserState(state);
-          if (activeId && state.url) {
-            useBrowserStore.getState().setNativeBrowserUrl(activeId, state.url);
-          }
-          setIsLoading(state.isLoading);
+        if (shown) {
+          await cliClient.setNativeBrowserBounds(target, bounds);
+          return;
         }
+        const current = browserTab(useBrowserStore.getState().byConv[activeId], target.tabId);
+        if (!current || current.reloadNonce !== navigationId) return;
+        shown = true;
+        const state = await cliClient.showNativeBrowser(target, nativePage(current), bounds);
+        if (cancelled) return;
+        setNativeBrowserState(state);
+        setIsLoading(state.isLoading);
       } catch (nativeError) {
         if (cancelled) return;
-        void cliClient.hideNativeBrowser(activeId);
-        setError((nativeError as Error)?.message || t("browser.loadError"));
         setIsLoading(false);
-        if (activeId) {
-          useBrowserStore
-            .getState()
-            .setLoadState(activeId, "error", t("browser.loadError"));
-        }
+        const message = (nativeError as Error)?.message || t("browser.loadError");
+        setError(message);
+        useBrowserStore.getState().setLoadState(activeId, "error", message, target.tabId);
       }
     };
 
-    const frame = window.requestAnimationFrame(() => void syncNativeBrowser(true));
-    const observer = new ResizeObserver(() => void syncNativeBrowser(false));
+    const frame = window.requestAnimationFrame(syncNativeBrowser);
+    const observer = new ResizeObserver(syncNativeBrowser);
     if (nativeHostRef.current) observer.observe(nativeHostRef.current);
-    const onWindowResize = () => void syncNativeBrowser(false);
-    window.addEventListener("resize", onWindowResize);
-
+    window.addEventListener("resize", syncNativeBrowser);
     return () => {
       cancelled = true;
+      off();
       window.cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", onWindowResize);
-      if (activeId) void cliClient.hideNativeBrowser(activeId);
+      window.removeEventListener("resize", syncNativeBrowser);
+      if (shown) void cliClient.hideNativeBrowser(target);
     };
-  }, [activeId, entry?.manualEntry, isNativeRemote, nativeBrowserAvailable, t, visible]);
+  }, [activeId, tab, entry.reloadNonce, isNativeRemote, t, visible]);
 
   useEffect(() => {
     if (!activeId || !entry?.url || (!isMarkdown && !isDocument)) return;
@@ -440,7 +451,7 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
           setMarkdown(null);
         }
         setIsLoading(false);
-        useBrowserStore.getState().setLoadState(activeId, "ready");
+        useBrowserStore.getState().setLoadState(activeId, "ready", undefined, entry.tabId);
       })
       .catch(() => {
         if (cancelled) return;
@@ -450,7 +461,7 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
         setError(t("browser.loadError"));
         useBrowserStore
           .getState()
-          .setLoadState(activeId, "error", t("browser.loadError"));
+          .setLoadState(activeId, "error", t("browser.loadError"), entry.tabId);
       });
     return () => {
       cancelled = true;
@@ -533,10 +544,10 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
   };
 
   return (
-    <div className="browser-canvas draft-canvas">
-      <BrowserToolbar
-        url={isNativeRemote ? nativeBrowserState.url || entry?.manualEntry : entry?.url}
-        target={isNativeRemote ? nativeBrowserState.url || entry?.manualEntry : entry?.manualEntry}
+    <>
+      {visible && <BrowserToolbar
+        url={isNativeRemote ? entry.nativeUrl || entry?.manualEntry : entry?.url}
+        target={isNativeRemote ? entry.nativeUrl || entry?.manualEntry : entry?.manualEntry}
         viewport={viewport}
         zoom={zoom}
         showViewport={!isNativeRemote && !isImage && !isDocument && !isMarkdown && !isPdf}
@@ -546,25 +557,25 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
         isLoading={isNativeRemote ? nativeBrowserState.isLoading : isLoading}
         feedItem={currentFeedItem}
         feedActionBusy={feedActionId === currentFeedItem?.id}
-        onNavigate={(target) => activeId && useBrowserStore.getState().navigate(activeId, target)}
+        onNavigate={target => useBrowserStore.getState().navigate(activeId, target, entry.tabId)}
         onGoBack={() => {
-          if (isNativeRemote && activeId) void cliClient.goBackNativeBrowser(activeId);
-          else if (activeId) useBrowserStore.getState().goBack(activeId);
+          if (isNativeRemote) void cliClient.goBackNativeBrowser(tab);
+          else useBrowserStore.getState().goBack(activeId);
         }}
         onGoForward={() => {
-          if (isNativeRemote && activeId) void cliClient.goForwardNativeBrowser(activeId);
-          else if (activeId) useBrowserStore.getState().goForward(activeId);
+          if (isNativeRemote) void cliClient.goForwardNativeBrowser(tab);
+          else useBrowserStore.getState().goForward(activeId);
         }}
         onReload={() => {
-          if (isNativeRemote && activeId) void cliClient.reloadNativeBrowser(activeId);
-          else if (activeId) useBrowserStore.getState().reload(activeId);
+          if (isNativeRemote) void cliClient.reloadNativeBrowser(tab);
+          else useBrowserStore.getState().reload(activeId);
         }}
         onViewportChange={setViewport}
         onZoomChange={setZoom}
         onInterpretFeedItem={handleInterpretFeedItem}
         onMarkFeedItemRead={handleMarkFeedItemRead}
         onClose={onClose}
-      />
+      />}
 
       <div className="browser-body draft-body" ref={bodyRef}>
         {!hasEntry || !entry ? (
@@ -639,12 +650,12 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
                 className="browser-image draft-image"
                 onLoad={() => {
                   setIsLoading(false);
-                  if (activeId) useBrowserStore.getState().setLoadState(activeId, "ready");
+                  useBrowserStore.getState().setLoadState(activeId, "ready", undefined, entry.tabId);
                 }}
                 onError={() => {
                   setIsLoading(false);
                   setError(t("browser.loadError"));
-                  if (activeId) useBrowserStore.getState().setLoadState(activeId, "error", "Image load error");
+                  useBrowserStore.getState().setLoadState(activeId, "error", "Image load error", entry.tabId);
                 }}
               />
             </div>
@@ -658,12 +669,12 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
               title={entry.manualEntry || "PDF preview"}
               onLoad={() => {
                 setIsLoading(false);
-                if (activeId) useBrowserStore.getState().setLoadState(activeId, "ready");
+                useBrowserStore.getState().setLoadState(activeId, "ready", undefined, entry.tabId);
               }}
               onError={() => {
                 setIsLoading(false);
                 setError(t("browser.loadError"));
-                if (activeId) useBrowserStore.getState().setLoadState(activeId, "error", "PDF load error");
+                useBrowserStore.getState().setLoadState(activeId, "error", "PDF load error", entry.tabId);
               }}
             />
           </div>
@@ -701,12 +712,12 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
                 style={{ width: "100%", height: "100%", border: 0 }}
                 onLoad={() => {
                   setIsLoading(false);
-                  if (activeId) useBrowserStore.getState().setLoadState(activeId, "ready");
+                  useBrowserStore.getState().setLoadState(activeId, "ready", undefined, entry.tabId);
                 }}
                 onError={() => {
                   setIsLoading(false);
                   setError(t("browser.loadError"));
-                  if (activeId) useBrowserStore.getState().setLoadState(activeId, "error", "Frame load error");
+                  useBrowserStore.getState().setLoadState(activeId, "error", "Frame load error", entry.tabId);
                 }}
               />
             </div>
@@ -716,7 +727,7 @@ export function BrowserCanvas({ onClose, visible = true }: { onClose?: () => voi
         {isLoading && <div className="browser-loading-bar draft-loading-bar" />}
         {error && <div className="browser-error-banner draft-error">{error}</div>}
       </div>
-    </div>
+    </>
   );
 }
 

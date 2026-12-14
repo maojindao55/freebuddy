@@ -16,7 +16,7 @@ const sampleUrl = new URL("/tests/fixtures/file-diff-browser.html", location.hre
 const bridge = window.freebuddy!.cli!;
 window.freebuddy!.cli = new Proxy(bridge, { get: (target, prop) => prop === "showNativeBrowser" ? undefined : target[prop] });
 useDetailLayoutStore.setState({ loaded: true, activeTab: "overview", detailCollapsed: true, previewWidth: 680 });
-useBrowserStore.setState({ ensureFor: async () => {} });
+
 
 function LayoutPreview() {
   const [simulatedWidth, setSimulatedWidth] = useState<number>();
@@ -45,10 +45,7 @@ function LayoutPreview() {
   const visibleWidth = resolveDetailWidth(viewportWidth, detailWidth, sidebarCollapsed, !detailCollapsed);
   const openBrowser = () => {
     if (!activeId) return;
-    useBrowserStore.setState(state => ({ byConv: { ...state.byConv, [activeId]: {
-      cwd: "", manualEntry: sampleUrl, url: sampleUrl, history: [sampleUrl], historyIndex: 0,
-      ready: true, reloadNonce: 0, loadState: "idle", updatedAt: new Date().toISOString()
-    } } }));
+    useBrowserStore.getState().navigate(activeId, sampleUrl);
     useDetailLayoutStore.setState({ activeTab: "preview", detailCollapsed: false });
   };
   return <div style={{ height: "100vh", background: "var(--fb-home-bg-secondary)", display: "flex", flexDirection: "column" }}>

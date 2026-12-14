@@ -195,7 +195,9 @@ import {
   hideNativeBrowserView,
   navigateNativeBrowserView,
   reloadNativeBrowserView,
-  requireConversationId,
+  requireBrowserTab,
+  closeNativeBrowserView,
+  closeConversationBrowserViews,
   runNativeBrowserTool,
   setNativeBrowserViewBounds,
   showNativeBrowserView,
@@ -248,7 +250,7 @@ import {
 } from "./skillMarket.js";
 import type { SkillMarketProviderId } from "./skillTypes.js";
 import { resolveBrowserToolRequest } from "../browserToolService.js";
-import type { BrowserToolResolution } from "../shared/browserToolProtocol.js";
+import type { BrowserToolResolution, NativeBrowserPage } from "../shared/browserToolProtocol.js";
 import {
   logoutAcpAgent,
   probeAcpAuthentication,
@@ -1385,62 +1387,64 @@ export function registerCliIpc() {
         : ensureAgentGuides(input?.cwd ?? "", input?.options)
   );
 
-  // Every native browser call names its conversation first, so the service can
-  // keep one view per conversation and never touch another conversation's page.
   registerHandler(
     "cli:showNativeBrowser",
     (
       event,
-      conversationId: unknown,
-      args: { url?: unknown; bounds?: NativeBrowserViewBounds } | undefined
+      tab: unknown,
+      args: (NativeBrowserPage & { bounds?: NativeBrowserViewBounds }) | undefined
     ) => {
       const win = requireSenderWindow(event);
-      const conv = requireConversationId(conversationId);
-      if (typeof args?.url !== "string" || !args.bounds) {
-        throw new Error("url and bounds are required");
+      const target = requireBrowserTab(tab);
+      if (typeof args?.url !== "string") {
+        throw new Error("url is required");
       }
-      return showNativeBrowserView(win, conv, { url: args.url, bounds: args.bounds });
+      return showNativeBrowserView(win, target, args);
     }
   );
   registerHandler(
     "cli:setNativeBrowserBounds",
-    (event, conversationId: unknown, bounds: NativeBrowserViewBounds) => {
+    (event, tab: unknown, bounds: NativeBrowserViewBounds) => {
       const win = requireSenderWindow(event);
-      return setNativeBrowserViewBounds(win, requireConversationId(conversationId), bounds);
+      return setNativeBrowserViewBounds(win, requireBrowserTab(tab), bounds);
     }
   );
-  registerHandler("cli:hideNativeBrowser", (event, conversationId: unknown) =>
-    hideNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  registerHandler("cli:closeNativeBrowser", (event, tab: unknown) =>
+    closeNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
   );
-  registerHandler("cli:navigateNativeBrowser", (event, conversationId: unknown, url: string) =>
+  registerHandler("cli:hideNativeBrowser", (event, tab: unknown) =>
+    hideNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
+  );
+  registerHandler("cli:navigateNativeBrowser", (event, tab: unknown, url: string) =>
     navigateNativeBrowserView(
       requireSenderWindow(event),
-      requireConversationId(conversationId),
+      requireBrowserTab(tab),
       url
     )
   );
-  registerHandler("cli:goBackNativeBrowser", (event, conversationId: unknown) =>
-    goBackNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  registerHandler("cli:goBackNativeBrowser", (event, tab: unknown) =>
+    goBackNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
   );
-  registerHandler("cli:goForwardNativeBrowser", (event, conversationId: unknown) =>
-    goForwardNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  registerHandler("cli:goForwardNativeBrowser", (event, tab: unknown) =>
+    goForwardNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
   );
-  registerHandler("cli:reloadNativeBrowser", (event, conversationId: unknown) =>
-    reloadNativeBrowserView(requireSenderWindow(event), requireConversationId(conversationId))
+  registerHandler("cli:reloadNativeBrowser", (event, tab: unknown) =>
+    reloadNativeBrowserView(requireSenderWindow(event), requireBrowserTab(tab))
   );
   registerHandler(
     "cli:runNativeBrowserTool",
     (
       event,
-      conversationId: unknown,
-      input: { action?: unknown; params?: Record<string, unknown> } | undefined
+      tab: unknown,
+      input: { page?: NativeBrowserPage; action?: unknown; params?: Record<string, unknown> } | undefined
     ) => {
       const win = requireSenderWindow(event);
-      const conv = requireConversationId(conversationId);
+      const target = requireBrowserTab(tab);
       if (typeof input?.action !== "string") {
         throw new Error("native browser action is required");
       }
-      return runNativeBrowserTool(win, conv, {
+      return runNativeBrowserTool(win, target, {
+        page: input.page,
         action: input.action as Parameters<typeof runNativeBrowserTool>[2]["action"],
         params:
           input.params && typeof input.params === "object" && !Array.isArray(input.params)
@@ -1449,8 +1453,8 @@ export function registerCliIpc() {
       });
     }
   );
-  registerHandler("cli:getNativeBrowserState", (event, conversationId: unknown) =>
-    getNativeBrowserViewState(requireSenderWindow(event), requireConversationId(conversationId))
+  registerHandler("cli:getNativeBrowserState", (event, tab: unknown) =>
+    getNativeBrowserViewState(requireSenderWindow(event), requireBrowserTab(tab))
   );
 
   // ---- Projects ----------------------------------------------------------
@@ -1974,6 +1978,7 @@ export function registerCliIpc() {
     if (!requireOwnedConversation(id)) return;
     const transcriptPath = getHandoffBriefByTarget(id)?.transcript?.path;
     deleteConversation(id);
+    closeConversationBrowserViews(id);
     deleteHandoffTranscriptSnapshot(getDataDir(), transcriptPath);
     for (const orphanPath of deleteUnreferencedConversationContextSnapshots()) {
       deleteHandoffTranscriptSnapshot(getDataDir(), orphanPath);

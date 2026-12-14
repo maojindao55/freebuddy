@@ -26,6 +26,7 @@ interface BrowserToolBinding {
   conversationId?: string;
   cwd?: string;
   webContents?: WebContents;
+  tabId?: string;
   suspended?: boolean;
   epoch?: number;
 }
@@ -47,6 +48,7 @@ const observedWebContents = new Set<number>();
 
 function isBrowserToolAction(value: unknown): value is BrowserToolAction {
   return [
+    "tabs",
     "navigate",
     "inspect",
     "screenshot",
@@ -208,6 +210,11 @@ async function dispatchBrowserToolRequest(
     if (action === "navigate" || action === "show" || action === "open") {
       consoleEntriesByWebContents.set(binding.webContents.id, []);
     }
+    // Bind follow-up calls to the task's tab, never to a later UI selection.
+    const pin = action !== "tabs" && action !== "report";
+    if (pin && params.tabId === undefined && params.newTab !== true && binding.tabId) {
+      params = { ...params, tabId: binding.tabId };
+    }
     const requestId = randomUUID();
     const event: BrowserToolEvent = {
       requestId,
@@ -242,9 +249,15 @@ async function dispatchBrowserToolRequest(
         reject(new Error("FreeBuddy renderer is not available."));
       }
     });
+    if (pin && rendererResult.tabId && rendererResult.ok) {
+      binding.tabId = rendererResult.tabId;
+    }
     return enrichBrowserToolResult({ binding, action, params }, rendererResult);
   }
 
+  if (params.tabId !== undefined || params.newTab === true || action === "tabs") {
+    throw new Error("Multiple tabs require the FreeBuddy desktop browser.");
+  }
   // Headless fallback using browserCollector
   const collector = await import("./browserCollector.js");
   const taskSessionId = binding.taskSessionId;
@@ -343,7 +356,7 @@ export function rebindBrowserToolSession(previousRunId: string, input: {
       binding.cwd !== input.cwd || binding.webContents !== input.webContents) return false;
   rejectPendingForToken(token, "Browser tool run changed.");
   tokensByTaskSession.delete(previousRunId);
-  Object.assign(binding, input, { suspended: false, epoch: (binding.epoch ?? 0) + 1 });
+  Object.assign(binding, input, { tabId: undefined, suspended: false, epoch: (binding.epoch ?? 0) + 1 });
   tokensByTaskSession.set(input.taskSessionId, token);
   void import("./browserCollector.js").then(c => c.closeBrowserSession(previousRunId)).catch(() => {});
   return true;

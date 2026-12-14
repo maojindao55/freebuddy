@@ -22,7 +22,7 @@ export function DetailColumn({
 }) {
   const { t } = useTranslation();
   const activeId = useConversationStore((s) => s.activeId);
-  const entry = useBrowserStore((s) =>
+  const browserSession = useBrowserStore((s) =>
     activeId ? s.byConv[activeId] : undefined
   );
   const activeTab = useDetailLayoutStore((s) => s.activeTab);
@@ -64,7 +64,7 @@ export function DetailColumn({
     void useBrowserStore.getState().ensureFor(activeId, conv?.cwd);
   }, [activeId]);
 
-  const previewAvailable = Boolean(entry?.url);
+  const previewAvailable = browserSession?.tabs.some(tab => Boolean(tab.url));
 
   const onResizeStart = (e: MouseEvent) => {
     e.preventDefault();

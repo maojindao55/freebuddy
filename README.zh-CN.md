@@ -89,7 +89,7 @@ https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 ### 🖥️ 内嵌审阅与工作区
 
 - **代码审阅与 Git 辅助**：每轮对话结束后自动汇总变更文件卡片，点击即可在右侧打开逐行 Diff 面板（支持行号、增删高亮、上下文折叠与复制），并支持当前分支一键 Fast-forward Pull。
-- **分栏浏览器与文档工作台（DocStudio）**：在同一窗口分栏打开内置浏览器实时预览前端页面或 Markdown 文件，或进入文档工作台预览编辑文档并与右侧 Copilot 协同创作；支持 macOS Finder 与 Windows 11 资源管理器一级右键菜单 **「使用 FreeBuddy 打开」**。
+- **分栏浏览器与文档工作台（DocStudio）**：每个会话都能在内置浏览器中打开多个标签页，分别预览网页、本地开发服务或 Markdown 文件。重启后按需恢复标签页。文档工作台支持预览和编辑文档，与右侧 Copilot 协同创作。支持 macOS Finder 与 Windows 11 资源管理器一级右键菜单 **「使用 FreeBuddy 打开」**。
 
 <details>
 <summary>☕ 等待间隙的小组件（FeedRSS 资讯卡片 & 码鞭解压彩蛋）</summary>

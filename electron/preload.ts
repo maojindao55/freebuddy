@@ -3,6 +3,8 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "ele
 import { collectPreparedAttachmentsUntilLimit, managedPathsToDiscardAfterPrepare } from "./shared/collectPreparedAttachmentsUntilLimit.js";
 import type { CliRuntimeUpdateRequest, CliUpgradePlan } from "./shared/cliRuntimeUpdate.js";
 import type {
+  NativeBrowserTab,
+  NativeBrowserPage,
   BrowserToolAction,
   BrowserToolEvent,
   BrowserToolResolution,
@@ -452,43 +454,41 @@ const cli = {
     ipcRenderer.invoke("cli:readBrowserMarkdown", { cwd, rel }),
   openBrowserExternal: (url: string) =>
     ipcRenderer.invoke("cli:openBrowserExternal", url),
-  // Native browser calls name their conversation first so the main process can
-  // keep one view per conversation.
   showNativeBrowser: (
-    conversationId: string,
-    args: {
-      url: string;
-      bounds: { x: number; y: number; width: number; height: number };
-    }
-  ) => ipcRenderer.invoke("cli:showNativeBrowser", conversationId, args),
+    tab: NativeBrowserTab,
+    args: NativeBrowserPage & { bounds?: { x: number; y: number; width: number; height: number } }
+  ) => ipcRenderer.invoke("cli:showNativeBrowser", tab, args),
   setNativeBrowserBounds: (
-    conversationId: string,
+    tab: NativeBrowserTab,
     bounds: {
       x: number;
       y: number;
       width: number;
       height: number;
     }
-  ) => ipcRenderer.invoke("cli:setNativeBrowserBounds", conversationId, bounds),
-  hideNativeBrowser: (conversationId: string) =>
-    ipcRenderer.invoke("cli:hideNativeBrowser", conversationId),
-  navigateNativeBrowser: (conversationId: string, url: string) =>
-    ipcRenderer.invoke("cli:navigateNativeBrowser", conversationId, url),
-  goBackNativeBrowser: (conversationId: string) =>
-    ipcRenderer.invoke("cli:goBackNativeBrowser", conversationId),
-  goForwardNativeBrowser: (conversationId: string) =>
-    ipcRenderer.invoke("cli:goForwardNativeBrowser", conversationId),
-  reloadNativeBrowser: (conversationId: string) =>
-    ipcRenderer.invoke("cli:reloadNativeBrowser", conversationId),
+  ) => ipcRenderer.invoke("cli:setNativeBrowserBounds", tab, bounds),
+  closeNativeBrowser: (tab: NativeBrowserTab) =>
+    ipcRenderer.invoke("cli:closeNativeBrowser", tab),
+  hideNativeBrowser: (tab: NativeBrowserTab) =>
+    ipcRenderer.invoke("cli:hideNativeBrowser", tab),
+  navigateNativeBrowser: (tab: NativeBrowserTab, url: string) =>
+    ipcRenderer.invoke("cli:navigateNativeBrowser", tab, url),
+  goBackNativeBrowser: (tab: NativeBrowserTab) =>
+    ipcRenderer.invoke("cli:goBackNativeBrowser", tab),
+  goForwardNativeBrowser: (tab: NativeBrowserTab) =>
+    ipcRenderer.invoke("cli:goForwardNativeBrowser", tab),
+  reloadNativeBrowser: (tab: NativeBrowserTab) =>
+    ipcRenderer.invoke("cli:reloadNativeBrowser", tab),
   runNativeBrowserTool: (
-    conversationId: string,
+    tab: NativeBrowserTab,
     args: {
+      page?: NativeBrowserPage;
       action: BrowserToolAction;
       params: Record<string, unknown>;
     }
-  ) => ipcRenderer.invoke("cli:runNativeBrowserTool", conversationId, args),
-  getNativeBrowserState: (conversationId: string) =>
-    ipcRenderer.invoke("cli:getNativeBrowserState", conversationId),
+  ) => ipcRenderer.invoke("cli:runNativeBrowserTool", tab, args),
+  getNativeBrowserState: (tab: NativeBrowserTab) =>
+    ipcRenderer.invoke("cli:getNativeBrowserState", tab),
   onNativeBrowserState(cb: (state: unknown) => void): () => void {
     const handler = (_e: IpcRendererEvent, state: unknown) => cb(state);
     ipcRenderer.on("freebuddy://native-browser-state", handler);

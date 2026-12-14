@@ -5,21 +5,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-type BrowserAction =
-  | "navigate"
-  | "inspect"
-  | "screenshot"
-  | "click"
-  | "fill"
-  | "type"
-  | "scroll"
-  | "eval"
-  | "get_dom"
-  | "extract"
-  | "report"
-  | "open"
-  | "close"
-  | "show";
+import type { BrowserToolAction as BrowserAction } from "../shared/browserToolProtocol.js";
+
+const tabId = z.string().trim().min(1).max(100).optional()
+  .describe("Desktop tab from browser_tabs. Defaults to the task's last tab, initially the active tab.");
+const newTab = z.boolean().optional().describe("Open a new desktop tab. Omit tabId when using this.");
 
 interface BrowserToolResponse {
   ok?: boolean;
@@ -114,12 +104,31 @@ export function createBrowserMcpServer(): McpServer {
   });
 
   server.registerTool(
+    "browser_tabs",
+    {
+      title: "List Browser Tabs",
+      description: "List open desktop tabs in this conversation. Pass a tabId to browser_navigate to focus it or to another tool to operate without switching.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true, openWorldHint: false }
+    },
+    async () => {
+      try {
+        return toolResult(await invokeBrowserBridge("tabs", {}));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
     "browser_navigate",
     {
       title: "Navigate Built-in Browser",
       description:
         "Open or navigate FreeBuddy's built-in browser for the current conversation. Supports web URLs, localhost dev servers, workspace-relative files (HTML/Markdown/images/PDFs), and local paths.",
       inputSchema: {
+        tabId,
+        newTab,
         url: z
           .string()
           .trim()
@@ -145,7 +154,7 @@ export function createBrowserMcpServer(): McpServer {
           .default(true)
           .describe("Wait for the page to finish loading before returning.")
       },
-      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false }
+      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
     async (args) => {
       try {
@@ -166,6 +175,7 @@ export function createBrowserMcpServer(): McpServer {
       description:
         "Inspect the current browser URL, load state, recent console logs, and optionally capture a visual screenshot.",
       inputSchema: {
+        tabId,
         screenshot: z
           .boolean()
           .optional()
@@ -199,6 +209,7 @@ export function createBrowserMcpServer(): McpServer {
       title: "Capture Browser Screenshot",
       description: "Capture the visible built-in browser viewport and return it as PNG image content.",
       inputSchema: {
+        tabId,
         fullPage: z
           .boolean()
           .optional()
@@ -224,6 +235,7 @@ export function createBrowserMcpServer(): McpServer {
       title: "Click Browser Element",
       description: "Click an element by CSS selector in the built-in browser.",
       inputSchema: {
+        tabId,
         selector: z.string().trim().min(1).max(500).describe("CSS selector of element to click.")
       },
       annotations: { destructiveHint: false, openWorldHint: true }
@@ -243,6 +255,7 @@ export function createBrowserMcpServer(): McpServer {
       title: "Fill Browser Input Field",
       description: "Type or fill text into an input element by CSS selector.",
       inputSchema: {
+        tabId,
         selector: z.string().trim().min(1).max(500).describe("CSS selector of input field."),
         text: z.string().max(4000).describe("Text value to fill into the input.")
       },
@@ -252,6 +265,7 @@ export function createBrowserMcpServer(): McpServer {
       try {
         return toolResult(
           await invokeBrowserBridge("fill", {
+            tabId: args.tabId,
             selector: args.selector,
             value: args.text,
             text: args.text
@@ -269,6 +283,7 @@ export function createBrowserMcpServer(): McpServer {
       title: "Scroll Browser Page",
       description: "Scroll the browser page vertically by pixels.",
       inputSchema: {
+        tabId,
         y: z.number().int().min(-5000).max(5000).optional().default(700)
       },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true }
@@ -288,6 +303,7 @@ export function createBrowserMcpServer(): McpServer {
       title: "Get Page DOM / Structure",
       description: "Extract current page DOM or markdown representation.",
       inputSchema: {
+        tabId,
         mode: z
           .enum(["markdown", "html", "text", "accessibility_tree"])
           .optional()
@@ -310,6 +326,7 @@ export function createBrowserMcpServer(): McpServer {
       title: "Evaluate JavaScript in Browser",
       description: "Execute a JavaScript expression in the browser context.",
       inputSchema: {
+        tabId,
         script: z.string().trim().min(1).max(10000).describe("JavaScript expression to evaluate.")
       },
       annotations: { destructiveHint: false, openWorldHint: true }
@@ -329,6 +346,7 @@ export function createBrowserMcpServer(): McpServer {
       title: "Extract Structured Rows",
       description: "Extract structured rows from the page using CSS selectors.",
       inputSchema: {
+        tabId,
         waitForSelector: recipeSchema.waitForSelector,
         rowSelector: recipeSchema.rowSelector,
         fields: recipeSchema.fields,
@@ -371,6 +389,8 @@ export function createBrowserMcpServer(): McpServer {
       title: "Open Browser URL",
       description: "Open a URL in the browser.",
       inputSchema: {
+        tabId,
+        newTab,
         url: z.string().trim().min(1),
         visible: z.boolean().optional().default(true)
       },
@@ -380,6 +400,8 @@ export function createBrowserMcpServer(): McpServer {
       try {
         return toolResult(
           await invokeBrowserBridge("navigate", {
+            tabId: args.tabId,
+            newTab: args.newTab,
             url: args.url,
             target: args.url,
             open: args.visible,
@@ -395,14 +417,14 @@ export function createBrowserMcpServer(): McpServer {
   server.registerTool(
     "browser_close",
     {
-      title: "Close Browser",
-      description: "Close or reset current browser session.",
-      inputSchema: {},
-      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false }
+      title: "Close Browser Tab",
+      description: "Close the specified tab, or the tab bound to this task.",
+      inputSchema: { tabId },
+      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false }
     },
-    async () => {
+    async (args) => {
       try {
-        return toolResult(await invokeBrowserBridge("close", {}));
+        return toolResult(await invokeBrowserBridge("close", args));
       } catch (error) {
         return toolError(error);
       }

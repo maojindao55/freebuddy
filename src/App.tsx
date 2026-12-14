@@ -3,6 +3,9 @@ import { ConfigProvider, theme as antdTheme } from "antd";
 import { ArrowLeft, LayoutGrid, ListTodo, Menu, Monitor, Moon, PanelLeft, PanelRight, Pin, Search, Share2, Stethoscope, Sun } from "lucide-react";
 
 import sidebarLogoUrl from "../assets/sidebar-logo.png";
+import { SpeechSettingsDialog } from "./components/Settings/SpeechTab";
+import { useSpeechStore } from "./store/speechStore";
+import { SpeechPlaybackBar } from "@/components/CLI/SpeechPlaybackBar";
 import { ChatView } from "./components/CLI/ChatView";
 import { ConversationList } from "./components/CLI/ConversationList";
 import { ConversationTaskPanel } from "./components/CLI/ConversationTaskPanel";
@@ -117,11 +120,21 @@ function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
 
 function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [speechDialog, setSpeechDialog] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("cli");
   const [chromeVisible, setChromeVisible] = useState(true);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() =>
     useConversationPanelUiStore.getState().preferredView === "panel" ? "conversationBoard" : "chat"
   );
+  useEffect(() => window.freebuddy?.speech?.onConfigChanged?.(() => {
+    void useSpeechStore.getState().refresh();
+  }), []);
+  useEffect(() => window.freebuddy?.speech?.onToggleDictation?.(() => {
+    if (settingsOpen || document.querySelector('dialog[open], .modal-backdrop, [aria-modal="true"]') ||
+        useConversationStore.getState().currentUser?.isOwner === false) return;
+    setWorkspaceView("chat");
+    useSpeechStore.setState({ dictationRequest: Date.now() });
+  }), [settingsOpen]);
   const [panelFullscreen, setPanelFullscreen] = useState(false);
   const [messageFocus, setMessageFocus] = useState<{ conversationId: string; messageId: string } | null>(null);
   const fullscreenSnapshot = useRef<{ native: boolean | null; browser: boolean } | null>(null);
@@ -1324,6 +1337,7 @@ function App() {
       data-theme={theme}
       style={{ "--fb-detail-width": `${effectiveDetailWidth}px`, "--fb-sidebar-width": sidebarCollapsed ? "0px" : "272px" } as CSSProperties}
     >
+      {speechDialog && <SpeechSettingsDialog onClose={() => setSpeechDialog(false)} />}
       <aside className={`sidebar${settingsOpen ? " settings-sidebar" : ""}`}>
         {settingsOpen ? (
           <>
@@ -1663,6 +1677,7 @@ function App() {
             <ChatView
               onOpenAgentSettings={() => openSettings("cli")}
               onOpenMcpSettings={() => openSettings("mcp")}
+              onOpenSpeechSettings={() => setSpeechDialog(true)}
               messageFocus={messageFocus}
               onMessageFocused={() => setMessageFocus(null)}
             />
@@ -1683,6 +1698,7 @@ function App() {
       <PermissionDialog />
       <ExportDebugLogsDialog />
       <AuthenticationDialog />
+      <SpeechPlaybackBar />
       <TaskReceiptDialog />
       <OnboardingWelcomeOverlay onOpenSettings={openSettings} />
       <ConversationCommandPalette

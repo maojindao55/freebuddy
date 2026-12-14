@@ -21,14 +21,30 @@ const sidebarNavigationSource = fs.readFileSync(
 
 test("chat scroll leaves enough bottom clearance for the composer", () => {
   assert.match(stylesSource, /--chat-composer-reserve:\s*(1[6-9]\d|2[0-4]\d|250)px/);
-  assert.match(
-    stylesSource,
-    /\.chat-scroll\s*\{[\s\S]*padding:[^;]*calc\(var\(--chat-composer-reserve\)[^;]*;/m
-  );
-  assert.match(
-    stylesSource,
-    /\.chat-scroll\s*\{[\s\S]*scroll-padding-bottom:\s*var\(--chat-composer-reserve\)/m
-  );
+  const reserve = /var\(--chat-composer-reserve\)\s*\+\s*var\(--voice-preview-height,\s*0px\)/;
+  const scrollStyles = stylesSource.match(/^\.chat-scroll\s*\{([^}]+)\}/m)?.[1] ?? "";
+  assert.match(scrollStyles.match(/\bpadding:\s*([^;]+)/)?.[1] ?? "", reserve);
+  assert.match(scrollStyles.match(/scroll-padding-bottom:\s*([^;]+)/)?.[1] ?? "", reserve);
+  assert.match(chatViewSource, /resizeObserver\.observe\(preview\)/);
+});
+
+test("both composers keep a separate preview row and place the clock before the mic in tab order", () => {
+  const voiceSource = fs.readFileSync(new URL("../src/components/CLI/VoiceInputButton.tsx", import.meta.url), "utf8");
+  const voiceStyles = fs.readFileSync(new URL("../src/components/CLI/VoiceControls.css", import.meta.url), "utf8");
+  const composers = chatViewSource.split("function NewTaskHome(");
+  assert.equal(composers.length, 2);
+  for (const composer of composers) {
+    const preview = composer.indexOf('className="voice-preview-slot"');
+    const clock = composer.indexOf("<ScheduledSendControl");
+    const mic = composer.indexOf("<VoiceInputButton");
+    const send = composer.indexOf("send-icon-button");
+    assert.ok(preview > 0 && preview < clock && clock < mic && mic < send);
+    assert.match(composer, /<VoiceInputButton\s+[^>]*previewRef=\{voicePreviewRef\}/);
+  }
+  assert.match(voiceSource, /createPortal\(\s*<div className="voice-preview">/);
+  assert.match(stylesSource, /^\.composer-send-group\s*\{[^}]*gap:\s*8px/m);
+  assert.doesNotMatch(voiceStyles, /\.composer-send-group\s*\{[^}]*min-width:\s*74px/);
+  assert.match(voiceStyles, /\.voice-preview-slot:empty\s*\{\s*display:\s*none/);
 });
 
 test("desktop shell is pinned to the actual viewport in fullscreen", () => {
@@ -209,7 +225,7 @@ test("new-task page keeps task controls in one toolbar and workspace context bel
   const toolbar = newTaskHome.slice(toolbarStart, contextStart);
   assert.match(toolbar, /onSelectAttachments/);
   assert.match(toolbar, /onMember/);
-  assert.match(toolbar, /onPermissionMode/);
+  assert.doesNotMatch(toolbar, /onPermissionMode/);
   assert.match(toolbar, /className="new-task-send/);
   assert.doesNotMatch(toolbar, /selectWorkspace/);
   assert.ok(contextStart > toolbarStart);
@@ -290,20 +306,27 @@ test("sidebar primary navigation exposes a clear current page in team and normal
   assert.match(stylesSource, /\.sidebar-primary-item:focus-visible\s*\{/);
 });
 
-test("new-task toolbar keeps agent compact and reuses the chat permission pill", () => {
+test("composer exposes approval in context and keeps the new-task agent and model in the toolbar", () => {
   const newTaskHome = chatViewSource.slice(
     chatViewSource.indexOf("function NewTaskHome")
   );
   const toolbarStart = newTaskHome.indexOf('className="new-task-toolbar"');
-  const toolbarEnd = newTaskHome.indexOf("new-task-warn", toolbarStart);
+  const toolbarEnd = newTaskHome.indexOf('data-testid="new-task-context-bar"', toolbarStart);
   const toolbar = newTaskHome.slice(toolbarStart, toolbarEnd);
+  const context = newTaskHome.slice(toolbarEnd, newTaskHome.indexOf("new-task-warn", toolbarEnd));
+  const chatContext = chatViewSource.slice(
+    chatViewSource.indexOf('className="composer-context-row"'),
+    chatViewSource.indexOf("{composerAccessory}")
+  );
 
   assert.match(toolbar, /<AgentPicker/);
   assert.match(toolbar, /groups=\{agentAvailability\}/);
   assert.doesNotMatch(toolbar, /<span>\{t\("chat\.agent"\)\}<\/span>/);
-  assert.match(toolbar, /className="composer-permission"/);
-  assert.match(toolbar, /className="composer-permission-label"/);
-  assert.match(toolbar, /className="composer-permission-select"/);
+  assert.match(toolbar, /<SessionConfigPicker/);
+  assert.doesNotMatch(toolbar, /<ComposerApprovalSelect/);
+  assert.match(context, /<ComposerApprovalSelect[^>]+onChange=\{onPermissionMode\}/);
+  assert.match(chatContext, /<ComposerApprovalSelect[\s\S]+setApprovalMode\(conv\.id, next\)/);
+  assert.match(stylesSource, /@container composer \(max-width: 540px\)/);
 });
 
 test("team picker keeps its accessible label without a visible prefix", () => {

@@ -27,7 +27,7 @@ import {
   MessagesSquare,
   Plus,
   Search,
-  Server,
+  Shield,
   Sparkles,
   X
 } from "lucide-react";
@@ -38,6 +38,7 @@ import { OnboardingGuideSetupCard } from "@/components/Onboarding/OnboardingGuid
 import { useConversationStore } from "@/store/conversationStore";
 import { useMessageQueueStore } from "@/store/messageQueueStore";
 import { MessageQueueControl } from "./MessageQueueControl";
+import { VoiceInputButton } from "./VoiceInputButton";
 import { supportsMessageQueue } from "../../../electron/shared/messageQueueTypes";
 import { startMessageQueueRunner } from "@/services/messageQueue/runner";
 import { useCliExecutorStore } from "@/store/cliExecutorStore";
@@ -128,7 +129,6 @@ import {
 import { useScheduledSendStore } from "@/store/scheduledSendStore";
 import type { ScheduledSendTriggerKind } from "@/utils/scheduledSend";
 import { ComposerAddMenu } from "./ComposerAddMenu";
-import { McpServerPicker } from "./McpServerPicker";
 import { AgentPicker } from "./AgentPicker";
 import { NewTaskUnreadConversations } from "./NewTaskUnreadConversations";
 import { conversationVisibleTitle } from "./conversationTitle";
@@ -900,6 +900,7 @@ function SharedConversationReferences({
 export function ChatView({
   onOpenAgentSettings,
   onOpenMcpSettings,
+  onOpenSpeechSettings,
   messageFocus,
   onMessageFocused,
   variant = "default",
@@ -914,6 +915,7 @@ export function ChatView({
 }: {
   onOpenAgentSettings?: () => void;
   onOpenMcpSettings?: () => void;
+  onOpenSpeechSettings?: () => void;
   messageFocus?: { conversationId: string; messageId: string } | null;
   onMessageFocused?: () => void;
   variant?: "default" | "mini";
@@ -1042,6 +1044,13 @@ export function ChatView({
   const [newTaskPendingAttachments, setNewTaskPendingAttachments] = useState<ChatAttachment[]>([]);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [sendLock, setSendLock] = useState(false);
+  // Guard both UI and asynchronous/programmatic submission paths.
+  const voiceLock = useRef(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const onVoiceActive = useCallback((active: boolean) => {
+    voiceLock.current = active;
+    setVoiceActive(active);
+  }, []);
   const [newTaskSendLock, setNewTaskSendLock] = useState(false);
   const sendInFlightRef = useRef(false);
   const newTaskSendInFlightRef = useRef(false);
@@ -1123,6 +1132,7 @@ export function ChatView({
   } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const chatTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const voicePreviewRef = useRef<HTMLDivElement>(null);
   const focusComposer = useCallback(() => {
     const activeEl = document.activeElement;
     const isTypingElsewhere =
@@ -1979,9 +1989,16 @@ export function ChatView({
     const el = scrollRef.current;
     if (!el) return;
     const seen = new WeakSet<Element>();
-    const resizeObserver = new ResizeObserver(() => {
+    const preview = voicePreviewRef.current;
+    const resizeObserver = new ResizeObserver(entries => {
+      // The desktop composer floats over the thread. Leave room for its
+      // preview without moving users who are reading older messages.
+      if (preview && entries.some(entry => entry.target === preview)) {
+        el.style.setProperty("--voice-preview-height", `${preview.offsetHeight}px`);
+      }
       if (isNearBottomRef.current) pinToBottom(el);
     });
+    if (preview) resizeObserver.observe(preview);
     const observeChildren = () => {
       for (const child of el.children) {
         if (!seen.has(child)) {
@@ -2383,6 +2400,7 @@ export function ChatView({
   };
 
   const onCreateAndSend = async () => {
+    if (voiceLock.current) return;
     if (attachmentBusy || newTaskSendInFlightRef.current || newTaskSendLock) return;
     const prompt = newTaskDraft.trim();
     const attachmentsToSend = newTaskPendingAttachments;
@@ -2596,6 +2614,7 @@ export function ChatView({
   };
 
   const onSend = async () => {
+    if (voiceLock.current) return;
     if (newTaskSendLock || attachmentBusy || sendInFlightRef.current || sendLock || !conv) return;
     if (!draft.trim() && !pendingAttachments.length) return;
     const refreshQueueSupport = async () => {
@@ -2889,6 +2908,7 @@ export function ChatView({
     fireAt: number,
     triggerKind: ScheduledSendTriggerKind = "schedule"
   ) => {
+    if (voiceLock.current) return;
     if (!conv || attachmentBusy || sendLock || pendingWorkflowAction) return;
     const prompt = draft.trim();
     const attachmentsToSend = pendingAttachments;
@@ -2940,6 +2960,7 @@ export function ChatView({
     fireAt: number,
     triggerKind: ScheduledSendTriggerKind = "schedule"
   ) => {
+    if (voiceLock.current) return;
     if (newTaskSendLock || newTaskSendInFlightRef.current || attachmentBusy || teamMode) return;
     const prompt = newTaskDraft.trim();
     const attachmentsToSend = newTaskPendingAttachments;
@@ -3046,6 +3067,7 @@ export function ChatView({
   };
 
   const handleGeneratePlan = async () => {
+    if (voiceLock.current) return;
     const prompt = newTaskDraft.trim();
     if (!prompt) return;
     try {
@@ -3133,6 +3155,9 @@ export function ChatView({
   if (!conv) {
     return (
       <NewTaskHome
+        voiceActive={voiceActive}
+        onVoiceActive={onVoiceActive}
+        hasReferences={selectedReferences.length > 0}
         draft={newTaskDraft}
         agentAvailability={agentAvailability}
         checkingAgentIds={checkingAgentIds}
@@ -3163,6 +3188,7 @@ export function ChatView({
         mcpServerIds={newTaskMcpServerIds}
         onMcpServerIds={setNewTaskMcpServerIds}
         onOpenMcpSettings={onOpenMcpSettings}
+        onOpenSpeechSettings={onOpenSpeechSettings}
         pluginAgent={pluginAgentForAdapter(
           members.find((entry) => entry.id === selectedMemberId)?.cli.adapter
         )}
@@ -3603,6 +3629,14 @@ export function ChatView({
               gitInfo={composerGitInfo}
               running={running}
             />
+            <ComposerApprovalSelect
+              value={permissionMode}
+              disabled={sending}
+              onChange={(next) => {
+                setPermissionMode(next);
+                void setApprovalMode(conv.id, next);
+              }}
+            />
           </div>
         )}
         {composerAccessory}
@@ -3676,18 +3710,30 @@ export function ChatView({
               if (e.key === "Enter" && !e.shiftKey) {
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 e.preventDefault();
-                if (!attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) void onSend();
+                if (!e.repeat && !voiceActive && !attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) void onSend();
               }
             }}
           />
         </div>
+        <div className="voice-preview-slot" ref={voicePreviewRef} />
         <div className="chat-composer-actions">
           <div className="composer-tools">
             <ComposerAddMenu
+              onOpenSpeechSettings={currentUser?.isOwner !== false && !voiceActive ? onOpenSpeechSettings : undefined}
               skills={skills}
               selectedIds={messageSkills.map(skill => skill.id)}
               requiredIds={[]}
               pluginAgent={pluginAgentForAdapter(member?.cli.adapter ?? conv?.adapter)}
+              mcp={currentUser?.isOwner !== false
+                ? {
+                    selectedIds: conversationMcpServerIds,
+                    onSelectionChange: handleMcpServerIdsChange,
+                    disabled: sending,
+                    cwd: conv.cwd,
+                    onOpenSettings: onOpenMcpSettings
+                  }
+                : undefined}
+              mcpUnavailable={currentUser?.isOwner === false && conversationMcpServerIds.length > 0}
               attachmentDisabled={
                 (sending && !queueSupported) ||
                 attachmentBusy ||
@@ -3703,46 +3749,6 @@ export function ChatView({
               }
               onSkillsChange={skillCommands.selectIds}
             />
-            {currentUser?.isOwner !== false ? (
-              <McpServerPicker
-                selectedIds={conversationMcpServerIds}
-                onSelectionChange={handleMcpServerIdsChange}
-                disabled={sending}
-                cwd={conv?.cwd}
-                onOpenSettings={onOpenMcpSettings}
-              />
-            ) : conversationMcpServerIds.length > 0 ? (
-              <span
-                className="composer-mcp-remote-notice"
-                title={t("mcp.notAvailableRemote")}
-              >
-                <Server size={14} aria-hidden="true" />
-                <span className="mcp-remote-notice-text">{t("mcp.notAvailableRemote")}</span>
-              </span>
-            ) : null}
-            {variant !== "mini" && (
-              <label
-                className="composer-permission"
-                title={t("chat.permissionHint")}
-              >
-                <span className="composer-permission-label">{t("chat.permission")}</span>
-                <select
-                  className="composer-permission-select"
-                  value={permissionMode}
-                  disabled={sending}
-                  onChange={(event) => {
-                    const next = event.target.value as "auto" | "ask";
-                    setPermissionMode(next);
-                    if (conv?.id) void setApprovalMode(conv.id, next);
-                  }}
-                >
-                  <option value="auto">{t("chat.approvalAuto")}</option>
-                  <option value="ask">{t("chat.approvalAsk")}</option>
-                </select>
-              </label>
-            )}
-          </div>
-          <div className="composer-tail">
             <SessionConfigPicker
               className="composer-session-config"
               options={activeConversationConfigOptions ?? sessionConfigOptions}
@@ -3805,43 +3811,63 @@ export function ChatView({
                 }
               }}
             />
-            {variant !== "mini" && !sending && !pendingWorkflowAction ? (
+          </div>
+          <div className="composer-tail">
+            {!voiceActive && variant !== "mini" && !sending && !pendingWorkflowAction && (
               <ScheduledSendControl
                 adapter={member?.cli.adapter ?? conv.adapter}
-                disabled={attachmentBusy || sendLock}
+                disabled={attachmentBusy || sendLock || newTaskSendLock}
                 canSchedule={!!(draft.trim() || pendingAttachments.length > 0)}
                 onSchedule={(fireAt, triggerKind) => void onScheduleSend(fireAt, triggerKind)}
               />
-            ) : null}
-            {sending ? (
-              <button
-                className="danger stop-icon-button"
-                type="button"
-                disabled={!running}
-                title={running ? `${t("chat.stop")} (Esc)` : t("status.starting")}
-                aria-label={running ? `${t("chat.stopAria")} (Esc)` : t("chat.startingAria")}
-                onClick={() => void stopActive(conv.id)}
-              >
-                {running ? <StopIcon /> : <span className="starting-spinner">…</span>}
-              </button>
-            ) : null}
-            {(!sending || queueSupported) && (
-              <button
-                className="primary send-icon-button"
-                type="button"
-                disabled={
-                  sendLock ||
-                  newTaskSendLock ||
-                  attachmentBusy ||
-                  !(draft.trim() || pendingAttachments.length > 0)
-                }
-                title={t(queueSend ? "messageQueue.enqueue" : "chat.send")}
-                aria-label={t(queueSend ? "messageQueue.enqueue" : "chat.sendAria")}
-                onClick={onSend}
-              >
-                {queueSend ? <ListPlus size={17} /> : "↑"}
-              </button>
             )}
+            <div className="composer-send-group">
+              <VoiceInputButton
+                key={conv.id}
+                previewRef={voicePreviewRef}
+                onActiveChange={onVoiceActive}
+                hasContext={!!(pendingAttachments.length || selectedReferences.length || messageSkills.length || pendingWorkflowAction || sending || queueSend)}
+                draft={draft}
+                textareaRef={chatTextareaRef}
+                onDraft={setDraft}
+                onAutoSend={() => {
+                  if (!attachmentBusy && !sendLock && !newTaskSendLock && (!sending || queueSend)) {
+                    void onSend();
+                  }
+                }}
+                onOpenSpeechSettings={onOpenSpeechSettings}
+                disabled={attachmentBusy || sendLock}
+              />
+              {sending ? (
+                <button
+                  className="danger stop-icon-button"
+                  type="button"
+                  disabled={!running}
+                  title={running ? `${t("chat.stop")} (Esc)` : t("status.starting")}
+                  aria-label={running ? `${t("chat.stopAria")} (Esc)` : t("chat.startingAria")}
+                  onClick={() => void stopActive(conv.id)}
+                >
+                  {running ? <StopIcon /> : <span className="starting-spinner">…</span>}
+                </button>
+              ) : null}
+              {!voiceActive && (!sending || queueSupported) && (
+                <button
+                  className="primary send-icon-button"
+                  type="button"
+                  disabled={
+                    sendLock ||
+                    newTaskSendLock ||
+                    attachmentBusy ||
+                    !(draft.trim() || pendingAttachments.length > 0)
+                  }
+                  title={t(queueSend ? "messageQueue.enqueue" : "chat.send")}
+                  aria-label={t(queueSend ? "messageQueue.enqueue" : "chat.sendAria")}
+                  onClick={onSend}
+                >
+                  {queueSend ? <ListPlus size={17} /> : "↑"}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -3849,7 +3875,35 @@ export function ChatView({
   );
 }
 
+function ComposerApprovalSelect({
+  value,
+  disabled,
+  onChange
+}: {
+  value: "auto" | "ask";
+  disabled?: boolean;
+  onChange: (value: "auto" | "ask") => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <label className="composer-approval" title={t("chat.permissionHint")}>
+      <Shield size={14} aria-hidden="true" />
+      <select
+        className="composer-permission-select"
+        aria-label={t("chat.permission")}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value === "auto" ? "auto" : "ask")}
+      >
+        <option value="auto">{t("chat.approvalAuto")}</option>
+        <option value="ask">{t("chat.approvalAsk")}</option>
+      </select>
+    </label>
+  );
+}
+
 function NewTaskHome({
+  voiceActive, onVoiceActive, hasReferences,
   draft,
   agentAvailability,
   checkingAgentIds,
@@ -3880,6 +3934,7 @@ function NewTaskHome({
   mcpServerIds = [],
   onMcpServerIds,
   onOpenMcpSettings,
+  onOpenSpeechSettings,
   pluginAgent,
   preflightMsg,
   onDraft,
@@ -3910,6 +3965,9 @@ function NewTaskHome({
   onSubmit,
   variant = "default"
 }: {
+  voiceActive: boolean;
+  onVoiceActive: (active: boolean) => void;
+  hasReferences: boolean;
   draft: string;
   agentAvailability: AgentAvailabilityGroups;
   checkingAgentIds: Set<string>;
@@ -3940,6 +3998,7 @@ function NewTaskHome({
   mcpServerIds?: string[];
   onMcpServerIds?: (ids: string[]) => void;
   onOpenMcpSettings?: () => void;
+  onOpenSpeechSettings?: () => void;
   pluginAgent?: NativePluginAgent;
   preflightMsg: string | null;
   onDraft: (value: string) => void;
@@ -3973,6 +4032,7 @@ function NewTaskHome({
   const { t } = useTranslation();
   const currentUser = useConversationStore((s) => s.currentUser);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const voicePreviewRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       textareaRef.current?.focus();
@@ -4107,92 +4167,79 @@ function NewTaskHome({
             if (fileMentions.handleKeyDown(event)) return;
             if (skillCommands.handleKeyDown(event)) return;
             if (event.key === "Enter" && !event.shiftKey) {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
-              if (!attachmentBusy && !sendLocked) onSubmit();
+              if (!event.repeat && !voiceActive && !attachmentBusy && !sendLocked) onSubmit();
             }
           }}
         />
 
+        <div className="voice-preview-slot" ref={voicePreviewRef} />
         <div className="new-task-toolbar">
-          <ComposerAddMenu
-            skills={skills}
-            selectedIds={messageSkills.map(skill => skill.id)}
-            pluginAgent={pluginAgent}
-            attachmentDisabled={
-              attachmentBusy || pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE
-            }
-            skillsDisabled={sendLocked || teamMode}
-            pluginsDisabled={sendLocked}
-            onSelectConversationReference={onSelectConversationReference}
-            referencesDisabled={sendLocked || attachmentBusy}
-            onSelectAttachments={onSelectAttachments}
-            onSelectPlugin={(plugin) =>
-              insertPluginMention(draft, plugin, textareaRef.current, onDraft)
-            }
-            onSkillsChange={skillCommands.selectIds}
-          />
-          {currentUser?.isOwner !== false &&
-          !(teamMode && selectedTeam && isDelegationTeam(selectedTeam)) ? (
-            <McpServerPicker
-              selectedIds={mcpServerIds}
-              onSelectionChange={(ids) => onMcpServerIds?.(ids)}
-              disabled={sendLocked}
-              cwd={cwd}
-              onOpenSettings={onOpenMcpSettings}
-            />
-          ) : null}
-          {teamMode ? (
-            <label className="new-task-team-picker" title={t("workflow.selectTeam")}>
-              {teams.filter((tt) => tt.enabled).length === 0 ? (
-                <select aria-label={t("workflow.selectTeam")} disabled value="">
-                  <option value="">{t("workflow.noTeams")}</option>
-                </select>
-              ) : (
-                <select
-                  aria-label={t("workflow.selectTeam")}
-                  value={selectedTeamId}
-                  onChange={(event) => onTeam(event.target.value)}
-                >
-                  {teams
-                    .filter((tt) => tt.enabled)
-                    .map((tt) => (
-                      <option key={tt.id} value={tt.id}>
-                        {isDelegationTeam(tt)
-                          ? `${tt.name}（${t("workflow.delegation.kindBadge")}）`
-                          : workflowTeamName(tt, t)}
-                      </option>
-                    ))}
-                </select>
-              )}
-            </label>
-          ) : (
-            <AgentPicker
-              groups={agentAvailability}
-              selectedId={selectedMemberId}
-              checkingIds={checkingAgentIds}
-              disabled={sendLocked}
-              onChange={onMember}
-              onOpen={onRefreshAgents}
-              onManage={onManageAgents}
-            />
-          )}
-          <label
-            className="composer-permission"
-            title={t("chat.permissionHint")}
-          >
-            <span className="composer-permission-label">{t("chat.permission")}</span>
-            <select
-              className="composer-permission-select"
-              value={permissionMode}
-              onChange={(event) =>
-                onPermissionMode(event.target.value as "auto" | "ask")
+          <div className="composer-tools">
+            <ComposerAddMenu
+              onOpenSpeechSettings={currentUser?.isOwner !== false && !voiceActive ? onOpenSpeechSettings : undefined}
+              skills={skills}
+              selectedIds={messageSkills.map(skill => skill.id)}
+              pluginAgent={pluginAgent}
+              mcp={currentUser?.isOwner !== false &&
+                !(teamMode && selectedTeam && isDelegationTeam(selectedTeam))
+                ? {
+                    selectedIds: mcpServerIds,
+                    onSelectionChange: (ids) => onMcpServerIds?.(ids),
+                    disabled: sendLocked,
+                    cwd,
+                    onOpenSettings: onOpenMcpSettings
+                  }
+                : undefined}
+              attachmentDisabled={
+                attachmentBusy || pendingAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE
               }
-            >
-              <option value="auto">{t("chat.approvalAuto")}</option>
-              <option value="ask">{t("chat.approvalAsk")}</option>
-            </select>
-          </label>
-          <div className="new-task-toolbar-tail">
+              skillsDisabled={sendLocked || teamMode}
+              pluginsDisabled={sendLocked}
+              onSelectConversationReference={onSelectConversationReference}
+              referencesDisabled={sendLocked || attachmentBusy}
+              onSelectAttachments={onSelectAttachments}
+              onSelectPlugin={(plugin) =>
+                insertPluginMention(draft, plugin, textareaRef.current, onDraft)
+              }
+              onSkillsChange={skillCommands.selectIds}
+            />
+            {teamMode ? (
+              <label className="new-task-team-picker" title={t("workflow.selectTeam")}>
+                {teams.filter((tt) => tt.enabled).length === 0 ? (
+                  <select aria-label={t("workflow.selectTeam")} disabled value="">
+                    <option value="">{t("workflow.noTeams")}</option>
+                  </select>
+                ) : (
+                  <select
+                    aria-label={t("workflow.selectTeam")}
+                    value={selectedTeamId}
+                    onChange={(event) => onTeam(event.target.value)}
+                  >
+                    {teams
+                      .filter((tt) => tt.enabled)
+                      .map((tt) => (
+                        <option key={tt.id} value={tt.id}>
+                          {isDelegationTeam(tt)
+                            ? `${tt.name}（${t("workflow.delegation.kindBadge")}）`
+                            : workflowTeamName(tt, t)}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </label>
+            ) : (
+              <AgentPicker
+                groups={agentAvailability}
+                selectedId={selectedMemberId}
+                checkingIds={checkingAgentIds}
+                disabled={sendLocked}
+                onChange={onMember}
+                onOpen={onRefreshAgents}
+                onManage={onManageAgents}
+              />
+            )}
             {!teamMode ? (
               <SessionConfigPicker
                 className="composer-session-config new-task-session-config"
@@ -4207,7 +4254,9 @@ function NewTaskHome({
                 onChange={onConfigOptionOverrides}
               />
             ) : null}
-            {variant !== "mini" && !teamMode && onScheduleSend ? (
+          </div>
+          <div className="new-task-toolbar-tail">
+            {!voiceActive && variant !== "mini" && !teamMode && onScheduleSend ? (
               <ScheduledSendControl
                 adapter={selectedAdapter}
                 disabled={
@@ -4221,29 +4270,46 @@ function NewTaskHome({
                 onSchedule={onScheduleSend}
               />
             ) : null}
-            <button
-              className="new-task-send send-icon-button"
-              type="button"
-              disabled={
-                sendLocked ||
-                attachmentBusy ||
-                !(draft.trim() || pendingAttachments.length > 0) ||
-                (teamMode
-                  ? !selectedTeamId
-                  : !agentAvailability.available.some(
-                      (entry) => entry.member.id === selectedMemberId
-                    ))
-              }
-              title={
-                teamMode ? t("workflow.teamExecution") : t("chat.startTask")
-              }
-              aria-label={
-                teamMode ? t("workflow.teamExecution") : t("chat.startTask")
-              }
-              onClick={onSubmit}
-            >
-              ↑
-            </button>
+            <div className="composer-send-group">
+              <VoiceInputButton
+                previewRef={voicePreviewRef}
+                onActiveChange={onVoiceActive}
+                hasContext={!!(pendingAttachments.length || hasReferences || messageSkills.length || teamMode)}
+                draft={draft}
+                textareaRef={textareaRef}
+                onDraft={onDraft}
+                onAutoSend={() => {
+                  if (!attachmentBusy && !sendLocked) onSubmit();
+                }}
+                onOpenSpeechSettings={onOpenSpeechSettings}
+                disabled={sendLocked || attachmentBusy}
+              />
+              {!voiceActive && (
+                <button
+                  className="new-task-send send-icon-button"
+                  type="button"
+                  disabled={
+                    sendLocked ||
+                    attachmentBusy ||
+                    !(draft.trim() || pendingAttachments.length > 0) ||
+                    (teamMode
+                      ? !selectedTeamId
+                      : !agentAvailability.available.some(
+                          (entry) => entry.member.id === selectedMemberId
+                        ))
+                  }
+                  title={
+                    teamMode ? t("workflow.teamExecution") : t("chat.startTask")
+                  }
+                  aria-label={
+                    teamMode ? t("workflow.teamExecution") : t("chat.startTask")
+                  }
+                  onClick={onSubmit}
+                >
+                  ↑
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -4341,6 +4407,11 @@ function NewTaskHome({
             />
           </>
         ) : null}
+        <ComposerApprovalSelect
+          value={permissionMode}
+          disabled={sendLocked}
+          onChange={onPermissionMode}
+        />
       </div>
 
       {preflightMsg && <div className="preflight-warn new-task-warn">{preflightMsg}</div>}

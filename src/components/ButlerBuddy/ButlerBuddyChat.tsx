@@ -8,11 +8,15 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
+import { SpeechSettingsDialog } from "@/components/Settings/SpeechTab";
+import { SpeechPlaybackBar } from "@/components/CLI/SpeechPlaybackBar";
 import { ChatView } from "@/components/CLI/ChatView";
 import { cliClient } from "@/services/cli/client";
 import { useCliExecutorStore } from "@/store/cliExecutorStore";
 import { useConversationStore } from "@/store/conversationStore";
 import { useSettingsStore } from "@/store/settingsStore";
+import { useProviderStore } from "@/store/providerStore";
+import { useSpeechStore } from "@/store/speechStore";
 
 const PET_CONVERSATION_SETTING = "butlerbuddy.petConversationId";
 const BUTLERBUDDY_AGENT_ID = "cli-butlerbuddy";
@@ -23,6 +27,7 @@ export function ButlerBuddyChat() {
   const hasDesktopBridge = cliClient.isAvailable();
   const [ready, setReady] = useState(!hasDesktopBridge);
   const [error, setError] = useState("");
+  const [speechDialog, setSpeechDialog] = useState(false);
   const initializationStartedRef = useRef(false);
 
   const activeId = useConversationStore((state) => state.activeId);
@@ -82,6 +87,21 @@ export function ButlerBuddyChat() {
   }, [initializeConversation]);
 
   const resolvedTheme = useSettingsStore((s) => s.resolvedTheme);
+
+  useEffect(() => {
+    if (!hasDesktopBridge) return;
+    const refreshSpeech = () => {
+      void useProviderStore.getState().refresh();
+      void useSpeechStore.getState().refresh();
+    };
+    refreshSpeech();
+    const unsubscribe = window.freebuddy?.speech?.onConfigChanged(refreshSpeech);
+    window.addEventListener("focus", refreshSpeech);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("focus", refreshSpeech);
+    };
+  }, [hasDesktopBridge]);
 
   useEffect(() => {
     void useSettingsStore.getState().load();
@@ -266,6 +286,8 @@ export function ButlerBuddyChat() {
         </div>
       </header>
 
+      {speechDialog && <SpeechSettingsDialog onClose={() => setSpeechDialog(false)} />}
+      <SpeechPlaybackBar />
       <div className="butler-chat-body">
         {!ready ? (
           <div className="butler-chat-loading">{t("butler.loading")}</div>
@@ -274,6 +296,7 @@ export function ButlerBuddyChat() {
         ) : (
           <ChatView
             variant="mini"
+            onOpenSpeechSettings={() => setSpeechDialog(true)}
             hideHeader
             conversationId={activeId ?? undefined}
           />

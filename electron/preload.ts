@@ -1106,6 +1106,36 @@ const providers = {
   getApiKey: (id: string) => ipcRenderer.invoke("providers:getApiKey", id),
 };
 
+const speech = {
+  onToggleDictation: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("speech:toggleDictation", handler);
+    return () => ipcRenderer.off("speech:toggleDictation", handler);
+  },
+  capture: (active: boolean) => ipcRenderer.invoke("speech:capture", active),
+  captureStatus: () => ipcRenderer.invoke("speech:captureStatus"),
+  onCaptureChanged: (cb: (active: boolean) => void) => {
+    const handler = (_event: unknown, active: boolean) => cb(active);
+    ipcRenderer.on("speech:captureChanged", handler);
+    return () => ipcRenderer.off("speech:captureChanged", handler);
+  },
+  openMicrophoneSettings: () => ipcRenderer.invoke("speech:openMicrophoneSettings"),
+  onConfigChanged: (cb: () => void) => {
+    const handler = () => cb();
+    ipcRenderer.on("speech:configChanged", handler);
+    return () => ipcRenderer.off("speech:configChanged", handler);
+  },
+  getConfig: () => ipcRenderer.invoke("speech:getConfig"),
+  saveProvider: (input: unknown) => ipcRenderer.invoke("speech:saveProvider", input),
+  savePreferences: (patch: unknown) => ipcRenderer.invoke("speech:savePreferences", patch),
+  testProvider: (req: unknown) => ipcRenderer.invoke("speech:testProvider", req),
+  transcribe: (req: unknown) => ipcRenderer.invoke("speech:transcribe", req),
+  synthesize: (req: unknown) => ipcRenderer.invoke("speech:synthesize", req),
+  cancel: (requestId: string) => ipcRenderer.invoke("speech:cancel", requestId),
+  microphoneStatus: () => ipcRenderer.invoke("speech:microphoneStatus"),
+  requestMicrophone: () => ipcRenderer.invoke("speech:requestMicrophone"),
+};
+
 const mcpServers = {
   list: () => ipcRenderer.invoke("mcpServers:list"),
   get: (id: string) => ipcRenderer.invoke("mcpServers:get", id),
@@ -1204,6 +1234,7 @@ contextBridge.exposeInMainWorld("freebuddy", {
   appVersion: process.env.FB_APP_VERSION ?? "",
   cli,
   providers,
+  speech,
   mcpServers,
   workflow,
   workflowTeams,

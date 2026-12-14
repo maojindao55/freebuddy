@@ -1,4 +1,5 @@
 import { electronModule } from "../shared/electronModule.js";
+import { tokenLimit } from "../shared/modelTokenLimits.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -72,6 +73,7 @@ export interface CLIByokModel {
   id: string;
   name?: string;
   contextWindow?: number;
+  maxTokens?: number;
   supportsVision?: boolean;
 }
 
@@ -345,7 +347,7 @@ function normalizeByokContextWindow(value: unknown): number | undefined {
 
 function normalizeByokModels(
   models: CLIByokModel[] | undefined,
-  options: { defaultSupportsVision?: boolean } = {}
+  options: { defaultSupportsVision?: boolean; pi?: boolean } = {}
 ): CLIByokModel[] {
   const seen = new Set<string>();
   const normalized: CLIByokModel[] = [];
@@ -354,7 +356,10 @@ function normalizeByokModels(
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const name = model.name?.trim();
-    const contextWindow = normalizeByokContextWindow(model.contextWindow);
+    const contextWindow = options.pi
+      ? tokenLimit(model.contextWindow)
+      : normalizeByokContextWindow(model.contextWindow);
+    const maxTokens = options.pi ? tokenLimit(model.maxTokens) : undefined;
     const supportsVision =
       typeof model.supportsVision === "boolean"
         ? model.supportsVision
@@ -363,6 +368,7 @@ function normalizeByokModels(
       id,
       ...(name ? { name } : {}),
       ...(contextWindow ? { contextWindow } : {}),
+      ...(maxTokens ? { maxTokens } : {}),
       ...(supportsVision !== undefined ? { supportsVision } : {})
     });
   }
@@ -701,6 +707,13 @@ export async function ensureCodexChatBridge(): Promise<void> {
   await startResponsesBridge();
 }
 
+function piModelConfig(byok: CLIPiByokConfig) {
+  return {
+    models: normalizeByokModels(byok.models, { pi: true }),
+    contextWindow: tokenLimit(byok.contextWindow)
+  };
+}
+
 function normalizePiByokForStorage(
   id: string,
   input: CLIPiByokConfig | undefined
@@ -725,8 +738,7 @@ function normalizePiByokForStorage(
       ...(input.protocol ? { protocol: input.protocol } : {}),
       ...(input.baseUrl?.trim() ? { baseUrl: input.baseUrl.trim() } : {}),
       ...(input.envKey?.trim() ? { envKey: input.envKey.trim() } : {}),
-      ...(input.models?.length ? { models: normalizeByokModels(input.models) } : {}),
-      ...(input.contextWindow !== undefined ? { contextWindow: normalizeByokContextWindow(input.contextWindow) } : {})
+      ...piModelConfig(input)
     };
   }
   const apiKey = input.apiKey?.trim();
@@ -741,8 +753,7 @@ function normalizePiByokForStorage(
     providerId: input.providerId?.trim() || "proxy",
     baseUrl: input.baseUrl?.trim(),
     envKey: input.envKey?.trim() || "OPENAI_API_KEY",
-    models: normalizeByokModels(input.models),
-    ...(input.contextWindow !== undefined ? { contextWindow: normalizeByokContextWindow(input.contextWindow) } : {}),
+    ...piModelConfig(input),
     apiKeyPreview,
     apiKeyEncrypted
   };
@@ -1343,7 +1354,7 @@ export function resolvePiByokEnv(
       : undefined);
   if (!byok?.enabled) return undefined;
   const apiKey = byokApiKeyOf(byok);
-  const models = normalizeByokModels(byok.models);
+  const { models, contextWindow } = piModelConfig(byok);
   const model =
     selectedModel?.trim() ||
     models[0]?.id;
@@ -1381,13 +1392,8 @@ export function resolvePiByokEnv(
     baseUrl,
     envKey: "FREEBUDDY_PI_RELAY_KEY",
     api,
-    models: models.map((model) => ({
-      id: model.id,
-      name: model.name ?? model.id,
-      contextWindow: model.contextWindow,
-      supportsVision: model.supportsVision
-    })),
-    contextWindow: byok.contextWindow,
+    models,
+    contextWindow,
     defaultModel: model?.replace(/^freebuddy-relay\//, "")
   });
   return env;
@@ -1458,6 +1464,7 @@ export function cliByokModelSignature(
 ): string {
   const overrideId = agentId.startsWith("cli-") ? agentId.slice(4) : agentId;
   const byok = resolveByokForAdapter(overrideId, adapter);
+  if (adapter === "pi-acp" && byok) return JSON.stringify(piModelConfig(byok));
   return JSON.stringify(
     adapter === "codex-acp"
       ? normalizeCodexByokModels(byok?.models)

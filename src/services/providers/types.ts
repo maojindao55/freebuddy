@@ -17,6 +17,8 @@
  * can serve Codex and DeepSeek Harness at the same time.
  */
 
+import type { ModelTokenLimits } from "../../../electron/shared/modelTokenLimits";
+
 export const PROVIDER_PROTOCOLS = [
   "openai-chat",
   "openai-responses",
@@ -104,6 +106,7 @@ export interface ProviderEndpointTestResult {
   ok: boolean;
   latencyMs: number;
   models?: string[];
+  modelLimits?: ModelTokenLimits[];
   error?: string;
 }
 

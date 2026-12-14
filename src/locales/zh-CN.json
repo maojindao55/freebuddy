@@ -1387,6 +1387,8 @@
         "modelIdPlaceholder": "model-id",
         "modelNamePlaceholder": "显示名称",
         "modelContextWindowHeader": "上下文窗口",
+        "modelMaxTokensHeader": "最大输出 Token 数",
+        "invalidTokenLimit": "上下文和输出上限请填写正整数，或留空使用默认值。",
         "modelVisionHeader": "视觉",
         "modelVisionEnabled": "图片",
         "modelVisionHint": "允许该模型接收直接图片附件并使用图片读取工具；纯文本服务请关闭。",

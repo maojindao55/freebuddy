@@ -1402,6 +1402,8 @@
         "modelIdPlaceholder": "model-id",
         "modelNamePlaceholder": "Display name",
         "modelContextWindowHeader": "Context window",
+        "modelMaxTokensHeader": "Max output tokens",
+        "invalidTokenLimit": "Use positive whole numbers for token limits or leave them blank.",
         "modelVisionHeader": "Vision",
         "modelVisionEnabled": "Images",
         "modelVisionHint": "Allow direct image attachments and image-reading tools for this model. Disable this for text-only providers.",

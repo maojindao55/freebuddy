@@ -87,9 +87,11 @@ export interface CLIClaudeCompactionConfig {
 export interface CLIByokModel {
   id: string;
   name?: string;
-  /** Per-model context window (tokens) written into the Codex model catalog. */
+  /** Per-model context window in tokens. */
   contextWindow?: number;
-  /** Whether Codex may send image inputs and use image-reading tools. */
+  /** Maximum output tokens per response for Pi. */
+  maxTokens?: number;
+  /** Whether this model accepts image inputs. */
   supportsVision?: boolean;
 }
 

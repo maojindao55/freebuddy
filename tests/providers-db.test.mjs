@@ -692,6 +692,42 @@ test("dual-endpoint provider persists anthropicBaseUrl and resolves distinct end
   assert.equal(sharedClaudeEnv?.ANTHROPIC_BASE_URL, "https://relay.example.test");
 });
 
+test("fetching provider models fills missing token limits without overriding local settings", async (t) => {
+  const { testProvider } = await import("../dist-electron/cli/providerCheck.js");
+  const source = fs.readFileSync(new URL("../src/services/providers/modelUtils.ts", import.meta.url), "utf8");
+  const { mergeFetchedModels } = await import(
+    `data:text/javascript;base64,${Buffer.from(transpile(source)).toString("base64")}`
+  );
+  const data = [
+    { id: "doubao-2.1-pro", contextWindow: 256000, maxTokens: 32768, enabled: true },
+    { id: "wide", context_length: 1048576, top_provider: { max_completion_tokens: 65536 } },
+    { id: "small", context_window: 65536, max_output_tokens: 8192 },
+    { id: "unknown", context_length: -1, maxTokens: 0.1 }
+  ];
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data }));
+  const result = await testProvider({ baseUrl: "https://relay.invalid/v1", apiKey: "fixture-only" });
+  const limits = result.endpoints[0].modelLimits;
+  assert.deepEqual(limits, [
+    { id: "doubao-2.1-pro", contextWindow: 256000, maxTokens: 32768 },
+    { id: "wide", contextWindow: 1048576, maxTokens: 65536 },
+    { id: "small", contextWindow: 65536, maxTokens: 8192 }
+  ]);
+  const current = [
+    { id: "keep", enabled: true },
+    { id: "wide", enabled: true, contextWindow: 200000 },
+    { id: "doubao-2.1-pro", enabled: false, maxTokens: 4096 }
+  ];
+  const merged = mergeFetchedModels(current, result.models, limits);
+  assert.deepEqual(merged.map(m => [m.id, m.enabled, m.contextWindow, m.maxTokens]), [
+    ["keep", true, undefined, undefined],
+    ["wide", true, 200000, 65536],
+    ["doubao-2.1-pro", false, 256000, 4096],
+    ["small", false, 65536, 8192],
+    ["unknown", false, undefined, undefined]
+  ]);
+  assert.deepEqual(mergeFetchedModels(merged, result.models, limits), merged);
+});
+
 test("testProvider falls back to POST messages/completions when /models returns 404 and preserves 401 errors", async () => {
   const { testProvider } = await import("../dist-electron/cli/providerCheck.js");
   const originalFetch = globalThis.fetch;

@@ -318,12 +318,13 @@ describe("public interactive Demo Sandbox", () => {
     assert.equal(cssBox.data?.digestSheet.sourceLabel, "Butler 整理");
     cssChat.stop();
 
-    await waitUntil(() => (homeBox.data?.brief.visible ?? false) && !homeBox.data?.brief.loading && !homeBox.data?.brief.empty);
     const todayDate = localDateKeyFromMs();
     const yesterdayDate = shiftBriefDate(todayDate, -1);
-    assert.equal(homeBox.data?.brief.localDate, yesterdayDate);
-    assert.equal(homeBox.data?.brief.offlineCached, false);
-    assert.ok((homeBox.data?.brief.previewItems.length ?? 0) >= 1);
+    await waitUntil(() => homeBox.data?.brief.localDate === yesterdayDate);
+    assert.equal(homeBox.data?.brief.title, "昨日简报");
+    assert.equal(homeBox.data?.brief.cachedHint, "");
+    assert.equal(homeBox.data?.brief.summaryStats, "2 项待跟进");
+    assert.equal(homeBox.data?.brief.blockedCount, 1);
 
     const briefBox: { data: BriefPageData | null } = { data: null };
     const briefRt = createMockRuntime();

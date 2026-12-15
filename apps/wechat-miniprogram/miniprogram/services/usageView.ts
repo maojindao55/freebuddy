@@ -184,22 +184,23 @@ function providerView(
     group.rows.push(row);
   }
   const primary = pickPrimaryWindow(rows, (item) => item.window);
-  const summary = primary && groups.length > 1 && primary.window.group
-    ? { ...primary.row, label: `${GROUP_LABELS[primary.window.group] ?? primary.window.group} · ${primary.row.label}` }
-    : primary?.row ?? null;
+  const groupLabel = primary?.window.group && groups.length > 1 ? `${compactGroupLabel(primary.window.group)} · ` : "";
+  const summary = primary
+    ? { ...primary.row, label: `${groupLabel}${windowShortLabel(primary.window.windowSeconds)}` }
+    : null;
   const credits = provider.resetCredits;
   const expiryClock = formatResetClock(credits?.nextExpiresAt, nowMs);
   const creditsExpiry = expiryClock ? ` · 下次 ${expiryClock} 过期` : "";
   const creditsText = credits ? `重置次数 ${credits.available} 可用 / ${credits.total} 总计${creditsExpiry}` : "";
   const hasCachedExpired = isExpired && rows.length > 0;
   let notice = "";
-  if (hasCachedExpired) notice = "凭据待刷新，发起对话后自动更新（以下为上次缓存）";
+  if (hasCachedExpired) notice = "凭据待刷新，当前显示上次缓存，发起对话后自动更新";
   else if (isExpired) notice = "凭据待刷新，发起对话或在电脑重新登录后更新";
   else if (provider.status !== "ok") notice = "暂时无法读取用量";
   else if (rows.length === 0) notice = "暂无用量数据";
-  const expandable = (provider.status === "ok" || hasCachedExpired) && (rows.length > 1 || creditsText.length > 0);
+  const expandable = (provider.status === "ok" || hasCachedExpired) && (rows.length > 0 || creditsText.length > 0);
   const expanded = expandable && requestedExpanded;
-  const expandHint = !expandable ? "" : rows.length > 1 ? `共 ${rows.length} 项` : "含重置次数";
+  const expandHint = !expandable ? "" : rows.length > 1 ? `共 ${rows.length} 项` : creditsText ? "含重置次数" : "";
   const iconKey = inferAgentIconKey(provider.provider) ?? "";
   const iconSrc = iconKey && !failedAgentIcons?.has(iconKey) ? agentAvatarSrc(iconKey) : "";
   return {

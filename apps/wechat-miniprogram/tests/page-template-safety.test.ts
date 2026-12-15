@@ -58,6 +58,7 @@ const PAGE_SURFACE_TS = [
   join(MP_ROOT, "services", "devConnect.ts"),
   join(MP_ROOT, "services", "appSession.ts"),
   join(MP_ROOT, "platform", "pageRuntime.ts"),
+  ...walk(join(MP_ROOT, "components"), ".ts"),
   ...walk(join(MP_ROOT, "pages"), ".ts")
 ];
 
@@ -93,6 +94,19 @@ describe("declared pages are complete", () => {
       const source = read(join(MP_ROOT, `${page}.ts`));
       assert.ok(source.includes("Page("), `${page}.ts 未注册 Page`);
     }
+  });
+
+  test("Home keeps one brief entry and only renders usage detail on expansion", () => {
+    const home = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    const styles = read(join(MP_ROOT, "pages", "home", "home.wxss"));
+    assert.doesNotMatch(home, /hostSubtitle|brief\.previewItems|onOpenBriefItem|DAILY BRIEF/);
+    assert.match(home, /wx:if="{{unreadConversations\.length > 1}}"\s+bindtap="onMarkAllRead"/);
+    assert.match(home, /data-date="{{brief\.localDate}}"\s+bindtap="onOpenBrief"/);
+    assert.match(home, /wx:if="{{brief\.blockedCount}}"/);
+    assert.match(styles, /\.brief-card__headline\s*\{[^}]*-webkit-line-clamp:\s*2/);
+    assert.match(home, /wx:if="{{!provider\.expanded && provider\.summary}}"/);
+    assert.match(home, /<template is="usageDetail" wx:if="{{provider\.expanded}}"/);
+    assert.doesNotMatch(home, /<template is="usageRow"/);
   });
 
   test("conversations template uses open/closed folder and agent fallback PNG assets and places no arrow after project + action", () => {
@@ -159,6 +173,7 @@ describe("declared pages are complete", () => {
     assert.ok(settingsWxml.includes("account-shield-icon"), "我的页账号安全模块应展示盾牌状态图标");
     assert.ok(settingsWxml.includes("onOpenComputers"), "我的页应提供进入独立电脑管理二级页的入口");
     assert.ok(settingsWxml.includes("account-logout-card"), "退出登录应独立成危险操作卡片");
+    assert.ok(settingsWxml.indexOf("{{miniProgramVersionLabel}}") > settingsWxml.indexOf("account-logout-card"));
     assert.ok(!settingsWxml.includes("连接设置"), "我的页已涵盖电脑管理与退出登录，不应再展示重复的连接设置入口");
     assert.ok(!settingsWxml.includes("›"), "我的页不得使用粗糙文本箭头字符");
 
@@ -214,11 +229,11 @@ describe("declared pages are complete", () => {
 describe("templates have no HTML or scheme execution surface", () => {
   const forbiddenTags = ["rich-text", "web-view", "srcdoc", "innerHTML", "href=", "<a ", "open-url"];
 
-  test("no page template contains an HTML rendering or navigation escape", () => {
-    for (const page of PAGES) {
-      const wxml = read(join(MP_ROOT, `${page}.wxml`));
+  test("no page or component template contains an HTML rendering or navigation escape", () => {
+    for (const file of walk(MP_ROOT, ".wxml")) {
+      const wxml = read(file);
       for (const token of forbiddenTags) {
-        assert.ok(!wxml.includes(token), `${page}.wxml 不得包含 ${token}`);
+        assert.ok(!wxml.includes(token), `${file} 不得包含 ${token}`);
       }
     }
   });

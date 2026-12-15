@@ -98,7 +98,7 @@ describe("usage view", () => {
     assert.equal(codex?.expanded, false);
     assert.equal(codex?.expandable, true);
     assert.equal(codex?.expandHint, "共 2 项");
-    assert.equal(codex?.summary?.label, "5 小时额度");
+    assert.equal(codex?.summary?.label, "5h");
     assert.equal(codex?.summary?.leftText, "剩余 64%");
     assert.equal(codex?.summary?.tone, "ok");
     assert.equal(codex?.creditsText, "重置次数 1 可用 / 2 总计");
@@ -111,12 +111,12 @@ describe("usage view", () => {
     assert.equal(failedIconsView.providers[0]?.iconSrc, "");
     assert.equal(failedIconsView.providers[1]?.iconSrc, "/assets/agents/gemini.png");
     assert.equal(agy?.expandable, true);
-    assert.equal(agy?.summary?.label, "Claude 与第三方模型 · 5 小时额度");
+    assert.equal(agy?.summary?.label, "Claude/GPT · 5h");
     assert.equal(agy?.summary?.tone, "error");
     assert.deepEqual(agy?.groups.map((group) => group.label), ["Gemini 官方模型", "Claude 与第三方模型"]);
   });
 
-  test("expandability hides chevrons for notices and single-window providers without credits", () => {
+  test("single-window providers can expand to reveal the full quota and reset time without credits", () => {
     const view = buildUsageCardView(
       state({
         ...SUMMARY,
@@ -125,7 +125,7 @@ describe("usage view", () => {
             provider: "codex",
             status: "ok",
             agentIds: ["cli-codex-acp"],
-            windows: [{ windowSeconds: 18_000, leftPercent: 80 }]
+            windows: [{ windowSeconds: 18_000, leftPercent: 80, resetAt: "2026-12-04T09:00:00.000Z" }]
           },
           {
             provider: "antigravity",
@@ -140,8 +140,10 @@ describe("usage view", () => {
       NOW
     );
     const [singleNoCredits, singleWithCredits] = view.providers;
-    assert.equal(singleNoCredits?.expandable, false);
-    assert.equal(singleNoCredits?.expanded, false);
+    assert.equal(singleNoCredits?.expandable, true);
+    assert.equal(singleNoCredits?.expanded, true);
+    assert.equal(singleNoCredits?.groups[0]?.rows[0]?.label, "5 小时额度");
+    assert.match(singleNoCredits?.groups[0]?.rows[0]?.resetText ?? "", /重置$/);
     assert.equal(singleNoCredits?.expandHint, "");
     assert.equal(singleWithCredits?.expandable, true);
     assert.equal(singleWithCredits?.expanded, true);
@@ -286,7 +288,7 @@ describe("usage view", () => {
     };
     const expandedView = buildUsageCardView(state(cachedExpired), new Set(["codex"]), NOW);
     const codex = expandedView.providers[0];
-    assert.equal(codex?.notice, "凭据待刷新，发起对话后自动更新（以下为上次缓存）");
+    assert.equal(codex?.notice, "凭据待刷新，当前显示上次缓存，发起对话后自动更新");
     assert.equal(codex?.expandable, true);
     assert.equal(codex?.expanded, true);
     assert.equal(codex?.expandHint, "共 2 项");
@@ -328,7 +330,7 @@ describe("usage view", () => {
       ]
     };
     const agyCard = buildUsageCardView(state(agyWithWeeklyLower), new Set(), NOW);
-    assert.equal(agyCard.providers[0]?.summary?.label, "Claude 与第三方模型 · 5 小时额度");
+    assert.equal(agyCard.providers[0]?.summary?.label, "Claude/GPT · 5h");
     assert.equal(agyCard.providers[0]?.summary?.leftText, "剩余 80%");
     assert.equal(buildUsagePillView(state(agyWithWeeklyLower), "cli-agy-acp", NOW)?.text, "Claude/GPT 5h 剩 80%");
     assert.equal(
@@ -357,9 +359,9 @@ describe("usage view", () => {
       ]
     };
     const fallbackCard = buildUsageCardView(state(noFiveHour), new Set(), NOW);
-    assert.equal(fallbackCard.providers[0]?.summary?.label, "每日额度");
+    assert.equal(fallbackCard.providers[0]?.summary?.label, "24h");
     assert.equal(fallbackCard.providers[0]?.summary?.leftText, "剩余 80%");
-    assert.equal(fallbackCard.providers[1]?.summary?.label, "每周额度");
+    assert.equal(fallbackCard.providers[1]?.summary?.label, "7天");
     assert.equal(buildUsagePillView(state(noFiveHour), "cli-codex-acp", NOW)?.text, "24h 剩 80%");
     assert.equal(buildUsagePillView(state(noFiveHour), "cli-agy-acp", NOW)?.text, "7天 剩 15%");
 
@@ -382,7 +384,7 @@ describe("usage view", () => {
     const expiredCodexPill = buildUsagePillView(state(expiredCached), "cli-codex-acp", NOW);
     assert.equal(expiredCodexPill?.text, "5h 剩 64% · 待刷新");
     assert.equal(expiredCodexPill?.tone, "warn");
-    assert.equal(expiredCodexPill?.detail.notice, "凭据待刷新，发起对话后自动更新（以下为上次缓存）");
+    assert.equal(expiredCodexPill?.detail.notice, "凭据待刷新，当前显示上次缓存，发起对话后自动更新");
 
     const expiredAgyGeminiPill = buildUsagePillView(state(expiredCached), "cli-agy-acp", NOW, "Gemini 3.1 Pro");
     assert.equal(expiredAgyGeminiPill?.text, "Gemini 5h 剩 90% · 待刷新");

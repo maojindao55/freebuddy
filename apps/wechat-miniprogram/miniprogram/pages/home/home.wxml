@@ -4,9 +4,10 @@
 <view class="page page--tab home-page">
   <view class="demo-banner" wx:if="{{isDemoConnection}}">
     <view class="demo-banner__info">
-      <view class="demo-banner__title">体验演示模式</view>
-      <view class="demo-banner__desc">当前为本地示例电脑数据，可自由体验审批、对话与新建会话</view>
+      <view class="demo-banner__title">演示模式</view>
+      <view class="demo-banner__desc">仅展示示例数据</view>
     </view>
+    <desktop-install prompt="" action-label="已安装，退出演示并连接" bind:connect="onExitDemo" />
     <text class="demo-banner__action" hover-class="row--hover" bindtap="onExitDemo">连接真实电脑</text>
   </view>
 
@@ -23,21 +24,25 @@
     >重连</button>
   </view>
 
-  <view class="card hero-card {{hasHost ? 'card--accent' : ''}}">
+  <view class="card {{hasHost ? 'hero-card' : ''}}">
     <view class="hero-top">
       <view class="host-head">
         <view class="title">{{currentComputerName || hostTitle}}</view>
-        <view class="subtitle">{{hostSubtitle}}</view>
-      </view>
-      <view class="hero-badges">
-        <view class="switch-pill" wx:if="{{computers.length > 1}}" hover-class="row--hover" bindtap="onToggleComputers">
-          <text>切换 ({{computers.length}})</text>
-          <view class="icon-chevron switch-pill__chevron {{showComputers ? 'switch-pill__chevron--open' : ''}}" />
-        </view>
-        <view class="badge badge--{{hostTone}}" wx:if="{{hasHost}}">
+        <view class="host-status host-status--{{hostTone}}" wx:if="{{hasHost}}">
           <view class="dot dot--{{hostTone}}" />
           <text>{{hostTone === 'ok' ? '在线' : '离线'}}</text>
         </view>
+      </view>
+      <view
+        class="host-switch"
+        wx:if="{{computers.length > 1}}"
+        hover-class="row--hover"
+        role="button"
+        aria-label="{{showComputers ? '收起电脑列表' : '切换电脑'}}"
+        bindtap="onToggleComputers"
+      >
+        <text>切换 ({{computers.length}})</text>
+        <view class="icon-chevron host-switch__chevron {{showComputers ? 'host-switch__chevron--open' : ''}}" />
       </view>
     </view>
 
@@ -106,8 +111,8 @@
     </view>
 
     <view class="hero-footer" wx:if="{{hasHost}}">
-      <text class="hero-footer__meta mono">{{agentCount}} 个 Agent</text>
-      <view class="hero-footer__link" hover-class="row--hover" bindtap="onOpenComputers">
+      <text class="hero-footer__meta">{{agentCount}} 个 Agent</text>
+      <view class="hero-footer__link" role="button" hover-class="row--hover" bindtap="onOpenComputers">
         <text>管理电脑</text>
         <view class="icon-chevron icon-chevron--right hero-footer__arrow" />
       </view>
@@ -150,6 +155,7 @@
           wx:elif="{{canOpenPairing}}"
           bindtap="onOpenPairing"
         >扫码连接电脑</button>
+        <desktop-install wx:if="{{showInstallGuide}}" bind:connect="onOpenPairing" />
       </view>
     </block>
   </view>
@@ -266,7 +272,11 @@
         <text>未读会话</text>
         <view class="badge badge--unread">{{unreadConversations.length}}</view>
       </view>
-      <button class="btn btn--ghost btn--sm" bindtap="onMarkAllRead">一键已读</button>
+      <button
+        class="btn btn--ghost btn--sm home-text-action"
+        wx:if="{{unreadConversations.length > 1}}"
+        bindtap="onMarkAllRead"
+      >一键已读</button>
     </view>
     <view class="project-sheet home-conv-sheet">
       <view class="conv-list">
@@ -343,117 +353,81 @@
     </view>
   </view>
 
-  <view
-    class="card brief-card"
-    wx:if="{{brief.visible}}"
-    data-date="{{brief.localDate}}"
-    bindtap="onOpenBrief"
-  >
-    <view class="brief-card__masthead">
-      <view class="brief-card__title-wrap">
-        <text class="brief-card__eyebrow mono">DAILY BRIEF</text>
-        <text class="brief-date-chip" wx:if="{{brief.dateLabel}}">{{brief.dateLabel}}</text>
-        <text class="brief-cache-chip" wx:if="{{brief.offlineCached}}">离线缓存</text>
-      </view>
-      <view class="brief-card__more">
-        <text>阅读简报</text>
-        <view class="icon-chevron icon-chevron--right" />
-      </view>
-    </view>
-
-    <view class="brief-card__skeleton" wx:if="{{brief.loading}}">
-      <view class="brief-skeleton-line brief-skeleton-line--wide" />
-      <view class="brief-skeleton-line brief-skeleton-line--narrow" />
-    </view>
-
-    <block wx:elif="{{brief.empty}}">
-      <view class="brief-card__empty-title">{{brief.headline}}</view>
-      <view class="brief-card__meta">{{brief.summaryStats}}</view>
-    </block>
-
-    <block wx:else>
-      <view class="brief-card__headline">{{brief.headline}}</view>
-      <view class="brief-card__meta" wx:if="{{brief.summaryStats || brief.cachedHint}}">
-        <text wx:if="{{brief.summaryStats}}">{{brief.summaryStats}}</text>
-        <text class="brief-card__cache-time" wx:if="{{brief.offlineCached && brief.cachedHint}}">{{brief.summaryStats ? ' · ' : ''}}{{brief.cachedHint}}</text>
-      </view>
-      <view class="brief-preview-list" wx:if="{{brief.previewItems.length}}">
-        <view
-          class="brief-preview-item brief-preview-item--{{item.kind}} {{item.canJump ? 'row--tap' : ''}}"
-          hover-class="{{item.canJump ? 'row--hover' : 'none'}}"
-          wx:for="{{brief.previewItems}}"
-          wx:key="itemId"
-          data-conversation="{{item.conversationId}}"
-          data-message="{{item.startMessageId}}"
-          catchtap="onOpenBriefItem"
-        >
-          <view class="brief-kind-pill brief-kind-pill--{{item.kind}}">{{item.kindLabel}}</view>
-          <view class="brief-preview-item__body">
-            <view class="brief-preview-item__title">{{item.title}}</view>
-            <view class="brief-preview-item__next" wx:if="{{item.next}}">{{item.next}}</view>
-            <view class="brief-preview-item__meta" wx:elif="{{item.meta}}">{{item.meta}}</view>
-          </view>
-          <view class="icon-chevron icon-chevron--right brief-preview-item__arrow" wx:if="{{item.canJump}}" />
+  <view class="card home-info" wx:if="{{brief.visible || usage.visible}}">
+    <view
+      class="brief-card"
+      wx:if="{{brief.visible}}"
+      hover-class="row--hover"
+      role="button"
+      data-date="{{brief.localDate}}"
+      bindtap="onOpenBrief"
+    >
+      <view class="brief-card__head">
+        <text class="home-info__title">{{brief.title}}</text>
+        <view class="brief-card__stats">
+          <text wx:if="{{brief.summaryStats}}">{{brief.summaryStats}}</text>
+          <text class="brief-card__blocked" wx:if="{{brief.blockedCount}}">含 {{brief.blockedCount}} 项受阻</text>
+          <view class="icon-chevron icon-chevron--right brief-card__arrow" />
         </view>
       </view>
-    </block>
-  </view>
+      <view class="brief-card__skeleton" wx:if="{{brief.loading}}" />
+      <view class="brief-card__headline" wx:else>{{brief.headline}}</view>
+      <view class="brief-card__cache" wx:if="{{brief.cachedHint}}">{{brief.cachedHint}}</view>
+    </view>
 
-  <view class="card usage-card" wx:if="{{usage.visible}}">
-    <view class="card-head">
-      <text class="section-title">Agent 用量</text>
-      <view class="usage-card__actions">
-        <text class="usage-card__updated" wx:if="{{usage.updatedText}}">{{usage.updatedText}}</text>
-        <button
-          class="btn btn--ghost btn--sm usage-card__refresh"
-          disabled="{{usage.loading}}"
-          bindtap="onRefreshUsage"
-        >{{usage.loading ? '刷新中…' : '刷新'}}</button>
+    <view class="usage-card" wx:if="{{usage.visible}}">
+      <view class="card-head">
+        <text class="home-info__title">Agent 用量</text>
+        <view class="usage-card__actions">
+          <text class="usage-card__updated" wx:if="{{usage.updatedText}}">{{usage.updatedText}}</text>
+          <button
+            class="btn btn--ghost btn--sm home-text-action"
+            disabled="{{usage.loading}}"
+            bindtap="onRefreshUsage"
+          >{{usage.loading ? '刷新中…' : '刷新'}}</button>
+        </view>
       </view>
-    </view>
-    <view class="callout callout--warn usage-card__error" wx:if="{{usage.error}}">
-      <text>{{usage.error}}</text>
-    </view>
-    <view class="usage-provider" wx:for="{{usage.providers}}" wx:for-item="provider" wx:key="provider">
-      <view
-        class="usage-provider__head {{provider.expandable ? 'usage-provider__head--tap' : ''}}"
-        hover-class="{{provider.expandable ? 'row--hover' : 'none'}}"
-        data-provider="{{provider.provider}}"
-        bindtap="onToggleUsage"
-      >
-        <image
-          wx:if="{{provider.iconSrc}}"
-          class="usage-avatar"
-          src="{{provider.iconSrc}}"
-          mode="aspectFit"
-          webp="{{true}}"
-          data-key="{{provider.iconKey}}"
-          binderror="onAgentAvatarError"
-        />
-        <image
-          wx:else
-          class="usage-avatar usage-avatar--fallback"
-          src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
-          mode="aspectFit"
-        />
-        <text class="usage-provider__name">{{provider.name}}</text>
-        <view class="badge badge--muted usage-plan" wx:if="{{provider.planLabel}}">{{provider.planLabel}}</view>
-        <text
-          class="usage-provider__hint"
-          wx:if="{{provider.expandable && !provider.expanded && provider.expandHint}}"
-        >{{provider.expandHint}}</text>
+      <view class="callout callout--warn usage-card__error" wx:if="{{usage.error}}">
+        <text>{{usage.error}}</text>
+      </view>
+      <view class="usage-provider" wx:for="{{usage.providers}}" wx:for-item="provider" wx:key="provider">
         <view
-          wx:if="{{provider.expandable}}"
-          class="icon-chevron usage-provider__chevron {{provider.expanded ? 'usage-provider__chevron--open' : ''}}"
-        />
+          class="usage-provider__head"
+          hover-class="{{provider.expandable ? 'row--hover' : 'none'}}"
+          role="{{provider.expandable ? 'button' : ''}}"
+          aria-label="{{provider.name}} {{provider.summary ? provider.summary.label + ' ' + provider.summary.leftText : ''}} {{provider.expandHint}} {{provider.expandable ? (provider.expanded ? '收起详情' : '展开详情') : ''}}"
+          data-provider="{{provider.provider}}"
+          bindtap="onToggleUsage"
+        >
+          <image
+            wx:if="{{provider.iconSrc}}"
+            class="usage-avatar"
+            src="{{provider.iconSrc}}"
+            mode="aspectFit"
+            webp="{{true}}"
+            data-key="{{provider.iconKey}}"
+            binderror="onAgentAvatarError"
+          />
+          <image
+            wx:else
+            class="usage-avatar usage-avatar--fallback"
+            src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+            mode="aspectFit"
+          />
+          <text class="usage-provider__name">{{provider.name}}</text>
+          <text class="usage-provider__plan" wx:if="{{provider.planLabel && (provider.expanded || !provider.expandable)}}">{{provider.planLabel}}</text>
+          <view class="usage-provider__summary" wx:if="{{!provider.expanded && provider.summary}}">
+            <text class="usage-provider__window">{{provider.summary.label}}</text>
+            <text class="usage-row__left usage-row__left--{{provider.summary.tone}}">{{provider.summary.leftText}}</text>
+          </view>
+          <view
+            wx:if="{{provider.expandable}}"
+            class="icon-chevron usage-provider__chevron {{provider.expanded ? 'usage-provider__chevron--open' : ''}}"
+          />
+        </view>
+        <template is="usageDetail" wx:if="{{provider.expanded}}" data="{{provider}}" />
+        <text class="usage-notice" wx:elif="{{provider.notice}}">{{provider.notice}}</text>
       </view>
-      <block wx:if="{{provider.expanded}}">
-        <template is="usageDetail" data="{{provider}}" />
-      </block>
-      <block wx:else>
-        <text class="usage-notice" wx:if="{{provider.notice}}">{{provider.notice}}</text>
-        <template is="usageRow" wx:if="{{provider.summary}}" data="{{row: provider.summary}}" />
-      </block>
     </view>
   </view>
 

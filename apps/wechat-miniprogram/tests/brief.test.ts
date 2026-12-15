@@ -164,7 +164,7 @@ describe("briefView & Markdown serializer", () => {
     assert.equal(formatBriefDateLabel("2025-12-31", "2026-01-01"), "昨天");
   });
 
-  test("orders blocked before progress, builds Home preview, and formats Markdown", () => {
+  test("keeps follow-up details on the brief page and summarises them on Home", () => {
     const today = "2026-12-11";
     const yesterday = shiftBriefDate(today, -1);
     const detail = makeDetail(yesterday);
@@ -191,10 +191,12 @@ describe("briefView & Markdown serializer", () => {
       todayDate: today
     });
     assert.equal(onlineCard.visible, true);
-    assert.equal(onlineCard.dateLabel, "昨天");
-    assert.equal(onlineCard.previewItems.length, 2);
-    assert.equal(onlineCard.previewItems[0]?.kind, "blocked");
-    assert.equal(onlineCard.previewItems[1]?.kind, "progress");
+    assert.equal(onlineCard.title, "昨日简报");
+    assert.equal(onlineCard.headline, detail.headline);
+    assert.equal(onlineCard.summaryStats, "2 项待跟进");
+    assert.equal(onlineCard.blockedCount, 1);
+    assert.equal(onlineCard.cachedHint, "");
+    assert.ok(!("previewItems" in onlineCard));
 
     const offlineCard = buildHomeBriefCardView(state, {
       hasHost: true,
@@ -203,7 +205,7 @@ describe("briefView & Markdown serializer", () => {
       todayDate: today
     });
     assert.equal(offlineCard.visible, true);
-    assert.equal(offlineCard.offlineCached, true);
+    assert.match(offlineCard.cachedHint, /^离线缓存 · /);
 
     const regenPage = buildBriefPageView(
       { ...state, generatingDate: yesterday },
@@ -233,6 +235,28 @@ describe("briefView & Markdown serializer", () => {
     assert.match(short, /→ 下一步：联系管理员更新配置/);
     assert.match(short, /• 完成接口文档校对$/);
     assert.doesNotMatch(short, /Token|次请求|确认字段定义一致|CodeBuddy|preflight.ts/);
+  });
+
+  test("Home uses the latest list counts even when cached detail is stale and dates span years", () => {
+    const date = "2025-12-30";
+    const context = { hasHost: true, isOnline: true, canWrite: true, todayDate: "2026-01-01" };
+    const state: BriefState = {
+      hostId: PAGE_HOST, list: [makeListItem(date, { followUpCount: 1, blockedCount: 0 })],
+      details: { [date]: makeDetail(date) }, loadingList: false, loadingDate: null,
+      generatingDate: null, unsupported: false, listFailed: false, detailError: null, cachedAtMs: null
+    };
+    const card = buildHomeBriefCardView(state, context);
+    assert.equal(card.title, "2025年12月30日简报");
+    assert.equal(card.summaryStats, "1 项待跟进");
+    assert.equal(card.blockedCount, 0);
+    const finished = makeListItem("2025-12-31", { followUpCount: 0, blockedCount: 0 });
+    const done = buildHomeBriefCardView({ ...state, list: [finished] }, context);
+    assert.equal(done.title, "昨日简报");
+    assert.equal(done.summaryStats, "已全部收尾");
+    const empty = buildHomeBriefCardView({ ...state, list: [] }, context);
+    assert.equal(empty.title, "每日简报");
+    assert.match(empty.headline, /生成今日简报/);
+    assert.equal(buildHomeBriefCardView({ ...state, list: [], loadingList: true }, context).loading, true);
   });
 
   test("hides Home card when unsupported or offline without cache", () => {
@@ -281,13 +305,18 @@ describe("briefView & Markdown serializer", () => {
     const readOnly = buildBriefPageView(base, context);
     assert.equal(readOnly.viewMode, "idle");
     assert.equal(readOnly.canGenerate, false);
-    assert.match(buildHomeBriefCardView(base, context).summaryStats, /只读/);
+    assert.match(buildHomeBriefCardView(base, context).headline, /只读/);
     const offline = { ...context, isOnline: false };
     const summaryOnly = buildBriefPageView({ ...base, list: [makeListItem(date)] }, offline);
     assert.equal(summaryOnly.viewMode, "offline");
     assert.equal(summaryOnly.offlineCached, false);
     assert.equal(summaryOnly.canGenerate, false);
-    const cached = buildBriefPageView({ ...base, details: { [date]: makeDetail(date) } }, offline);
+    const detailOnly = { ...base, details: { [date]: makeDetail(date) } };
+    const offlineHome = buildHomeBriefCardView(detailOnly, offline);
+    assert.equal(offlineHome.localDate, date);
+    assert.equal(offlineHome.summaryStats, "2 项待跟进");
+    assert.match(offlineHome.cachedHint, /离线缓存/);
+    const cached = buildBriefPageView(detailOnly, offline);
     assert.equal(cached.viewMode, "ready");
     assert.equal(cached.canCopy, true);
     assert.match(cached.offlineHint, /离线缓存/);
@@ -567,7 +596,7 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
     controller.stop();
   });
 
-  test("HomeController loads brief when loadBrief=true and navigates to Brief or deep-linked Chat", async () => {
+  test("HomeController shows the summary before detail loads, caches detail and opens the full brief", async () => {
     const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
     const devSession = createOperatorTokenSession();
     const authApi = createFakeAuthApi();
@@ -616,6 +645,9 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
     h.hub.deliver(rpcResponseFrame(PAGE_HOST, listReq.id as string, { items: [makeListItem(today)] }));
     await settle();
 
+    const summary = renders.at(-1)!.brief;
+    assert.equal(summary.title, "今日简报");
+    assert.equal(summary.summaryStats, "2 项待跟进");
     const getReq = h.requests("brief.get").at(-1)!;
     assert.equal(paramsOf(getReq).localDate, today);
     h.hub.deliver(rpcResponseFrame(PAGE_HOST, getReq.id as string, { brief: detail }));
@@ -623,13 +655,11 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
 
     const latest = renders.at(-1)!;
     assert.equal(latest.brief.visible, true);
-    assert.equal(latest.brief.previewItems[0]?.kind, "blocked");
+    assert.deepEqual(latest.brief, summary);
+    assert.equal(h.connection.brief.getState().details[today]?.items.length, 3);
 
-    home.openBrief(today);
-    assert.equal(runtime.navigations.at(-1), briefRoute(today));
-
-    home.openBriefItem("conv-blk", "msg-blk-9");
-    assert.equal(runtime.navigations.at(-1), chatRoute("conv-blk", "msg-blk-9"));
+    home.openBrief(latest.brief.localDate);
+    assert.deepEqual(runtime.navigations, [briefRoute(today)]);
     home.stop();
   });
 

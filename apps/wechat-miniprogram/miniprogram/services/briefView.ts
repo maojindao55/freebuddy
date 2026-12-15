@@ -9,7 +9,7 @@ import type {
   DailyBriefItemKind,
   DailyBriefStatus
 } from "../protocol/remote.generated";
-import type { BriefState } from "./briefFlow";
+import { listEntryFromDetail, type BriefState } from "./briefFlow";
 
 const WEEKDAY_NAMES = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 const DONE_PREVIEW_LIMIT = 3;
@@ -31,48 +31,26 @@ const STATUS_LABELS: Record<DailyBriefStatus, string> = {
   error: "生成失败"
 };
 
-export interface HomeBriefPreviewItem {
-  readonly itemId: string;
-  readonly kind: DailyBriefItemKind;
-  readonly kindLabel: string;
-  readonly title: string;
-  readonly next: string;
-  readonly meta: string;
-  readonly canJump: boolean;
-  readonly conversationId: string;
-  readonly startMessageId: string;
-}
-
 export interface HomeBriefCardView {
   readonly visible: boolean;
-  readonly offlineCached: boolean;
-  readonly cachedHint: string;
   readonly loading: boolean;
-  readonly dateLabel: string;
   readonly localDate: string;
-  readonly status: DailyBriefStatus | "none";
+  readonly title: string;
   readonly headline: string;
   readonly summaryStats: string;
-  readonly followUpCount: number;
   readonly blockedCount: number;
-  readonly previewItems: readonly HomeBriefPreviewItem[];
-  readonly empty: boolean;
+  readonly cachedHint: string;
 }
 
 export const EMPTY_HOME_BRIEF_CARD: HomeBriefCardView = {
   visible: false,
-  offlineCached: false,
-  cachedHint: "",
   loading: false,
-  dateLabel: "",
   localDate: "",
-  status: "none",
+  title: "每日简报",
   headline: "",
   summaryStats: "",
-  followUpCount: 0,
   blockedCount: 0,
-  previewItems: [],
-  empty: false
+  cachedHint: ""
 };
 
 export interface BriefDatePillView {
@@ -153,14 +131,25 @@ export function shiftBriefDate(localDate: string, days: number): string {
   return `${sy}-${sm}-${sd}`;
 }
 
+function calendarDate(localDate: string, todayDate: string): string {
+  const [y, m, d] = localDate.split("-").map(Number);
+  const year = localDate.slice(0, 4) === todayDate.slice(0, 4) ? "" : `${y}年`;
+  return `${year}${m}月${d}日`;
+}
+
+function homeBriefTitle(localDate: string, todayDate: string): string {
+  if (localDate === todayDate) return "今日简报";
+  if (localDate === shiftBriefDate(todayDate, -1)) return "昨日简报";
+  return `${calendarDate(localDate, todayDate)}简报`;
+}
+
 export function formatBriefDateLabel(localDate: string, todayDate: string): string {
   const yesterdayDate = shiftBriefDate(todayDate, -1);
   if (localDate === todayDate) return "今天";
   if (localDate === yesterdayDate) return "昨天";
   const [y, m, d] = localDate.split("-").map(Number);
   const weekday = WEEKDAY_NAMES[new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay()];
-  const year = localDate.slice(0, 4) === todayDate.slice(0, 4) ? "" : `${y}年`;
-  return `${year}${m}月${d}日 ${weekday}`;
+  return `${calendarDate(localDate, todayDate)} ${weekday}`;
 }
 
 function shortDateLabel(localDate: string, todayDate: string): string {
@@ -230,95 +219,49 @@ export function buildHomeBriefCardView(
     return EMPTY_HOME_BRIEF_CARD;
   }
 
-  const latest = state.list[0] ?? null;
-  const offlineCached = !context.isOnline && (latest !== null || Object.keys(state.details).length > 0);
-  const cachedHint = offlineCached && state.cachedAtMs
-    ? `离线缓存 · ${formatBriefUpdatedTime(new Date(state.cachedAtMs).toISOString())}`
-    : offlineCached
-      ? "电脑离线 · 显示缓存"
-      : "";
-
-  if (!context.isOnline && !offlineCached) {
-    return EMPTY_HOME_BRIEF_CARD;
+  // A cached detail can outlive its list entry. Keep it reachable when offline.
+  let latest = state.list[0];
+  if (!latest && !context.isOnline) {
+    const date = Object.keys(state.details).sort().pop();
+    if (!date) return EMPTY_HOME_BRIEF_CARD;
+    latest = listEntryFromDetail(state.details[date]);
   }
-
-  if (latest === null) {
+  if (!latest) {
+    if (state.listFailed) return EMPTY_HOME_BRIEF_CARD;
     if (state.loadingList) {
-      return {
-        ...EMPTY_HOME_BRIEF_CARD,
-        visible: true,
-        loading: true
-      };
-    }
-    if (state.listFailed) {
-      return EMPTY_HOME_BRIEF_CARD;
+      return { ...EMPTY_HOME_BRIEF_CARD, visible: true, loading: true };
     }
     return {
       ...EMPTY_HOME_BRIEF_CARD,
       visible: true,
       localDate: context.todayDate,
-      dateLabel: "今天",
-      headline: "还没有生成每日工作简报",
-      summaryStats: context.canWrite ? "点击查看历史或生成今日简报" : "当前为只读模式，可查看历史简报",
-      empty: true
+      headline: context.canWrite ? "查看历史或生成今日简报" : "当前为只读模式，可查看历史简报"
     };
   }
 
-  const detail = state.details[latest.localDate] ?? null;
-  const followUpCount = detail
-    ? detail.items.filter((item) => item.kind !== "done").length
-    : latest.followUpCount;
-  const blockedCount = detail
-    ? detail.items.filter((item) => item.kind === "blocked").length
-    : latest.blockedCount;
-  const convCount = detail ? detail.metrics.conversationCount : latest.conversationCount;
-
-  const previewItems: HomeBriefPreviewItem[] = detail
-    ? sortBriefFollowUpItems(detail.items)
-        .slice(0, 2)
-        .map((item) => ({
-          itemId: item.itemId,
-          kind: item.kind,
-          kindLabel: KIND_LABELS[item.kind],
-          title: item.title,
-          next: item.next ?? "",
-          meta: [item.conversationTitle, item.agentName].filter(Boolean).join(" · "),
-          canJump: Boolean(item.conversationId),
-          conversationId: item.conversationId ?? "",
-          startMessageId: item.startMessageId ?? ""
-        }))
-    : [];
-
-  let headline = latest.headline;
-  if (!headline) {
-    headline =
-      latest.status === "empty"
-        ? "这一天没有 FreeBuddy 会话记录"
-        : STATUS_LABELS[latest.status];
+  // The flow merges freshly loaded details into the list. Older cached details
+  // should never override the counts in a newer list response.
+  const { localDate, followUpCount, blockedCount, status } = latest;
+  let summaryStats = "";
+  if (followUpCount > 0 || blockedCount > 0) {
+    summaryStats = `${Math.max(followUpCount, blockedCount)} 项待跟进`;
+  } else if (status === "ready" && latest.conversationCount > 0) {
+    summaryStats = "已全部收尾";
   }
-
-  const statsParts: string[] = [];
-  if (convCount > 0) statsParts.push(`${convCount} 个会话`);
-  if (followUpCount > 0) {
-    statsParts.push(`${followUpCount} 项待跟进`);
-  } else if (latest.status === "ready" && convCount > 0) {
-    statsParts.push("已全部收尾");
-  }
-
+  const cachedHint = context.isOnline
+    ? ""
+    : state.cachedAtMs
+      ? `离线缓存 · ${formatBriefUpdatedTime(new Date(state.cachedAtMs).toISOString())}`
+      : "离线缓存";
   return {
     visible: true,
-    offlineCached,
-    cachedHint,
-    loading: state.loadingList && !latest,
-    dateLabel: formatBriefDateLabel(latest.localDate, context.todayDate),
-    localDate: latest.localDate,
-    status: latest.status,
-    headline,
-    summaryStats: statsParts.join(" · "),
-    followUpCount,
+    loading: false,
+    localDate,
+    title: homeBriefTitle(localDate, context.todayDate),
+    headline: latest.headline || (status === "empty" ? "这一天没有 FreeBuddy 会话记录" : STATUS_LABELS[status]),
+    summaryStats,
     blockedCount,
-    previewItems,
-    empty: false
+    cachedHint
   };
 }
 

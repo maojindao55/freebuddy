@@ -1,4 +1,6 @@
 {
   "navigationBarTitleText": "连接电脑",
-  "usingComponents": {}
+  "usingComponents": {
+    "desktop-install": "/components/desktop-install/desktop-install"
+  }
 }

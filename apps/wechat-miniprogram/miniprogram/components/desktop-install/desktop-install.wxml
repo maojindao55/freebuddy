@@ -1,0 +1,49 @@
+<view class="install-entry" role="button" hover-class="row--hover" bindtap="open">
+  <text wx:if="{{prompt}}" class="install-entry__prompt">{{prompt}}</text>
+  <text>{{label}}</text>
+  <view class="icon-chevron icon-chevron--right install-entry__arrow" />
+</view>
+
+<view wx:if="{{visible}}" class="install-overlay">
+  <view class="install-mask" catchtap="close" catchtouchmove="blockScroll" />
+  <view class="install-sheet" role="dialog" aria-label="在电脑上安装 FreeBuddy">
+    <view class="install-head">
+      <view>
+        <view class="install-title">在电脑上安装 FreeBuddy</view>
+        <view class="install-hint">支持 Windows、macOS 和 Linux</view>
+      </view>
+      <view class="install-close" role="button" aria-label="关闭安装指南" hover-class="row--hover" bindtap="close">
+        <view class="icon-close" />
+      </view>
+    </view>
+    <view class="install-step">
+      <view class="install-number">1</view>
+      <view>
+        <view class="install-step__title">用电脑打开官网 <text user-select="{{true}}">{{websiteHost}}</text></view>
+        <view class="install-hint {{copyState === 'copied' ? 'install-hint--copied' : ''}}" aria-live="polite">{{copyState === 'copied' ? '链接已复制，粘贴到微信「文件传输助手」并发送。' : '也可以复制链接，发给微信「文件传输助手」。'}}</view>
+      </view>
+    </view>
+    <view class="install-step">
+      <view class="install-number">2</view>
+      <view>
+        <view class="install-step__title">下载并安装电脑端</view>
+        <view class="install-hint">在官网下载区选择适合你电脑系统的安装包。</view>
+      </view>
+    </view>
+    <view class="install-step">
+      <view class="install-number">3</view>
+      <view>
+        <view class="install-step__title">用小程序扫码连接</view>
+        <view class="install-hint">打开电脑端 FreeBuddy，依次点击「设置」→「手机」→「显示二维码」。</view>
+      </view>
+    </view>
+    <view wx:if="{{copyState === 'failed'}}" class="install-fallback" aria-live="polite">
+      <view>自动复制失败，请长按复制下载链接</view>
+      <text user-select="{{true}}">{{downloadUrl}}</text>
+    </view>
+    <view class="install-actions">
+      <button class="btn btn--primary" disabled="{{copyState === 'copying'}}" bindtap="copyLink">{{copyState === 'copied' ? '重新复制下载链接' : copyState === 'copying' ? '正在复制…' : '复制下载链接'}}</button>
+      <button class="btn btn--ghost" disabled="{{disabled}}" bindtap="connect">{{actionLabel}}</button>
+    </view>
+  </view>
+</view>

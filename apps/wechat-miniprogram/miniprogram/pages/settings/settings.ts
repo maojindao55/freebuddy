@@ -24,6 +24,7 @@ Page({
     identityDetail: "",
     identityTone: "neutral",
     environmentLabel: "",
+    miniProgramVersionLabel: "",
     computerCount: 0,
     needsRelogin: false,
     canOpenDevConnect: false,

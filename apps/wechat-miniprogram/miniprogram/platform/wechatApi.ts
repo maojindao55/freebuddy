@@ -163,6 +163,8 @@ export interface WechatApi {
   onThemeChange?(listener: (theme: "light" | "dark") => void): () => void;
   getClientInfo(): ClientInfo;
   getEnvVersion(): MiniProgramEnvVersion;
+  /** The running mini program's version, distinct from the WeChat client and base library. */
+  getMiniProgramVersion?(): string;
   /**
    * Cryptographically secure entropy from the WeChat SDK. Absent on old base libraries or in
    * tests that deliberately model "no secure entropy": the write seam then refuses to send.
@@ -324,7 +326,7 @@ export interface WechatLike {
   onThemeChange?(listener: (result: { theme?: string }) => void): void;
   offThemeChange?(listener: (result: { theme?: string }) => void): void;
   getAppBaseInfo(): ClientInfo;
-  getAccountInfoSync(): { miniProgram?: { envVersion?: string } };
+  getAccountInfoSync(): { miniProgram?: { envVersion?: string; version?: string } };
   /** Optional on old base libraries; typed from the WeChat SDK. */
   getRandomValues?(option: { length: number }): unknown;
   compressImage?(option: {
@@ -748,6 +750,11 @@ export function createWechatApi(host: WechatLike): WechatApi {
     getEnvVersion() {
       const envVersion = host.getAccountInfoSync()?.miniProgram?.envVersion;
       return envVersion === "develop" || envVersion === "trial" ? envVersion : "release";
+    },
+
+    getMiniProgramVersion() {
+      const version = host.getAccountInfoSync()?.miniProgram?.version;
+      return typeof version === "string" ? version.trim() : "";
     },
 
     getRandomValues: getWechatRandomValues(host),

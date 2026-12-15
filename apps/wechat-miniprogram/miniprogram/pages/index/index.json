@@ -1,4 +1,6 @@
 {
   "navigationBarTitleText": "FreeBuddy",
-  "usingComponents": {}
+  "usingComponents": {
+    "desktop-install": "/components/desktop-install/desktop-install"
+  }
 }

@@ -252,6 +252,20 @@ describe("templates have no HTML or scheme execution surface", () => {
     assert.ok(wxml.includes("onSelectDigestTopic"), "需求目录弹窗应绑定固定条目选择处理函数");
   });
 
+  test("the attachment button has a tappable dock and keeps the attachment gate", () => {
+    const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
+    const wxss = read(join(MP_ROOT, "pages", "chat", "chat.wxss"));
+    const button = wxml.match(/<button\b[^>]*bindtap="onOpenAttachPicker"[^>]*>/)?.[0];
+    assert.ok(button);
+    assert.match(button, /disabled="\{\{!canAttach\}\}"/);
+    assert.match(wxml, /wx:if="\{\{canSend && attachmentPickerOpen\}\}"/);
+    for (const selector of ["chat-dock", "composer-bar"]) {
+      const rule = wxss.match(new RegExp(`\\.${selector}\\s*\\{([^}]+)\\}`))?.[1];
+      assert.ok(rule);
+      assert.match(rule, /pointer-events:\s*auto\s*;/, `${selector} must allow tap hit-testing`);
+    }
+  });
+
   test("the custom chat header contains the conversation title and gated model picker", () => {
     const wxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
     const header = wxml.slice(wxml.indexOf('<view class="chat-header"'), wxml.indexOf('<view class="page chat-page"'));

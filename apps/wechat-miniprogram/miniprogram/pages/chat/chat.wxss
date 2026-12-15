@@ -669,7 +669,7 @@
   z-index: 20;
   background: var(--bg-dock-fade);
   padding: 28rpx 24rpx calc(20rpx + env(safe-area-inset-bottom));
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .chat-dock__usage {
@@ -720,7 +720,7 @@
   align-items: flex-end;
   gap: 14rpx;
   width: 100%;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .composer-shell {

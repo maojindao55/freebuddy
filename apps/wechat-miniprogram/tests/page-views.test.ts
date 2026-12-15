@@ -611,6 +611,29 @@ describe("chat view", () => {
     assert.ok(!("send" in view));
   });
 
+  test("a new writable conversation can attach before its first message", () => {
+    const thread = threadState([], { loaded: false, loading: true });
+    const send = { enabled: true, draft: "", state: null };
+    const view = buildChatView("c1", null, thread, connectionState("online"), send);
+    assert.equal(view.messages.length, 0);
+    assert.equal(view.canSend, true);
+    assert.equal(view.canAttach, true);
+    assert.equal(view.canSubmit, false);
+
+    assert.equal(buildChatView("c1", null, thread, connectionState("offline"), send).canAttach, false);
+    assert.equal(buildChatView("c1", null, thread, connectionState("online"), { ...send, enabled: false }).canAttach, false);
+
+    const runs = createRunStore();
+    runs.onRunStarted({ runId: "r1", conversationId: "c1" });
+    const running = buildChatView("c1", null, thread, connectionState("online"), send, {
+      run: runs.latestRunForConversation("c1"),
+      decisions: [],
+      stopState: null,
+      decisionState: () => null
+    });
+    assert.equal(running.canAttach, false);
+  });
+
   test("role labels cover every protocol role", () => {
     assert.equal(roleLabelOf("user"), "我");
     assert.equal(roleLabelOf("assistant"), "助手");

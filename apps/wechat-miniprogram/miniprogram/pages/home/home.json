@@ -1,5 +1,7 @@
 {
   "navigationBarTitleText": "FreeBuddy",
   "enablePullDownRefresh": true,
-  "usingComponents": {}
+  "usingComponents": {
+    "desktop-install": "/components/desktop-install/desktop-install"
+  }
 }

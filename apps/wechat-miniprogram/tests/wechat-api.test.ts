@@ -109,6 +109,15 @@ describe("createWechatApi", () => {
     assert.equal(createWechatApi(createFakeWechatHost({ envVersion: "nonsense" })).getEnvVersion(), "release");
   });
 
+  test("mini program version comes from account info and never falls back to the WeChat version", () => {
+    const host = createFakeWechatHost();
+    const api = createWechatApi(host);
+    assert.equal(api.getMiniProgramVersion?.(), "");
+    host.getAccountInfoSync = () => ({ miniProgram: { envVersion: "release", version: " 1.2.3 " } });
+    assert.equal(api.getMiniProgramVersion?.(), "1.2.3");
+    assert.equal(api.getClientInfo().version, "8.0.0");
+  });
+
   test("host storage failures surface as errors, never as silent undefined", () => {
     const host = createFakeWechatHost();
     host.setStorageSync = () => {

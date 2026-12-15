@@ -257,7 +257,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     }
     return {
       title: "连接电脑",
-      message: "在电脑上打开 FreeBuddy，进入设置里的「连接手机」，点击「显示二维码」。",
+      message: "打开电脑端 FreeBuddy，依次点击「设置」→「手机」→「显示二维码」。",
       tone: "neutral"
     };
   }

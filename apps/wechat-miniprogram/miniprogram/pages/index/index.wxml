@@ -73,10 +73,11 @@
       <view class="connect-empty-box" wx:else>
         <view class="empty-box">
           <view class="empty-title">暂未绑定电脑</view>
-          <view class="empty-desc">在电脑端 FreeBuddy 打开「连接手机」即可扫码配对。</view>
+          <view class="empty-desc">打开电脑端 FreeBuddy，依次点击「设置」→「手机」→「显示二维码」。</view>
         </view>
         <button class="btn btn--primary connect-empty-cta" bindtap="onOpenPairing">扫码连接电脑</button>
         <button class="btn btn--secondary connect-empty-cta" bindtap="onStartDemo">先用演示电脑体验</button>
+        <desktop-install bind:connect="onOpenPairing" />
       </view>
     </view>
   </block>
@@ -142,7 +143,7 @@
         </view>
         <view class="welcome-feature__body">
           <view class="welcome-feature__title">续写电脑端会话</view>
-          <view class="welcome-feature__desc">同步查看运行中与未读的 Agent 对话，随时接力发送</view>
+          <view class="welcome-feature__desc">查看 Agent 的最新消息，随时接着聊</view>
         </view>
       </view>
 
@@ -190,7 +191,11 @@
         class="btn btn--secondary welcome-demo-cta"
         bindtap="onStartDemo"
       >先体验演示模式</button>
-      <view class="welcome-footnote">登录后可扫码绑定你的 FreeBuddy 桌面端</view>
+      <desktop-install
+        action-label="已安装，微信登录"
+        disabled="{{!wechatActionEnabled}}"
+        bind:connect="onWechatLogin"
+      />
     </view>
   </view>
 

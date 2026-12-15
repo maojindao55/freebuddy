@@ -532,6 +532,31 @@ describe("home page controller", () => {
     assert.equal(running?.value, "2");
   });
 
+  test("the home install guide requires an empty computer list with no pending or failed lookup", async () => {
+    const { controller, renders } = await homeFixture();
+    controller.start();
+    const empty = {
+      ...renders.last(),
+      canOpenPairing: true,
+      hasHost: false,
+      selectedHostId: "",
+      computers: [],
+      computersError: "",
+      computersLoading: false
+    };
+    assert.equal(pickHomeRenderData(empty).showInstallGuide, true);
+    for (const patch of [
+      { canOpenPairing: false },
+      { hasHost: true },
+      { selectedHostId: PAGE_HOST },
+      { computersLoading: true },
+      { computersError: "加载失败" }
+    ]) {
+      assert.equal(pickHomeRenderData({ ...empty, ...patch }).showInstallGuide, false);
+    }
+    controller.stop();
+  });
+
   /** Cold start where both the snapshot and `host.status` encounter the desktop still coming up. */
   async function coldStartRace() {
     const h = createPageHarness();
@@ -1013,6 +1038,12 @@ describe("home page controller", () => {
     );
     await settle();
     assert.equal(renders.last().usage.providers[0]?.summary?.leftText, "剩余 85%");
+    assert.equal(renders.last().usage.providers[0]?.expanded, false);
+    controller.toggleUsageProvider("codex");
+    assert.equal(renders.last().usage.providers[0]?.expanded, true);
+    controller.toggleUsageProvider("codex");
+    assert.equal(renders.last().usage.providers[0]?.expanded, false);
+    controller.toggleUsageProvider("codex");
 
     assert.equal(controller.selectComputer("host_2"), true);
     const snap2 = wechatH.unanswered("sync.snapshot").find((req) => req.hostId === "host_2");
@@ -1036,6 +1067,7 @@ describe("home page controller", () => {
     await settle();
     assert.equal(wechatH.hub.tasks.length, 1);
     assert.equal(renders.last().usage.providers[0]?.summary?.leftText, "剩余 42%");
+    assert.equal(renders.last().usage.providers[0]?.expanded, false);
     controller.stop();
   });
 
@@ -1237,10 +1269,11 @@ describe("home page controller", () => {
     assert.deepEqual(runtime.navigations, [chatRoute("c-dec-1")]);
     assert.equal(Object.prototype.hasOwnProperty.call(h.stores.conversations.getState().unreadConversations ?? {}, "c-dec-1"), false);
 
-    // pickHomeRenderData strips all 11 unrendered fields while preserving rendered fields.
+    // pickHomeRenderData strips unrendered fields while preserving rendered fields.
     const slim = pickHomeRenderData(renders.last()) as unknown as Record<string, unknown>;
     for (const unusedKey of [
       "environment",
+      "hostSubtitle",
       "metrics",
       "projects",
       "credentialNotice",
@@ -1709,6 +1742,32 @@ describe("conversations page controller", () => {
 });
 
 describe("settings page controller", () => {
+  test("shows the mini program version independently of login, connected computer and relay environment", () => {
+    for (const [channel, version, expected] of [
+      ["release", "1.2.3", "v1.2.3"],
+      ["release", "v1.2.4", "v1.2.4"],
+      ["release", "", ""],
+      ["trial", "", "体验版"],
+      ["develop", "", "开发版"]
+    ] as const) {
+      const { h, dev, auth, authApi, runtime } = loginFixture(channel, "prod");
+      const renders = recorder<SettingsPageData>();
+      const controller = createSettingsController({
+        connection: h.connection,
+        dev,
+        auth,
+        runtime,
+        environmentName: "prod",
+        environment: resolveEnvironment({ envVersion: channel }),
+        api: { ...authApi, getMiniProgramVersion: () => version },
+        setData: (data) => renders.all.push(data)
+      });
+      controller.start();
+      assert.equal(renders.last().miniProgramVersionLabel, expected);
+      controller.stop();
+    }
+  });
+
   test("switches computers, removes the confirmed target, and preserves pairing and logout", async () => {
     const authApi = createFakeAuthApi();
     authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("settings", 600, 3_600) });

@@ -180,5 +180,9 @@
   >
     <text class="account-logout-card__text">{{isDemoConnection ? '退出演示模式' : isDevConnection ? '断开开发连接' : canOpenPairing ? '退出登录' : '清除本机连接'}}</text>
   </view>
+
+  <view class="settings-version" wx:if="{{miniProgramVersionLabel}}">
+    <text user-select="{{true}}">FreeBuddy 小程序 {{miniProgramVersionLabel}}</text>
+  </view>
 </view>
 </view>

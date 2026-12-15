@@ -388,14 +388,6 @@
   color: var(--text-secondary) !important;
 }
 
-.welcome-footnote {
-  margin-top: 18rpx;
-  text-align: center;
-  font-size: 22rpx;
-  line-height: 1.45;
-  color: var(--text-subtle);
-}
-
 .connect-logout-card {
   display: flex;
   align-items: center;

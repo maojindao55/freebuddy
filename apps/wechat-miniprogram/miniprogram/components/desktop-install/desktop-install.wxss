@@ -1,0 +1,124 @@
+.install-entry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 72rpx;
+  color: var(--brand-text);
+  font-size: 25rpx;
+  font-weight: 600;
+}
+
+.install-entry__prompt {
+  color: var(--text-muted);
+  font-weight: 400;
+  margin-right: 6rpx;
+}
+
+.install-entry__arrow {
+  margin-left: 6rpx;
+}
+
+.install-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-end;
+}
+
+.install-mask {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-backdrop);
+}
+
+.install-sheet {
+  position: relative;
+  width: 100%;
+  max-height: 88vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 40rpx 36rpx calc(32rpx + env(safe-area-inset-bottom));
+  background: var(--bg-card);
+  border-radius: 36rpx 36rpx 0 0;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.install-head,
+.install-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 20rpx;
+}
+
+.install-head {
+  justify-content: space-between;
+  margin-bottom: 38rpx;
+}
+
+.install-title {
+  font-size: 36rpx;
+  font-weight: 700;
+}
+
+.install-close,
+.install-number {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.install-close {
+  width: 60rpx;
+  height: 60rpx;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.install-step {
+  margin-top: 28rpx;
+}
+
+.install-number {
+  width: 42rpx;
+  height: 42rpx;
+  background: var(--brand-bg);
+  color: var(--brand-text);
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.install-step__title {
+  font-size: 29rpx;
+  font-weight: 600;
+}
+
+.install-hint {
+  margin-top: 6rpx;
+  font-size: 25rpx;
+  color: var(--text-muted);
+}
+
+.install-hint--copied {
+  color: var(--brand-text);
+}
+
+.install-fallback {
+  margin-top: 24rpx;
+  padding: 18rpx 24rpx;
+  background: var(--bg-surface);
+  border-radius: 16rpx;
+  color: var(--text-secondary);
+  font-size: 25rpx;
+  word-break: break-all;
+}
+
+.install-actions {
+  margin-top: 40rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}

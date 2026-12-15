@@ -117,7 +117,7 @@ function sortListDescending(items: readonly DailyBriefListItem[]): DailyBriefLis
     .slice(0, MAX_CACHED_BRIEF_LIST);
 }
 
-function listEntryFromDetail(detail: DailyBriefDetail): DailyBriefListItem {
+export function listEntryFromDetail(detail: DailyBriefDetail): DailyBriefListItem {
   return {
     localDate: detail.localDate,
     status: detail.status,

@@ -21,6 +21,7 @@ export interface SettingsPageData extends HostControlView {
   readonly identityDetail: string;
   readonly identityTone: "neutral" | "ok" | "warn";
   readonly environmentLabel: string;
+  readonly miniProgramVersionLabel: string;
   readonly computerCount: number;
   /** True only when the user is signed out or their WeChat credential expired. */
   readonly needsRelogin: boolean;
@@ -43,7 +44,7 @@ export interface SettingsControllerOptions {
   readonly auth: AuthSession;
   readonly runtime: PageRuntime;
   readonly environmentName: string;
-  readonly api: Pick<WechatApi, "request"> & Partial<Pick<WechatApi, "login">>;
+  readonly api: Pick<WechatApi, "request" | "getMiniProgramVersion"> & Partial<Pick<WechatApi, "login">>;
   readonly environment: ResolvedEnvironment;
   /** Test seam; production always builds the client from the environment table. */
   readonly revokeClient?: HostRevokeClient;
@@ -88,6 +89,10 @@ function formatEnvironmentLabel(name: string): string {
 }
 
 export function createSettingsController(options: SettingsControllerOptions): SettingsController {
+  const { envVersion } = options.dev.getState();
+  const channel = envVersion === "develop" ? "开发版" : envVersion === "trial" ? "体验版" : "";
+  const version = options.api.getMiniProgramVersion?.() ?? "";
+  const miniProgramVersionLabel = [/^\d/.test(version) ? `v${version}` : version, channel].filter(Boolean).join(" · ");
   let latestHostView: HostControlView | null = null;
   let started = false;
   let manageComputersMode = false;
@@ -173,6 +178,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
             ? "ok"
             : "neutral",
       environmentLabel: hostView.isDemoConnection ? "演示沙箱" : formatEnvironmentLabel(hostView.environment),
+      miniProgramVersionLabel,
       computerCount: hostView.computers.length,
       needsRelogin,
       canOpenDevConnect,

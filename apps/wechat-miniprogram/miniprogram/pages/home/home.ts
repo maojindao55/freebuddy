@@ -43,7 +43,6 @@ Page({
     },
     hasHost: false,
     hostTitle: "",
-    hostSubtitle: "",
     hostTone: "neutral",
     remoteEnabled: false,
     pendingDecisions: [],
@@ -55,6 +54,7 @@ Page({
     isDemoConnection: false,
     selectedHostId: "",
     canOpenPairing: false,
+    showInstallGuide: false,
     hostStatusError: null,
     usage: EMPTY_USAGE_CARD,
     brief: EMPTY_HOME_BRIEF_CARD
@@ -193,11 +193,6 @@ Page({
 
   onOpenBrief(event: DatasetEventLike) {
     this.controller?.openBrief(event?.currentTarget?.dataset?.date);
-  },
-
-  onOpenBriefItem(event: DatasetEventLike) {
-    const dataset = event?.currentTarget?.dataset ?? {};
-    this.controller?.openBriefItem(dataset.conversation, dataset.message);
   },
 
   onExitDemo(_event: DatasetEventLike) {

@@ -58,6 +58,7 @@ export interface HomePageData extends HomeView {
 export type HomeRenderData = Omit<
   HomePageData,
   | "environment"
+  | "hostSubtitle"
   | "metrics"
   | "projects"
   | "credentialNotice"
@@ -68,14 +69,13 @@ export type HomeRenderData = Omit<
   | "revokeInFlight"
   | "revokeNotice"
   | "revokeError"
->;
+> & { readonly showInstallGuide: boolean };
 
 export function pickHomeRenderData(data: HomePageData): HomeRenderData {
   return {
     banner: data.banner,
     hasHost: data.hasHost,
     hostTitle: data.hostTitle,
-    hostSubtitle: data.hostSubtitle,
     hostTone: data.hostTone,
     remoteEnabled: data.remoteEnabled,
     pendingDecisions: data.pendingDecisions,
@@ -87,6 +87,13 @@ export function pickHomeRenderData(data: HomePageData): HomeRenderData {
     isDemoConnection: data.isDemoConnection,
     selectedHostId: data.selectedHostId,
     canOpenPairing: data.canOpenPairing,
+    showInstallGuide:
+      data.canOpenPairing &&
+      !data.hasHost &&
+      !data.selectedHostId &&
+      !data.computersLoading &&
+      !data.computersError &&
+      data.computers.length === 0,
     computers: data.computers,
     currentComputerName: data.currentComputerName,
     activeRunCount: data.activeRunCount,
@@ -156,7 +163,6 @@ export interface HomeController {
   toggleUsageProvider(provider: unknown): void;
   refreshUsage(): void;
   openBrief(localDate?: unknown): void;
-  openBriefItem(conversationId: unknown, messageId?: unknown): void;
 }
 
 export function createHomeController(options: HomeControllerOptions): HomeController {
@@ -189,6 +195,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     }
     const latest = connection.brief.getState().list[0];
     if (latest) {
+      // Keep the latest full brief available for offline reading after visiting Home.
       await connection.brief.refreshDetail(latest.localDate, { force });
     }
   }
@@ -507,35 +514,6 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (!started || !build().hasHost) return;
       const date = typeof localDate === "string" && localDate.length > 0 ? localDate : undefined;
       runtime.navigateTo(briefRoute(date));
-    },
-
-    openBriefItem(conversationId, messageId) {
-      if (!started) return;
-      const card = build().brief;
-      if (typeof conversationId !== "string" || conversationId.length === 0) {
-        if (build().hasHost) {
-          runtime.navigateTo(briefRoute(card.localDate || undefined));
-        }
-        return;
-      }
-      const item =
-        (typeof messageId === "string" && messageId.length > 0
-          ? card.previewItems.find(
-              (entry) =>
-                entry.canJump &&
-                entry.conversationId === conversationId &&
-                entry.startMessageId === messageId
-            )
-          : undefined) ??
-        card.previewItems.find((entry) => entry.canJump && entry.conversationId === conversationId);
-      if (!item) {
-        if (build().hasHost) {
-          runtime.navigateTo(briefRoute(card.localDate || undefined));
-        }
-        return;
-      }
-      connection.markConversationRead(item.conversationId);
-      runtime.navigateTo(chatRoute(item.conversationId, item.startMessageId || undefined));
     },
 
     exitDemo: () => hostControl.exitDemo(),

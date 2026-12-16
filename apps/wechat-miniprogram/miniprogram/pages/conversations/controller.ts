@@ -12,11 +12,12 @@
  */
 
 import type { AdminConnection } from "../../services/adminConnection";
+import { createChatNavigation } from "../../services/chatNavigation";
+import { subscribeConnectionStatus, subscribeRunSummaries } from "../../services/pageSubscriptions";
 import type { PairingOutcome } from "../../services/pairingClient";
 import {
   ROUTES,
   buildConversationListView,
-  chatRoute,
   type ConversationListView
 } from "../../services/pageViews";
 import { pickAgent, pickProject } from "../../stores/entityFields";
@@ -57,6 +58,7 @@ export interface ConversationsControllerOptions {
   readonly runtime: PageRuntime;
   readonly listComputers?: () => Promise<PairingOutcome<OwnedHostsResponse>>;
   readonly setData: (data: ConversationsPageData) => void;
+  readonly setOpeningConversation?: (id: string) => void;
 }
 
 export interface ConversationsController {
@@ -90,6 +92,7 @@ export function createConversationsController(
   options: ConversationsControllerOptions
 ): ConversationsController {
   const { connection, runtime } = options;
+  const chatNavigation = createChatNavigation(runtime);
   let started = false;
   let lastStatus: string | null = null;
   let lastHostId: string | null = connection.getHostId();
@@ -318,6 +321,15 @@ export function createConversationsController(
     render();
   }
 
+  function openConversation(conversationId: RemoteId): void {
+    if (!started || typeof conversationId !== "string" || !conversationId) return;
+    // Chat marks the conversation read on show. Avoid refreshing this list before the push.
+    chatNavigation.open(conversationId, {
+      beforeOpen: () => options.setOpeningConversation?.(conversationId),
+      onFail: () => options.setOpeningConversation?.("")
+    });
+  }
+
   function handleCreationChange(): void {
     if (!started) return;
     const creation = connection.creations.getState();
@@ -328,7 +340,7 @@ export function createConversationsController(
       }
       form = null;
       connection.creations.reset();
-      runtime.navigateTo(chatRoute(creation.ack.conversationId));
+      openConversation(creation.ack.conversationId);
       return;
     }
     render();
@@ -437,9 +449,9 @@ export function createConversationsController(
       started = true;
       syncHostScope();
       lastStatus = connection.stores.connection.getState().status;
-      unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
+      unsubscribeConnection = subscribeConnectionStatus(connection.stores.connection, handleConnectionChange);
       unsubscribeList = connection.stores.conversations.subscribe(render);
-      unsubscribeRuns = connection.stores.runs.subscribe(render);
+      unsubscribeRuns = subscribeRunSummaries(connection.stores.runs, render);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
       unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
       unsubscribeCreate = connection.creations.subscribe(handleCreationChange);
@@ -451,6 +463,7 @@ export function createConversationsController(
 
     stop() {
       started = false;
+      chatNavigation.reset();
       computerListEpoch += 1;
       unsubscribeConnection?.();
       unsubscribeConnection = null;
@@ -482,13 +495,7 @@ export function createConversationsController(
       void load(false);
     },
 
-    openConversation(conversationId) {
-      if (typeof conversationId !== "string" || conversationId.length === 0) {
-        return;
-      }
-      connection.markConversationRead(conversationId);
-      runtime.navigateTo(chatRoute(conversationId));
-    },
+    openConversation,
 
     openHome() {
       runtime.switchTab(ROUTES.home);

@@ -13,6 +13,7 @@ import { before, describe, test } from "node:test";
 
 import type { EnvironmentName } from "../miniprogram/config/environments";
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
+import { createWechatPageRuntime, type WxPageLike } from "../miniprogram/platform/pageRuntime";
 import type { MiniProgramEnvVersion } from "../miniprogram/platform/wechatApi";
 import { createAuthSession, type AuthSession } from "../miniprogram/services/authSession";
 import { createDevConnectController } from "../miniprogram/services/devConnect";
@@ -1727,11 +1728,104 @@ describe("conversations page controller", () => {
     controller.start();
     await h.pump();
 
+    controller.openConversation("");
+    assert.equal(runtime.navigations.length, 0, "空 id 不得导航");
     controller.openConversation("c/1 a");
     assert.deepEqual(runtime.navigations, [chatRoute("c/1 a")]);
+  });
 
-    controller.openConversation("");
-    assert.equal(runtime.navigations.length, 1, "空 id 不得导航");
+  test("taps during a chat transition push only one page until the list is shown again", async () => {
+    const h = await connectedConversations();
+    const { controller, runtime } = conversationsFixture(h);
+    controller.start();
+    await h.pump();
+    h.stores.runs.onRunStarted({ runId: "r1", conversationId: "c1" });
+    controller.openConversation("c1");
+    await settle();
+    controller.openConversation("c1");
+    controller.openConversation("c1");
+    controller.openConversation("c2");
+    controller.stop();
+    controller.openConversation("c1");
+    assert.deepEqual(runtime.navigations, [chatRoute("c1")]);
+
+    controller.start();
+    controller.openConversation("c1");
+    assert.deepEqual(runtime.navigations, [chatRoute("c1"), chatRoute("c1")]);
+    controller.stop();
+  });
+
+  test("streaming advances the cursor without redrawing the list until a row changes", async () => {
+    const h = await connectedConversations();
+    h.responders["conversation.list"] = () => ({
+      items: [conversationSummary({ conversationId: "c1" })], nextCursor: null
+    });
+    const { controller, renders } = conversationsFixture(h);
+    controller.start();
+    await h.pump();
+    const run = { runId: "r1", conversationId: "c1" };
+    h.hub.deliver(eventFrame(PAGE_HOST, "run.started", 8, run));
+    assert.equal(renders.last().items[0].isRunning, true);
+    const before = renders.count();
+    for (let index = 0; index < 20; index++) {
+      h.hub.deliver(eventFrame(PAGE_HOST, "run.stream", 9 + index, {
+        ...run, index, item: { kind: "text", role: "assistant", content: "Hi", append: true }
+      }));
+    }
+    await settle();
+    assert.equal(h.stores.connection.getState().resumeFrom, 28);
+    assert.equal(h.stores.runs.latestRunForConversation("c1")?.lastIndex, 19);
+    assert.equal(renders.count(), before);
+    h.hub.deliver(eventFrame(PAGE_HOST, "permission.requested", 29, {
+      ...run, decisionId: "d1", kind: "permission", summary: "Allow?"
+    }));
+    assert.equal(renders.last().items[0].hasPendingDecision, true);
+    h.hub.deliver(eventFrame(PAGE_HOST, "run.finished", 30, run));
+    assert.equal(renders.last().items[0].isRunning, false);
+    controller.stop();
+  });
+
+  test("failed chat pushes clear the opening indicator, keep unread state and allow immediate retry", async () => {
+    const h = await connectedConversations();
+    const pushes: Parameters<WxPageLike["navigateTo"]>[0][] = [];
+    const indicators: string[] = [];
+    const toasts: string[] = [];
+    const runtime = createWechatPageRuntime({
+      navigateTo(options) {
+        pushes.push(options);
+        if (pushes.length === 2) throw new Error("native navigation unavailable");
+      },
+      showToast: ({ title }) => toasts.push(title),
+      navigateBack() {},
+      reLaunch() {},
+      switchTab() {},
+      stopPullDownRefresh() {},
+      showModal() {}
+    });
+    const controller = createConversationsController({
+      connection: h.connection, runtime, setData() {},
+      setOpeningConversation: (id) => indicators.push(id)
+    });
+    controller.start();
+    await h.pump();
+    h.stores.conversations.markUnread("c1", "message", ISOTIME);
+    controller.openConversation("c1");
+    controller.openConversation("c2");
+    assert.deepEqual(indicators, ["c1"]);
+    pushes[0].fail?.({ errMsg: "navigateTo:fail" });
+    controller.openConversation("c1");
+    assert.deepEqual(indicators, ["c1", "", "c1", ""]);
+    assert.ok(h.stores.conversations.getState().unreadConversations?.c1);
+    controller.openConversation("c1");
+    controller.stop();
+    controller.start();
+    controller.openConversation("c2");
+    pushes[2].fail?.({ errMsg: "late failure" });
+    controller.openConversation("c2");
+    assert.equal(indicators.at(-1), "c2");
+    assert.equal(toasts.length, 2);
+    assert.deepEqual(pushes.map(({ url }) => url), ["c1", "c1", "c1", "c2"].map((id) => chatRoute(id)));
+    controller.stop();
   });
 
   test("onAgentAvatarError hides a broken remote avatar and falls back cleanly", async () => {

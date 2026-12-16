@@ -2,6 +2,7 @@
   <view
     class="conv-row"
     hover-class="conv-row--hover"
+    hover-start-time="{{0}}"
     data-id="{{item.id}}"
     bindtap="onOpenConversation"
   >
@@ -26,7 +27,8 @@
           <text class="conv-row__title {{item.isRunning || item.hasPendingDecision || item.isUnread ? 'conv-row__title--active' : ''}} {{item.archived ? 'conv-row__title--archived' : ''}}">{{item.title}}</text>
         </view>
         <view class="conv-row__right">
-          <block wx:if="{{item.isRunning}}">
+          <text wx:if="{{openingConversationId === item.id}}" class="conv-row__time">打开中…</text>
+          <block wx:elif="{{item.isRunning}}">
             <view
               wx:if="{{item.hasPendingDecision}}"
               class="dot conv-row__dot dot--warn"
@@ -228,7 +230,7 @@
             is="conversationRow"
             wx:for="{{group.visibleItems}}"
             wx:key="id"
-            data="{{item, theme}}"
+            data="{{item, theme, openingConversationId}}"
           />
         </view>
         <view class="project-empty" wx:else>
@@ -276,7 +278,7 @@
           is="conversationRow"
           wx:for="{{visibleRecentItems}}"
           wx:key="id"
-          data="{{item, theme}}"
+          data="{{item, theme, openingConversationId}}"
         />
       </view>
       <view

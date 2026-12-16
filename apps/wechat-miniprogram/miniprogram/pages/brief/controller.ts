@@ -11,7 +11,8 @@ import {
   localDateKeyFromMs,
   type BriefPageView
 } from "../../services/briefView";
-import { buildConnectionBanner, chatRoute, type ConnectionBanner } from "../../services/pageViews";
+import { createChatNavigation } from "../../services/chatNavigation";
+import { buildConnectionBanner, type ConnectionBanner } from "../../services/pageViews";
 
 const BRIEF_DATE_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 
@@ -48,6 +49,7 @@ export interface BriefController {
 
 export function createBriefController(options: BriefControllerOptions): BriefController {
   const { connection, runtime } = options;
+  const chatNavigation = createChatNavigation(runtime);
   const briefFlow = connection.brief;
   const nowMs = options.nowMs ?? Date.now;
   const initialToday = localDateKeyFromMs(nowMs());
@@ -169,6 +171,7 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
 
     stop() {
       started = false;
+      chatNavigation.reset();
       unsubscribeBrief?.();
       unsubscribeBrief = null;
       unsubscribeConnection?.();
@@ -273,11 +276,16 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       if (!item) {
         return;
       }
-      openedItemId = item.itemId;
-      returnedItemId = "";
-      render();
-      connection.markConversationRead(item.conversationId);
-      runtime.navigateTo(chatRoute(item.conversationId, item.startMessageId || undefined));
+      chatNavigation.open(item.conversationId, {
+        messageId: item.startMessageId || undefined,
+        beforeOpen: () => {
+          openedItemId = item.itemId;
+          returnedItemId = "";
+          render();
+          connection.markConversationRead(item.conversationId);
+        },
+        onFail: () => { openedItemId = ""; }
+      });
     },
 
     reconnect() {

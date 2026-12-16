@@ -23,6 +23,7 @@ import type { AuthSession } from "./authSession";
 import type { DevConnectController } from "./devConnect";
 import { createHostRevokeClient, type HostRevokeClient } from "./hostRevokeClient";
 import { ROUTES, buildConnectionBanner, type ConnectionBanner } from "./pageViews";
+import { subscribeConnectionStatus } from "./pageSubscriptions";
 import type { PairingOutcome } from "./pairingClient";
 
 export type CredentialSource = "wechat_code" | "dev_operator_token" | "demo" | "none";
@@ -453,7 +454,7 @@ export function createHostControl(options: HostControlOptions): HostControl {
       revokeNotice = "";
       revokeError = "";
       lastStatus = connection.stores.connection.getState().status;
-      unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
+      unsubscribeConnection = subscribeConnectionStatus(connection.stores.connection, handleConnectionChange);
       unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
       unsubscribeAuth = auth.subscribe(handleAuthChange);
       onChange();

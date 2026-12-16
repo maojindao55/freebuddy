@@ -698,7 +698,8 @@ describe("HomeController, BriefController, and ChatController brief flows", () =
     controller.toggleSources();
     assert.equal(page.doneItems.length, 5);
     controller.openItem("conv-fix", "msg-4", "fix-4");
-    assert.equal(runtime.navigations.at(-1), chatRoute("conv-fix", "msg-4"));
+    controller.openItem("conv-fix", "msg-3", "fix-3");
+    assert.deepEqual(runtime.navigations, [chatRoute("conv-fix", "msg-4")]);
     controller.stop();
     controller.start();
     assert.equal(page.doneExpanded, true);

@@ -188,6 +188,28 @@
     </view>
   </block>
 
+  <view class="card home-info" wx:if="{{brief.visible}}">
+    <view
+      class="brief-card"
+      hover-class="row--hover"
+      role="button"
+      data-date="{{brief.localDate}}"
+      bindtap="onOpenBrief"
+    >
+      <view class="brief-card__head">
+        <text class="home-info__title">{{brief.title}}</text>
+        <view class="brief-card__stats">
+          <text wx:if="{{brief.summaryStats}}">{{brief.summaryStats}}</text>
+          <text class="brief-card__blocked" wx:if="{{brief.blockedCount}}">含 {{brief.blockedCount}} 项受阻</text>
+          <view class="icon-chevron icon-chevron--right brief-card__arrow" />
+        </view>
+      </view>
+      <view class="brief-card__skeleton" wx:if="{{brief.loading}}" />
+      <view class="brief-card__headline" wx:else>{{brief.headline}}</view>
+      <view class="brief-card__cache" wx:if="{{brief.cachedHint}}">{{brief.cachedHint}}</view>
+    </view>
+  </view>
+
   <block wx:if="{{unreadConversations.length}}">
     <view class="group-label home-section-label">
       <view class="home-unread-heading">
@@ -275,29 +297,70 @@
     </view>
   </view>
 
-  <view class="card home-info" wx:if="{{brief.visible || usage.visible}}">
-    <view
-      class="brief-card"
-      wx:if="{{brief.visible}}"
-      hover-class="row--hover"
-      role="button"
-      data-date="{{brief.localDate}}"
-      bindtap="onOpenBrief"
-    >
-      <view class="brief-card__head">
-        <text class="home-info__title">{{brief.title}}</text>
-        <view class="brief-card__stats">
-          <text wx:if="{{brief.summaryStats}}">{{brief.summaryStats}}</text>
-          <text class="brief-card__blocked" wx:if="{{brief.blockedCount}}">含 {{brief.blockedCount}} 项受阻</text>
-          <view class="icon-chevron icon-chevron--right brief-card__arrow" />
+  <block wx:if="{{recentConversations.length || conversationsLoading || conversationsError || showConversationGuide}}">
+    <view class="group-label home-section-label home-recent-heading">
+      <text>最近会话</text>
+      <button class="btn btn--ghost btn--sm home-text-action" bindtap="onOpenConversations">全部会话</button>
+    </view>
+    <view class="project-sheet home-conv-sheet" wx:if="{{recentConversations.length}}">
+      <view class="conv-list">
+        <view
+          class="conv-row"
+          hover-class="conv-row--hover"
+          wx:for="{{recentConversations}}"
+          wx:key="conversationId"
+          role="button"
+          aria-label="继续会话：{{item.title}}"
+          data-conversation-id="{{item.conversationId}}"
+          bindtap="onOpenRecent"
+        >
+          <view class="conv-row__main">
+            <view class="conv-row__line">
+              <view class="conv-row__title-group">
+                <image
+                  wx:if="{{item.agent.iconSrc}}"
+                  class="conv-row__avatar"
+                  src="{{item.agent.iconSrc}}"
+                  mode="aspectFit"
+                  webp="{{true}}"
+                  data-key="{{item.agent.iconKey}}"
+                  binderror="onAgentAvatarError"
+                />
+                <image
+                  wx:else
+                  class="conv-row__avatar conv-row__avatar--fallback"
+                  src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+                  mode="aspectFit"
+                />
+                <text class="conv-row__title {{item.archived ? 'conv-row__title--archived' : ''}}">{{item.title}}</text>
+              </view>
+              <view class="conv-row__right">
+                <text class="conv-row__time" wx:if="{{item.updatedAt}}">{{item.updatedAt}}</text>
+                <view class="icon-chevron icon-chevron--right conv-row__arrow" />
+              </view>
+            </view>
+            <view class="conv-row__badges" wx:if="{{item.projectName || item.archived}}">
+              <view class="badge badge--muted conv-badge" wx:if="{{item.projectName}}">{{item.projectName}}</view>
+              <view class="badge badge--muted conv-badge" wx:if="{{item.archived}}">已归档</view>
+            </view>
+          </view>
         </view>
       </view>
-      <view class="brief-card__skeleton" wx:if="{{brief.loading}}" />
-      <view class="brief-card__headline" wx:else>{{brief.headline}}</view>
-      <view class="brief-card__cache" wx:if="{{brief.cachedHint}}">{{brief.cachedHint}}</view>
     </view>
+    <view class="home-conversation-notice" wx:if="{{conversationsError}}">
+      <text>{{conversationsError}}</text>
+      <button class="btn btn--ghost btn--sm home-text-action" bindtap="onRetryConversations">重试</button>
+    </view>
+    <view class="home-conversation-notice" wx:elif="{{conversationsLoading}}">正在加载最近会话…</view>
+    <view class="card home-first-conversation" wx:elif="{{showConversationGuide}}">
+      <view class="empty-title">从第一个会话开始</view>
+      <view class="empty-desc">{{canWrite ? '前往会话，选择项目与 Agent，开始第一段对话。' : '前往会话查看记录，连接可远控的电脑后即可开始对话。'}}</view>
+      <button class="btn btn--primary" bindtap="onOpenConversations">{{canWrite ? '开始第一个会话' : '查看会话'}}</button>
+    </view>
+  </block>
 
-    <view class="usage-card" wx:if="{{usage.visible}}">
+  <view class="card home-info" wx:if="{{usage.visible}}">
+    <view class="usage-card">
       <view class="card-head">
         <text class="home-info__title">Agent 用量</text>
         <view class="usage-card__actions">
@@ -312,6 +375,7 @@
       <view class="callout callout--warn usage-card__error" wx:if="{{usage.error}}">
         <text>{{usage.error}}</text>
       </view>
+      <view class="usage-card__unavailable" wx:if="{{usageUnavailableText}}">{{usageUnavailableText}}</view>
       <view class="usage-provider" wx:for="{{usage.providers}}" wx:for-item="provider" wx:key="provider">
         <view
           class="usage-provider__head"
@@ -353,16 +417,6 @@
     </view>
   </view>
 
-  <view class="card card--subtle idle-card" wx:if="{{isIdleReady}}">
-    <view class="idle-card__main">
-      <view class="idle-card__heading">
-        <view class="dot dot--ok" />
-        <text class="idle-card__title">一切就绪</text>
-      </view>
-      <view class="idle-card__desc">当前没有运行中的 Agent 或待处理审批</view>
-    </view>
-    <button class="btn btn--primary btn--sm idle-card__cta" bindtap="onOpenConversations">前往会话</button>
-  </view>
 </view>
 
 <view class="computer-modal" wx:if="{{showComputers}}">

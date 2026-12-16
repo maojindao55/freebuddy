@@ -60,6 +60,11 @@ Page({
     activeTasks: [],
     activeRuns: [],
     unreadConversations: [],
+    recentConversations: [],
+    conversationsLoading: false,
+    conversationsError: null,
+    showConversationGuide: false,
+    usageUnavailableText: "",
     hasPendingDecisions: false,
     canWrite: false,
     isDemoConnection: false,
@@ -169,6 +174,14 @@ Page({
 
   onOpenUnread(event: DatasetEventLike) {
     this.controller?.openUnreadConversation(event?.currentTarget?.dataset?.conversationId);
+  },
+
+  onOpenRecent(event: DatasetEventLike) {
+    this.controller?.openRecentConversation(event?.currentTarget?.dataset?.conversationId);
+  },
+
+  onRetryConversations() {
+    this.controller?.refresh();
   },
 
   onOpenTask(event: DatasetEventLike) {

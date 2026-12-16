@@ -1,7 +1,22 @@
 <import src="/templates/usage.wxml" />
 
 <view class="theme-root theme--{{theme}}">
-<view class="page page--tab home-page">
+<view class="home-header" style="padding-top: {{headerInsets.top}}px;">
+  <view class="home-header__row" style="height: {{headerInsets.height}}px; padding-right: {{headerInsets.right}}px;">
+    <view
+      class="home-header__computer"
+      hover-class="row--hover"
+      role="button"
+      aria-label="{{selectedHostId || hasHost || computers.length ? '切换电脑，当前：' + (currentComputerName || hostTitle) : '连接电脑'}}"
+      bindtap="onToggleComputers"
+    >
+      <view class="dot dot--{{hostTone}}" wx:if="{{selectedHostId || hasHost}}" />
+      <text class="home-header__name">{{currentComputerName || (hasHost ? hostTitle : selectedHostId ? '当前电脑' : '连接电脑')}}</text>
+      <view class="icon-chevron home-header__chevron {{showComputers ? 'home-header__chevron--open' : ''}}" />
+    </view>
+  </view>
+</view>
+<view class="page page--tab home-page" style="min-height: calc(100vh - {{headerInsets.top + headerInsets.height}}px);">
   <view class="demo-banner" wx:if="{{isDemoConnection}}">
     <view class="demo-banner__info">
       <view class="demo-banner__title">演示模式</view>
@@ -11,7 +26,8 @@
     <text class="demo-banner__action" hover-class="row--hover" bindtap="onExitDemo">连接真实电脑</text>
   </view>
 
-  <view class="banner banner--{{banner.tone}} {{banner.floating ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}">
+  <view class="banner banner--{{banner.tone}} {{banner.floating ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}"
+    style="{{banner.floating ? 'top: ' + (headerInsets.top + headerInsets.height + 8) + 'px;' : ''}}">
     <view class="banner-dot" />
     <view class="banner-body">
       <view class="banner-title">{{banner.label}}</view>
@@ -24,109 +40,16 @@
     >重连</button>
   </view>
 
-  <view class="card {{hasHost ? 'hero-card' : ''}}">
-    <view class="hero-top">
-      <view class="host-head">
-        <view class="title">{{currentComputerName || hostTitle}}</view>
-        <view class="host-status host-status--{{hostTone}}" wx:if="{{hasHost}}">
-          <view class="dot dot--{{hostTone}}" />
-          <text>{{hostTone === 'ok' ? '在线' : '离线'}}</text>
-        </view>
-      </view>
-      <view
-        class="host-switch"
-        wx:if="{{computers.length > 1}}"
-        hover-class="row--hover"
-        role="button"
-        aria-label="{{showComputers ? '收起电脑列表' : '切换电脑'}}"
-        bindtap="onToggleComputers"
-      >
-        <text>切换 ({{computers.length}})</text>
-        <view class="icon-chevron host-switch__chevron {{showComputers ? 'host-switch__chevron--open' : ''}}" />
-      </view>
-    </view>
+  <view class="callout callout--warn home-callout" wx:if="{{hasHost && !remoteEnabled}}">
+    <text>主机当前关闭了远程控制开关，状态可能不是最新的。</text>
+  </view>
 
-    <view class="computer-picker" wx:if="{{computers.length > 1 && showComputers}}">
-      <view
-        class="row {{item.hostId === selectedHostId ? '' : 'row--tap'}} computer-picker__row"
-        hover-class="{{item.hostId === selectedHostId ? '' : 'row--hover'}}"
-        wx:for="{{computers}}"
-        wx:key="hostId"
-        data-id="{{item.hostId}}"
-        bindtap="onSelectComputer"
-      >
-        <view class="dot {{item.hostId === selectedHostId && hasHost ? 'dot--' + hostTone : (item.online ? 'dot--ok' : 'dot--neutral')}}" />
-        <view class="row-main">
-          <view class="row-title">{{item.displayName}}</view>
-        </view>
-        <view
-          class="computer-picker__icon computer-picker__icon--ok"
-          wx:if="{{item.hostId === selectedHostId}}"
-          aria-label="当前使用"
-        >
-          <image
-            class="computer-picker__icon-img"
-            mode="aspectFit"
-            src="/assets/icons/computer-current-{{theme}}.png"
-          />
-        </view>
-        <view
-          class="computer-picker__icon computer-picker__icon--switch"
-          wx:else
-          aria-label="切换到此电脑"
-        >
-          <image
-            class="computer-picker__icon-img"
-            mode="aspectFit"
-            src="/assets/icons/computer-switch-{{theme}}.png"
-          />
-        </view>
-      </view>
-    </view>
+  <view class="callout callout--error home-callout" wx:if="{{hasHost && hostStatusError}}">
+    <text>主机状态读取失败：{{hostStatusError}}</text>
+    <button class="btn btn--secondary btn--sm" bindtap="onReconnect">重试</button>
+  </view>
 
-    <view class="kpi-strip" wx:if="{{hasHost}}">
-      <view
-        class="kpi-col {{activeRunCount > 0 ? 'kpi-col--ok' : ''}} {{activeRuns.length > 0 ? 'kpi-col--tap' : ''}}"
-        hover-class="{{activeRuns.length > 0 ? 'row--hover' : 'none'}}"
-        bindtap="onTapRunningKpi"
-      >
-        <text class="kpi-col__value mono">{{activeRunCount}}</text>
-        <text class="kpi-col__label">运行中</text>
-      </view>
-      <view
-        class="kpi-col {{pendingDecisionCount > 0 ? 'kpi-col--warn' : ''}} {{hasPendingDecisions ? 'kpi-col--tap' : ''}}"
-        hover-class="{{hasPendingDecisions ? 'row--hover' : 'none'}}"
-        bindtap="onTapDecisionsKpi"
-      >
-        <text class="kpi-col__value mono">{{pendingDecisionCount}}</text>
-        <text class="kpi-col__label">待审批</text>
-      </view>
-      <view class="kpi-col kpi-col--tap" hover-class="row--hover" bindtap="onOpenConversations">
-        <text class="kpi-col__value mono">{{projectCount}}</text>
-        <view class="kpi-col__label-row">
-          <text class="kpi-col__label">项目</text>
-          <view class="icon-chevron icon-chevron--right kpi-col__arrow" />
-        </view>
-      </view>
-    </view>
-
-    <view class="hero-footer" wx:if="{{hasHost}}">
-      <text class="hero-footer__meta">{{agentCount}} 个 Agent</text>
-      <view class="hero-footer__link" role="button" hover-class="row--hover" bindtap="onOpenComputers">
-        <text>管理电脑</text>
-        <view class="icon-chevron icon-chevron--right hero-footer__arrow" />
-      </view>
-    </view>
-
-    <view class="callout callout--warn home-callout" wx:if="{{hasHost && !remoteEnabled}}">
-      <text>主机当前关闭了远程控制开关，状态可能不是最新的。</text>
-    </view>
-
-    <view class="callout callout--error home-callout" wx:if="{{hasHost && hostStatusError}}">
-      <text>主机状态读取失败：{{hostStatusError}}</text>
-    </view>
-
-    <block wx:if="{{!hasHost}}">
+  <view class="card" wx:if="{{!hasHost}}">
       <view class="empty-box home-empty" wx:if="{{selectedHostId}}">
         <view class="empty-title">{{awaitingPairedHost ? '配对成功，正在连接电脑' : hostStatusError ? '电脑暂未在线' : '正在等待电脑连接'}}</view>
         <view class="empty-desc">{{awaitingPairedHost ? '电脑上线后会自动刷新页面，通常只需几秒。' : hostStatusError ? '当前状态：' + hostStatusError + '。请确认电脑已开机，且 FreeBuddy 正在运行。' : '确认电脑已开机，且 FreeBuddy 正在运行。'}}</view>
@@ -157,7 +80,6 @@
         >扫码连接电脑</button>
         <desktop-install wx:if="{{showInstallGuide}}" bind:connect="onOpenPairing" />
       </view>
-    </block>
   </view>
 
   <view class="card card--warn" id="home-decisions" wx:if="{{hasPendingDecisions}}">
@@ -440,6 +362,47 @@
       <view class="idle-card__desc">当前没有运行中的 Agent 或待处理审批</view>
     </view>
     <button class="btn btn--primary btn--sm idle-card__cta" bindtap="onOpenConversations">前往会话</button>
+  </view>
+</view>
+
+<view class="computer-modal" wx:if="{{showComputers}}">
+  <view class="computer-modal__backdrop" bindtap="onCloseComputers" catchtouchmove="onComputerSheetTap" />
+  <view class="computer-sheet" catchtap="onComputerSheetTap">
+    <view class="computer-sheet__head">
+      <text class="section-title">切换电脑</text>
+      <button class="btn btn--ghost btn--sm" bindtap="onCloseComputers" aria-label="关闭电脑列表">关闭</button>
+    </view>
+    <view class="callout callout--error" wx:if="{{computersError}}">{{computersError}}</view>
+    <scroll-view class="computer-sheet__list" scroll-y wx:if="{{computers.length}}">
+      <view
+        class="row row--tap computer-picker__row"
+        hover-class="row--hover"
+        role="button"
+        aria-label="{{item.displayName}}，{{item.hostId === selectedHostId ? '当前使用' : '切换到此电脑'}}"
+        wx:for="{{computers}}"
+        wx:key="hostId"
+        data-id="{{item.hostId}}"
+        bindtap="onSelectComputer"
+      >
+        <view class="dot {{item.hostId === selectedHostId && hasHost ? 'dot--' + hostTone : (item.online ? 'dot--ok' : 'dot--neutral')}}" />
+        <view class="row-main">
+          <view class="row-title">{{item.displayName}}</view>
+          <view class="row-subtitle">{{item.hostId === selectedHostId && hasHost ? (hostTone === 'ok' ? '在线' : '离线') : (item.online ? '在线' : '离线')}}</view>
+        </view>
+        <view class="computer-picker__icon computer-picker__icon--ok" wx:if="{{item.hostId === selectedHostId}}" aria-label="当前使用">
+          <image class="computer-picker__icon-img" mode="aspectFit" src="/assets/icons/computer-current-{{theme}}.png" />
+        </view>
+      </view>
+    </scroll-view>
+    <view class="empty-box" wx:else>
+      <view class="empty-title">{{computersLoading ? '正在加载电脑' : computersError ? '暂时无法读取电脑列表' : '暂无可切换的电脑'}}</view>
+      <view class="empty-desc" wx:if="{{!computersLoading && !computersError}}">{{isDemoConnection ? '退出演示模式后可连接真实电脑' : '前往管理电脑查看或连接你的设备'}}</view>
+    </view>
+    <view class="computer-sheet__actions">
+      <button class="btn btn--secondary" bindtap="onOpenComputers">管理电脑</button>
+      <button class="btn btn--primary" wx:if="{{canOpenPairing}}" bindtap="onOpenPairing">连接新电脑</button>
+      <button class="btn btn--primary" wx:elif="{{isDemoConnection}}" bindtap="onExitDemo">连接真实电脑</button>
+    </view>
   </view>
 </view>
 </view>

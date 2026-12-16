@@ -64,8 +64,6 @@ export type HomeRenderData = Omit<
   | "credentialNotice"
   | "isDevConnection"
   | "canRevokeHost"
-  | "computersLoading"
-  | "computersError"
   | "revokeInFlight"
   | "revokeNotice"
   | "revokeError"
@@ -95,6 +93,8 @@ export function pickHomeRenderData(data: HomePageData): HomeRenderData {
       !data.computersError &&
       data.computers.length === 0,
     computers: data.computers,
+    computersLoading: data.computersLoading,
+    computersError: data.computersError,
     currentComputerName: data.currentComputerName,
     activeRunCount: data.activeRunCount,
     pendingDecisionCount: data.pendingDecisionCount,

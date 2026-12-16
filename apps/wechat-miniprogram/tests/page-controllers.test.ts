@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 
 import type { EnvironmentName } from "../miniprogram/config/environments";
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
@@ -1279,17 +1279,143 @@ describe("home page controller", () => {
       "credentialNotice",
       "isDevConnection",
       "canRevokeHost",
-      "computersLoading",
-      "computersError",
       "revokeInFlight",
       "revokeNotice",
       "revokeError"
     ]) {
       assert.equal(Object.prototype.hasOwnProperty.call(slim, unusedKey), false, `HomeRenderData 不应包含 ${unusedKey}`);
     }
+    assert.equal(slim.computersLoading, renders.last().computersLoading);
+    assert.equal(slim.computersError, renders.last().computersError);
     assert.equal(Object.prototype.hasOwnProperty.call(slim, "hostTitle"), true);
     assert.equal(Object.prototype.hasOwnProperty.call(slim, "usage"), true);
     assert.equal(Object.prototype.hasOwnProperty.call(slim, "pendingDecisions"), true);
+  });
+});
+
+describe("home page device navigation", () => {
+  interface HomeAdapter {
+    data: {
+      showComputers: boolean;
+      showInstallGuide: boolean;
+      computers: Array<{ hostId: string; displayName: string; online: boolean }>;
+      headerInsets: { top: number; height: number; right: number };
+    };
+    controller: {
+      selectComputer(hostId: unknown): boolean;
+      openPairing(): void;
+      stop(): void;
+    } | null;
+    unsubscribeTheme: (() => void) | null;
+    setData(patch: Partial<HomeAdapter["data"]>): void;
+    onToggleComputers(): void;
+    onCloseComputers(): void;
+    onComputerSheetTap(): void;
+    onSelectComputer(event: { currentTarget: { dataset: { id: string } } }): void;
+    onHide(): void;
+    onResize(): void;
+  }
+
+  let definition: HomeAdapter;
+  before(async () => {
+    const host = globalThis as unknown as { Page?: (options: HomeAdapter) => void };
+    const previous = host.Page;
+    host.Page = (options) => { definition = options; };
+    try {
+      await import("../miniprogram/pages/home/home");
+    } finally {
+      if (previous) host.Page = previous;
+      else delete host.Page;
+    }
+  });
+
+  function createPage(): HomeAdapter {
+    const data = { ...definition.data, computers: [] };
+    return {
+      ...definition,
+      data,
+      controller: null,
+      unsubscribeTheme: null,
+      setData(patch) { Object.assign(data, patch); }
+    };
+  }
+
+  test("a single computer still opens the selector, which can be dismissed", () => {
+    const page = createPage();
+    page.data.computers = [{ hostId: "host_1", displayName: "Mac", online: true }];
+    page.onToggleComputers();
+    assert.equal(page.data.showComputers, true);
+    page.onComputerSheetTap();
+    assert.equal(page.data.showComputers, true);
+    page.onCloseComputers();
+    assert.equal(page.data.showComputers, false);
+    page.onToggleComputers();
+    page.onToggleComputers();
+    assert.equal(page.data.showComputers, false);
+  });
+
+  test("an unbound computer opens pairing only after the list is confirmed empty", () => {
+    const page = createPage();
+    let pairingCalls = 0;
+    page.controller = { selectComputer: () => false, openPairing: () => { pairingCalls++; }, stop() {} };
+    page.data.showInstallGuide = true;
+    page.onToggleComputers();
+    assert.equal(pairingCalls, 1);
+    assert.equal(page.data.showComputers, false);
+    page.data.showInstallGuide = false;
+    page.onToggleComputers();
+    assert.equal(pairingCalls, 1);
+    assert.equal(page.data.showComputers, true);
+  });
+
+  test("a successful selection closes the panel, an invalid selection leaves it open", () => {
+    const page = createPage();
+    page.controller = { selectComputer: (hostId) => hostId === "host_2", openPairing() {}, stop() {} };
+    page.onToggleComputers();
+    page.onSelectComputer({ currentTarget: { dataset: { id: "unknown" } } });
+    assert.equal(page.data.showComputers, true);
+    page.onSelectComputer({ currentTarget: { dataset: { id: "host_2" } } });
+    assert.equal(page.data.showComputers, false);
+  });
+
+  test("leaving the page closes the panel and stops subscriptions", () => {
+    const page = createPage();
+    let stopped = 0;
+    let unsubscribed = 0;
+    page.controller = { selectComputer: () => false, openPairing() {}, stop() { stopped++; } };
+    page.unsubscribeTheme = () => { unsubscribed++; };
+    page.onToggleComputers();
+    page.onHide();
+    assert.equal(page.data.showComputers, false);
+    assert.equal(stopped, 1);
+    assert.equal(unsubscribed, 1);
+    assert.equal(page.unsubscribeTheme, null);
+  });
+
+  test("the header reserves the status bar and capsule and refreshes after resizing", () => {
+    const host = globalThis as unknown as { wx?: unknown };
+    const previous = host.wx;
+    const page = createPage();
+    try {
+      host.wx = {
+        getWindowInfo: () => ({ statusBarHeight: 47, windowWidth: 390 }),
+        getMenuButtonBoundingClientRect: () => ({ top: 51, left: 286, height: 32 })
+      };
+      page.onResize();
+      assert.deepEqual(page.data.headerInsets, { top: 47, height: 44, right: 112 });
+      host.wx = { getSystemInfoSync: () => ({ statusBarHeight: 24, windowWidth: 375 }) };
+      page.onResize();
+      assert.deepEqual(page.data.headerInsets, { top: 24, height: 44, right: 104 });
+      host.wx = {
+        getWindowInfo: () => ({ statusBarHeight: 24, windowWidth: 375 }),
+        getMenuButtonBoundingClientRect: () => ({ top: 0, left: 0, height: 0 })
+      };
+      page.onResize();
+      assert.deepEqual(page.data.headerInsets, { top: 24, height: 44, right: 104 });
+    } finally {
+      if (previous) host.wx = previous;
+      else delete host.wx;
+    }
   });
 });
 

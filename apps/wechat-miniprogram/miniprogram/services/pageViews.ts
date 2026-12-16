@@ -239,6 +239,15 @@ export interface HomeUnreadRowView extends HomeRowView {
   readonly agent: ConversationAgentView;
 }
 
+export interface HomeRecentRowView extends HomeRowView {
+  readonly conversationId: string;
+  readonly route: string;
+  readonly projectName: string;
+  readonly updatedAt: string;
+  readonly archived: boolean;
+  readonly agent: ConversationAgentView;
+}
+
 export interface HomeView {
   readonly banner: ConnectionBanner;
   readonly environment: string;
@@ -253,6 +262,10 @@ export interface HomeView {
   readonly activeTasks: readonly HomeTaskRowView[];
   readonly activeRuns: readonly HomeRunRowView[];
   readonly unreadConversations: readonly HomeUnreadRowView[];
+  readonly recentConversations: readonly HomeRecentRowView[];
+  readonly conversationsLoading: boolean;
+  readonly conversationsError: string | null;
+  readonly showConversationGuide: boolean;
   readonly hasPendingDecisions: boolean;
   /** True only when the App write gate is open (signed-in WeChat admin or local-send DEV). */
   readonly canWrite: boolean;
@@ -551,6 +564,55 @@ export function buildHomeView(input: HomeViewInput): HomeView {
       };
     });
 
+  const listedConversationIds = new Set([
+    ...pendingDecisionConversationIds,
+    ...activeRunConversationIds,
+    ...unreadConversations.map((row) => row.conversationId),
+    ...activeTasks.flatMap((row) => row.conversationId ? [row.conversationId] : [])
+  ]);
+  for (const run of Object.values(input.runs?.runsById ?? {})) {
+    if (run.status === "running") listedConversationIds.add(run.conversationId);
+  }
+  const recentConversations: HomeRecentRowView[] = hasHost
+    ? [...conversationsById.values()]
+      .filter((conversation) => !listedConversationIds.has(conversation.conversationId))
+      .sort(compareConversationsByActivity)
+      .slice(0, 3)
+      .map((conversation) => {
+        const conversationId = conversation.conversationId;
+        const projectId = conversation.projectId?.trim();
+        const projectName = projectId ? projectsById.get(projectId) ?? "" : "";
+        const updatedAt = formatConversationClock(conversationActivityTimestamp(conversation), nowMs);
+        const agent = resolveConversationAgentView(
+          conversationId,
+          latestRunAgentByConversation.get(conversationId),
+          input.conversations,
+          input.messages,
+          hostAgentsById,
+          input.failedAgentIcons
+        );
+        return {
+          id: conversationId,
+          conversationId,
+          title: previewText(conversation.title, 80) || "新会话",
+          subtitle: [projectName, agent.name, updatedAt].filter(Boolean).join(" · "),
+          route: chatRoute(conversationId),
+          projectName,
+          updatedAt,
+          archived: conversation.archived,
+          agent
+        };
+      })
+    : [];
+  const list = input.conversations;
+  const conversationsLoading = hasHost && !!list && list.items.length === 0 && (
+    list.loading || list.refreshing || (!list.loaded && !list.error && connection.status === "online")
+  );
+  const showConversationGuide = hasHost && status.online && status.remoteEnabled && connection.status === "online" &&
+    !!list && list.loaded && !list.loading && !list.refreshing && !list.error &&
+    !list.hasMore && !list.truncated && list.items.length === 0 && listedConversationIds.size === 0 &&
+    activeTasks.length === 0 && status.activeRunCount === 0 && status.pendingDecisionCount === 0;
+
   const isDevConnection = input.credentialSource === "dev_operator_token";
   const isDemoConnection = input.credentialSource === "demo";
   const selectedHostId = input.selectedHostId ?? null;
@@ -571,6 +633,10 @@ export function buildHomeView(input: HomeViewInput): HomeView {
     activeTasks,
     activeRuns,
     unreadConversations,
+    recentConversations,
+    conversationsLoading,
+    conversationsError: hasHost ? list?.error ?? null : null,
+    showConversationGuide,
     hasPendingDecisions: pendingDecisions.length > 0,
     canWrite,
     credentialNotice: isDemoConnection

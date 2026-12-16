@@ -37,7 +37,8 @@ import {
   chatRoute,
   readConversationId,
   renderMessageText,
-  roleLabelOf
+  roleLabelOf,
+  type HomeViewInput
 } from "../miniprogram/services/pageViews";
 import { createRunStore } from "../miniprogram/stores/runStore";
 import { formatConversationClock } from "../miniprogram/utils/view";
@@ -138,6 +139,207 @@ describe("connection banner", () => {
 });
 
 describe("home view", () => {
+  function recentFixture(items: readonly Record<string, unknown>[] = []) {
+    const host = createHostStore();
+    const payload = pickSnapshotPayload(snapshotPayload("host-1", 7));
+    assert.ok(payload);
+    host.replaceFromSnapshot(payload, 1_000);
+    const conversations = createConversationStore();
+    conversations.replaceFromSnapshot([]);
+    conversations.setState((previous) => ({
+      ...previous,
+      items: items as unknown as ConversationSummary[]
+    }));
+    const runs = createRunStore();
+    function view(overrides: Partial<HomeViewInput> = {}) {
+      return buildHomeView({
+        connection: connectionState("online"),
+        host: host.getState(),
+        conversations: conversations.getState(),
+        runs: runs.getState(),
+        nowMs: Date.parse("2026-09-14T12:00:00.000Z"),
+        environmentName: "local",
+        credentialSource: "wechat_code",
+        selectedHostId: "host-1",
+        ...overrides
+      });
+    }
+    return { host, conversations, runs, view };
+  }
+
+  test("recent conversations sort by last-message activity with stable ties and cap at three", () => {
+    const { view } = recentFixture([
+      conversationSummary({ conversationId: "c-old", updatedAt: "2026-09-14T07:00:00.000Z" }),
+      conversationSummary({ conversationId: "c-b", updatedAt: "2026-09-14T10:00:00.000Z" }),
+      conversationSummary({
+        conversationId: "c-new",
+        updatedAt: "2026-09-14T08:00:00.000Z",
+        lastMessageAt: "2026-09-14T11:00:00.000Z"
+      }),
+      conversationSummary({ conversationId: "c-a", updatedAt: "2026-09-14T10:00:00.000Z" }),
+      conversationSummary({
+        conversationId: "c-touched",
+        updatedAt: "2026-09-14T12:00:00.000Z",
+        lastMessageAt: "2026-09-14T09:00:00.000Z"
+      })
+    ]);
+    const result = view();
+    assert.deepEqual(result.recentConversations.map((row) => row.id), ["c-new", "c-a", "c-b"]);
+    assert.equal(result.showConversationGuide, false);
+    assert.equal(result.conversationsLoading, false);
+    assert.equal(result.conversationsError, null);
+  });
+
+  test("recent rows retain the first duplicate, project and archive metadata, bounded titles and agent icons", () => {
+    const longTitle = "优化会话".repeat(40);
+    const { host, conversations, view } = recentFixture([
+      conversationSummary({ conversationId: "c-dup", title: longTitle, projectId: " p1 ", archived: true }),
+      conversationSummary({
+        conversationId: "c-dup", title: "Later duplicate must not win", projectId: "p2",
+        updatedAt: "2026-09-14T11:00:00.000Z"
+      }),
+      conversationSummary({ conversationId: "c-empty", title: " \n\u0000\t ", projectId: "missing" }),
+      conversationSummary({ conversationId: "c-other", title: "Other", updatedAt: "2026-09-14T09:00:00.000Z" })
+    ]);
+    host.setProjects([
+      { projectId: "p1", name: "FreeBuddy", updatedAt: ISOTIME },
+      { projectId: "p2", name: "Wrong project", updatedAt: ISOTIME }
+    ]);
+    conversations.setState((previous) => ({
+      ...previous,
+      conversationAgents: { "c-dup": { agentId: "cli-codex-acp", name: "Codex", iconKey: "openai" } }
+    }));
+    const rows = view().recentConversations;
+    assert.deepEqual(rows.map((row) => row.id), ["c-dup", "c-empty", "c-other"]);
+    assert.equal(rows[0].conversationId, "c-dup");
+    assert.equal(rows[0].route, chatRoute("c-dup"));
+    assert.equal(rows[0].title, `${longTitle.slice(0, 80)}…`);
+    assert.equal(rows[0].projectName, "FreeBuddy");
+    assert.equal(rows[0].archived, true);
+    assert.equal(rows[0].updatedAt, formatConversationClock(ISOTIME, Date.parse("2026-09-14T12:00:00.000Z")));
+    assert.match(rows[0].subtitle, /FreeBuddy/);
+    assert.equal(rows[0].agent.iconSrc, "/assets/agents/openai.png");
+    assert.equal(rows[1].title, "新会话");
+    assert.equal(rows[1].projectName, "");
+    assert.equal(rows[1].agent.iconSrc, "");
+    assert.equal(view({ failedAgentIcons: new Set(["openai"]) }).recentConversations[0].agent.iconSrc, "");
+  });
+
+  test("recent excludes host and tracked decisions, running conversations, unread and linked tasks before the cap", () => {
+    const excluded = ["c-host-decision", "c-tracked-decision", "c-host-run", "c-tracked-run", "c-unread", "c-task"];
+    const ids = [...excluded, "c-ready-1", "c-ready-2", "c-ready-3", "c-over-cap"];
+    const { host, conversations, runs, view } = recentFixture(ids.map((id, index) => conversationSummary({
+      conversationId: id,
+      updatedAt: new Date(Date.parse(ISOTIME) - index * 60_000).toISOString()
+    })));
+    host.upsertPendingDecision({
+      decisionId: "d-host", kind: "permission", runId: "r-decision", conversationId: "c-host-decision", summary: "Allow?"
+    });
+    runs.onDecisionRequested({
+      decisionId: "d-tracked", kind: "authentication", runId: "r-auth", conversationId: "c-tracked-decision", summary: "Sign in?"
+    });
+    host.upsertActiveRun({ runId: "r-host", conversationId: "c-host-run", status: "running" });
+    runs.onRunStarted({ runId: "r-tracked", conversationId: "c-tracked-run" });
+    conversations.markUnread("c-unread", "message", ISOTIME);
+    host.upsertActiveTask({ taskId: "t-linked", conversationId: "c-task", title: "Linked", status: "running", updatedAt: ISOTIME });
+    host.upsertActiveTask({ taskId: "t-unlinked", title: "Standalone", status: "running", updatedAt: ISOTIME });
+    const result = view();
+    assert.deepEqual(result.recentConversations.map((row) => row.id), ["c-ready-1", "c-ready-2", "c-ready-3"]);
+    assert.equal(result.pendingDecisions.length, 1);
+    assert.equal(result.activeRuns.length, 1);
+    assert.deepEqual(result.unreadConversations.map((row) => row.id), ["c-unread"]);
+    assert.equal(result.activeTasks.length, 2);
+    assert.equal(result.showConversationGuide, false);
+  });
+
+  test("finished, failed and stopped tracked runs and resolved decisions remain eligible for recent", () => {
+    const { runs, view } = recentFixture(["c-finished", "c-failed", "c-stopped"].map((id) => conversationSummary({ conversationId: id })));
+    runs.onRunStarted({ runId: "r-finished", conversationId: "c-finished", agentId: "cli-codex-acp" });
+    runs.onRunFinished({ runId: "r-finished", conversationId: "c-finished" });
+    runs.onRunFailed({ runId: "r-failed", conversationId: "c-failed", message: "Failed" });
+    runs.onRunStopped({ runId: "r-stopped", conversationId: "c-stopped" });
+    runs.onDecisionRequested({ decisionId: "d-resolved", kind: "permission", runId: "r-finished", conversationId: "c-finished", summary: "Allow?" });
+    runs.onDecisionResolved("d-resolved", true);
+    const rows = view().recentConversations;
+    assert.deepEqual(rows.map((row) => row.id), ["c-failed", "c-finished", "c-stopped"]);
+    assert.equal(rows[1].agent.iconSrc, "/assets/agents/openai.png");
+  });
+
+  test("cached recent rows survive offline, refresh and fetch errors without claiming an empty host", () => {
+    const { conversations, view } = recentFixture([conversationSummary({ conversationId: "c-cache" })]);
+    for (const overrides of [
+      { connection: connectionState("offline") },
+      { conversations: { ...conversations.getState(), loading: true, refreshing: true } },
+      { conversations: { ...conversations.getState(), error: "会话读取失败" } }
+    ]) {
+      const result = view(overrides);
+      assert.deepEqual(result.recentConversations.map((row) => row.id), ["c-cache"]);
+      assert.equal(result.conversationsLoading, false);
+      assert.equal(result.showConversationGuide, false);
+      assert.equal(result.conversationsError, overrides.conversations?.error ?? null);
+    }
+  });
+
+  test("conversation guide requires a confirmed complete empty list and a reachable remote-enabled host", () => {
+    const { host, conversations, view } = recentFixture();
+    const result = view();
+    assert.equal(result.showConversationGuide, true);
+    assert.deepEqual(result.recentConversations, []);
+    assert.equal(result.conversationsLoading, false);
+    const status = host.getState().host;
+    assert.ok(status);
+    for (const patch of [
+      { loaded: false }, { loading: true }, { refreshing: true }, { error: "读取失败" },
+      { hasMore: true }, { truncated: true }
+    ]) {
+      assert.equal(view({ conversations: { ...conversations.getState(), ...patch } }).showConversationGuide, false, JSON.stringify(patch));
+    }
+    for (const connection of [connectionState("offline"), connectionState("backoff"), connectionState("signedOut")]) {
+      assert.equal(view({ connection }).showConversationGuide, false, connection.status);
+    }
+    for (const patch of [
+      { online: false }, { remoteEnabled: false }, { activeRunCount: 1 }, { pendingDecisionCount: 1 }
+    ]) {
+      assert.equal(view({ host: { ...host.getState(), host: { ...status, ...patch } } }).showConversationGuide, false, JSON.stringify(patch));
+    }
+    assert.equal(view({ host: createHostStore().getState() }).showConversationGuide, false);
+    assert.equal(view({ conversations: undefined }).showConversationGuide, false);
+  });
+
+  test("initial conversation loading requires an online empty list without an error, or an active fetch with a host", () => {
+    const { conversations, view } = recentFixture();
+    for (const patch of [{ loaded: false }, { loading: true }, { refreshing: true }]) {
+      const result = view({ conversations: { ...conversations.getState(), ...patch } });
+      assert.equal(result.conversationsLoading, true, JSON.stringify(patch));
+      assert.equal(result.showConversationGuide, false);
+    }
+    const failed = { ...conversations.getState(), loaded: false, error: "列表读取失败" };
+    assert.equal(view({ conversations: failed }).conversationsLoading, false);
+    assert.equal(view({ conversations: failed }).conversationsError, "列表读取失败");
+    assert.equal(view({ connection: connectionState("offline"), conversations: { ...failed, error: null } }).conversationsLoading, false);
+    assert.equal(view({ host: createHostStore().getState(), conversations: { ...failed, loading: true } }).conversationsLoading, false);
+    assert.equal(view({ conversations: undefined }).conversationsLoading, false);
+  });
+
+  test("work evidence prevents the conversation guide even when no recent row can be shown", () => {
+    for (const work of ["host-run", "tracked-run", "host-decision", "tracked-decision", "unread", "task"] as const) {
+      const { host, conversations, runs, view } = recentFixture();
+      const decision = { decisionId: "d1", kind: "permission" as const, runId: "r1", conversationId: "c-work", summary: "Allow?" };
+      if (work === "host-run") host.upsertActiveRun({ runId: "r1", conversationId: "c-work", status: "running" });
+      if (work === "tracked-run") runs.onRunStarted({ runId: "r1", conversationId: "c-work" });
+      if (work === "host-decision") host.upsertPendingDecision(decision);
+      if (work === "tracked-decision") runs.onDecisionRequested(decision);
+      if (work === "unread") conversations.markUnread("c-work", "success", ISOTIME);
+      if (work === "task") host.upsertActiveTask({ taskId: "t1", title: "Work", status: "running", updatedAt: ISOTIME });
+      assert.deepEqual(view().recentConversations, [], work);
+      assert.equal(view().showConversationGuide, false, work);
+    }
+    const { conversations, view } = recentFixture([conversationSummary({ conversationId: "c-only-unread" })]);
+    conversations.markUnread("c-only-unread", "message", ISOTIME);
+    assert.deepEqual(view().recentConversations, []);
+    assert.equal(view().showConversationGuide, false, "an entirely excluded raw list is not an empty list");
+  });
+
   test("a snapshot fills the host card, counters and summaries", () => {
     const host = createHostStore();
     const payload = pickSnapshotPayload(

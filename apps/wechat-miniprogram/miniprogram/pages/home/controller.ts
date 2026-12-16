@@ -64,14 +64,24 @@ export type HomeRenderData = Omit<
   | "credentialNotice"
   | "isDevConnection"
   | "canRevokeHost"
-  | "computersLoading"
-  | "computersError"
   | "revokeInFlight"
   | "revokeNotice"
   | "revokeError"
-> & { readonly showInstallGuide: boolean };
+> & { readonly showInstallGuide: boolean; readonly usageUnavailableText: string };
 
 export function pickHomeRenderData(data: HomePageData): HomeRenderData {
+  const providers = data.usage.providers.filter((provider) => provider.summary !== null || provider.expandable);
+  const unavailable = new Map<string, string[]>();
+  for (const provider of data.usage.providers) {
+    if (provider.summary !== null || provider.expandable) continue;
+    const notice = provider.notice || "暂无用量数据";
+    const names = unavailable.get(notice) ?? [];
+    names.push(provider.name);
+    unavailable.set(notice, names);
+  }
+  const usageUnavailableText = providers.length === 0 && data.usage.error
+    ? data.usage.error
+    : [...unavailable].map(([notice, names]) => `${names.join("、")}：${notice}`).join("；");
   return {
     banner: data.banner,
     hasHost: data.hasHost,
@@ -82,6 +92,10 @@ export function pickHomeRenderData(data: HomePageData): HomeRenderData {
     activeTasks: data.activeTasks,
     activeRuns: data.activeRuns,
     unreadConversations: data.unreadConversations,
+    recentConversations: data.recentConversations,
+    conversationsLoading: data.conversationsLoading,
+    conversationsError: data.conversationsError,
+    showConversationGuide: data.showConversationGuide && data.hostTone === "ok" && data.hostStatusError === null,
     hasPendingDecisions: data.hasPendingDecisions,
     canWrite: data.canWrite,
     isDemoConnection: data.isDemoConnection,
@@ -95,6 +109,8 @@ export function pickHomeRenderData(data: HomePageData): HomeRenderData {
       !data.computersError &&
       data.computers.length === 0,
     computers: data.computers,
+    computersLoading: data.computersLoading,
+    computersError: data.computersError,
     currentComputerName: data.currentComputerName,
     activeRunCount: data.activeRunCount,
     pendingDecisionCount: data.pendingDecisionCount,
@@ -103,7 +119,8 @@ export function pickHomeRenderData(data: HomePageData): HomeRenderData {
     isIdleReady: data.isIdleReady,
     awaitingPairedHost: data.awaitingPairedHost,
     hostStatusError: data.hostStatusError,
-    usage: data.usage,
+    usage: { ...data.usage, providers, error: providers.length === 0 ? "" : data.usage.error },
+    usageUnavailableText,
     brief: data.brief
   };
 }
@@ -149,6 +166,7 @@ export interface HomeController {
   openRunConversation(conversationId: unknown): void;
   /** Opens the chat page of an unread conversation and marks it read. */
   openUnreadConversation(conversationId: unknown): void;
+  openRecentConversation(conversationId: unknown): void;
   /** Opens the chat page of an active task when it is linked to a conversation. */
   openTaskConversation(taskId: unknown): void;
   /** Opens the chat page of a pending decision's conversation. */
@@ -427,6 +445,14 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       }
       connection.markConversationRead(unread.conversationId);
       runtime.navigateTo(chatRoute(unread.conversationId));
+    },
+
+    openRecentConversation(conversationId) {
+      if (!started) return;
+      const recent = build().recentConversations.find((item) => item.conversationId === conversationId);
+      if (recent === undefined) return;
+      connection.markConversationRead(recent.conversationId);
+      runtime.navigateTo(chatRoute(recent.conversationId));
     },
 
     openTaskConversation(taskId) {

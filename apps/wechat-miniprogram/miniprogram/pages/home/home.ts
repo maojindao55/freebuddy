@@ -1,10 +1,3 @@
-/**
- * Home page (tab `pages/home/home`).
- *
- * Focused host cockpit: online health, primary counters, pending approvals, active runs/tasks.
- * Host switching, theme & security live on `pages/settings/settings`.
- */
-
 import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
@@ -13,8 +6,23 @@ import { createPairingClient, listWeChatComputers } from "../../services/pairing
 import { EMPTY_USAGE_CARD } from "../../services/usageView";
 import { EMPTY_HOME_BRIEF_CARD } from "../../services/briefView";
 
+function readHeaderInsets() {
+  const window = wx.getWindowInfo?.() ?? wx.getSystemInfoSync();
+  const capsule = wx.getMenuButtonBoundingClientRect?.();
+  const top = window.statusBarHeight || 0;
+  if (!capsule || capsule.height <= 0 || capsule.top < top || capsule.left <= 0 || capsule.left >= window.windowWidth) {
+    return { top, height: 44, right: 104 };
+  }
+  return {
+    top,
+    height: Math.max(44, capsule.height + 2 * (capsule.top - top)),
+    right: window.windowWidth - capsule.left + 8
+  };
+}
+
 type PageData = HomeRenderData & ThemePageData & {
   readonly showComputers: boolean;
+  readonly headerInsets: ReturnType<typeof readHeaderInsets>;
 };
 
 Page({
@@ -23,7 +31,10 @@ Page({
     themePreference: "system",
     themeLabel: "跟随系统",
     showComputers: false,
+    headerInsets: { top: 0, height: 44, right: 104 },
     computers: [],
+    computersLoading: false,
+    computersError: "",
     currentComputerName: "",
     activeRunCount: 0,
     pendingDecisionCount: 0,
@@ -49,6 +60,11 @@ Page({
     activeTasks: [],
     activeRuns: [],
     unreadConversations: [],
+    recentConversations: [],
+    conversationsLoading: false,
+    conversationsError: null,
+    showConversationGuide: false,
+    usageUnavailableText: "",
     hasPendingDecisions: false,
     canWrite: false,
     isDemoConnection: false,
@@ -64,6 +80,7 @@ Page({
   unsubscribeTheme: null as (() => void) | null,
 
   onLoad() {
+    this.setData({ headerInsets: readHeaderInsets() });
     const session = getAppSession();
     const pairingClient = createPairingClient({ api: session.api, environment: session.environment });
     this.controller = createHomeController({
@@ -128,7 +145,21 @@ Page({
   },
 
   onToggleComputers() {
+    if (this.data.showInstallGuide) {
+      this.controller?.openPairing();
+      return;
+    }
     this.setData({ showComputers: !this.data.showComputers });
+  },
+
+  onCloseComputers() {
+    this.setData({ showComputers: false });
+  },
+
+  onComputerSheetTap() {},
+
+  onResize() {
+    this.setData({ headerInsets: readHeaderInsets() });
   },
 
   onSelectComputer(event: DatasetEventLike) {
@@ -145,20 +176,20 @@ Page({
     this.controller?.openUnreadConversation(event?.currentTarget?.dataset?.conversationId);
   },
 
+  onOpenRecent(event: DatasetEventLike) {
+    this.controller?.openRecentConversation(event?.currentTarget?.dataset?.conversationId);
+  },
+
+  onRetryConversations() {
+    this.controller?.refresh();
+  },
+
   onOpenTask(event: DatasetEventLike) {
     this.controller?.openTaskConversation(event?.currentTarget?.dataset?.taskId);
   },
 
   onOpenDecision(event: DatasetEventLike) {
     this.controller?.openDecisionConversation(event?.currentTarget?.dataset?.id);
-  },
-
-  onTapRunningKpi(_event: DatasetEventLike) {
-    this.controller?.focusActiveRuns();
-  },
-
-  onTapDecisionsKpi(_event: DatasetEventLike) {
-    this.controller?.focusPendingDecisions();
   },
 
   onMarkAllRead() {

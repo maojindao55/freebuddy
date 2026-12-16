@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { before, describe, test } from "node:test";
 
 import type { EnvironmentName } from "../miniprogram/config/environments";
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
@@ -19,6 +19,9 @@ import { createDevConnectController } from "../miniprogram/services/devConnect";
 import { createWechatAuthTokenStore } from "../miniprogram/services/tokenStore";
 import { ROUTES, chatRoute } from "../miniprogram/services/pageViews";
 import { SECRET_MASK } from "../miniprogram/utils/view";
+import { buildUsageCardView, type UsageCardView } from "../miniprogram/services/usageView";
+import type { UsageState } from "../miniprogram/services/usageFlow";
+import type { ConversationSummary, UsageProvider, UsageProviderId } from "../miniprogram/protocol/remote.generated";
 import type { MessageSummary, OwnedHostsResponse } from "../miniprogram/protocol/index";
 import type { PairingOutcome } from "../miniprogram/services/pairingClient";
 import { createLoginController, type LoginControllerOptions, type LoginPageData } from "../miniprogram/pages/index/controller";
@@ -502,6 +505,216 @@ describe("home page controller", () => {
   async function homeFixture() {
     return homeControllerFor(await connectedConversations());
   }
+
+  function usageFor(
+    providers: readonly UsageProvider[],
+    overrides: Partial<UsageState> = {},
+    expanded: ReadonlySet<UsageProviderId> = new Set()
+  ) {
+    return buildUsageCardView({
+      hostId: PAGE_HOST,
+      summary: { fetchedAt: ISOTIME, providers: [...providers] },
+      loading: false,
+      unsupported: false,
+      failed: false,
+      ...overrides
+    }, expanded, Date.parse(ISOTIME));
+  }
+
+  async function projectUsage(usage: UsageCardView) {
+    const { controller, renders } = await homeFixture();
+    controller.start();
+    const data = { ...renders.last(), usage };
+    controller.stop();
+    return { data, projected: pickHomeRenderData(data) };
+  }
+
+  test("openRecentConversation marks the current row read before navigating to its encoded chat route", async () => {
+    const { h, controller, runtime, renders } = await homeFixture();
+    controller.start();
+    await h.pump();
+    const id = "c/1 a?b";
+    h.stores.conversations.replaceFromSnapshot([
+      conversationSummary({ conversationId: id, title: "Recent" }) as unknown as ConversationSummary
+    ]);
+    h.stores.conversations.markUnread("c-unrelated", "message", ISOTIME);
+    const readIds: string[] = [];
+    const markRead = h.connection.markConversationRead;
+    h.connection.markConversationRead = (conversationId, options) => {
+      assert.equal(runtime.navigations.length, 0, "mark read must precede navigation");
+      readIds.push(conversationId);
+      markRead(conversationId, options);
+    };
+    assert.deepEqual(renders.last().recentConversations.map((row) => row.id), [id]);
+    controller.openRecentConversation(id);
+    assert.deepEqual(readIds, [id]);
+    assert.deepEqual(runtime.navigations, [chatRoute(id)]);
+    assert.ok(h.stores.conversations.getState().unreadConversations?.["c-unrelated"]);
+    controller.stop();
+  });
+
+  test("recent navigation rejects forged, excluded, out-of-cap, stale and previous-host ids without marking read", async () => {
+    const { h, controller, runtime, renders } = await homeFixture();
+    controller.start();
+    await h.pump();
+    const excluded = ["c-host-decision", "c-tracked-decision", "c-host-run", "c-tracked-run", "c-unread", "c-task"];
+    const ids = [...excluded, "c-ready-1", "c-ready-2", "c-ready-3", "c-over-cap"];
+    h.stores.conversations.replaceFromSnapshot(ids.map((id, index) => conversationSummary({
+      conversationId: id,
+      updatedAt: new Date(Date.parse(ISOTIME) - index * 60_000).toISOString()
+    })) as unknown as ConversationSummary[]);
+    h.stores.host.upsertPendingDecision({ decisionId: "d-host", kind: "permission", runId: "r-decision", conversationId: excluded[0], summary: "Allow?" });
+    h.stores.runs.onDecisionRequested({ decisionId: "d-tracked", kind: "authentication", runId: "r-auth", conversationId: excluded[1], summary: "Sign in?" });
+    h.stores.host.upsertActiveRun({ runId: "r-host", conversationId: excluded[2], status: "running" });
+    h.stores.runs.onRunStarted({ runId: "r-tracked", conversationId: excluded[3] });
+    h.stores.conversations.markUnread(excluded[4], "message", ISOTIME);
+    h.stores.host.upsertActiveTask({ taskId: "t1", conversationId: excluded[5], title: "Task", status: "running", updatedAt: ISOTIME });
+    const readIds: string[] = [];
+    h.connection.markConversationRead = (id) => { readIds.push(id); };
+    assert.deepEqual(renders.last().recentConversations.map((row) => row.id), ["c-ready-1", "c-ready-2", "c-ready-3"]);
+    for (const id of [undefined, null, 42, {}, "", "forged", "c-over-cap", ...excluded]) {
+      controller.openRecentConversation(id);
+    }
+    h.stores.conversations.remove("c-ready-1");
+    controller.openRecentConversation("c-ready-1");
+    for (let index = 0; index < 3; index += 1) {
+      h.stores.conversations.upsert(conversationSummary({
+        conversationId: `c-new-${index}`, updatedAt: "2026-09-14T12:00:00.000Z"
+      }) as unknown as ConversationSummary);
+    }
+    controller.openRecentConversation("c-ready-2");
+    assert.ok(renders.last().recentConversations.some((row) => row.id === "c-new-0"));
+    h.connection.setHostId(PAGE_HOST_2);
+    controller.openRecentConversation("c-new-0");
+    assert.deepEqual(runtime.navigations, []);
+    assert.deepEqual(readIds, []);
+    assert.deepEqual(renders.last().recentConversations, []);
+    controller.stop();
+  });
+
+  test("render projection forwards recent list state but suppresses the conversation guide for host errors and non-ok tones", async () => {
+    const { controller, renders } = await homeFixture();
+    controller.start();
+    const data = { ...renders.last(), showConversationGuide: true, hostStatusError: null, hostTone: "ok" as const };
+    controller.stop();
+    assert.equal(pickHomeRenderData(data).showConversationGuide, true);
+    assert.equal(pickHomeRenderData({ ...data, hostStatusError: "主机离线" }).showConversationGuide, false);
+    for (const hostTone of ["warn", "neutral", "error"] as const) {
+      assert.equal(pickHomeRenderData({ ...data, hostTone }).showConversationGuide, false, hostTone);
+    }
+    assert.equal(pickHomeRenderData({ ...data, showConversationGuide: false }).showConversationGuide, false);
+    const projected = pickHomeRenderData({ ...data, conversationsLoading: true, conversationsError: "会话读取失败" });
+    assert.deepEqual(projected.recentConversations, data.recentConversations);
+    assert.equal(projected.conversationsLoading, true);
+    assert.equal(projected.conversationsError, "会话读取失败");
+  });
+
+  test("home compacts all unusable providers sharing a notice without changing HomePageData", async () => {
+    const usage = usageFor([
+      { provider: "codex", status: "unavailable", agentIds: [], windows: [] },
+      { provider: "antigravity", status: "unavailable", agentIds: [], windows: [] }
+    ], { loading: true });
+    const before = structuredClone(usage);
+    const { data, projected } = await projectUsage(usage);
+    assert.equal(projected.usageUnavailableText, "Codex、Antigravity：暂时无法读取用量");
+    assert.deepEqual(projected.usage.providers, []);
+    assert.equal(projected.usage.error, "");
+    assert.equal(projected.usage.visible, true);
+    assert.equal(projected.usage.loading, true);
+    assert.equal(projected.usage.updatedText, usage.updatedText);
+    assert.equal(data.usage, usage);
+    assert.deepEqual(data.usage, before);
+    assert.equal(Object.hasOwn(data, "usageUnavailableText"), false);
+  });
+
+  test("home uses a global usage failure once when no provider is usable, with or without provider notices", async () => {
+    for (const usage of [
+      usageFor([], { summary: null, failed: true }),
+      usageFor([
+        { provider: "codex", status: "unavailable", agentIds: [], windows: [] },
+        { provider: "antigravity", status: "unavailable", agentIds: [], windows: [] }
+      ], { failed: true })
+    ]) {
+      assert.ok(usage.error);
+      const { data, projected } = await projectUsage(usage);
+      assert.equal(projected.usageUnavailableText, usage.error);
+      assert.equal(projected.usage.error, "");
+      assert.deepEqual(projected.usage.providers, []);
+      assert.equal(projected.usage.visible, true);
+      assert.equal(data.usage.error, usage.error);
+    }
+  });
+
+  test("home keeps different provider notices distinct in compact usage text", async () => {
+    const usage = usageFor([
+      { provider: "codex", status: "expired", agentIds: [], windows: [] },
+      { provider: "antigravity", status: "unavailable", agentIds: [], windows: [] }
+    ]);
+    const { projected } = await projectUsage(usage);
+    assert.equal(projected.usageUnavailableText, "Codex：凭据待刷新，发起对话或在电脑重新登录后更新；Antigravity：暂时无法读取用量");
+    assert.deepEqual(projected.usage.providers, []);
+  });
+
+  test("mixed usable usage retains its original refresh error and summary/detail while compacting failures", async () => {
+    const usage = usageFor([
+      { provider: "codex", status: "ok", planType: "plus", agentIds: ["cli-codex-acp"], windows: [
+        { windowSeconds: 18_000, leftPercent: 64 }, { windowSeconds: 604_800, leftPercent: 12 }
+      ] },
+      { provider: "antigravity", status: "unavailable", agentIds: [], windows: [] }
+    ], { failed: true }, new Set(["codex"]));
+    const before = structuredClone(usage);
+    const { data, projected } = await projectUsage(usage);
+    assert.equal(projected.usageUnavailableText, "Antigravity：暂时无法读取用量");
+    assert.equal(projected.usage.error, usage.error);
+    assert.ok(projected.usage.error);
+    assert.deepEqual(projected.usage.providers, [usage.providers[0]]);
+    assert.equal(projected.usage.providers[0].expanded, true);
+    assert.equal(projected.usage.providers[0].summary?.leftText, "剩余 64%");
+    assert.deepEqual(data.usage, before);
+  });
+
+  test("cached usage windows remain usable even with expired credentials or a non-expandable failure", async () => {
+    for (const status of ["expired", "unavailable"] as const) {
+      const usage = usageFor([
+        { provider: "codex", status, agentIds: [], windows: [{ windowSeconds: 18_000, leftPercent: 80 }], resetCredits: { available: 1, total: 2 } }
+      ], { failed: true }, new Set(["codex"]));
+      const { projected } = await projectUsage(usage);
+      assert.equal(projected.usageUnavailableText, "", status);
+      assert.deepEqual(projected.usage.providers, usage.providers, status);
+      assert.equal(projected.usage.error, usage.error, status);
+      assert.equal(projected.usage.providers[0].summary?.leftText, "剩余 80%");
+      assert.equal(projected.usage.providers[0].expanded, status === "expired");
+    }
+  });
+
+  test("credits-only providers remain usable with their original collapsed and expanded details", async () => {
+    for (const expanded of [new Set<UsageProviderId>(), new Set<UsageProviderId>(["codex"])]) {
+      const usage = usageFor([
+        { provider: "codex", status: "ok", agentIds: [], windows: [], resetCredits: { available: 1, total: 2 } }
+      ], {}, expanded);
+      const { projected } = await projectUsage(usage);
+      assert.equal(projected.usageUnavailableText, "");
+      assert.deepEqual(projected.usage.providers, usage.providers);
+      assert.equal(projected.usage.providers[0].summary, null);
+      assert.equal(projected.usage.providers[0].expandable, true);
+      assert.equal(projected.usage.providers[0].expanded, expanded.has("codex"));
+      assert.equal(projected.usage.providers[0].creditsText, "重置次数 1 可用 / 2 总计");
+    }
+  });
+
+  test("empty, signed-out and unsupported usage cards stay hidden without compact failure text", async () => {
+    for (const usage of [
+      usageFor([], { summary: null }),
+      usageFor([{ provider: "codex", status: "not_signed_in", agentIds: [], windows: [] }]),
+      usageFor([], { summary: null, unsupported: true, failed: true })
+    ]) {
+      const { projected } = await projectUsage(usage);
+      assert.equal(projected.usage.visible, false);
+      assert.equal(projected.usageUnavailableText, "");
+      assert.deepEqual(projected.usage.providers, []);
+      assert.equal(projected.usage.error, "");
+    }
+  });
 
   /** A valid `host.status` result newer than the snapshot's `serverTime`. */
   function onlineHostStatus() {
@@ -1279,17 +1492,143 @@ describe("home page controller", () => {
       "credentialNotice",
       "isDevConnection",
       "canRevokeHost",
-      "computersLoading",
-      "computersError",
       "revokeInFlight",
       "revokeNotice",
       "revokeError"
     ]) {
       assert.equal(Object.prototype.hasOwnProperty.call(slim, unusedKey), false, `HomeRenderData 不应包含 ${unusedKey}`);
     }
+    assert.equal(slim.computersLoading, renders.last().computersLoading);
+    assert.equal(slim.computersError, renders.last().computersError);
     assert.equal(Object.prototype.hasOwnProperty.call(slim, "hostTitle"), true);
     assert.equal(Object.prototype.hasOwnProperty.call(slim, "usage"), true);
     assert.equal(Object.prototype.hasOwnProperty.call(slim, "pendingDecisions"), true);
+  });
+});
+
+describe("home page device navigation", () => {
+  interface HomeAdapter {
+    data: {
+      showComputers: boolean;
+      showInstallGuide: boolean;
+      computers: Array<{ hostId: string; displayName: string; online: boolean }>;
+      headerInsets: { top: number; height: number; right: number };
+    };
+    controller: {
+      selectComputer(hostId: unknown): boolean;
+      openPairing(): void;
+      stop(): void;
+    } | null;
+    unsubscribeTheme: (() => void) | null;
+    setData(patch: Partial<HomeAdapter["data"]>): void;
+    onToggleComputers(): void;
+    onCloseComputers(): void;
+    onComputerSheetTap(): void;
+    onSelectComputer(event: { currentTarget: { dataset: { id: string } } }): void;
+    onHide(): void;
+    onResize(): void;
+  }
+
+  let definition: HomeAdapter;
+  before(async () => {
+    const host = globalThis as unknown as { Page?: (options: HomeAdapter) => void };
+    const previous = host.Page;
+    host.Page = (options) => { definition = options; };
+    try {
+      await import("../miniprogram/pages/home/home");
+    } finally {
+      if (previous) host.Page = previous;
+      else delete host.Page;
+    }
+  });
+
+  function createPage(): HomeAdapter {
+    const data = { ...definition.data, computers: [] };
+    return {
+      ...definition,
+      data,
+      controller: null,
+      unsubscribeTheme: null,
+      setData(patch) { Object.assign(data, patch); }
+    };
+  }
+
+  test("a single computer still opens the selector, which can be dismissed", () => {
+    const page = createPage();
+    page.data.computers = [{ hostId: "host_1", displayName: "Mac", online: true }];
+    page.onToggleComputers();
+    assert.equal(page.data.showComputers, true);
+    page.onComputerSheetTap();
+    assert.equal(page.data.showComputers, true);
+    page.onCloseComputers();
+    assert.equal(page.data.showComputers, false);
+    page.onToggleComputers();
+    page.onToggleComputers();
+    assert.equal(page.data.showComputers, false);
+  });
+
+  test("an unbound computer opens pairing only after the list is confirmed empty", () => {
+    const page = createPage();
+    let pairingCalls = 0;
+    page.controller = { selectComputer: () => false, openPairing: () => { pairingCalls++; }, stop() {} };
+    page.data.showInstallGuide = true;
+    page.onToggleComputers();
+    assert.equal(pairingCalls, 1);
+    assert.equal(page.data.showComputers, false);
+    page.data.showInstallGuide = false;
+    page.onToggleComputers();
+    assert.equal(pairingCalls, 1);
+    assert.equal(page.data.showComputers, true);
+  });
+
+  test("a successful selection closes the panel, an invalid selection leaves it open", () => {
+    const page = createPage();
+    page.controller = { selectComputer: (hostId) => hostId === "host_2", openPairing() {}, stop() {} };
+    page.onToggleComputers();
+    page.onSelectComputer({ currentTarget: { dataset: { id: "unknown" } } });
+    assert.equal(page.data.showComputers, true);
+    page.onSelectComputer({ currentTarget: { dataset: { id: "host_2" } } });
+    assert.equal(page.data.showComputers, false);
+  });
+
+  test("leaving the page closes the panel and stops subscriptions", () => {
+    const page = createPage();
+    let stopped = 0;
+    let unsubscribed = 0;
+    page.controller = { selectComputer: () => false, openPairing() {}, stop() { stopped++; } };
+    page.unsubscribeTheme = () => { unsubscribed++; };
+    page.onToggleComputers();
+    page.onHide();
+    assert.equal(page.data.showComputers, false);
+    assert.equal(stopped, 1);
+    assert.equal(unsubscribed, 1);
+    assert.equal(page.unsubscribeTheme, null);
+  });
+
+  test("the header reserves the status bar and capsule and refreshes after resizing", () => {
+    const host = globalThis as unknown as { wx?: unknown };
+    const previous = host.wx;
+    const page = createPage();
+    try {
+      host.wx = {
+        getWindowInfo: () => ({ statusBarHeight: 47, windowWidth: 390 }),
+        getMenuButtonBoundingClientRect: () => ({ top: 51, left: 286, height: 32 })
+      };
+      page.onResize();
+      assert.deepEqual(page.data.headerInsets, { top: 47, height: 44, right: 112 });
+      host.wx = { getSystemInfoSync: () => ({ statusBarHeight: 24, windowWidth: 375 }) };
+      page.onResize();
+      assert.deepEqual(page.data.headerInsets, { top: 24, height: 44, right: 104 });
+      host.wx = {
+        getWindowInfo: () => ({ statusBarHeight: 24, windowWidth: 375 }),
+        getMenuButtonBoundingClientRect: () => ({ top: 0, left: 0, height: 0 })
+      };
+      page.onResize();
+      assert.deepEqual(page.data.headerInsets, { top: 24, height: 44, right: 104 });
+    } finally {
+      if (previous) host.wx = previous;
+      else delete host.wx;
+    }
   });
 });
 

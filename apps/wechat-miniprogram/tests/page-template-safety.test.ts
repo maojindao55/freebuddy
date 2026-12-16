@@ -109,6 +109,66 @@ describe("declared pages are complete", () => {
     assert.doesNotMatch(home, /<template is="usageRow"/);
   });
 
+  test("Home separates the brief card before unread, tasks and recent and binds guarded recent navigation", () => {
+    const home = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    const adapter = read(join(MP_ROOT, "pages", "home", "home.ts"));
+    assert.doesNotMatch(home, /brief\.visible\s*\|\|\s*usage\.visible/);
+    const briefIndex = home.indexOf("brief-card");
+    assert.ok(briefIndex >= 0);
+    for (const section of ["unreadConversations.length", "activeTasks.length", "recentConversations"]) {
+      assert.ok(home.indexOf(section) > briefIndex, `brief must precede ${section}`);
+    }
+    const recentRow = home.match(/<view\b[^>]*wx:for="{{recentConversations}}"[^>]*>/)?.[0];
+    assert.ok(recentRow, "recent conversations must have their own iteration");
+    assert.match(recentRow, /data-conversation-id="{{item\.conversationId}}"/);
+    assert.match(recentRow, /bindtap="onOpenRecent"/);
+    assert.match(recentRow, /wx:key="(?:id|conversationId)"/);
+    assert.match(home, /<(?:button|text|view)\b[^>]*bindtap="onOpenConversations"[^>]*>\s*全部会话\s*</);
+    const guide = home.match(/wx:(?:if|elif)="{{showConversationGuide}}">([\s\S]*?)<\/block>/)?.[1];
+    assert.ok(guide, "first-conversation guide must use the confirmed-empty gate");
+    assert.match(guide, /<button\b[^>]*bindtap="onOpenConversations"/);
+    assert.match(home, /conversationsLoading/);
+    assert.match(home, /conversationsError/);
+    assert.match(adapter, /onOpenRecent\(event:\s*DatasetEventLike\)\s*\{\s*this\.controller\?\.openRecentConversation\(event\?\.currentTarget\?\.dataset\?\.conversationId\);\s*\}/);
+  });
+
+  test("Home renders compact usage failures with refresh while preserving summary collapse and detail expansion", () => {
+    const home = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    assert.match(home, /{{usageUnavailableText}}/);
+    assert.match(home, /wx:if="{{usageUnavailableText}}"/);
+    assert.match(home, /<button\b[^>]*disabled="{{usage\.loading}}"[^>]*bindtap="onRefreshUsage"/);
+    assert.match(home, /wx:for="{{usage\.providers}}"\s+wx:for-item="provider"\s+wx:key="provider"/);
+    assert.match(home, /data-provider="{{provider\.provider}}"\s+bindtap="onToggleUsage"/);
+    assert.match(home, /wx:if="{{!provider\.expanded && provider\.summary}}"/);
+    assert.match(home, /<template is="usageDetail" wx:if="{{provider\.expanded}}" data="{{provider}}"/);
+  });
+
+  test("Home keeps device selection in the safe-area header and a dismissible bottom sheet", () => {
+    const home = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    const styles = read(join(MP_ROOT, "pages", "home", "home.wxss"));
+    const config = JSON.parse(read(join(MP_ROOT, "pages", "home", "home.json")));
+    assert.equal(config.navigationStyle, "custom");
+    assert.equal(config.enablePullDownRefresh, true);
+    const header = home.slice(home.indexOf('<view class="home-header"'), home.indexOf('<view class="page page--tab'));
+    assert.match(header, /headerInsets\.top/);
+    assert.match(header, /headerInsets\.height/);
+    assert.match(header, /headerInsets\.right/);
+    assert.match(header, /bindtap="onToggleComputers"/);
+    assert.doesNotMatch(home, /hero-card|kpi-strip|hero-footer|computers\.length > 1/);
+    assert.match(home, /class="computer-modal" wx:if="{{showComputers}}"/);
+    assert.match(home, /computer-modal__backdrop[^>]*bindtap="onCloseComputers"[^>]*catchtouchmove=/);
+    assert.match(home, /<scroll-view[^>]*scroll-y[^>]*wx:if="{{computers\.length}}"/);
+    assert.match(home, /computersLoading/);
+    assert.match(home, /computersError/);
+    assert.match(home, /headerInsets\.top \+ headerInsets\.height \+ 8/);
+    assert.match(home, /wx:if="{{hasHost && !remoteEnabled}}"/);
+    assert.match(home, /wx:if="{{hasHost && hostStatusError}}"/);
+    assert.match(home, /wx:if="{{!hasHost}}"/);
+    assert.match(styles, /\.home-header__name\s*\{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(styles, /\.computer-sheet\s*\{[^}]*env\(safe-area-inset-bottom\)/);
+    assert.match(styles, /\.computer-sheet__list\s*\{[^}]*max-height:\s*50vh/);
+  });
+
   test("conversations template uses open/closed folder and agent fallback PNG assets and places no arrow after project + action", () => {
     for (const prefix of ["folder", "folder-open"]) {
       for (const variant of ["default", "active", "warn"]) {
@@ -136,19 +196,17 @@ describe("declared pages are complete", () => {
       assert.ok(!homeWxml.includes(arrow), `概览页不得使用粗糙文本箭头字符 ${arrow}`);
     }
     assert.ok(homeWxml.includes("onOpenDecision"), "概览页待审批卡片应支持点击跳转会话");
-    assert.ok(homeWxml.includes("onTapRunningKpi"), "概览页运行中 KPI 应支持点击定位");
-    assert.ok(homeWxml.includes("onTapDecisionsKpi"), "概览页待审批 KPI 应支持点击定位");
+    assert.ok(!homeWxml.includes("kpi-strip"), "概览页不应再展示重复的首卡统计");
+    assert.ok(homeWxml.includes("home-header__computer"), "概览页应在顶部导航提供电脑入口");
     assert.ok(homeWxml.includes("computer-current-"), "概览页选电脑弹窗应使用当前电脑图标");
-    assert.ok(homeWxml.includes("computer-switch-"), "概览页选电脑弹窗应使用切换电脑图标");
+    assert.ok(homeWxml.includes("computer-sheet"), "概览页应使用底部面板切换电脑");
     assert.ok(homeWxml.includes("usage-card__error"), "概览页用量卡片应支持展示读取失败提示");
-    assert.ok(
-      homeWxml.indexOf("brief-card") < homeWxml.indexOf("usage-card"),
-      "概览页每日工作简报卡片应位于 Agent 用量卡片之上"
-    );
-    assert.ok(
-      homeWxml.indexOf("usage-card") < homeWxml.indexOf("idle-card"),
-      "概览页 Agent 用量卡片应位于空闲提示之上"
-    );
+    const briefIndex = homeWxml.indexOf("brief-card");
+    const recentIndex = homeWxml.indexOf("recentConversations");
+    const usageIndex = homeWxml.indexOf("usage-card");
+    assert.ok(briefIndex >= 0 && recentIndex >= 0 && usageIndex >= 0);
+    assert.ok(briefIndex < recentIndex && recentIndex < usageIndex, "概览页应依次展示简报、最近会话和 Agent 用量");
+    assert.doesNotMatch(homeWxml, /idle-card|isIdleReady/, "概览页不再展示重复的空闲提示卡片");
     assert.ok(homeWxml.includes("onOpenComputers"), "概览页管理电脑应推入独立电脑管理二级页");
     const activeRunsBlock = homeWxml.match(/wx:if="\{\{activeRuns\.length\}\}">([\s\S]*?)<\/block>/)?.[1] ?? "";
     assert.ok(activeRunsBlock.includes("conv-row__avatar"), "概览页运行中的会话应与会话列表一致展示 Agent 头像");

@@ -16,7 +16,7 @@ import {
   type ConversationsPageData
 } from "./controller";
 
-type PageData = ConversationsPageData & ThemePageData;
+type PageData = ConversationsPageData & ThemePageData & { openingConversationId: string };
 
 Page({
   data: {
@@ -35,6 +35,7 @@ Page({
     },
     hostName: "",
     hostOnline: false,
+    openingConversationId: "",
     items: [],
     projectGroups: [],
     visibleProjectGroups: [],
@@ -75,11 +76,13 @@ Page({
       connection: session.connection,
       runtime: getPageRuntime(),
       listComputers: () => listWeChatComputers(session.auth, pairingClient),
+      setOpeningConversation: (openingConversationId) => this.setData({ openingConversationId }),
       setData: (data) => this.setData(data)
     });
   },
 
   onShow() {
+    if (this.data.openingConversationId) this.setData({ openingConversationId: "" });
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
     this.controller?.start();

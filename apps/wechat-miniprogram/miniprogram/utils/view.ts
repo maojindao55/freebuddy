@@ -25,6 +25,17 @@ export function previewText(text: string, max = MAX_PREVIEW_CHARS): string {
   return normalized.length > max ? `${normalized.slice(0, max)}…` : normalized;
 }
 
+const LEGACY_PET_TITLES = new Set(["ButlerBuddy 浮窗", "ButlerBuddy Popover"]);
+
+/**
+ * Formats a conversation title for display and normalizes the desktop pet popover's
+ * legacy default title so mobile users do not see desktop-only window terminology.
+ */
+export function displayConversationTitle(text: string | undefined | null, max = 80): string {
+  const cleaned = previewText(text ?? "", max);
+  return LEGACY_PET_TITLES.has(cleaned) ? "ButlerBuddy 对话" : cleaned;
+}
+
 /** `2026-09-01T10:00:00.000Z` -> `09-01 18:00` (localtime). Invalid input never throws. */
 export function formatClock(value: string | undefined | null): string {
   if (typeof value !== "string" || value.length === 0) {

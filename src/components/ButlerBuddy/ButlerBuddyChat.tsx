@@ -1,4 +1,12 @@
-import { ChevronDown, Circle, MessageCirclePlus, X } from "lucide-react";
+import {
+  Brain,
+  ChevronDown,
+  Circle,
+  Inbox,
+  MessageCirclePlus,
+  Sparkles,
+  X
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -12,11 +20,16 @@ import { SpeechSettingsDialog } from "@/components/Settings/SpeechTab";
 import { SpeechPlaybackBar } from "@/components/CLI/SpeechPlaybackBar";
 import { ChatView } from "@/components/CLI/ChatView";
 import { cliClient } from "@/services/cli/client";
+import type { ButlerCompanionPanel } from "@/services/cli/types";
+import { useButlerDotStore } from "@/store/butlerDotStore";
 import { useCliExecutorStore } from "@/store/cliExecutorStore";
 import { useConversationStore } from "@/store/conversationStore";
 import { useSettingsStore } from "@/store/settingsStore";
 import { useProviderStore } from "@/store/providerStore";
 import { useSpeechStore } from "@/store/speechStore";
+import { ButlerInboxPanel } from "./ButlerInboxPanel";
+import { ButlerMemoryPanel } from "./ButlerMemoryPanel";
+import { ButlerSkillDistillPanel } from "./ButlerSkillDistillPanel";
 
 const PET_CONVERSATION_SETTING = "butlerbuddy.petConversationId";
 const BUTLERBUDDY_AGENT_ID = "cli-butlerbuddy";
@@ -28,9 +41,23 @@ export function ButlerBuddyChat() {
   const [ready, setReady] = useState(!hasDesktopBridge);
   const [error, setError] = useState("");
   const [speechDialog, setSpeechDialog] = useState(false);
+  const [activePanel, setActivePanel] = useState<"chat" | ButlerCompanionPanel>(
+    "chat"
+  );
   const initializationStartedRef = useRef(false);
 
   const activeId = useConversationStore((state) => state.activeId);
+  const hasMessages = useConversationStore((state) =>
+    Boolean(state.activeId && (state.messages[state.activeId]?.length ?? 0) > 0)
+  );
+  const inboxPendingCount = useButlerDotStore(
+    (state) => state.inboxSummary.pendingCount
+  );
+  const memoriesCount = useButlerDotStore((state) => state.memories.length);
+  const ensureDotSubscribed = useButlerDotStore(
+    (state) => state.ensureSubscribed
+  );
+  const refreshDotAll = useButlerDotStore((state) => state.refreshAll);
   const members = useConversationStore((state) => state.members);
   const live = useConversationStore((state) =>
     state.activeId ? state.live[state.activeId] : undefined
@@ -114,6 +141,45 @@ export function ButlerBuddyChat() {
   }, []);
 
   useEffect(() => {
+    if (!hasDesktopBridge) return;
+    ensureDotSubscribed();
+    void refreshDotAll();
+    const offOpenPanel = window.freebuddy?.butlerBuddy?.onOpenPanel?.(
+      (panel) => {
+        setActivePanel(panel);
+        if (panel === "inbox") void useButlerDotStore.getState().refreshInbox("all");
+        if (panel === "memory") void useButlerDotStore.getState().refreshMemories();
+      }
+    );
+    return () => offOpenPanel?.();
+  }, [ensureDotSubscribed, hasDesktopBridge, refreshDotAll]);
+
+  useEffect(() => {
+    if (!hasDesktopBridge) return;
+    const offMessages = window.freebuddy?.cli?.onMessagesChanged?.(
+      (conversationId) => {
+        const state = useConversationStore.getState();
+        if (conversationId !== state.activeId) return;
+        const currentLive = state.live[conversationId];
+        const isStreaming =
+          !!currentLive &&
+          (currentLive.status === "starting" || currentLive.status === "running");
+        if (isStreaming) return;
+        void state.loadMessages(conversationId);
+      }
+    );
+    const offConversations = window.freebuddy?.cli?.onConversationsChanged?.(
+      () => {
+        void useConversationStore.getState().refreshList();
+      }
+    );
+    return () => {
+      offMessages?.();
+      offConversations?.();
+    };
+  }, [hasDesktopBridge]);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
   }, [resolvedTheme]);
 
@@ -144,6 +210,7 @@ export function ButlerBuddyChat() {
 
   const startNewConversation = async () => {
     if (running || !hasDesktopBridge) return;
+    setActivePanel("chat");
     setError("");
     try {
       const state = useConversationStore.getState();
@@ -266,6 +333,56 @@ export function ButlerBuddyChat() {
         <div className="butler-chat-header-controls">
           <button
             type="button"
+            className={`butler-chat-action butler-chat-dot-btn${activePanel === "inbox" ? " is-active" : ""}`}
+            aria-label={t("butler.inbox.title")}
+            title={t("butler.inbox.title")}
+            onClick={() =>
+              setActivePanel((current) =>
+                current === "inbox" ? "chat" : "inbox"
+              )
+            }
+          >
+            <Inbox size={15} strokeWidth={1.8} />
+            {inboxPendingCount > 0 && (
+              <span className="butler-chat-dot-badge">
+                {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`butler-chat-action butler-chat-dot-btn${activePanel === "memory" ? " is-active" : ""}`}
+            aria-label={t("butler.memory.title")}
+            title={t("butler.memory.title")}
+            onClick={() =>
+              setActivePanel((current) =>
+                current === "memory" ? "chat" : "memory"
+              )
+            }
+          >
+            <Brain size={15} strokeWidth={1.8} />
+            {memoriesCount > 0 && (
+              <span className="butler-chat-dot-badge is-muted">
+                {memoriesCount > 99 ? "99+" : memoriesCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`butler-chat-action butler-chat-dot-btn${activePanel === "distill" ? " is-active" : ""}`}
+            aria-label={t("butler.distill.buttonLabel")}
+            title={t("butler.distill.buttonLabel")}
+            onClick={() =>
+              setActivePanel((current) =>
+                current === "distill" ? "chat" : "distill"
+              )
+            }
+          >
+            <Sparkles size={15} strokeWidth={1.8} />
+          </button>
+          <span className="butler-chat-header-divider" aria-hidden="true" />
+          <button
+            type="button"
             className="butler-chat-action"
             aria-label={t("butler.newConversationAria")}
             title={t("butler.newConversationAria")}
@@ -300,6 +417,35 @@ export function ButlerBuddyChat() {
             hideHeader
             conversationId={activeId ?? undefined}
           />
+        )}
+        {activePanel !== "chat" && (
+          <div className="butler-chat-panel-overlay">
+            {activePanel === "inbox" && (
+              <ButlerInboxPanel
+                compact
+                onClose={() => setActivePanel("chat")}
+                onOpenConversation={(targetId) => {
+                  window.freebuddy?.butlerBuddy?.openConversationInMain?.(
+                    targetId
+                  );
+                }}
+              />
+            )}
+            {activePanel === "memory" && (
+              <ButlerMemoryPanel
+                compact
+                onClose={() => setActivePanel("chat")}
+              />
+            )}
+            {activePanel === "distill" && (
+              <ButlerSkillDistillPanel
+                compact
+                conversationId={activeId ?? undefined}
+                hasMessages={hasMessages}
+                onClose={() => setActivePanel("chat")}
+              />
+            )}
+          </div>
         )}
       </div>
     </section>

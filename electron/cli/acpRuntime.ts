@@ -1971,6 +1971,9 @@ export async function runAcpAgent({
             taskSessionId: args.sessionId,
             agentId: args.agentId,
             userId: getCallerUserId(),
+            isAdmin: isCallerAdmin(),
+            conversationId: args.conversationId,
+            isProactiveReply: args.butlerProactiveReply === true,
             webContents: webContents ?? undefined
           })
         );

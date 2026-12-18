@@ -88,6 +88,7 @@ import {
   appendMessage,
   archiveConversation,
   callerCanAccessMessage,
+  clearConversationButlerSilentUnread,
   createConversation,
   deleteConversation,
   getConversation,
@@ -305,6 +306,41 @@ import {
 } from "./conversationContext.js";
 import { applyAgentLanguagePreference } from "./agentLanguage.js";
 import { BUTLERBUDDY_AGENT_ID } from "./agentProfiles.js";
+import {
+  createButlerInboxItem,
+  deleteButlerInboxItem,
+  deleteButlerMemory,
+  formatButlerMemoryPromptPrefix,
+  getButlerInboxSummary,
+  getButlerProactiveSettings,
+  listButlerInboxItems,
+  listButlerLearnedSkillIds,
+  listButlerMemories,
+  markButlerInboxRead,
+  removeButlerLearnedSkillId,
+  resolveButlerInboxItem,
+  setButlerProactiveSettings,
+  upsertButlerMemory
+} from "./butlerStore.js";
+import {
+  applyDispatchedTaskWorktree,
+  approveAndRunButlerInboxItem,
+  cancelDispatchedButlerTask,
+  cleanupDispatchedTaskWorktree,
+  inspectDispatchedTaskWorktree,
+  listDispatchedButlerTasks
+} from "./butlerTaskDispatcher.js";
+import {
+  draftSkillFromConversation,
+  saveDistilledButlerSkill
+} from "./butlerSkillDistiller.js";
+import type {
+  ButlerDispatchStatus,
+  ButlerInboxCreateInput,
+  ButlerInboxStatus,
+  ButlerMemoryUpsertInput,
+  ButlerProactiveSettings
+} from "../shared/butlerDotTypes.js";
 import {
   formatMainWindowPresenceSummary,
   getMainWindowPresence
@@ -1139,12 +1175,16 @@ export function registerCliIpc() {
       };
     }
     if (runArgs.agentId === BUTLERBUDDY_AGENT_ID) {
+      const memoryPrefix = formatButlerMemoryPromptPrefix();
       const presence = getMainWindowPresence();
-      if (presence) {
+      const presencePrefix = presence
+        ? `${formatMainWindowPresenceSummary(presence)}\n\n`
+        : "";
+      const prefix = `${memoryPrefix}${presencePrefix}`;
+      if (prefix) {
         runArgs = {
           ...runArgs,
-          prompt:
-            `${formatMainWindowPresenceSummary(presence)}\n\n` + runArgs.prompt
+          prompt: `${prefix}${runArgs.prompt}`
         };
       }
     }
@@ -2091,6 +2131,9 @@ export function registerCliIpc() {
   );
   registerHandler("cli:appendMessage", (_e, input: AppendMessageInput) => {
     if (!requireOwnedConversation(input.conversationId)) return undefined;
+    if (input.role === "user") {
+      clearConversationButlerSilentUnread(input.conversationId);
+    }
     return sanitizeMessageForIpc(appendMessage(input));
   });
   registerHandler("cli:updateMessage", (_e, input: UpdateMessageInput) => {
@@ -2217,6 +2260,135 @@ export function registerCliIpc() {
       assertHostMcpAccess();
       return selfCheckUserMcpServer(args.id, args.cwd);
     }
+  );
+
+  // ---- ButlerBuddy 2.0 (Memory, Proactive Inbox, Skill Distillation) ----
+  registerHandler(
+    "butler:listMemories",
+    (_e, opts?: { includeDisabled?: boolean }) =>
+      listButlerMemories({ includeDisabled: Boolean(opts?.includeDisabled) })
+  );
+  registerHandler("butler:upsertMemory", (_e, input: ButlerMemoryUpsertInput) =>
+    upsertButlerMemory(input ?? { title: "", content: "" })
+  );
+  registerHandler("butler:deleteMemory", (_e, id: string) =>
+    deleteButlerMemory(String(id ?? ""))
+  );
+  registerHandler(
+    "butler:listInbox",
+    (_e, opts?: { status?: ButlerInboxStatus | "all"; limit?: number }) =>
+      listButlerInboxItems(opts)
+  );
+  registerHandler("butler:inboxSummary", () => getButlerInboxSummary());
+  registerHandler("butler:createInboxItem", (_e, input: ButlerInboxCreateInput) =>
+    createButlerInboxItem(input)
+  );
+  registerHandler("butler:markInboxRead", (_e, id?: string) =>
+    markButlerInboxRead(typeof id === "string" ? id : undefined)
+  );
+  registerHandler(
+    "butler:resolveInboxItem",
+    (
+      _e,
+      input: {
+        id: string;
+        status: "approved" | "dismissed" | "resolved";
+        resolutionNote?: string;
+      }
+    ) => resolveButlerInboxItem(input)
+  );
+  registerHandler(
+    "butler:approveInboxItem",
+    (
+      event,
+      input: {
+        id: string;
+        resolutionNote?: string;
+      }
+    ) =>
+      approveAndRunButlerInboxItem(
+        {
+          id: String(input?.id ?? ""),
+          resolutionNote:
+            typeof input?.resolutionNote === "string"
+              ? input.resolutionNote
+              : undefined
+        },
+        { webContents: event.sender }
+      )
+  );
+  registerHandler("butler:getProactiveSettings", () =>
+    getButlerProactiveSettings()
+  );
+  registerHandler(
+    "butler:setProactiveSettings",
+    (_e, patch: Partial<ButlerProactiveSettings>) =>
+      setButlerProactiveSettings(patch ?? {})
+  );
+  registerHandler(
+    "butler:listDispatches",
+    (_e, opts?: { status?: ButlerDispatchStatus | "all"; limit?: number }) =>
+      listDispatchedButlerTasks(opts)
+  );
+  registerHandler("butler:cancelDispatch", (_e, dispatchId: string) =>
+    cancelDispatchedButlerTask(String(dispatchId ?? ""))
+  );
+  registerHandler("butler:inspectWorktree", (_e, dispatchId: string) =>
+    inspectDispatchedTaskWorktree(String(dispatchId ?? ""))
+  );
+  registerHandler(
+    "butler:applyWorktree",
+    (
+      _e,
+      input: {
+        dispatchId: string;
+        allowDirtyTarget?: boolean;
+        cleanupAfterApply?: boolean;
+      }
+    ) =>
+      applyDispatchedTaskWorktree(String(input?.dispatchId ?? ""), {
+        allowDirtyTarget: Boolean(input?.allowDirtyTarget),
+        cleanupAfterApply: Boolean(input?.cleanupAfterApply)
+      })
+  );
+  registerHandler("butler:cleanupWorktree", (_e, dispatchId: string) =>
+    cleanupDispatchedTaskWorktree(String(dispatchId ?? ""))
+  );
+  registerHandler("butler:deleteInboxItem", (_e, id: string) =>
+    deleteButlerInboxItem(String(id ?? ""))
+  );
+  registerHandler(
+    "butler:draftSkillFromConversation",
+    async (_e, input: { conversationId: string; hint?: string }) =>
+      draftSkillFromConversation({
+        conversationId: String(input?.conversationId ?? ""),
+        hint: typeof input?.hint === "string" ? input.hint : undefined
+      })
+  );
+  registerHandler(
+    "butler:saveDistilledSkill",
+    (
+      _e,
+      input: {
+        markdown: string;
+        attachToButler?: boolean;
+        conversationId?: string;
+        allowOverwrite?: boolean;
+      }
+    ) =>
+      saveDistilledButlerSkill({
+        markdown: String(input?.markdown ?? ""),
+        attachToButler: input?.attachToButler,
+        conversationId:
+          typeof input?.conversationId === "string"
+            ? input.conversationId
+            : undefined,
+        allowOverwrite: input?.allowOverwrite
+      })
+  );
+  registerHandler("butler:listLearnedSkills", () => listButlerLearnedSkillIds());
+  registerHandler("butler:removeLearnedSkill", (_e, skillId: string) =>
+    removeButlerLearnedSkillId(String(skillId ?? ""))
   );
 
   registerWorkflowIpc();

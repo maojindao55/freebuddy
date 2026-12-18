@@ -35,7 +35,19 @@ Page({
     },
     hostName: "",
     hostOnline: false,
+    showButlerGroup: false,
+    canCreateButler: false,
+    creatingButlerChat: false,
     items: [],
+    butlerItems: [],
+    visibleButlerItems: [],
+    hiddenButlerCount: 0,
+    butlerExpanded: false,
+    showAllButler: false,
+    butlerHasRunning: false,
+    butlerHasUnread: false,
+    butlerHasPendingDecision: false,
+    butlerIconSrc: "/assets/agents/bilibili.png",
     projectGroups: [],
     visibleProjectGroups: [],
     hiddenProjectCount: 0,
@@ -114,6 +126,26 @@ Page({
 
   onOpenHome() {
     this.controller?.openHome();
+  },
+
+  onOpenButlerWorkbench() {
+    this.controller?.openButlerWorkbench();
+  },
+
+  onCreateButlerChat() {
+    void this.controller?.createButlerChat();
+  },
+
+  onToggleButlerGroup() {
+    this.controller?.toggleButlerGroup();
+  },
+
+  onToggleShowAllButler() {
+    this.controller?.toggleShowAllButler();
+  },
+
+  onSelectCreateMode(event: DatasetEventLike) {
+    this.controller?.selectCreateMode(event.currentTarget.dataset.mode);
   },
 
   onLoadMore(_event: DatasetEventLike) {

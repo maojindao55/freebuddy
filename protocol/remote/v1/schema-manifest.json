@@ -17,6 +17,7 @@
     "methods/terminal.schema.json",
     "methods/usage.schema.json",
     "methods/brief.schema.json",
+    "methods/butler.schema.json",
     "methods/attachment.schema.json"
   ],
   "envelopeId": "https://freebuddy.dev/protocol/remote/v1/envelope.schema.json",

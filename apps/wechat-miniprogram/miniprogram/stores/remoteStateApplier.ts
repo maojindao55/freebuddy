@@ -24,6 +24,7 @@
 
 import type { AdminStores } from "./adminStores";
 import {
+  pickButlerUpdatedEvent,
   pickConversation,
   pickConversationId,
   pickDecision,
@@ -37,11 +38,24 @@ import {
   pickSnapshotPayload,
   pickTask
 } from "./entityFields";
-import type { EventFrame, RemoteId, SnapshotPayload } from "../protocol/remote.generated";
+import type {
+  EventFrame,
+  RemoteButlerUpdatedEvent,
+  RemoteId,
+  SnapshotPayload
+} from "../protocol/remote.generated";
+
+export const BUTLER_SILENT_RUN_PREFIX = "butler-bg-";
+
+export function isSilentButlerRunId(runId: string): boolean {
+  return runId.startsWith(BUTLER_SILENT_RUN_PREFIX);
+}
 
 export interface RemoteStateApplierOptions {
   readonly stores: AdminStores;
   readonly nowMs: () => number;
+  readonly onButlerUpdated?: (event: RemoteButlerUpdatedEvent) => void;
+  readonly shouldSuppressRunUnread?: (runId: RemoteId, conversationId: RemoteId) => boolean;
 }
 
 export interface RemoteStateApplier {
@@ -54,6 +68,8 @@ export interface RemoteStateApplier {
 
 export function createRemoteStateApplier(options: RemoteStateApplierOptions): RemoteStateApplier {
   const { stores } = options;
+  const suppressRunUnread = (runId: RemoteId, conversationId: RemoteId): boolean =>
+    isSilentButlerRunId(runId) || options.shouldSuppressRunUnread?.(runId, conversationId) === true;
 
   return {
     applySnapshot(payload) {
@@ -108,7 +124,11 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
             return false;
           }
           stores.messages.upsert(message);
-          if (name === "message.created" && message.role === "assistant") {
+          if (
+            name === "message.created" &&
+            message.role === "assistant" &&
+            !(message.runId !== undefined && suppressRunUnread(message.runId, message.conversationId))
+          ) {
             stores.conversations.markUnread(message.conversationId, "message", message.createdAt);
           }
           return true;
@@ -143,7 +163,9 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
           }
           stores.runs.onRunFinished(finished);
           stores.host.removeActiveRun(finished.runId);
-          stores.conversations.markUnread(finished.conversationId, "success", frame.sentAt);
+          if (!suppressRunUnread(finished.runId, finished.conversationId)) {
+            stores.conversations.markUnread(finished.conversationId, "success", frame.sentAt);
+          }
           return true;
         }
         case "run.failed": {
@@ -153,7 +175,9 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
           }
           stores.runs.onRunFailed(failed);
           stores.host.removeActiveRun(failed.runId);
-          stores.conversations.markUnread(failed.conversationId, "failure", frame.sentAt);
+          if (!suppressRunUnread(failed.runId, failed.conversationId)) {
+            stores.conversations.markUnread(failed.conversationId, "failure", frame.sentAt);
+          }
           return true;
         }
         case "run.stopped": {
@@ -191,6 +215,14 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
             return false;
           }
           stores.host.upsertActiveTask(task);
+          return true;
+        }
+        case "butler.updated": {
+          const event = pickButlerUpdatedEvent(data);
+          if (event === null) {
+            return false;
+          }
+          options.onButlerUpdated?.(event);
           return true;
         }
         default:

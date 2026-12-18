@@ -678,6 +678,58 @@ var versionGatedMethods = map[string]struct {
 		minVersion:         [3]uint64{0, 11, 9},
 		unsupportedMessage: "this host does not support daily work briefs",
 	},
+	"butler.overview": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.inbox.list": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.dispatch.list": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.worktree.inspect": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.memory.list": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.session.ensure": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.inbox.resolve": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.dispatch.cancel": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.worktree.apply": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.worktree.cleanup": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.memory.upsert": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.memory.delete": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"butler.settings.set": {
+		minVersion:         [3]uint64{0, 11, 15},
+		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
 }
 
 func hostAppVersionAtLeast(appVersion string, min [3]uint64) bool {

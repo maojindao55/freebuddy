@@ -13,6 +13,7 @@ import { createHomeController, type HomePageData } from "../miniprogram/pages/ho
 import { createSettingsController, type SettingsPageData } from "../miniprogram/pages/settings/controller";
 import { createChatController, type ChatPageData } from "../miniprogram/pages/chat/controller";
 import { createBriefController, type BriefPageData } from "../miniprogram/pages/brief/controller";
+import { createButlerController, type ButlerPageData } from "../miniprogram/pages/butler/controller";
 import { localDateKeyFromMs, shiftBriefDate } from "../miniprogram/services/briefView";
 import { ROUTES } from "../miniprogram/services/pageViews";
 import { resetWechatApi, setWechatApi } from "../miniprogram/platform/wechatApiProvider";
@@ -237,6 +238,7 @@ describe("public interactive Demo Sandbox", () => {
       preloadConversations: true,
       loadUsage: true,
       loadBrief: true,
+      loadButler: true,
       setData: (data) => {
         homeBox.data = data;
       }
@@ -347,9 +349,78 @@ describe("public interactive Demo Sandbox", () => {
     await brief.generate();
     await waitUntil(() => briefBox.data?.activeDate === todayDate && briefBox.data?.viewMode === "ready");
     assert.ok((briefBox.data?.followUpItems.length ?? 0) >= 1);
+    brief.stop();
+
+    // ButlerBuddy home card, workbench, worktree apply, memory CRUD, settings, and inline chat footer.
+    await waitUntil(() => homeBox.data?.butler.visible === true && homeBox.data?.butler.pendingCount === 2);
+    assert.equal(homeBox.data?.butler.agentName, "ButlerBuddy");
+    assert.equal(homeBox.data?.butler.canNewChat, true);
+    home.openButler("dispatches");
+    assert.ok(homeRt.navigations.includes(`${ROUTES.butler}?tab=dispatches`));
+    home.openButlerChat();
+    await waitUntil(() => homeRt.navigations.some((nav) => nav.includes("/pages/chat/chat?conversationId=conv-butler-")));
+    assert.equal(
+      homeRt.navigations.some((nav) => nav === "/pages/chat/chat?conversationId=conv-butler"),
+      false,
+      "Home Butler CTA creates a fresh Butler conversation rather than jumping to legacy conv-butler"
+    );
+
+    const butlerBox: { data: ButlerPageData | null } = { data: null };
+    const butlerRt = createMockRuntime();
+    const butler = createButlerController({
+      connection: demo.connection,
+      runtime: butlerRt.runtime,
+      setData: (data) => {
+        butlerBox.data = data;
+      }
+    });
+    butler.start();
+    await waitUntil(() => (butlerBox.data?.inboxItems.length ?? 0) >= 3);
+    assert.equal(butlerBox.data?.pendingCount, 2);
+    butler.selectTab("chats");
+    await waitUntil(() => (butlerBox.data?.chatItems.length ?? 0) >= 2);
+    assert.ok(butlerBox.data?.chatItems.some((c) => c.title.includes("ButlerBuddy")));
+    butler.selectTab("inbox");
+
+    await butler.openWorktreeInspector("disp-demo-wt");
+    await waitUntil(() => butlerBox.data?.worktreeInspector.open === true && !butlerBox.data.worktreeInspector.loading);
+    assert.equal(butlerBox.data?.worktreeInspector.changedFiles.length, 2);
+    assert.equal(butlerBox.data?.worktreeInspector.canApply, true);
+    await butler.applyWorktree("disp-demo-wt");
+    await waitUntil(() => demo.connection.butler.getState().dispatches.find((d) => d.dispatchId === "disp-demo-wt")?.worktreeStatus === "cleaned");
+
+    butler.selectTab("memory");
+    await butler.setProactiveReplyMode("attention_only");
+    assert.equal(butlerBox.data?.settings.replyMode, "attention_only");
+    butler.openNewMemory();
+    butler.setMemoryDraftTitle("演示规范");
+    butler.setMemoryDraftContent("发布前务必核对远程协议测试。");
+    await butler.saveMemory();
+    await waitUntil(() => (butlerBox.data?.memories.some((m) => m.title === "演示规范") ?? false));
+    butler.stop();
+
+    const butlerChatBox: { data: ChatPageData | null } = { data: null };
+    const butlerChatRt = createMockRuntime();
+    const butlerChat = createChatController({
+      connection: demo.connection,
+      runtime: butlerChatRt.runtime,
+      conversationId: "conv-butler",
+      isWechatAdmin: () => demo.auth.getState().mode === "wechat",
+      isDemo: () => demo.auth.getState().mode === "demo",
+      setData: (data) => {
+        butlerChatBox.data = data;
+      }
+    });
+    butlerChat.start();
+    await waitUntil(() => butlerChatBox.data?.butlerCompanion.hasProactiveFooters === true);
+    assert.equal(butlerChatBox.data?.butlerCompanion.isButlerConversation, true);
+    assert.equal(butlerChatBox.data?.butlerCompanion.proactiveByMessageId["msg-demo-butler-2"]?.inboxId, "inbox-demo-approval");
+    butlerChat.onApproveButlerInbox("inbox-demo-approval");
+    await waitUntil(() => butlerChatBox.data?.butlerCompanion.proactiveByMessageId["msg-demo-butler-2"]?.status === "approved");
+    butlerChat.stop();
+
     assert.equal(calls.setStorage, 0);
     assert.equal(calls.removeStorage, 0);
-    brief.stop();
 
     chat.stop();
     settings.stop();

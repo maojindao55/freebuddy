@@ -27,6 +27,7 @@ import type {
   DigestTickView,
   DigestTopicView
 } from "../../services/digestView";
+import type { ChatButlerCompanionView } from "../../services/butlerView";
 import type { MarkdownBlock, MarkdownSpan } from "../../utils/markdown";
 import type { ChatModelPicker, ChatPageData } from "./controller";
 
@@ -289,6 +290,62 @@ function sameRun(a: ChatRunView | null, b: ChatRunView | null): boolean {
     a.stopping === b.stopping &&
     a.stopHint === b.stopHint
   );
+}
+
+function sameButlerCompanion(a: ChatButlerCompanionView, b: ChatButlerCompanionView): boolean {
+  if (a === b) return true;
+  if (
+    a.visible !== b.visible ||
+    a.isButlerConversation !== b.isButlerConversation ||
+    a.agentIconSrc !== b.agentIconSrc ||
+    a.pendingCount !== b.pendingCount ||
+    a.unreadCount !== b.unreadCount ||
+    a.runningDispatchCount !== b.runningDispatchCount ||
+    a.summaryText !== b.summaryText ||
+    a.workbenchActionLabel !== b.workbenchActionLabel ||
+    a.canOpenWorkbench !== b.canOpenWorkbench ||
+    a.hasProactiveFooters !== b.hasProactiveFooters ||
+    a.linkedDispatches.length !== b.linkedDispatches.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.linkedDispatches.length; i += 1) {
+    const left = a.linkedDispatches[i];
+    const right = b.linkedDispatches[i];
+    if (
+      left.dispatchId !== right.dispatchId ||
+      left.status !== right.status ||
+      left.worktreeStatus !== right.worktreeStatus ||
+      left.canCancel !== right.canCancel ||
+      left.canInspectWorktree !== right.canInspectWorktree ||
+      left.canApplyWorktree !== right.canApplyWorktree ||
+      left.busy !== right.busy ||
+      left.actionHint !== right.actionHint
+    ) {
+      return false;
+    }
+  }
+  const aKeys = Object.keys(a.proactiveByMessageId);
+  const bKeys = Object.keys(b.proactiveByMessageId);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    const left = a.proactiveByMessageId[key];
+    const right = b.proactiveByMessageId[key];
+    if (
+      !right ||
+      left.inboxId !== right.inboxId ||
+      left.status !== right.status ||
+      left.canApprove !== right.canApprove ||
+      left.canDismiss !== right.canDismiss ||
+      left.canInspectWorktree !== right.canInspectWorktree ||
+      left.busy !== right.busy ||
+      left.actionHint !== right.actionHint ||
+      left.resolutionNote !== right.resolutionNote
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function sameModelPicker(a: ChatModelPicker, b: ChatModelPicker): boolean {
@@ -561,6 +618,10 @@ export function diffChatPageData(
     patch.digestSheet = next.digestSheet;
     hasChanges = true;
   }
+  if (!sameButlerCompanion(prev.butlerCompanion, next.butlerCompanion)) {
+    patch.butlerCompanion = next.butlerCompanion;
+    hasChanges = true;
+  }
   if (!sameDecisions(prev.decisions, next.decisions)) {
     patch.decisions = next.decisions;
     hasChanges = true;
@@ -604,7 +665,8 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     !sameModelPicker(prev.modelPicker, next.modelPicker) ||
     !sameUsagePill(prev.usagePill, next.usagePill) ||
     !sameDigestRail(prev.digestRail, next.digestRail) ||
-    !sameDigestSheet(prev.digestSheet, next.digestSheet)
+    !sameDigestSheet(prev.digestSheet, next.digestSheet) ||
+    !sameButlerCompanion(prev.butlerCompanion, next.butlerCompanion)
   ) {
     return false;
   }

@@ -759,6 +759,253 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.overview"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.overview.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.inbox.list"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.inbox.list.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.dispatch.list"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.dispatch.list.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.worktree.inspect"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.worktree.inspect.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.memory.list"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.memory.list.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.session.ensure"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.session.ensure.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.inbox.resolve"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.inbox.resolve.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.dispatch.cancel"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.dispatch.cancel.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.worktree.apply"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.worktree.apply.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.worktree.cleanup"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.worktree.cleanup.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.memory.upsert"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.memory.upsert.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.memory.delete"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.memory.delete.params"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "butler.settings.set"
+              }
+            },
+            "required": [
+              "method"
+            ]
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/butler.settings.set.params"
+              }
+            }
+          }
         }
       ]
     },

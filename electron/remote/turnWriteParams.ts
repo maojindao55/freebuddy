@@ -9,7 +9,15 @@ export const TURN_WRITE_METHODS = [
   "run.stop",
   "permission.respond",
   "authentication.respond",
-  "brief.generate"
+  "brief.generate",
+  "butler.session.ensure",
+  "butler.inbox.resolve",
+  "butler.dispatch.cancel",
+  "butler.worktree.apply",
+  "butler.worktree.cleanup",
+  "butler.memory.upsert",
+  "butler.memory.delete",
+  "butler.settings.set"
 ] as const;
 
 export type TurnWriteMethod = (typeof TURN_WRITE_METHODS)[number];
@@ -37,6 +45,7 @@ function loadValidators() {
   const runSchema = addSchema("methods/run.schema.json");
   const decisionSchema = addSchema("methods/decision.schema.json");
   const briefSchema = addSchema("methods/brief.schema.json");
+  const butlerSchema = addSchema("methods/butler.schema.json");
   return {
     "conversation.create": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.create.params` }),
     "conversation.setModel": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.setModel.params` }),
@@ -45,7 +54,15 @@ function loadValidators() {
     "run.stop": ajv.compile({ $ref: `${runSchema}#/$defs/run.stop.params` }),
     "permission.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/permission.respond.params` }),
     "authentication.respond": ajv.compile({ $ref: `${decisionSchema}#/$defs/authentication.respond.params` }),
-    "brief.generate": ajv.compile({ $ref: `${briefSchema}#/$defs/brief.generate.params` })
+    "brief.generate": ajv.compile({ $ref: `${briefSchema}#/$defs/brief.generate.params` }),
+    "butler.session.ensure": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.session.ensure.params` }),
+    "butler.inbox.resolve": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.inbox.resolve.params` }),
+    "butler.dispatch.cancel": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.dispatch.cancel.params` }),
+    "butler.worktree.apply": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.worktree.apply.params` }),
+    "butler.worktree.cleanup": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.worktree.cleanup.params` }),
+    "butler.memory.upsert": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.memory.upsert.params` }),
+    "butler.memory.delete": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.memory.delete.params` }),
+    "butler.settings.set": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.settings.set.params` })
   };
 }
 

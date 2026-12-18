@@ -31,6 +31,19 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"brief.list":             `{"limit":30}`,
 		"brief.get":              `{"localDate":"2026-12-10"}`,
 		"brief.generate":         `{"localDate":"2026-12-10","force":true}`,
+		"butler.overview":        `{}`,
+		"butler.inbox.list":      `{"status":"pending","limit":20}`,
+		"butler.dispatch.list":   `{"status":"all","limit":20}`,
+		"butler.worktree.inspect": `{"dispatchId":"dispatch_1"}`,
+		"butler.memory.list":     `{"category":"preference","limit":50}`,
+		"butler.session.ensure":  `{"botId":"cli-butlerbuddy","createNew":false}`,
+		"butler.inbox.resolve":   `{"id":"inbox_1","action":"approve","executeAction":true,"note":"ok"}`,
+		"butler.dispatch.cancel": `{"dispatchId":"dispatch_1"}`,
+		"butler.worktree.apply":  `{"dispatchId":"dispatch_1","cleanup":true}`,
+		"butler.worktree.cleanup": `{"dispatchId":"dispatch_1"}`,
+		"butler.memory.upsert":   `{"id":"mem_1","category":"project","title":"Style","content":"Use TS","pinned":true,"enabled":true}`,
+		"butler.memory.delete":   `{"id":"mem_1"}`,
+		"butler.settings.set":    `{"replyMode":"attention_only","quietHoursEnabled":true,"quietHoursStart":"23:00","quietHoursEnd":"08:00"}`,
 		"attachment.transfer":    `{"direction":"download","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef","attachmentId":"att_1"}`,
 		"conversation.create":    `{"projectId":"project_1","title":"Title","agentId":"agent_1"}`,
 		"conversation.models":    `{"conversationId":"conversation_1"}`,
@@ -130,6 +143,15 @@ func TestValidateRPCRequestParams_RejectsSchemaViolations(t *testing.T) {
 		{"brief.get invalid date", "brief.get", `{"localDate":"2026-13-40"}`},
 		{"brief.generate missing localDate", "brief.generate", `{"force":true}`},
 		{"brief.generate invalid date", "brief.generate", `{"localDate":"2026-12-1"}`},
+		{"butler.inbox.list invalid status", "butler.inbox.list", `{"status":"unknown"}`},
+		{"butler.inbox.list limit too large", "butler.inbox.list", `{"limit":51}`},
+		{"butler.inbox.resolve approve missing id", "butler.inbox.resolve", `{"action":"approve"}`},
+		{"butler.inbox.resolve approve null id", "butler.inbox.resolve", `{"action":"approve","id":null}`},
+		{"butler.inbox.resolve invalid action", "butler.inbox.resolve", `{"action":"delete","id":"inbox_1"}`},
+		{"butler.worktree.inspect missing dispatchId", "butler.worktree.inspect", `{}`},
+		{"butler.memory.upsert empty title", "butler.memory.upsert", `{"title":"","content":"ok"}`},
+		{"butler.settings.set invalid replyMode", "butler.settings.set", `{"replyMode":"loud"}`},
+		{"butler.settings.set invalid quietHoursStart", "butler.settings.set", `{"quietHoursStart":"25:00"}`},
 	}
 
 	for _, tc := range tests {
@@ -179,7 +201,7 @@ func TestRPCRequestParamSpecsMatchAuthority(t *testing.T) {
 		if !ok {
 			t.Fatalf("authority schema missing %s.params", method.Method)
 		}
-		resolvedRaw := resolveSchemaRaw(t, raw, common)
+		resolvedRaw := resolveSchemaRaw(t, raw, common, document)
 		node := decodeSchemaNode(t, resolvedRaw)
 
 		if method.Method == "attachment.transfer" {
@@ -193,7 +215,7 @@ func TestRPCRequestParamSpecsMatchAuthority(t *testing.T) {
 				if branchNode.Type != "object" || branchNode.AdditionalProperties == nil || *branchNode.AdditionalProperties {
 					t.Fatalf("attachment.transfer branch must be object with additionalProperties:false")
 				}
-				expected := objectSchemaToSpec(t, branchNode, common)
+				expected := objectSchemaToSpec(t, branchNode, common, document)
 				dirRule, ok := expected["direction"]
 				if !ok || dirRule.constVal == "" {
 					t.Fatalf("attachment.transfer branch missing direction const")
@@ -211,6 +233,8 @@ func TestRPCRequestParamSpecsMatchAuthority(t *testing.T) {
 
 		if method.Method == "conversation.send" {
 			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties", "anyOf")
+		} else if method.Method == "butler.inbox.resolve" {
+			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties", "allOf")
 		} else {
 			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties")
 		}
@@ -218,7 +242,7 @@ func TestRPCRequestParamSpecsMatchAuthority(t *testing.T) {
 			t.Fatalf("%s.params must be an object with additionalProperties:false", method.Method)
 		}
 
-		expected := objectSchemaToSpec(t, node, common)
+		expected := objectSchemaToSpec(t, node, common, document)
 
 		actual, ok := rpcRequestParamSpecs[method.Method]
 		if !ok {
@@ -253,6 +277,7 @@ type rpcSchemaNode struct {
 	Properties           map[string]json.RawMessage `json:"properties"`
 	OneOf                []json.RawMessage          `json:"oneOf"`
 	Const                string                     `json:"const"`
+	Enum                 []string                   `json:"enum"`
 	MinLength            *int                       `json:"minLength"`
 	MaxLength            *int                       `json:"maxLength"`
 	Pattern              string                     `json:"pattern"`
@@ -264,7 +289,7 @@ type rpcSchemaNode struct {
 	Items                json.RawMessage            `json:"items"`
 }
 
-func objectSchemaToSpec(t *testing.T, node rpcSchemaNode, common rpcSchemaDocument) map[string]rpcParamRule {
+func objectSchemaToSpec(t *testing.T, node rpcSchemaNode, common rpcSchemaDocument, doc rpcSchemaDocument) map[string]rpcParamRule {
 	t.Helper()
 	expected := make(map[string]rpcParamRule, len(node.Properties))
 	required := make(map[string]struct{}, len(node.Required))
@@ -272,11 +297,11 @@ func objectSchemaToSpec(t *testing.T, node rpcSchemaNode, common rpcSchemaDocume
 		required[name] = struct{}{}
 	}
 	for name, propertyRaw := range node.Properties {
-		resolvedPropertyRaw := resolveSchemaRaw(t, propertyRaw, common)
+		resolvedPropertyRaw := resolveSchemaRaw(t, propertyRaw, common, doc)
 		property := decodeSchemaNode(t, resolvedPropertyRaw)
-		assertOnlySchemaKeys(t, resolvedPropertyRaw, "type", "const", "minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "items", "description")
+		assertOnlySchemaKeys(t, resolvedPropertyRaw, "type", "const", "enum", "minLength", "maxLength", "pattern", "minimum", "maximum", "minItems", "maxItems", "uniqueItems", "items", "description")
 		_, isRequired := required[name]
-		expected[name] = schemaNodeToParamRule(t, name, property, isRequired, common)
+		expected[name] = schemaNodeToParamRule(t, name, property, isRequired, common, doc)
 	}
 	return expected
 }
@@ -294,7 +319,7 @@ func loadSchemaDocument(t *testing.T, path string) rpcSchemaDocument {
 	return document
 }
 
-func resolveSchemaRaw(t *testing.T, raw json.RawMessage, common rpcSchemaDocument) json.RawMessage {
+func resolveSchemaRaw(t *testing.T, raw json.RawMessage, common rpcSchemaDocument, doc rpcSchemaDocument) json.RawMessage {
 	t.Helper()
 	var reference struct {
 		Ref string `json:"$ref"`
@@ -306,6 +331,11 @@ func resolveSchemaRaw(t *testing.T, raw json.RawMessage, common rpcSchemaDocumen
 		return raw
 	}
 	name := reference.Ref[strings.LastIndex(reference.Ref, "/")+1:]
+	if strings.HasPrefix(reference.Ref, "#/$defs/") {
+		if resolved, ok := doc.Defs[name]; ok {
+			return resolved
+		}
+	}
 	resolved, ok := common.Defs[name]
 	if !ok {
 		t.Fatalf("unsupported or missing schema ref %q", reference.Ref)
@@ -322,12 +352,15 @@ func decodeSchemaNode(t *testing.T, raw json.RawMessage) rpcSchemaNode {
 	return node
 }
 
-func schemaNodeToParamRule(t *testing.T, name string, node rpcSchemaNode, required bool, common rpcSchemaDocument) rpcParamRule {
+func schemaNodeToParamRule(t *testing.T, name string, node rpcSchemaNode, required bool, common rpcSchemaDocument, doc rpcSchemaDocument) rpcParamRule {
 	t.Helper()
 	switch node.Type {
 	case "string":
 		if node.Const != "" {
 			return constStringParam(required, node.Const)
+		}
+		if len(node.Enum) > 0 {
+			return enumStringParam(required, node.Enum...)
 		}
 		if node.MinLength == nil || node.MaxLength == nil {
 			t.Fatalf("string param %s must define minLength and maxLength", name)
@@ -345,7 +378,7 @@ func schemaNodeToParamRule(t *testing.T, name string, node rpcSchemaNode, requir
 	case "boolean":
 		return booleanParam(required)
 	case "array":
-		resolvedItems := resolveSchemaRaw(t, node.Items, common)
+		resolvedItems := resolveSchemaRaw(t, node.Items, common, doc)
 		itemNode := decodeSchemaNode(t, resolvedItems)
 		if itemNode.Type != "string" || itemNode.Pattern != remoteIDPattern {
 			t.Fatalf("unsupported array item schema for %s", name)

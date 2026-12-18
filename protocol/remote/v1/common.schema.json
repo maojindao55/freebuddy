@@ -165,6 +165,11 @@
         "usage.summary",
         "brief.list",
         "brief.get",
+        "butler.overview",
+        "butler.inbox.list",
+        "butler.dispatch.list",
+        "butler.worktree.inspect",
+        "butler.memory.list",
         "attachment.transfer"
       ]
     },
@@ -190,7 +195,15 @@
         "terminal.resize",
         "terminal.snapshot",
         "terminal.close",
-        "brief.generate"
+        "brief.generate",
+        "butler.session.ensure",
+        "butler.inbox.resolve",
+        "butler.dispatch.cancel",
+        "butler.worktree.apply",
+        "butler.worktree.cleanup",
+        "butler.memory.upsert",
+        "butler.memory.delete",
+        "butler.settings.set"
       ]
     },
     "MethodName": {
@@ -223,7 +236,8 @@
         "delegation.updated",
         "terminal.opened",
         "terminal.output",
-        "terminal.closed"
+        "terminal.closed",
+        "butler.updated"
       ]
     },
     "Role": {

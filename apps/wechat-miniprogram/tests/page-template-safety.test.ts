@@ -55,6 +55,7 @@ const PAGES = APP_JSON.pages;
 const PAGE_SURFACE_TS = [
   join(MP_ROOT, "app.ts"),
   join(MP_ROOT, "services", "pageViews.ts"),
+  join(MP_ROOT, "services", "butlerView.ts"),
   join(MP_ROOT, "services", "devConnect.ts"),
   join(MP_ROOT, "services", "appSession.ts"),
   join(MP_ROOT, "platform", "pageRuntime.ts"),
@@ -76,6 +77,7 @@ describe("declared pages are complete", () => {
     for (const expected of [
       "pages/home/home",
       "pages/brief/brief",
+      "pages/butler/butler",
       "pages/pairing/pairing",
       "pages/conversations/conversations",
       "pages/settings/settings",
@@ -281,6 +283,34 @@ describe("declared pages are complete", () => {
     assert.ok(briefWxml.includes('bindtap="onToggleDone"'));
     assert.ok(briefWxml.includes('bindtap="onToggleSources"'));
     assert.match(briefWxml, /wx:if="{{sourcesExpanded && hasFootprint}}"/);
+
+    const homeButlerWxml = read(join(MP_ROOT, "pages", "home", "home.wxml"));
+    const homeButlerIdx = homeButlerWxml.indexOf("home-butler");
+    assert.ok(homeButlerIdx >= 0 && homeButlerIdx < homeButlerWxml.indexOf("brief-card"), "概览页管家卡片应位于简报之上");
+    assert.match(homeButlerWxml, /bindtap="onOpenButler"/);
+    assert.match(homeButlerWxml, /catchtap="onOpenButlerChat"/);
+    assert.ok(homeButlerWxml.includes("新对话"));
+    assert.ok(!homeButlerWxml.includes("找管家"));
+
+    const convWxml = read(join(MP_ROOT, "pages", "conversations", "conversations.wxml"));
+    assert.ok(convWxml.includes("butler-group-head"));
+    assert.ok(convWxml.includes('catchtap="onCreateButlerChat"'));
+    assert.ok(convWxml.includes('bindtap="onOpenButlerWorkbench"'));
+    assert.ok(convWxml.includes('bindtap="onSelectCreateMode"'));
+    assert.ok(!convWxml.includes("浮窗"));
+
+    const butlerWxml = read(join(MP_ROOT, "pages", "butler", "butler.wxml"));
+    for (const arrow of ["›", "▸", "▾", "▴"]) {
+      assert.ok(!butlerWxml.includes(arrow), `管家页不得使用粗糙文本箭头字符 ${arrow}`);
+    }
+    assert.ok(butlerWxml.includes('data-tab="chats"'));
+    assert.ok(butlerWxml.includes('bindtap="onApproveInbox"'));
+    assert.ok(butlerWxml.includes('bindtap="onApplyWorktree"'));
+    assert.ok(butlerWxml.includes('bindtap="onSaveMemory"'));
+
+    const chatWxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
+    assert.equal(chatWxml.includes("onNewButlerChat"), false, "对话页内不得再放触发无限套娃的新对话按钮");
+    assert.ok(chatWxml.includes("butlerCompanion.visible"));
   });
 });
 
@@ -393,6 +423,12 @@ describe("no fake login, socket or HTTP from the page surface", () => {
       "conversation.send",
       "run.stop",
       "brief.generate",
+      "butler.session.ensure",
+      "butler.inbox.resolve",
+      "butler.dispatch.cancel",
+      "butler.worktree.",
+      "butler.memory.",
+      "butler.settings.",
       "terminal.",
       "decision.respond",
       "permission.respond",

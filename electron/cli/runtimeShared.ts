@@ -74,6 +74,8 @@ export interface CliRunArgs {
   delegation?: DelegationCliContext;
   /** Capsule label for the in-chat assistant bubble (e.g. step/title). */
   roleLabel?: string;
+  /** True when the turn is an automatic proactive ButlerBuddy inbox follow-up. */
+  butlerProactiveReply?: boolean;
 }
 
 export interface DelegationCliContext {

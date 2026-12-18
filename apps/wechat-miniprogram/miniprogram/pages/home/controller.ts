@@ -17,7 +17,7 @@ import type { ResolvedEnvironment } from "../../config/runtimeConfig";
 import type { WechatApi } from "../../platform/wechatApi";
 import type { HostRevokeClient } from "../../services/hostRevokeClient";
 import { createHostControl } from "../../services/hostControl";
-import { ROUTES, briefRoute, buildHomeView, chatRoute, type HomeView } from "../../services/pageViews";
+import { ROUTES, briefRoute, butlerRoute, buildHomeView, chatRoute, type HomeView } from "../../services/pageViews";
 import type { DecisionKind } from "../../services/actionFlow";
 import type { PageRuntime } from "../../platform/pageRuntime";
 import type { OwnedHost, OwnedHostsResponse } from "../../protocol/index";
@@ -29,6 +29,11 @@ import {
   localDateKeyFromMs,
   type HomeBriefCardView
 } from "../../services/briefView";
+import {
+  buildHomeButlerCardView,
+  EMPTY_HOME_BUTLER_CARD,
+  type HomeButlerCardView
+} from "../../services/butlerView";
 import type { UsageProviderId } from "../../protocol/remote.generated";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
@@ -53,6 +58,7 @@ export interface HomePageData extends HomeView {
   readonly revokeError: string;
   readonly usage: UsageCardView;
   readonly brief: HomeBriefCardView;
+  readonly butler: HomeButlerCardView;
 }
 
 export type HomeRenderData = Omit<
@@ -121,7 +127,8 @@ export function pickHomeRenderData(data: HomePageData): HomeRenderData {
     hostStatusError: data.hostStatusError,
     usage: { ...data.usage, providers, error: providers.length === 0 ? "" : data.usage.error },
     usageUnavailableText,
-    brief: data.brief
+    brief: data.brief,
+    butler: data.butler
   };
 }
 
@@ -142,6 +149,8 @@ export interface HomeControllerOptions {
   readonly loadUsage?: boolean;
   /** Set by the Home page UI only; Settings reuses this controller without the brief card. */
   readonly loadBrief?: boolean;
+  /** Set by the Home page UI only; Settings reuses this controller without the Butler card. */
+  readonly loadButler?: boolean;
   readonly setData: (data: HomePageData) => void;
 }
 
@@ -181,6 +190,8 @@ export interface HomeController {
   toggleUsageProvider(provider: unknown): void;
   refreshUsage(): void;
   openBrief(localDate?: unknown): void;
+  openButler(tab?: unknown): void;
+  openButlerChat(): void;
 }
 
 export function createHomeController(options: HomeControllerOptions): HomeController {
@@ -196,11 +207,16 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
   let unsubscribeActions: (() => void) | null = null;
   let unsubscribeUsage: (() => void) | null = null;
   let unsubscribeBrief: (() => void) | null = null;
+  let unsubscribeButler: (() => void) | null = null;
   const failedAgentIcons = new Set<string>();
   const expandedUsageProviders = new Set<UsageProviderId>();
 
   function loadUsage(force = false): Promise<void> {
     return options.loadUsage ? connection.usage.refresh({ force }) : Promise.resolve();
+  }
+
+  function loadButler(force = false): Promise<void> {
+    return options.loadButler ? connection.butler.refreshOverview({ force }) : Promise.resolve();
   }
 
   async function loadBrief(force = false): Promise<void> {
@@ -253,6 +269,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       void syncConversationsIfEnabled();
       void loadUsage();
       void loadBrief();
+      void loadButler();
     },
     onHostChange({ hostId, hasOnlineSnapshot, recoveredFromOffline }) {
       if (conversationsSyncFailedHostId !== null && hostId !== conversationsSyncFailedHostId) {
@@ -272,6 +289,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       void syncConversationsIfEnabled();
       void loadUsage(true);
       void loadBrief(true);
+      void loadButler(true);
     }
   });
 
@@ -335,7 +353,14 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
             isOnline: connection.stores.connection.getState().status === "online",
             todayDate: localDateKeyFromMs()
           })
-        : EMPTY_HOME_BRIEF_CARD
+        : EMPTY_HOME_BRIEF_CARD,
+      butler: options.loadButler && view.hasHost
+        ? buildHomeButlerCardView(connection.butler.getState(), {
+            hasHost: view.hasHost,
+            isOnline: connection.stores.connection.getState().status === "online",
+            canWrite: view.canWrite
+          })
+        : EMPTY_HOME_BUTLER_CARD
     };
   }
 
@@ -375,10 +400,12 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       unsubscribeActions = connection.actions.subscribe(render);
       if (options.loadUsage) unsubscribeUsage = connection.usage.subscribe(render);
       if (options.loadBrief) unsubscribeBrief = connection.brief.subscribe(render);
+      if (options.loadButler) unsubscribeButler = connection.butler.subscribe(render);
       hostControl.start();
       void syncConversationsIfEnabled();
       void loadUsage();
       void loadBrief();
+      void loadButler();
     },
 
     stop() {
@@ -396,6 +423,8 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       unsubscribeUsage = null;
       unsubscribeBrief?.();
       unsubscribeBrief = null;
+      unsubscribeButler?.();
+      unsubscribeButler = null;
     },
 
     render,
@@ -403,7 +432,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     reloadStatus: () => hostControl.reloadStatus(),
 
     refresh() {
-      hostControl.refresh([syncConversationsIfEnabled(), loadUsage(true), loadBrief(true)]);
+      hostControl.refresh([syncConversationsIfEnabled(), loadUsage(true), loadBrief(true), loadButler(true)]);
     },
 
     reconnect: () => hostControl.reconnect(),
@@ -540,6 +569,33 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (!started || !build().hasHost) return;
       const date = typeof localDate === "string" && localDate.length > 0 ? localDate : undefined;
       runtime.navigateTo(briefRoute(date));
+    },
+
+    openButler(tab) {
+      if (!started || !build().hasHost) return;
+      const explicit =
+        tab === "chats" || tab === "inbox" || tab === "dispatches" || tab === "memory"
+          ? tab
+          : undefined;
+      const defaultTab =
+        explicit ?? (connection.butler.getState().inboxSummary.pendingCount > 0 ? "inbox" : "chats");
+      runtime.navigateTo(butlerRoute(defaultTab));
+    },
+
+    openButlerChat() {
+      if (!started) return;
+      const current = build();
+      if (!current.hasHost || !current.butler.canNewChat || !connection.canWrite()) return;
+      void connection.butler.ensureSession({ createNew: true }).then((outcome) => {
+        if (!started) return;
+        if (!outcome.ok) {
+          runtime.showToast({ title: outcome.message, icon: "none" });
+          return;
+        }
+        void connection.state.loadConversations(true);
+        connection.markConversationRead(outcome.conversationId);
+        runtime.navigateTo(chatRoute(outcome.conversationId));
+      });
     },
 
     exitDemo: () => hostControl.exitDemo(),

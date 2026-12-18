@@ -11,12 +11,14 @@ import { truncateUtf8Bytes } from "./streamProjection.js";
 import type { DevConversationSendHandler } from "./devConversationSend.js";
 import type { TurnWriteDispatcher } from "./turnWriteDispatcher.js";
 import { isTurnWriteMethod } from "./turnWriteParams.js";
+import { projectRemoteButlerUpdatedEvent } from "./butlerService.js";
 
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const eventNames: Record<string, RemoteEventInput["name"]> = {
   "conversations://changed": "conversation.updated", "messages://changed": "message.updated",
   "tasks://changed": "task.updated", "workflows://changed": "workflow.updated",
   "delegation://finished": "delegation.updated",
+  "butler://changed": "butler.updated",
   "remote-run://started": "run.started",
   "remote-run://stream": "run.stream",
   "remote-run://finished": "run.finished",
@@ -33,6 +35,16 @@ function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService)
   if (name === "task.updated" && typeof record.taskId === "string" && REMOTE_ID_RE.test(record.taskId)) { const item = snapshots.task(record.taskId); return item && REMOTE_ID_RE.test(item.taskId) ? { name, data: item } : undefined; }
   if (name === "workflow.updated" && typeof record.workflowId === "string" && REMOTE_ID_RE.test(record.workflowId)) { const item = snapshots.workflows().find(x => x.workflowId === record.workflowId); return item && REMOTE_ID_RE.test(item.workflowId) ? { name, data: item } : undefined; }
   if (name === "delegation.updated" && typeof record.delegationId === "string" && REMOTE_ID_RE.test(record.delegationId)) { const item = snapshots.delegation(record.delegationId); return item && REMOTE_ID_RE.test(item.delegationId) ? { name, data: item } : undefined; }
+  if (name === "butler.updated") {
+    const scope =
+      record.scope === "inbox" ||
+      record.scope === "dispatch" ||
+      record.scope === "memory" ||
+      record.scope === "settings"
+        ? record.scope
+        : "inbox";
+    return { name, data: projectRemoteButlerUpdatedEvent(scope) };
+  }
   if (
     name === "run.started" ||
     name === "run.stream" ||

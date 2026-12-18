@@ -1058,3 +1058,27 @@ export type {
   DailyWorkBriefStatus,
   DailyWorkBriefWarning
 } from "../../../electron/shared/dailyWorkBriefTypes";
+
+export type {
+  ButlerCompanionPanel,
+  ButlerDispatchStatus,
+  ButlerDispatchedTask,
+  ButlerInboxCreateInput,
+  ButlerInboxItem,
+  ButlerInboxKind,
+  ButlerInboxProposedAction,
+  ButlerInboxStatus,
+  ButlerInboxSummary,
+  ButlerMemoryCategory,
+  ButlerMemoryItem,
+  ButlerMemorySource,
+  ButlerMemoryUpsertInput,
+  ButlerProactiveReplyMode,
+  ButlerProactiveSettings,
+  ButlerSkillDraft,
+  ButlerWorktreeApplyResult,
+  ButlerWorktreeCleanupResult,
+  ButlerWorktreeInspectResult,
+  ButlerWorktreeStatus,
+  ScheduledTaskInboxPolicy
+} from "../../../electron/shared/butlerDotTypes";

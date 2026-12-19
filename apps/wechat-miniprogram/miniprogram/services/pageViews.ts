@@ -34,6 +34,7 @@ import { displayConversationTitle, formatClock, formatConversationClock, preview
 import { parseMarkdown, type MarkdownBlock } from "../utils/markdown";
 import { agentAvatarSrc, inferAgentIconKey } from "../utils/agentAvatar";
 import { BUTLER_AGENT_ID, BUTLER_ICON_KEY, type ButlerWorkbenchTab } from "./butlerView";
+import { latestRunAgents } from "./pageSubscriptions";
 
 export { displayConversationTitle };
 
@@ -512,15 +513,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   });
 
   const activeRunConversationIds = new Set(activeRuns.map((run) => run.conversationId));
-  const latestRunAgentByConversation = new Map<string, string>();
-  if (input.runs !== undefined) {
-    for (const runId of input.runs.runOrder) {
-      const tracked = input.runs.runsById[runId];
-      if (tracked?.agentId && !latestRunAgentByConversation.has(tracked.conversationId)) {
-        latestRunAgentByConversation.set(tracked.conversationId, tracked.agentId);
-      }
-    }
-  }
+  const latestRunAgentByConversation = latestRunAgents(input.runs);
 
   const unreadEntries = Object.entries(input.conversations?.unreadConversations ?? {})
     .filter(([conversationId]) => !activeRunConversationIds.has(conversationId))
@@ -797,16 +790,13 @@ export function buildConversationListView(
 
   const runningConversationIds = new Set<string>();
   const pendingDecisionConversationIds = new Set<string>();
-  const latestRunAgentByConversation = new Map<string, string>();
+  const latestRunAgentByConversation = latestRunAgents(runs);
   if (runs !== undefined) {
     for (const runId of runs.runOrder) {
       const run = runs.runsById[runId];
       if (!run) continue;
       if (run.status === "running") {
         runningConversationIds.add(run.conversationId);
-      }
-      if (typeof run.agentId === "string" && run.agentId.length > 0 && !latestRunAgentByConversation.has(run.conversationId)) {
-        latestRunAgentByConversation.set(run.conversationId, run.agentId);
       }
     }
     for (const decisionId of runs.decisionOrder) {

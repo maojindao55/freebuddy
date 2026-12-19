@@ -1095,7 +1095,10 @@ describe("W5 home page controls", () => {
     assert.equal(runtime.navigations.length, 0);
 
     controller.openRunConversation(CONVERSATION);
+    controller.openRunConversation(CONVERSATION);
     assert.deepEqual(runtime.navigations, [`/pages/chat/chat?conversationId=${CONVERSATION}`]);
+    controller.stop();
+    controller.start();
 
     // When the run finishes while on Home, it transitions from activeRuns into unreadConversations until opened.
     h.event("run.finished", { runId: RUN, conversationId: CONVERSATION });

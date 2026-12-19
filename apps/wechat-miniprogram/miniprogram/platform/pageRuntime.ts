@@ -32,8 +32,8 @@ export interface ScrollToBottomOptions {
 }
 
 export interface PageRuntime {
-  /** Pushes a mini-program route. Best effort: a full page stack fails quietly, as WeChat does. */
-  navigateTo(url: string): void;
+  /** Pushes a mini-program route. Callers can recover if WeChat refuses the push. */
+  navigateTo(url: string, onFail?: () => void): void;
   navigateBack(delta?: number): void;
   reLaunch(url: string): void;
   switchTab(url: string): void;
@@ -135,10 +135,12 @@ export interface DatasetEventLike {
 
 export function createWechatPageRuntime(host: WxPageLike): PageRuntime {
   return {
-    navigateTo(url) {
-      // A navigation failure must not throw inside an event handler: WeChat already surfaces its
-      // own error to the operator (usually the 10-level page stack limit).
-      host.navigateTo({ url, fail: () => undefined });
+    navigateTo(url, onFail) {
+      try {
+        host.navigateTo({ url, fail: () => onFail?.() });
+      } catch {
+        onFail?.();
+      }
     },
 
     navigateBack(delta) {

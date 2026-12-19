@@ -16,7 +16,9 @@ import type { DevConnectController } from "../../services/devConnect";
 import type { ResolvedEnvironment } from "../../config/runtimeConfig";
 import type { WechatApi } from "../../platform/wechatApi";
 import type { HostRevokeClient } from "../../services/hostRevokeClient";
+import { createChatNavigation } from "../../services/chatNavigation";
 import { createHostControl } from "../../services/hostControl";
+import { subscribeRunSummaries } from "../../services/pageSubscriptions";
 import { ROUTES, briefRoute, butlerRoute, buildHomeView, chatRoute, type HomeView } from "../../services/pageViews";
 import type { DecisionKind } from "../../services/actionFlow";
 import type { PageRuntime } from "../../platform/pageRuntime";
@@ -196,6 +198,7 @@ export interface HomeController {
 
 export function createHomeController(options: HomeControllerOptions): HomeController {
   const { connection, runtime } = options;
+  const chatNavigation = createChatNavigation(runtime);
   let started = false;
   let lastSelectedHostId: string | null = connection.getHostId();
   let conversationsLoadInFlight = false;
@@ -373,6 +376,13 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
     runtime.setTabBarBadge?.(0, data.pendingDecisions.length);
   }
 
+  function openChat(conversationId: string): void {
+    if (!started) return;
+    chatNavigation.open(conversationId, {
+      beforeOpen: () => connection.markConversationRead(conversationId)
+    });
+  }
+
   function respond(decisionId: unknown, kind: unknown, allow: boolean): void {
     const decisionKind: DecisionKind | null =
       kind === "permission" || kind === "authentication" ? kind : null;
@@ -396,7 +406,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       started = true;
       unsubscribeConversations = connection.stores.conversations.subscribe(render);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
-      unsubscribeRuns = connection.stores.runs.subscribe(render);
+      unsubscribeRuns = subscribeRunSummaries(connection.stores.runs, render);
       unsubscribeActions = connection.actions.subscribe(render);
       if (options.loadUsage) unsubscribeUsage = connection.usage.subscribe(render);
       if (options.loadBrief) unsubscribeBrief = connection.brief.subscribe(render);
@@ -410,6 +420,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
 
     stop() {
       started = false;
+      chatNavigation.reset();
       hostControl.stop();
       unsubscribeConversations?.();
       unsubscribeConversations = null;
@@ -463,8 +474,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (run === undefined) {
         return;
       }
-      connection.markConversationRead(run.conversationId);
-      runtime.navigateTo(chatRoute(run.conversationId));
+      openChat(run.conversationId);
     },
 
     openUnreadConversation(conversationId) {
@@ -472,16 +482,14 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (unread === undefined) {
         return;
       }
-      connection.markConversationRead(unread.conversationId);
-      runtime.navigateTo(chatRoute(unread.conversationId));
+      openChat(unread.conversationId);
     },
 
     openRecentConversation(conversationId) {
       if (!started) return;
       const recent = build().recentConversations.find((item) => item.conversationId === conversationId);
       if (recent === undefined) return;
-      connection.markConversationRead(recent.conversationId);
-      runtime.navigateTo(chatRoute(recent.conversationId));
+      openChat(recent.conversationId);
     },
 
     openTaskConversation(taskId) {
@@ -489,8 +497,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (task === undefined || task.conversationId === null) {
         return;
       }
-      connection.markConversationRead(task.conversationId);
-      runtime.navigateTo(chatRoute(task.conversationId));
+      openChat(task.conversationId);
     },
 
     openDecisionConversation(decisionId) {
@@ -498,8 +505,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       if (decision === undefined || decision.conversationId.length === 0) {
         return;
       }
-      connection.markConversationRead(decision.conversationId);
-      runtime.navigateTo(chatRoute(decision.conversationId));
+      openChat(decision.conversationId);
     },
 
     focusActiveRuns() {

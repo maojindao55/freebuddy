@@ -317,6 +317,7 @@ describe("settings controller profile management", () => {
     const initialAvatar = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
     authApi.route(profileUrl, {
       statusCode: 200,
+      header: { "X-Freebuddy-Uid": "9CA456789DEF" },
       data: {
         profile: {
           nickname: "微信助手",
@@ -362,6 +363,7 @@ describe("settings controller profile management", () => {
     assert.equal(loaded.canEditProfile, true);
     assert.equal(loaded.identityLabel, "微信助手");
     assert.equal(loaded.profileNickname, "微信助手");
+    assert.equal(loaded.accountUid, "9CA456789DEF");
     assert.equal(loaded.profileAvatarUrl, initialAvatar);
     assert.equal(loaded.profileAvatarStatus, "approved");
     assert.equal(loaded.profileDirty, false);
@@ -432,7 +434,7 @@ describe("settings controller profile management", () => {
     assert.equal(approvedState.profileDirty, false);
     assert.equal(approvedState.profileAvatarStatus, "approved");
     assert.equal(approvedState.identityLabel, "正式昵称");
-    assert.match(approvedState.profileNotice, /将同步展示到已配对电脑/);
+    assert.match(approvedState.profileNotice, /将同步到电脑端个人中心/);
 
     controller.stop();
   });

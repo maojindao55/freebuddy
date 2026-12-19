@@ -32,6 +32,7 @@ type OwnerProfileRecord struct {
 
 // ProfileStore defines persistence operations for owner display profiles.
 type ProfileStore interface {
+	AccountID(ctx context.Context, subject string) (string, error)
 	GetProfile(ctx context.Context, ownerSubject string) (*OwnerProfileRecord, error)
 	UpsertProfile(ctx context.Context, p *OwnerProfileRecord) error
 	GetPendingMediaByToken(ctx context.Context, token string, now time.Time) (mime string, data []byte, err error)

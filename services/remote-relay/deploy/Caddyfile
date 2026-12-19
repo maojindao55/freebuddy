@@ -18,6 +18,7 @@
 				request>uri query {
 					delete secret
 					delete pairingId
+					delete login
 					delete ticket
 				}
 			}

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences } from "electron";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
@@ -81,6 +81,7 @@ import {
   startReadOnlyRemoteDevelopment,
   shouldMergeLoginShellVariable
 } from "./remote/localDevelopment.js";
+import { ACCOUNT_SESSION_KEY, DesktopAccount } from "./account.js";
 import { CloudRemoteControl, type CloudRemoteStatus } from "./remote/cloudControl.js";
 import { initAutoUpdater, registerUpdaterIpc } from "./updater.js";
 import { initializeScheduledTaskScheduler } from "./cli/scheduledTasks.js";
@@ -1825,6 +1826,25 @@ function registerCloudRemoteIpc(): void {
       throw new Error("Cloud remote settings require the desktop owner window");
     }
   };
+  const account = new DesktopAccount({
+    storage: safeStorage,
+    read: () => getSetting(ACCOUNT_SESSION_KEY),
+    write: value => setSetting(ACCOUNT_SESSION_KEY, value),
+    fetch
+  });
+  registerHandler("account:im", (event, action: unknown, payload: unknown) => {
+    requireDesktopWindow(event);
+    if (appShutdownStarted) throw new Error("Account unavailable during shutdown");
+    return account.im(action, payload);
+  });
+  for (const action of ["current", "start", "poll", "cancel", "logout"] as const) {
+    registerHandler(`account:${action}`, event => {
+      requireDesktopWindow(event);
+      if (appShutdownStarted) throw new Error("Account unavailable during shutdown");
+      return account[action]();
+    });
+  }
+
   registerHandler("cloudRemote:status", event => {
     requireDesktopWindow(event);
     if (appShutdownStarted || !isCloudRemoteSettingsAvailable(devDesktopRemoteEnabled)) {

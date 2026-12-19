@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeft, ArrowLeftRight, Link2, Share2 } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, Link2, MessagesSquare, Share2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { CLIMember } from "@/config/aiMembers";
@@ -12,12 +12,14 @@ type ContextDialogMode = "choose" | "share" | "transfer";
 interface ConversationContextDialogProps {
   source: Conversation;
   members: CLIMember[];
+  onShareIM?(): void;
   onClose(): void;
 }
 
 export function ConversationContextDialog({
   source,
   members,
+  onShareIM,
   onClose
 }: ConversationContextDialogProps) {
   const { t } = useTranslation();
@@ -94,6 +96,15 @@ export function ConversationContextDialog({
             </div>
 
             <div className="conversation-context-options" role="group">
+              {onShareIM && (
+                <button type="button" className="conversation-context-option" onClick={onShareIM}>
+                  <span className="conversation-context-option-icon" aria-hidden="true"><MessagesSquare size={18} /></span>
+                  <span className="conversation-context-option-copy">
+                    <strong>{t("im.share")}</strong>
+                    <span>{t("im.shareHint")}</span>
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 className="conversation-context-option"

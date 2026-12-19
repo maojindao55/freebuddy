@@ -24,6 +24,7 @@ import {
   Wifi,
   X
 } from "lucide-react";
+import { useAccountStore } from "@/store/accountStore";
 import { copyToClipboard } from "@/utils/clipboard";
 
 type CloudState = CloudRemoteStatus["state"];
@@ -70,7 +71,8 @@ function formatCountdown(ms: number): string {
 /** Cloud Relay settings for pairing this desktop host with the WeChat Mini Program. */
 export function CloudRemotePanel() {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<CloudRemoteStatus | null>(null);
+  const status = useAccountStore((s) => s.phone);
+  const setStatus = useAccountStore((s) => s.setPhone);
   const [endpoint, setEndpoint] = useState(DEFAULT_CLOUD_RELAY_ENDPOINT);
   const [displayName, setDisplayName] = useState("FreeBuddy desktop");
   const [pairing, setPairing] = useState<CloudRemotePairing | null>(null);
@@ -123,7 +125,7 @@ export function CloudRemotePanel() {
       alive = false;
       window.clearInterval(interval);
     };
-  }, [fastPoll]);
+  }, [fastPoll, setStatus]);
 
   useEffect(() => {
     if (!pairing) {

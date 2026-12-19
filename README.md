@@ -62,12 +62,26 @@ For example, pair Codex for implementation, ClaudeCode for code review, and Kimi
 
 https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 
+### Account
+
+Choose **Sign in → Sign in with WeChat** in the lower left corner. Scan the QR code, match the codes on both screens, and confirm on your phone. You can copy your FreeBuddy ID from the account menu and edit your name and avatar under **Me** in the mini program. Local work remains available without signing in.
+
+Paired computers can display the authorized phone profile directly. Desktop sign-in leaves remote control off unless you enable it separately. Signing out keeps existing phone bindings. If two different people are signed in, the account menu displays the desktop account and **Settings → Phone** identifies the person with remote access.
+
+### Messages and AI conversations
+
+Sign in, open **Messages** and opt in to the FreeBuddy Lobby. Select a member’s avatar to view their card, message them directly or block them. You can also look up a full FreeBuddy ID. Use **My card** to edit your bio, choose favorite agents and manage blocked users.
+
+In an AI conversation, choose **Share → Share in Messages**. Select text, choose the public lobby or a direct chat, then review the title and text for anything automatic filtering missed. Recipients can open the excerpt and choose **Fork into new task** to edit the draft and select an agent before sending.
+
+All members can read the public lobby. The server stores messages, images and excerpts. Reporting a post shares that message with moderators. This feature requires an updated server and mini program.
+
 ### 📱 Phone Remote Control (WeChat Mini Program)
 
 - **QR Code Pairing:** Open **Settings → Phone** to generate a one-time pairing QR code and scan it directly with WeChat (or inside the FreeBuddy mini program), or enter the connection ID and key manually.
 - **Live Session Control & Quotas:** Browse or create conversations, send follow-up prompts, watch streaming output, approve permission/auth prompts, stop runs, and view Codex / Antigravity usage quotas (with cached fallback when local OAuth tokens await refresh).
 - **Multi-Computer Management & Stay-Awake:** Switch between or revoke paired desktops from the **My Computers** page; optionally enable **Keep the computer awake while connected** with automatic reconnect after system wake.
-- **Privacy-First Cloud Relay:** Cloud remote starts off by default, stores host keys exclusively via OS keychain encryption (`safeStorage`), and routes traffic through a zero-retention Relay (no chat messages, code, or raw secrets stored or logged). See [WeChat Mini Program](apps/wechat-miniprogram/README.md) and [Remote Relay Service](services/remote-relay/README.md) for architecture and self-hosting details.
+- **Privacy-First Cloud Relay:** Cloud remote starts off by default, stores host keys exclusively via OS keychain encryption (`safeStorage`), and forwards remote-control traffic without storing or logging task contents, code or raw secrets. The separate Messages service stores the posts and images you choose to send. See [WeChat Mini Program](apps/wechat-miniprogram/README.md) and [Remote Relay Service](services/remote-relay/README.md) for architecture and self-hosting details.
 
 <p align="center">
   <img src="https://s3.bmp.ovh/2026/12/07/IZHynGxl.png" alt="Mini Program Overview & Usage" width="200" />

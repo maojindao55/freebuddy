@@ -18,6 +18,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { redactText } from "../miniprogram/utils/redact";
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
 import type { RequestOptions, RequestResult } from "../miniprogram/platform/wechatApi";
 import { buildPairingQrPayload, buildWeChatPairingQrPayload } from "../miniprogram/protocol/index";
@@ -1264,5 +1265,46 @@ describe("WeChat ordinary-link QR and optional pairing profile", () => {
     assert.deepEqual(f.runtime.relaunches, [ROUTES.home]);
 
     f.controller.dispose();
+  });
+});
+
+describe("desktop account sign-in", () => {
+  const scan = "aB89cD" + "k".repeat(37);
+  const link = "https://fb.okrd.cn/pair/v1?login=" + scan;
+
+  test("requires explicit confirmation, never pairs or exposes the scan value", async () => {
+    const f = fixture({ token: null, responder: async () => ({ statusCode: 204, data: "" }) });
+    f.controller.start();
+    assert.equal(f.controller.submitPayload(link), true);
+    assert.equal(f.last().desktopLoginCheck, "aB89cD");
+    assert.ok(!redactText(link + " " + JSON.stringify({ scan })).includes(scan));
+    await f.controller.confirmDesktopLogin();
+    f.login(TOKEN);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.last().canClaim, false);
+    await Promise.all([f.controller.confirmDesktopLogin(), f.controller.confirmDesktopLogin()]);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0]?.url, "http://127.0.0.1:8080/v1/account/confirm");
+    assert.deepEqual(f.requests[0]?.data, { scan });
+    assert.equal(f.last().desktopLoginDone, true);
+    assert.ok(!JSON.stringify(f.renders).includes(scan));
+    assert.deepEqual(f.selectedHosts, []);
+    assert.deepEqual(f.connects, []);
+  });
+
+  test("rejects modified links, clears on cancel and reports expiry", async () => {
+    const f = fixture({ responder: structuredError(409, "conflict") });
+    f.controller.start();
+    for (const bad of [link + "&relay=bad", link.replace("fb.okrd.cn", "example.com"), link.slice(0, -1)]) {
+      assert.equal(f.controller.submitPayload(bad), false);
+    }
+    f.controller.submitPayload(link);
+    f.controller.reset();
+    await f.controller.confirmDesktopLogin();
+    assert.equal(f.requests.length, 0);
+    f.controller.submitPayload(link);
+    await f.controller.confirmDesktopLogin();
+    assert.match(f.last().loginError, /已过期/);
+    assert.equal(f.last().desktopLoginDone, false);
   });
 });

@@ -1250,6 +1250,14 @@ contextBridge.exposeInMainWorld("freebuddy", {
   runtimePack,
   debugLogs,
   shell: shellApi,
+  account: {
+    im: (action: string, payload: unknown) => ipcRenderer.invoke("account:im", action, payload),
+    current: () => ipcRenderer.invoke("account:current"),
+    start: () => ipcRenderer.invoke("account:start"),
+    poll: () => ipcRenderer.invoke("account:poll"),
+    cancel: () => ipcRenderer.invoke("account:cancel"),
+    logout: () => ipcRenderer.invoke("account:logout")
+  },
   cloudRemote,
   butlerBuddy,
   docStudio

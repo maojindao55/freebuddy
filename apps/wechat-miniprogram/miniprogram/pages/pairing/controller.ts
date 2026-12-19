@@ -1,32 +1,18 @@
 /**
  * Pairing page controller (route `pages/pairing/pairing`).
  *
- * W4 is the only place the mini program accepts an operator-supplied credential-like value, so the
- * rules are enforced here rather than in the template:
- *
- * - **Two ways in, one admission point.** A scan result and a manually typed `pairingId` + `secret`
- *   both go through the generated protocol binding (`parsePairingQrPayload` /
- *   `parsePairingClaimRequest`). Scheme, version, query shape and length are therefore exactly the
- *   frozen contract's, not a page-specific regex.
- * - **The QR can never choose a Relay.** The only accepted QR shape is
- *   `freebuddy-remote://pair/v1?pairingId=…&secret=…`; `parsePairingQrPayload` is anchored, so an
- *   extra `relay=` parameter or an `http(s)` URL is rejected. The claim request always goes to the
- *   environment table's Relay (`services/pairingClient.ts`), which has no endpoint setter.
- * - **The secret lives in a closure and nowhere else.** It is never part of the published state,
- *   page data, storage or a message. It is dropped on success, on terminal failures, on reset and
- *   when the page is unloaded. A network failure keeps it only so "retry" does not require a new
- *   QR, and even then it is never rendered.
- * - **Claim is one-shot by construction.** A single in-flight claim is allowed; pressing the button
- *   twice cannot spend the same one-time pairing twice.
- * - **Success selects the claimed host.** `enterHost()` writes the claim result into the
- *   connection's host target and reconnects; the existing `adminState` path then requests the
- *   read-only snapshot. No other host id can be injected from a QR.
+ * Remote pairing payloads must pass the shared protocol parser. A separate
+ * login-only link can open this same registered WeChat route. It requires
+ * explicit confirmation, cannot select a host and never invokes pairing.
+ * The Relay origin always comes from the environment table. Full credentials
+ * are held in memory only, never in the view, storage or error text.
  */
 
 import type { ResolvedEnvironment } from "../../config/runtimeConfig";
 import type { PageRuntime } from "../../platform/pageRuntime";
 import type { WechatApi } from "../../platform/wechatApi";
 import {
+  OFFICIAL_PAIRING_QR_PREFIX,
   parsePairingClaimRequest,
   parsePairingQrPayload,
   type AvatarModerationStatus,
@@ -82,6 +68,9 @@ export interface PairingPageData {
   readonly showReset: boolean;
   /** True when a scanned QR candidate is waiting in memory for login confirmation. */
   readonly hasPendingScan: boolean;
+  /** Only the short visual check is published, never the scan credential. */
+  readonly desktopLoginCheck: string;
+  readonly desktopLoginDone: boolean;
   readonly loginInFlight: boolean;
   readonly loginError: string;
   readonly profileEnabled: boolean;
@@ -145,6 +134,7 @@ export interface PairingController {
   submitManual(pairingId: string, secret: string): boolean;
   /** Logs in with WeChat in place when possible, preserving a scanned QR candidate. */
   loginAndContinue(): Promise<void>;
+  confirmDesktopLogin(): Promise<void>;
   /** Updates optional avatar/nickname draft shown during post-claim profile onboarding. */
   setProfileDraft(draft: PairingProfileDraft): void;
   /** Saves profile onboarding changes (if valid) and enters the claimed host. */
@@ -194,6 +184,8 @@ export function createPairingController(options: PairingControllerOptions): Pair
   let enteredHost = false;
   let stage: PairingStage = "idle";
   let candidate: Candidate | null = null;
+  let desktopScan = "";
+  let desktopLoginDone = false;
   let claimedHost: PairingClaimResponse | null = null;
   let failure: PairingFailure | null = null;
   let transientMessage = "";
@@ -277,8 +269,8 @@ export function createPairingController(options: PairingControllerOptions): Pair
       hostId: claimedHost?.hostId ?? "",
       hostDisplayName: claimedHost?.displayName ?? "",
       hasClaimedHost: claimedHost !== null,
-      canScan: !disposed && credential && !scanning && !claimInFlight,
-      canSubmit: !disposed && credential && !claimInFlight,
+      canScan: !disposed && credential && !scanning && !claimInFlight && !desktopScan && !desktopLoginDone,
+      canSubmit: !disposed && credential && !claimInFlight && !desktopScan && !desktopLoginDone,
       canClaim: !disposed && !claimInFlight && candidate !== null && preview !== null && credential,
       canRetry:
         !disposed &&
@@ -302,6 +294,8 @@ export function createPairingController(options: PairingControllerOptions): Pair
       claimLabel: claimInFlight ? "正在连接…" : "连接这台电脑",
       showReset: stage !== "idle",
       hasPendingScan: candidate !== null,
+      desktopLoginCheck: desktopScan.slice(0, 6),
+      desktopLoginDone,
       loginInFlight,
       loginError,
       profileEnabled: options.profileClient !== undefined,
@@ -428,6 +422,8 @@ export function createPairingController(options: PairingControllerOptions): Pair
   }
 
   function clearAll(): void {
+    desktopScan = "";
+    desktopLoginDone = false;
     candidate = null;
     preview = null;
     previewRequest = null;
@@ -467,7 +463,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     render,
 
     async scan() {
-      if (disposed || !hasCredential() || scanning || claimInFlight) {
+      if (disposed || !hasCredential() || scanning || claimInFlight || desktopScan || desktopLoginDone) {
         return;
       }
       scanning = true;
@@ -489,7 +485,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     },
 
     submitPayload(raw) {
-      if (disposed || claimInFlight) {
+      if (disposed || claimInFlight || desktopScan || desktopLoginDone) {
         return false;
       }
       if (typeof raw !== "string" || raw.trim().length === 0) {
@@ -501,6 +497,16 @@ export function createPairingController(options: PairingControllerOptions): Pair
         setTransientFailure(QR_TOO_LONG_MESSAGE, "error");
         render();
         return false;
+      }
+      // This link shares the registered WeChat route only. It cannot become a
+      // pairing candidate, supply an endpoint, or select a remote computer.
+      const prefix = OFFICIAL_PAIRING_QR_PREFIX + "?login=";
+      if (raw.startsWith(prefix) && raw.length === prefix.length + 43 && /^[A-Za-z0-9_-]{43}$/.test(raw.slice(prefix.length))) {
+        clearAll();
+        desktopScan = raw.slice(prefix.length);
+        runtime.setNavigationBarTitle?.("登录 FreeBuddy");
+        render();
+        return true;
       }
       const parsed = parsePairingQrPayload(raw.trim());
       if (!parsed.ok) {
@@ -514,7 +520,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     },
 
     submitManual(pairingId, secret) {
-      if (disposed || claimInFlight) {
+      if (disposed || claimInFlight || desktopScan || desktopLoginDone) {
         return false;
       }
       const trimmedId = typeof pairingId === "string" ? pairingId.trim() : "";
@@ -537,6 +543,46 @@ export function createPairingController(options: PairingControllerOptions): Pair
         if (!previewRequest && !claimInFlight) await checkComputer();
       } else {
         await this.claim();
+      }
+    },
+
+    async confirmDesktopLogin() {
+      if (!desktopScan || disposed || loginInFlight || claimInFlight || !hasCredential()) return;
+      const scan = desktopScan;
+      loginInFlight = true;
+      loginError = "";
+      render();
+      try {
+        const token = await accessToken();
+        if (disposed || scan !== desktopScan) return;
+        if (!token) {
+          loginError = "请重新登录微信后确认。";
+          return;
+        }
+        const result = await options.api.request({
+          url: options.environment.httpBaseUrl + "/v1/account/confirm",
+          method: "POST",
+          header: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          data: { scan },
+          timeout: 10000
+        });
+        if (disposed || scan !== desktopScan) return;
+        if (result.statusCode === 204) {
+          desktopLoginDone = true;
+          desktopScan = "";
+        } else if (result.statusCode === 401) {
+          await auth.handleAuthRejected?.("unauthorized");
+          loginError = "登录状态已变化，请重新确认。";
+        } else {
+          loginError = result.statusCode === 409
+            ? "二维码已过期或已使用，请在电脑上刷新后重新扫码。"
+            : "暂时无法登录，请稍后重试。";
+        }
+      } catch {
+        loginError = "网络异常，请检查电脑上的登录结果。";
+      } finally {
+        loginInFlight = false;
+        render();
       }
     },
 
@@ -801,7 +847,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     },
 
     reset() {
-      if (disposed || claimInFlight || profileSaving) {
+      if (disposed || claimInFlight || profileSaving || loginInFlight) {
         return false;
       }
       clearAll();

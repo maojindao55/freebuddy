@@ -21,6 +21,7 @@ Page({
     themePreference: "system",
     themeLabel: "跟随系统",
     identityLabel: "未登录",
+    accountUid: "",
     identityDetail: "",
     identityTone: "neutral",
     environmentLabel: "",

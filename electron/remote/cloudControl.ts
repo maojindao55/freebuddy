@@ -46,6 +46,7 @@ const DISPLAY_NAME_SETTING = "cloudRemote.displayName.v1";
 const ENABLED_SETTING = "cloudRemote.enabled.v1";
 /** Absent means enabled; only an explicit "0" opts out. */
 const PREVENT_SLEEP_SETTING = "cloudRemote.preventSleep.v1";
+const OWNER_UID_SETTING = "cloudRemote.ownerUid.v1";
 const OWNER_PROFILE_SETTING = "cloudRemote.ownerProfile.v1";
 const OWNER_PROFILE_REFRESH_INTERVAL_MS = 15_000;
 const PAIRING_CONNECT_INTERVAL_MS = 4_000;
@@ -126,6 +127,7 @@ export interface CloudRemoteStatus {
    */
   sleepBlockerActive: boolean;
   /** Cached authorized WeChat owner profile fetched from Relay (nickname + approved avatar). */
+  ownerUid?: string;
   ownerProfile: CloudRemoteOwnerProfile | null;
 }
 
@@ -203,6 +205,7 @@ export class CloudRemoteControl {
       recovery: unpaired ? "start_pairing" : this.recovery,
       preventSleep,
       sleepBlockerActive: this.sleepBlocker.active,
+      ownerUid: credentials && !unpaired ? this.dependencies.getSetting(OWNER_UID_SETTING) || undefined : undefined,
       ownerProfile: credentials && !unpaired ? this.readCachedOwnerProfile() : null
     };
   }
@@ -252,6 +255,7 @@ export class CloudRemoteControl {
         }
       );
       if (this.pairingIntent !== intent) return null;
+      this.clearCachedOwnerProfile();
       this.pendingPairing = result.pending;
       this.dependencies.setSetting(ENDPOINT_SETTING, endpoint);
       this.dependencies.setSetting(DISPLAY_NAME_SETTING, trimmedDisplayName);
@@ -667,9 +671,10 @@ export class CloudRemoteControl {
     }
   }
 
-  private writeCachedOwnerProfile(profile: CloudRemoteOwnerProfile | null): void {
+  private writeCachedOwnerProfile(profile: CloudRemoteOwnerProfile | null, uid: string): void {
     this.ownerProfileCache = profile;
     try {
+      this.dependencies.setSetting(OWNER_UID_SETTING, uid);
       this.dependencies.setSetting(OWNER_PROFILE_SETTING, profile ? JSON.stringify(profile) : "");
     } catch {
       /* best-effort local cache */
@@ -677,9 +682,11 @@ export class CloudRemoteControl {
   }
 
   private clearCachedOwnerProfile(): void {
+    this.ownerProfileFetchToken = undefined;
     this.ownerProfileCache = null;
     this.ownerProfileLastFetchAt = 0;
     try {
+      this.dependencies.setSetting(OWNER_UID_SETTING, "");
       this.dependencies.setSetting(OWNER_PROFILE_SETTING, "");
     } catch {
       /* best-effort local cache */
@@ -716,14 +723,16 @@ export class CloudRemoteControl {
     this.ownerProfileFetchToken = fetchToken;
     void (async () => {
       try {
-        const raw = await this.dependencies.postOwnerProfile(url, body);
+        let uid = "";
+        const raw = await this.dependencies.postOwnerProfile(url, body, value => { uid = value; });
+        if (this.ownerProfileFetchToken !== fetchToken) return;
         const parsed = parseOwnerProfileResponse(raw);
         if (!parsed.ok) return;
         const currentCreds = this.dependencies.credentialStore.load();
         if (!currentCreds || currentCreds.hostId !== credentials.hostId || this.state === "revoked" || this.state === "unpaired") {
           return;
         }
-        this.writeCachedOwnerProfile(parsed.value.profile);
+        this.writeCachedOwnerProfile(parsed.value.profile, uid);
       } catch {
         /* transient owner-profile fetch failures never disturb the active relay connection */
       } finally {

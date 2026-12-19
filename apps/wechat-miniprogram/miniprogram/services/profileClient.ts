@@ -12,7 +12,7 @@ import {
   type OwnerProfileUpdateRequest,
   type RemoteErrorCode
 } from "../protocol/index";
-import type { WechatApi } from "../platform/wechatApi";
+import type { RequestResult, WechatApi } from "../platform/wechatApi";
 
 export const PROFILE_REQUEST_TIMEOUT_MS = 10_000;
 
@@ -38,7 +38,7 @@ export interface ProfileFailure {
 }
 
 export type ProfileOutcome<T = OwnerProfileResponse> =
-  | { readonly ok: true; readonly value: T }
+  | { readonly ok: true; readonly value: T; readonly uid?: string }
   | { readonly ok: false; readonly failure: ProfileFailure };
 
 export interface ProfileClient {
@@ -138,7 +138,7 @@ export function createProfileClient(options: ProfileClientOptions): ProfileClien
     if (typeof accessToken !== "string" || accessToken.length === 0) {
       return { ok: false, failure: makeFailure("missing_credential") };
     }
-    let response: { readonly statusCode: number; readonly data: unknown };
+    let response: RequestResult<unknown>;
     try {
       response = await api.request<unknown>({
         url: `${httpBaseUrl}/v1/profile`,
@@ -166,7 +166,12 @@ export function createProfileClient(options: ProfileClientOptions): ProfileClien
     if (!parsedProfile.ok) {
       return { ok: false, failure: makeFailure("invalid_response", { statusCode: response.statusCode }) };
     }
-    return { ok: true, value: parsedProfile.value };
+    const uid = Object.entries(response.header ?? {}).find(([name]) => name.toLowerCase() === "x-freebuddy-uid")?.[1];
+    return {
+      ok: true,
+      value: parsedProfile.value,
+      ...(typeof uid === "string" && /^[A-F0-9]{12}$/.test(uid) ? { uid } : {})
+    };
   }
 
   return {

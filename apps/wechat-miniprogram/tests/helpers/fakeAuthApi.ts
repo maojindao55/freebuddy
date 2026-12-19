@@ -18,10 +18,7 @@ import type {
   WechatApi
 } from "../../miniprogram/platform/wechatApi";
 
-export interface ScriptedResponse {
-  readonly statusCode: number;
-  readonly data: unknown;
-}
+export type ScriptedResponse = RequestResult<unknown>;
 
 export type RouteOutcome = ScriptedResponse | { readonly networkError: string };
 
@@ -122,7 +119,7 @@ export function createFakeAuthApi(
       if ("networkError" in outcome) {
         return Promise.reject(new Error(outcome.networkError));
       }
-      return Promise.resolve({ statusCode: outcome.statusCode, data: outcome.data as T });
+      return Promise.resolve({ ...outcome, data: outcome.data as T });
     },
 
     connectSocket(_options: { url: string }): SocketTaskLike {

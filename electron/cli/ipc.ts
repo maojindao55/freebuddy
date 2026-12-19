@@ -138,6 +138,7 @@ import {
   updateProject,
   type ProjectInput
 } from "./projects.js";
+import { ACCOUNT_SESSION_KEY } from "../account.js";
 import { getSetting, setSetting, getLanguage } from "./settings.js";
 import { getCallerUserId, isCallerAdmin } from "./callerContext.js";
 import {
@@ -2102,8 +2103,9 @@ export function registerCliIpc() {
     }
   });
 
-  registerHandler("settings:get", (_e, key: string) => getSetting(key));
+  registerHandler("settings:get", (_e, key: string) => key === ACCOUNT_SESSION_KEY ? null : getSetting(key));
   registerHandler("settings:set", (_e, args: { key: string; value: string }) => {
+    if (args.key === ACCOUNT_SESSION_KEY) throw new Error("Account credential is private");
     if (args.key === "telemetry.enabled") {
       setTelemetryEnabled(args.value === "true");
       return;

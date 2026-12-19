@@ -8,9 +8,32 @@ Go-based cloud relay server for FreeBuddy remote administration.
 - WeChat `code2Session` admin login, access/refresh session rotation, and logout (`/v1/auth/wechat`, `/v1/auth/refresh`, `/v1/sessions/logout`).
 - One-time host pairing & revocation (`/v1/pairings/start`, `/v1/pairings/claim`, `/v1/hosts/revoke`) with per-IP rate limiting (`RATE_LIMIT_*`) and host-per-owner caps (`MAX_HOSTS_PER_OWNER`).
 - Production Docker + Caddy deployment artifacts (`deploy/` and `DEPLOYMENT.md`) alongside native local Go startup & self-test entrypoints (`scripts/local-dev.sh` and `cmd/wss-smoke`).
-- Zero Business Data Retention: Chat messages, code, terminal input/output, workspace files, and raw secrets are **never** stored or logged.
+- The remote-control router forwards task and workspace payloads without storing their contents. The opt-in Messages service persists user-published content separately.
 
 The remote terminal milestone has been canceled.
+
+## Desktop account sign-in
+
+Deploy Relay with migration 008 and the updated Caddy query filter before releasing the mini program and desktop client. The mini program accepts login links on the existing `/pair/v1` QR route. The desktop uses the official account service regardless of the configured remote control Relay. Check the deployment's `WECHAT_PUBLIC_SIGNIN` setting before a multi-user rollout. The default restricts WeChat login to the configured administrator.
+
+1. `POST /v1/account/start` creates a two-minute request with separate desktop and scan credentials. Only the scan value goes into the QR link. Both screens show its first six characters for comparison.
+2. `POST /v1/account/confirm` requires an authenticated WeChat session and explicit user confirmation. Consuming the scan value associates the desktop credential with that account for 30 days.
+3. `GET /v1/account/me` returns 202 while pending, 200 with the UID and approved display profile after confirmation, or 401 after expiration or revocation. `POST /v1/account/logout` cancels a pending request or revokes that desktop session.
+4. Authenticated profile reads and signed host profile reads return the same public ID in `X-FreeBuddy-UID`, keeping the v1 response body compatible. The server stores session credential hashes separately from remote admin sessions. A desktop account credential cannot authorize a host or access remote control endpoints.
+
+## Opt-in Messages
+
+The desktop uses the official relay for Messages. Configure `WECHAT_PUBLIC_SIGNIN=true` for a multi-user installation. Set `ADMIN_OPENID` to the WeChat moderator’s OpenID. A public account, an unconfirmed QR, a phone pairing and dev-mode credentials confer no moderator rights.
+
+The relay opens a second SQLite file beside the remote database with the suffix `.im`. Ensure the directory is writable and persistent. This database holds member cards, read positions, blocks, reports, lobby posts, DMs, images and explicitly shared excerpts. Messages have no automatic expiry. Developer activity is temporary. Restrict access to it and its backups. Messages use transport encryption and are readable on the server. Account sign-out revokes a desktop session and leaves published history intact.
+
+All operations use JSON POST requests to `/v1/im/{action}` with an approved desktop bearer token and the corresponding public UID. The server derives DM participants and moderation permissions from the authenticated account.
+
+- `sync` checks membership without joining. `join` publishes the approved profile and enables messaging. Active views poll every three seconds and background views check summaries every 18 seconds. Presence expires after 45 seconds.
+- `send` accepts a unique client nonce, a lobby or peer destination, and text, a JPEG or a selected dialogue excerpt. Quotes stay within the same room. `sync` pages 32 messages by ID. `read` advances a per-account cursor. `image` requires access to the message.
+- `profile` updates optional agent labels and a bio. `block` hides the member's lobby posts and quotes from the blocker and stops direct sends in both directions.
+- `activity` publishes, replaces or removes one status per member. Timed updates expire after 30, 60 or 240 minutes. Run-linked updates have a 60-second lease renewed by a random publication nonce during sync. The local conversation and run IDs stay on the desktop. Expired rows are removed on sync. Blocking hides activity in both directions and muting removes the status. Activities create no chat history or unread notifications.
+- `report` attaches a reason to an accessible post. The configured moderator can use `reports`, `evidence`, `resolve` and `mute` to review reported content, close cases and apply or lift a 24-hour posting restriction.
 
 ## Directory Structure
 
@@ -35,6 +58,7 @@ services/remote-relay/
 │   ├── httpapi/                 # HTTP server, middleware, /healthz, /readyz, WSS endpoints
 │   ├── protocol/                # Protocol v1 envelope codecs, validation, and signing
 │   ├── registry/                # In-memory device/session registry and pending RPC tracker
+│   ├── im/                      # Opt-in lobby and direct messages
 │   ├── router/                  # Bidirectional frame router and delivery dispatcher
 │   ├── safeenv/                 # Secure env opener (O_NOFOLLOW/fstat/0400/0600) & non-executable parser
 │   ├── store/                   # SQLite database lifecycle and schema migrations

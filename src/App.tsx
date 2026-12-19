@@ -6,6 +6,9 @@ import sidebarLogoUrl from "../assets/sidebar-logo.png";
 import { SpeechSettingsDialog } from "./components/Settings/SpeechTab";
 import { useSpeechStore } from "./store/speechStore";
 import { SpeechPlaybackBar } from "@/components/CLI/SpeechPlaybackBar";
+import { ActivityAction, useActivityTracking } from "./components/IM/Activity";
+import { IMPage } from "./components/IM/IMPage";
+import { useIMSync } from "./store/imStore";
 import { ChatView } from "./components/CLI/ChatView";
 import { ConversationList } from "./components/CLI/ConversationList";
 import { ConversationTaskPanel } from "./components/CLI/ConversationTaskPanel";
@@ -120,12 +123,22 @@ function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
 
 function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [imSourceId, setIMSourceId] = useState<string>();
   const [speechDialog, setSpeechDialog] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("cli");
   const [chromeVisible, setChromeVisible] = useState(true);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() =>
     useConversationPanelUiStore.getState().preferredView === "panel" ? "conversationBoard" : "chat"
   );
+  const isOwner = useConversationStore((s) => s.currentUser?.isOwner !== false);
+  const canMessage = isOwner && Boolean(window.freebuddy?.account?.im);
+  const unread = useIMSync(canMessage, !settingsOpen && workspaceView === "im");
+  useActivityTracking();
+  const openMessages = (sourceId?: string) => {
+    setIMSourceId(sourceId);
+    setSettingsOpen(false);
+    setWorkspaceView("im");
+  };
   useEffect(() => window.freebuddy?.speech?.onConfigChanged?.(() => {
     void useSpeechStore.getState().refresh();
   }), []);
@@ -966,7 +979,7 @@ function App() {
   const setNewTaskMode = useNewTaskUiStore((s) => s.setTaskMode);
   const setRequestedTeamId = useNewTaskUiStore((s) => s.setRequestedTeamId);
   const requestNewTask = useNewTaskUiStore((s) => s.requestNewTask);
-  const startNewTask = async (options?: { cwd?: string; projectId?: string; agentId?: string }) => {
+  const startNewTask = async (options?: { draft?: string; cwd?: string; projectId?: string; agentId?: string }) => {
     setRequestedTeamId(undefined);
     setNewTaskMode("normal");
     setSettingsOpen(false);
@@ -984,6 +997,7 @@ function App() {
       }
     }
     requestNewTask({
+      draft: options?.draft,
       cwd: options?.cwd,
       projectId: options?.projectId,
       agentId: options?.agentId
@@ -1278,6 +1292,8 @@ function App() {
 
   const workspaceTitle = settingsOpen
     ? t("common.settings")
+    : workspaceView === "im"
+      ? t("im.title")
     : workspaceView === "conversationBoard"
       ? t("conversationPanel.title")
     : workspaceView === "todos"
@@ -1394,6 +1410,8 @@ function App() {
               isNewTask={isNewTask}
               todoCount={todoCount}
               pinnedItems={sidebarPinnedItems}
+              onOpenMessages={canMessage ? () => openMessages() : undefined}
+              unread={unread}
               onNewTask={startNewTask}
               onOpenTodos={openTodos}
               onOpenScheduledTasks={openScheduledTasks}
@@ -1415,6 +1433,7 @@ function App() {
 
             <div className="sidebar-footer">
               <SidebarUserMenu
+                onOpenPhone={() => openSettings("remote")}
                 onOpenSettings={() => openSettings("cli")}
               />
               {appVersion && (
@@ -1548,6 +1567,9 @@ function App() {
               >
                 <ListTodo size={14} aria-hidden="true" />
               </button>
+              {canMessage && activeConversationRunning && (
+                <ActivityAction key={activeConversation.id} conversationId={activeConversation.id} />
+              )}
               {activeConversationHasContent && (
                 <button
                   type="button"
@@ -1656,6 +1678,10 @@ function App() {
                 />
               </div>
             </section>
+          ) : canMessage && workspaceView === "im" ? (
+            <IMPage source={conversations.find((c) => c.id === imSourceId)}
+              onCloseShare={() => setIMSourceId(undefined)}
+              onFork={(draft) => void startNewTask({ draft })} />
           ) : workspaceView === "freebie" ? (
             <section className="workspace-tool-page freebie-workspace-page">
               <FreebiePage
@@ -1723,6 +1749,10 @@ function App() {
       {contextSource && (
         <ConversationContextDialog
           source={contextSource}
+          onShareIM={canMessage ? () => {
+            setContextSourceId(undefined);
+            openMessages(contextSource.id);
+          } : undefined}
           members={members}
           onClose={() => setContextSourceId(undefined)}
         />

@@ -1061,10 +1061,12 @@ test("official relay generates WeChat link QR and host owner-profile request sig
     assert.equal(init.method, "POST");
     return new Response(JSON.stringify({ profile: { nickname: "Alice", updatedAt: "2026-09-01T10:00:00.000Z" } }), {
       status: 200,
-      headers: { "content-type": "application/json" }
+      headers: { "content-type": "application/json", "X-FreeBuddy-UID": "123456789ABC" }
     });
   });
-  const res = await poster(hostOwnerProfileUrl("wss://fb.okrd.cn/v1/ws/host"), req);
+  let uid;
+  const res = await poster(hostOwnerProfileUrl("wss://fb.okrd.cn/v1/ws/host"), req, value => { uid = value; });
+  assert.equal(uid, "123456789ABC");
   assert.equal(res.profile.nickname, "Alice");
 });
 

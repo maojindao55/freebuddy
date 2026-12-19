@@ -92,6 +92,7 @@
           <text class="account-hero__title">{{identityLabel}}</text>
           <text class="account-env-tag" wx:if="{{environmentLabel}}">{{environmentLabel}}</text>
         </view>
+        <view class="account-hero__detail" wx:if="{{accountUid}}"><text user-select="{{true}}">FreeBuddy ID {{accountUid}}</text></view>
         <view class="account-hero__detail" wx:if="{{identityDetail}}">{{identityDetail}}</view>
       </view>
     </view>
@@ -102,7 +103,7 @@
         <view class="row-main">
           <view class="account-row__title">展示头像与昵称</view>
           <view class="account-row__desc">
-            {{profileAvatarStatus === 'pending' ? '头像正在审核中，审核通过后同步至电脑端' : profileAvatarStatus === 'rejected' ? '上次上传的头像未通过审核，请更换后重新保存' : '设置在电脑端「设置 → 手机」显示的头像和昵称'}}
+            {{profileAvatarStatus === 'pending' ? '头像正在审核中，审核通过后同步至电脑端' : profileAvatarStatus === 'rejected' ? '上次上传的头像未通过审核，请更换后重新保存' : '设置在电脑端个人中心显示的头像和昵称'}}
           </view>
         </view>
         <text class="settings-action-hint">{{profileEditorExpanded ? '收起' : '编辑'}}</text>

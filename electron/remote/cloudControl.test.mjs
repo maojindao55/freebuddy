@@ -783,10 +783,11 @@ test("authorized owner profile is fetched on online, cached across disconnect/re
   };
 
   const { fixture, connections } = recordPairingConnections({
-    postOwnerProfile: async (url, body) => {
+    postOwnerProfile: async (url, body, onUid) => {
       profileCalls += 1;
       assert.equal(url.toString(), "https://fb.okrd.cn/v1/hosts/owner-profile");
       assert.ok(body.hostId && body.keyId && body.proof && body.nonce && body.timestamp);
+      onUid("123456789ABC");
       return { profile: currentProfile };
     }
   });
@@ -800,6 +801,7 @@ test("authorized owner profile is fetched on online, cached across disconnect/re
 
   assert.equal(profileCalls, 1);
   assert.deepEqual(fixture.control.status().ownerProfile, currentProfile);
+  assert.equal(fixture.control.status().ownerUid, "123456789ABC");
 
   // Throttled status polling within 15s does not re-fetch; advancing >=15s triggers refresh
   fixture.advance(5_000);
@@ -828,6 +830,7 @@ test("authorized owner profile is fetched on online, cached across disconnect/re
   restarted.connect();
   connections[1].relay.onStatus({ state: "revoked", errorCode: "forbidden", attempt: 0, recovery: "re_pair" });
   assert.equal(restarted.status().ownerProfile, null);
+  assert.equal(restarted.status().ownerUid, undefined);
 
   // Clear local credentials also clears cached profile
   restarted.disconnect();

@@ -1,5 +1,6 @@
 export type MainWorkspaceView =
   | "chat"
+  | "im"
   | "conversationBoard"
   | "todos"
   | "scheduledTasks"
@@ -70,6 +71,7 @@ export interface ButlerBuddyTaskPresence {
 
 const WORKSPACE_VIEWS = new Set<MainWorkspaceView>([
   "chat",
+  "im",
   "conversationBoard",
   "todos",
   "scheduledTasks",

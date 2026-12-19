@@ -53,6 +53,8 @@ Page({
     claimLabel: "",
     showReset: false,
     hasPendingScan: false,
+    desktopLoginCheck: "",
+    desktopLoginDone: false,
     loginInFlight: false,
     loginError: "",
     profileEnabled: false,
@@ -155,6 +157,16 @@ Page({
 
   onRetry() {
     void this.controller?.retry();
+  },
+
+  onConfirmDesktopLogin() {
+    void this.controller?.confirmDesktopLogin();
+  },
+
+  onLeaveDesktopLogin() {
+    if (this.controller?.reset()) {
+      getPageRuntime().reLaunch(this.data.hasCredential ? ROUTES.settings : ROUTES.login);
+    }
   },
 
   onLogin() {

@@ -2,6 +2,20 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.15] - 2026-12-19
+
+### 新功能
+
+- implement ButlerBuddy Dot phase 1 across desktop, relay, and miniprogram
+- make the home overview useful when idle
+- move computer switching into the home navigation bar
+- simplify the overview and guide desktop installation
+
+### 问题修复
+
+- prevent duplicate chat pages on repeated taps
+- allow tap hit-testing on chat dock and composer bar
+
 ## [0.11.14] - 2026-12-14
 
 ### 问题修复

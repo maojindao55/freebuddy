@@ -10,6 +10,19 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { installHostIdempotencySchema } from "@freebuddy/storage-sqlite";
 import { MAX_FRAME_BYTES } from "@freebuddy/protocol/remote";
 
+// Worktree subprocesses inherit these settings, not the runner's Git configuration.
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "3",
+  GIT_CONFIG_KEY_0: "core.autocrlf",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
+  GIT_CONFIG_KEY_2: "core.fsmonitor",
+  GIT_CONFIG_VALUE_2: "false"
+});
+
 const v1 = (rel) =>
   JSON.parse(fs.readFileSync(path.join(process.cwd(), "protocol/remote/v1", rel), "utf8"));
 const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
@@ -204,7 +217,7 @@ test("AdminDispatcher and TurnWriteDispatcher execute full remote Butler lifecyc
     users.setDbForTest(null);
     setDbForTest(null);
     db.close();
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const { user: owner } = users.createUser({

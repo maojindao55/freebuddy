@@ -6,6 +6,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Worktree subprocesses inherit these settings, not the runner's Git configuration.
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "3",
+  GIT_CONFIG_KEY_0: "core.autocrlf",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
+  GIT_CONFIG_KEY_2: "core.fsmonitor",
+  GIT_CONFIG_VALUE_2: "false"
+});
+
 let Database;
 let bindingAvailable = true;
 try {
@@ -512,7 +525,7 @@ test("dispatchButlerTask isolates write work in a Git worktree and posts Inbox a
     delete globalThis.__freebuddyElectronGetPath;
     setDbForTest(null);
     db.close();
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const project = createProject({
@@ -1471,7 +1484,7 @@ test("Git worktree lifecycle inspects diff, enforces clean main checkout, applie
     delete globalThis.__freebuddyElectronGetPath;
     setDbForTest(null);
     db.close();
-    fs.rmSync(tempRoot, { recursive: true, force: true });
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const dispatched = await runAsCaller("alice", () =>

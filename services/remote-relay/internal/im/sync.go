@@ -42,6 +42,8 @@ type Message struct {
 	Quote   *Preview `json:"quote,omitempty"`
 }
 type Snapshot struct {
+	Activities []Activity         `json:"activities"`
+	ServerTime int64              `json:"serverTime"`
 	Joined     bool               `json:"joined"`
 	Admin      bool               `json:"admin"`
 	MutedUntil int64              `json:"mutedUntil"`
@@ -56,7 +58,7 @@ type Snapshot struct {
 
 func snapshot(ctx context.Context, tx *sql.Tx, user Principal, q Request, now, muted int64) (*Snapshot, error) {
 	uid := user.UID
-	out := &Snapshot{Joined: true, Admin: user.Admin, MutedUntil: muted, Rooms: []Room{}, Messages: []Message{}, Directory: []string{}, Blocked: []string{}, People: map[string]*Person{}}
+	out := &Snapshot{ServerTime: now, Activities: []Activity{}, Joined: true, Admin: user.Admin, MutedUntil: muted, Rooms: []Room{}, Messages: []Message{}, Directory: []string{}, Blocked: []string{}, People: map[string]*Person{}}
 	since := now - 45000
 	err := tx.QueryRowContext(ctx, "SELECT count(*) FROM members WHERE seen>=?", since).Scan(&out.Online)
 	if err != nil {
@@ -149,6 +151,9 @@ func snapshot(ctx context.Context, tx *sql.Tx, user Principal, q Request, now, m
 		if err = ids.Err(); err != nil {
 			return nil, err
 		}
+	}
+	if err := out.loadActivities(ctx, tx, uid, q.Room != "", wanted, now); err != nil {
+		return nil, err
 	}
 	// Resolve a whole page at once. The number of queries per poll must not
 	// grow with the number of direct conversations.
@@ -286,6 +291,11 @@ func moderate(ctx context.Context, tx *sql.Tx, uid, action string, q Request, no
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return nil, Missing
+		}
+		if *q.Enable {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM activities WHERE uid=?", q.Target); err != nil {
+				return nil, err
+			}
 		}
 		return struct{}{}, nil
 	}

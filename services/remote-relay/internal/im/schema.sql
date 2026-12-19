@@ -23,3 +23,12 @@ CREATE TABLE IF NOT EXISTS reports(
   reason TEXT NOT NULL, stamp INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0,
   UNIQUE(reporter,post)
 );
+
+-- One replaceable status per member, independent of message history.
+CREATE TABLE IF NOT EXISTS activities(
+  uid TEXT PRIMARY KEY REFERENCES members(uid), nonce TEXT NOT NULL,
+  agent TEXT NOT NULL, description TEXT NOT NULL, linked INTEGER NOT NULL,
+  updated INTEGER NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS activity_expiry ON activities(expires);
+CREATE INDEX IF NOT EXISTS activity_recent ON activities(updated DESC,uid);

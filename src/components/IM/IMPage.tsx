@@ -10,7 +10,9 @@ import { useAccountStore } from "@/store/accountStore";
 import { errorKey, imCall, openRoom, saveIMDraft, syncIM, useIM, type Excerpt, type Post, type Preview } from "@/store/imStore";
 import { excerptText } from "@/utils/imShare";
 import { AccountLogin } from "../AccountLogin";
-import { Avatar, Members, type Sheet } from "./Members";
+import { ActivityEditor, ActivityList, ActivityStrip } from "./Activity";
+import { Avatar } from "./Avatar";
+import { Members, type Sheet } from "./Members";
 import { Photo, compressPhoto } from "./Media";
 import { ExcerptView, ShareExcerpt } from "./ShareExcerpt";
 import "./im.css";
@@ -58,6 +60,7 @@ function Community({ source, onCloseShare, onFork }: PageProps) {
   const { t } = useTranslation();
   const { uid, room, rooms, people, error, admin } = useIM();
   const [sheet, setSheet] = useState<Sheet>();
+  const [activity, setActivity] = useState<"list" | "edit">();
   const [share, setShare] = useState<Excerpt>();
   const card = (target: string) => setSheet({ kind: "person", target });
   const label = (id: string) => id === "lobby" ? t("im.lobby") : people[id]?.name || id;
@@ -89,9 +92,12 @@ function Community({ source, onCloseShare, onFork }: PageProps) {
     <main className="im-main">
       {error && <button role="alert" onClick={() => syncIM()}>{t(error)} · {t("account.retry")}</button>}
       <Thread key={room} label={label} summary={summary} sheet={setSheet} show={setShare}
-        covered={Boolean(share || sheet || source)} />
+        activity={setActivity} covered={Boolean(share || sheet || source || activity)} />
     </main>
-    {sheet && <Members key={sheet.kind} sheet={sheet} setSheet={setSheet} />}
+    {sheet && <Members key={sheet.kind} sheet={sheet} setSheet={setSheet} editActivity={() => setActivity("edit")} />}
+    {activity === "edit" && <ActivityEditor close={() => setActivity(undefined)} />}
+    {activity === "list" && <ActivityList close={() => setActivity(undefined)}
+      onCard={id => { setActivity(undefined); card(id); }} />}
     {share && <Modal open title={t("im.excerpt")} footer={null} onCancel={() => setShare(undefined)} width={620}>
       <div className="im-dialog"><ExcerptView share={share} onFork={onFork} /></div>
     </Modal>}
@@ -104,9 +110,10 @@ interface ThreadProps {
   summary(m: Preview): string;
   sheet(next: Sheet): void;
   show(share: Excerpt): void;
+  activity(mode: "list" | "edit"): void;
   covered: boolean;
 }
-function Thread({ label, summary, sheet, show, covered }: ThreadProps) {
+function Thread({ label, summary, sheet, show, activity, covered }: ThreadProps) {
   const { t } = useTranslation();
   const { uid, room, people, online, messages, loaded, more, pending, rooms, mutedUntil } = useIM();
   const lobby = room === "lobby";
@@ -124,6 +131,13 @@ function Thread({ label, summary, sheet, show, covered }: ThreadProps) {
     setBottom(true);
   };
   useLayoutEffect(() => { if (bottom) scrollEnd(); }, [last, bottom]);
+  useLayoutEffect(() => {
+    // Keep the newest message in view when the activity strip expands.
+    if (!bottom || !feed.current) return;
+    const observer = new ResizeObserver(scrollEnd);
+    observer.observe(feed.current);
+    return () => observer.disconnect();
+  }, [bottom]);
   useEffect(() => {
     if (!bottom || !last || !unread || !loaded || covered) return;
     const read = async () => {
@@ -167,6 +181,7 @@ function Thread({ label, summary, sheet, show, covered }: ThreadProps) {
           : t(people[room]?.online ? "im.online" : "im.offline")}
       </button>
     </header>
+    {lobby && <ActivityStrip onEdit={() => activity("edit")} onBrowse={() => activity("list")} onCard={card} />}
     <div className="im-feed" ref={feed} onScroll={e => {
       const el = e.currentTarget;
       setBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 26);

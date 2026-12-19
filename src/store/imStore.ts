@@ -12,6 +12,19 @@ export interface Person {
   bio: string;
   agents: string[];
 }
+export interface Activity {
+  uid: string;
+  nonce: string;
+  text: string;
+  agent: string;
+  linked: boolean;
+  updated: number;
+  expires: number;
+}
+export interface LocalRun {
+  conversationId: string;
+  messageId: string;
+}
 export interface Excerpt {
   title: string;
   agent: string;
@@ -36,6 +49,8 @@ interface Room {
   latest: Preview;
 }
 interface Snapshot {
+  activities: Activity[];
+  serverTime: number;
   joined: boolean;
   admin: boolean;
   mutedUntil: number;
@@ -57,9 +72,12 @@ interface IMState extends Snapshot {
   error: string;
   pending: boolean;
   drafts: Record<string, string>;
+  activityEnabled: boolean;
+  tracked?: LocalRun & { nonce: string };
 }
 
 const empty: IMState = {
+  activities: [], serverTime: 0, activityEnabled: false, tracked: undefined,
   uid: "", room: "lobby", active: false, ready: false, loaded: false, joined: false, admin: false,
   mutedUntil: 0, online: 0, rooms: [], people: {}, messages: [], directory: [], blocked: [],
   search: "", error: "", more: false, pending: false, drafts: {}
@@ -98,6 +116,7 @@ export async function syncIM(mode: "refresh" | "join" | "older" | "reset" = "ref
   setState({ pending: true });
   try {
     const snap = await imCall<Snapshot>(prev.uid, mode === "join" ? "join" : "sync", {
+      activityPulse: prev.tracked?.nonce,
       room: prev.active ? prev.room : undefined, search: prev.search, before, after,
       avatars: Object.fromEntries(Object.values(prev.people).filter(p => p.avatar).slice(-400).map(p => [p.uid, p.version]))
     });
@@ -112,10 +131,17 @@ export async function syncIM(mode: "refresh" | "join" | "older" | "reset" = "ref
       if (!person.avatar && old?.version === person.version) person.avatar = old.avatar;
       people[person.uid] = person;
     }
+    // Never merge withdrawn activity into the profile cache. The server clock
+    // determines the remaining lifetime, even if the desktop clock is skewed.
+    const offset = Date.now() - snap.serverTime;
+    const activities = (snap.activities ?? []).map(a => ({ ...a, expires: a.expires + offset, updated: a.updated + offset }));
+    const tracked = activities.some(a => a.uid === prev.uid && a.linked && a.nonce === prev.tracked?.nonce)
+      ? prev.tracked : undefined;
     const changedBlocks = snap.blocked.join() !== prev.blocked.join();
     const messages = before ? [...snap.messages, ...prev.messages] : after ? [...prev.messages, ...snap.messages] : snap.messages;
     setState({
-      ...snap, ready: true, pending: false, error: "", people,
+      ...snap, activities, tracked, activityEnabled: Array.isArray(snap.activities),
+      ready: true, pending: false, error: "", people,
       loaded: prev.active, more: after ? prev.more : snap.more,
       messages: changedBlocks ? messages.filter(m => !snap.blocked.includes(m.sender))
         .map(m => m.quote && snap.blocked.includes(m.quote.sender) ? { ...m, quote: undefined } : m) : messages
@@ -130,6 +156,26 @@ export async function syncIM(mode: "refresh" | "join" | "older" | "reset" = "ref
     }
     setState({ pending: false, error: errorKey(e) });
   }
+}
+
+export async function publishActivity(uid: string, text: string, agent: string, minutes: number, run?: LocalRun) {
+  const nonce = crypto.randomUUID();
+  // Never forward the local run, task title, conversation or workspace to IM.
+  await imCall(uid, "activity", { enable: true, text: text.trim(), agent: agent.trim(), minutes: run ? 0 : minutes, nonce });
+  setState({ tracked: run ? { conversationId: run.conversationId, messageId: run.messageId, nonce } : undefined });
+  await syncIM();
+}
+
+export async function endActivity(uid: string, nonce: string) {
+  if (getState().uid !== uid) return;
+  // Stop renewing immediately. If the request fails, the short lease still expires.
+  if (getState().tracked?.nonce === nonce) {
+    revision++;
+    setState({ tracked: undefined, pending: false });
+  }
+  await imCall(uid, "activity", { enable: false, nonce });
+  setState(s => ({ activities: s.activities.filter(a => a.uid !== uid || a.nonce !== nonce) }));
+  await syncIM();
 }
 
 // Keep unfinished text in memory only. An account change clears the store.
@@ -153,6 +199,15 @@ export function searchIM(search: string) {
 
 export function useIMSync(enabled: boolean, active: boolean) {
   const uid = useAccountStore(s => enabled ? s.session?.uid ?? "" : "");
+  const nextExpiry = useIM(s => s.activities.reduce((min, a) => Math.min(min, a.expires), Infinity));
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = window.setTimeout(() => {
+      const now = Date.now();
+      setState(s => ({ activities: s.activities.filter(a => a.expires > now) }));
+    }, Math.max(0, nextExpiry - Date.now()) + 20);
+    return () => window.clearTimeout(timer);
+  }, [nextExpiry]);
   const unread = useIM(s => s.uid === uid ? s.rooms.reduce((sum, r) => sum + r.unread, 0) : 0);
   useEffect(() => {
     if (getState().uid !== uid) setState({ ...empty, uid });

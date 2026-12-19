@@ -6,6 +6,7 @@ import sidebarLogoUrl from "../assets/sidebar-logo.png";
 import { SpeechSettingsDialog } from "./components/Settings/SpeechTab";
 import { useSpeechStore } from "./store/speechStore";
 import { SpeechPlaybackBar } from "@/components/CLI/SpeechPlaybackBar";
+import { ActivityAction, useActivityTracking } from "./components/IM/Activity";
 import { IMPage } from "./components/IM/IMPage";
 import { useIMSync } from "./store/imStore";
 import { ChatView } from "./components/CLI/ChatView";
@@ -132,6 +133,7 @@ function App() {
   const isOwner = useConversationStore((s) => s.currentUser?.isOwner !== false);
   const canMessage = isOwner && Boolean(window.freebuddy?.account?.im);
   const unread = useIMSync(canMessage, !settingsOpen && workspaceView === "im");
+  useActivityTracking();
   const openMessages = (sourceId?: string) => {
     setIMSourceId(sourceId);
     setSettingsOpen(false);
@@ -1565,6 +1567,9 @@ function App() {
               >
                 <ListTodo size={14} aria-hidden="true" />
               </button>
+              {canMessage && activeConversationRunning && (
+                <ActivityAction key={activeConversation.id} conversationId={activeConversation.id} />
+              )}
               {activeConversationHasContent && (
                 <button
                   type="button"

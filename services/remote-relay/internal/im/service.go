@@ -52,22 +52,25 @@ type Excerpt struct {
 	Turns []Turn `json:"turns"`
 }
 type Request struct {
-	UID     string            `json:"uid"`
-	Room    string            `json:"room"`
-	Before  int64             `json:"before"`
-	After   int64             `json:"after"`
-	Target  string            `json:"target"`
-	ID      int64             `json:"id"`
-	Text    string            `json:"text"`
-	Image   string            `json:"image"`
-	Share   *Excerpt          `json:"share"`
-	Reply   int64             `json:"reply"`
-	Nonce   string            `json:"nonce"`
-	Bio     string            `json:"bio"`
-	Agents  []string          `json:"agents"`
-	Enable  *bool             `json:"enable"`
-	Search  string            `json:"search"`
-	Avatars map[string]string `json:"avatars"`
+	ActivityPulse string            `json:"activityPulse,omitempty"`
+	Agent         string            `json:"agent,omitempty"`
+	Minutes       int               `json:"minutes,omitempty"`
+	UID           string            `json:"uid"`
+	Room          string            `json:"room"`
+	Before        int64             `json:"before"`
+	After         int64             `json:"after"`
+	Target        string            `json:"target"`
+	ID            int64             `json:"id"`
+	Text          string            `json:"text"`
+	Image         string            `json:"image"`
+	Share         *Excerpt          `json:"share"`
+	Reply         int64             `json:"reply"`
+	Nonce         string            `json:"nonce"`
+	Bio           string            `json:"bio"`
+	Agents        []string          `json:"agents"`
+	Enable        *bool             `json:"enable"`
+	Search        string            `json:"search"`
+	Avatars       map[string]string `json:"avatars"`
 }
 
 type Fault string
@@ -184,7 +187,12 @@ func run(ctx context.Context, tx *sql.Tx, user Principal, action string, q Reque
 		if _, err = tx.ExecContext(ctx, "UPDATE members SET seen=? WHERE uid=? AND seen<?", now, uid, now-10000); err != nil {
 			return nil, err
 		}
+		if err = pulseActivity(ctx, tx, uid, q.ActivityPulse, now); err != nil {
+			return nil, err
+		}
 		return snapshot(ctx, tx, user, q, now, muted)
+	case "activity":
+		return struct{}{}, updateActivity(ctx, tx, uid, q, now, muted)
 	case "profile":
 		if muted > now {
 			return nil, Muted

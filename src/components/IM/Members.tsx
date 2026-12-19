@@ -1,32 +1,25 @@
 import { useEffect, useState } from "react";
 import { Modal, Select } from "antd";
-import { Check, Copy, MessagesSquare, Users } from "lucide-react";
+import { Check, Copy, MessagesSquare } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useConversationStore } from "@/store/conversationStore";
-import { errorKey, imCall, openRoom, searchIM, syncIM, useIM, type Person, type Post } from "@/store/imStore";
+import { errorKey, imCall, openRoom, searchIM, syncIM, useIM, type Post } from "@/store/imStore";
+import { Avatar } from "./Avatar";
+import { ActivityStatus } from "./Activity";
 import { Photo } from "./Media";
 import { ExcerptView } from "./ShareExcerpt";
-
-export function Avatar({ person, lobby }: { person?: Person; lobby?: boolean }) {
-  const name = person?.name || person?.uid || "?";
-  const avatar = person?.avatar;
-  return <span className={"im-avatar" + (lobby ? " im-lobby" : "")}>
-    {lobby ? <Users size={19} /> : avatar && /^data:image\/(?:png|jpeg|webp);base64,/.test(avatar)
-      ? <img src={avatar} alt="" /> : Array.from(name)[0].toUpperCase()}
-    {person?.online && <i />}
-  </span>;
-}
 
 type Report = Omit<Post, "stamp"> & { reason: string; muted: boolean };
 export type Sheet = { kind: "directory" | "blocked" | "reports" }
   | { kind: "person"; target: string }
   | { kind: "report"; id: number };
 
-export function Members({ sheet, setSheet }: { sheet: Sheet; setSheet: (sheet?: Sheet) => void }) {
+export function Members({ sheet, editActivity, setSheet }: { sheet: Sheet; editActivity(): void; setSheet: (sheet?: Sheet) => void }) {
   const { t } = useTranslation();
-  const { uid, people, directory, admin, blocked } = useIM();
+  const { uid, people, directory, admin, blocked, activities, activityEnabled } = useIM();
   const p = sheet.kind === "person" ? people[sheet.target] : undefined;
   const me = p?.uid === uid;
+  const activity = activities.find(a => a.uid === p?.uid);
   const [bio, setBio] = useState(p?.bio ?? "");
   const [agents, setAgents] = useState(p?.agents ?? []);
   const [text, setText] = useState("");
@@ -69,6 +62,10 @@ export function Members({ sheet, setSheet }: { sheet: Sheet; setSheet: (sheet?: 
             setCopied(true);
           }}>{copied ? <Check size={15} /> : <Copy size={15} />}</button>
         </div>
+        {activityEnabled && (me || activity) && <div className="im-status-row">
+          {activity ? <ActivityStatus activity={activity} /> : <small>{t("im.activity.hidden")}</small>}
+          {me && <button onClick={editActivity}>{t(activity ? "im.activity.edit" : "im.activity.publish")}</button>}
+        </div>}
         {me ? <>
           <label>{t("im.bio")}<textarea rows={3} maxLength={160} value={bio} onChange={e => setBio(e.target.value)} /></label>
           <label>{t("im.agents")}</label>
@@ -102,7 +99,7 @@ export function Members({ sheet, setSheet }: { sheet: Sheet; setSheet: (sheet?: 
         {(sheet.kind === "blocked" ? blocked : directory).map(id =>
           <button key={id} className="im-row" onClick={() => setSheet({ kind: "person", target: id })}>
             <Avatar person={people[id]} />
-            <span className="im-expand"><strong>{people[id]?.name || id}</strong><small>{id} · {people[id]?.agents.join(" / ")}</small></span>
+            <span className="im-expand"><strong>{people[id]?.name || id}</strong><small>{id} · {activities.find(a => a.uid === id)?.text || people[id]?.agents.join(" / ")}</small></span>
           </button>)}
         {!(sheet.kind === "blocked" ? blocked : directory).length && <small>{t("im.emptyList")}</small>}
       </div>}

@@ -72,6 +72,8 @@ Paired computers can display the authorized phone profile directly. Desktop sign
 
 Sign in, open **Messages** and opt in to the FreeBuddy Lobby. Select a member’s avatar to view their card, message them directly or block them. You can also look up a full FreeBuddy ID. Use **My card** to edit your bio, choose favorite agents and manage blocked users.
 
+Use **Share activity** above the lobby to post a short update with an optional agent. Choose 30 minutes, one hour or four hours, or use the running task’s title bar to link an update to just that run. Review the public preview before publishing. Task titles, paths and chat contents stay local. Update or remove the status any time. Linked updates end with the selected run.
+
 In an AI conversation, choose **Share → Share in Messages**. Select text, choose the public lobby or a direct chat, then review the title and text for anything automatic filtering missed. Recipients can open the excerpt and choose **Fork into new task** to edit the draft and select an agent before sending.
 
 All members can read the public lobby. The server stores messages, images and excerpts. Reporting a post shares that message with moderators. This feature requires an updated server and mini program.

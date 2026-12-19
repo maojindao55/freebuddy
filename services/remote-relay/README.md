@@ -25,13 +25,14 @@ Deploy Relay with migration 008 and the updated Caddy query filter before releas
 
 The desktop uses the official relay for Messages. Configure `WECHAT_PUBLIC_SIGNIN=true` for a multi-user installation. Set `ADMIN_OPENID` to the WeChat moderator’s OpenID. A public account, an unconfirmed QR, a phone pairing and dev-mode credentials confer no moderator rights.
 
-The relay opens a second SQLite file beside the remote database with the suffix `.im`. Ensure the directory is writable and persistent. This database holds member cards, read positions, blocks, reports, lobby posts, DMs, images and explicitly shared excerpts. It has no automatic expiry. Restrict access to it and its backups. Messages use transport encryption and are readable on the server. Account sign-out revokes a desktop session and leaves published history intact.
+The relay opens a second SQLite file beside the remote database with the suffix `.im`. Ensure the directory is writable and persistent. This database holds member cards, read positions, blocks, reports, lobby posts, DMs, images and explicitly shared excerpts. Messages have no automatic expiry. Developer activity is temporary. Restrict access to it and its backups. Messages use transport encryption and are readable on the server. Account sign-out revokes a desktop session and leaves published history intact.
 
 All operations use JSON POST requests to `/v1/im/{action}` with an approved desktop bearer token and the corresponding public UID. The server derives DM participants and moderation permissions from the authenticated account.
 
 - `sync` checks membership without joining. `join` publishes the approved profile and enables messaging. Active views poll every three seconds and background views check summaries every 18 seconds. Presence expires after 45 seconds.
 - `send` accepts a unique client nonce, a lobby or peer destination, and text, a JPEG or a selected dialogue excerpt. Quotes stay within the same room. `sync` pages 32 messages by ID. `read` advances a per-account cursor. `image` requires access to the message.
 - `profile` updates optional agent labels and a bio. `block` hides the member's lobby posts and quotes from the blocker and stops direct sends in both directions.
+- `activity` publishes, replaces or removes one status per member. Timed updates expire after 30, 60 or 240 minutes. Run-linked updates have a 60-second lease renewed by a random publication nonce during sync. The local conversation and run IDs stay on the desktop. Expired rows are removed on sync. Blocking hides activity in both directions and muting removes the status. Activities create no chat history or unread notifications.
 - `report` attaches a reason to an accessible post. The configured moderator can use `reports`, `evidence`, `resolve` and `mute` to review reported content, close cases and apply or lift a 24-hour posting restriction.
 
 ## Directory Structure

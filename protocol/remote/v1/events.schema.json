@@ -218,6 +218,14 @@
               }
             }
           }
+        },
+        {
+          "if": { "properties": { "name": { "const": "butler.updated" } } },
+          "then": {
+            "properties": {
+              "data": { "$ref": "#/$defs/ButlerUpdatedData" }
+            }
+          }
         }
       ]
     },
@@ -269,6 +277,16 @@
         "data": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/ChunkText" },
         "seq": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Seq" },
         "truncated": { "type": "boolean" }
+      }
+    },
+    "ButlerUpdatedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "inboxSummary", "updatedAt"],
+      "properties": {
+        "scope": { "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/ButlerUpdateScope" },
+        "inboxSummary": { "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/ButlerInboxSummary" },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
       }
     },
     "ResumePayload": {

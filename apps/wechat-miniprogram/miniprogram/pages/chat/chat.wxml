@@ -104,6 +104,57 @@
     >加载更早消息</button>
   </view>
 
+  <view class="butler-companion" wx:if="{{butlerCompanion.visible}}">
+    <view class="butler-companion__bar">
+      <view class="butler-companion__left">
+        <image class="butler-companion__avatar" src="{{butlerCompanion.agentIconSrc}}" mode="aspectFit" webp="{{true}}" />
+        <text class="butler-companion__summary">{{butlerCompanion.summaryText}}</text>
+      </view>
+      <button
+        class="btn btn--ghost btn--sm butler-companion__action"
+        wx:if="{{butlerCompanion.canOpenWorkbench}}"
+        bindtap="onOpenButlerWorkbench"
+      >{{butlerCompanion.workbenchActionLabel || '管家工作台'}}</button>
+    </view>
+    <view class="butler-companion__dispatches" wx:if="{{butlerCompanion.linkedDispatches.length}}">
+      <view class="butler-mini-dispatch" wx:for="{{butlerCompanion.linkedDispatches}}" wx:for-item="task" wx:key="dispatchId">
+        <view class="butler-mini-dispatch__head">
+          <view class="badge butler-mini-badge--{{task.statusTone}}">{{task.statusLabel}}</view>
+          <text class="butler-mini-dispatch__title">{{task.title}}</text>
+          <text class="butler-mini-dispatch__agent">{{task.agentName}}</text>
+        </view>
+        <view class="butler-mini-dispatch__actions" wx:if="{{task.canOpenChat || task.canInspectWorktree || (canSend && (task.canApplyWorktree || task.canCancel))}}">
+          <button
+            class="btn btn--secondary btn--sm"
+            wx:if="{{task.canInspectWorktree}}"
+            data-id="{{task.dispatchId}}"
+            bindtap="onInspectButlerWorktree"
+          >预览改动</button>
+          <button
+            class="btn btn--primary btn--sm"
+            wx:if="{{canSend && task.canApplyWorktree}}"
+            disabled="{{task.busy}}"
+            data-id="{{task.dispatchId}}"
+            bindtap="onApplyButlerWorktree"
+          >应用改动</button>
+          <button
+            class="btn btn--danger btn--sm"
+            wx:if="{{canSend && task.canCancel}}"
+            disabled="{{task.busy}}"
+            data-id="{{task.dispatchId}}"
+            bindtap="onCancelButlerDispatch"
+          >停止任务</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{task.canOpenChat}}"
+            data-id="{{task.conversationId}}"
+            bindtap="onOpenButlerTarget"
+          >后台会话</button>
+        </view>
+      </view>
+    </view>
+  </view>
+
   <view class="callout callout--error chat-callout" wx:if="{{error}}">
     <text>{{error}}</text>
   </view>
@@ -219,6 +270,47 @@
             <view class="conv-spinner conv-spinner--sm" aria-hidden="true" />
             <text class="msg-img__name">{{att.name}}</text>
           </view>
+        </view>
+      </view>
+      <view
+        class="msg-butler-footer"
+        wx:if="{{butlerCompanion.proactiveByMessageId[item.id]}}"
+      >
+        <view class="msg-butler-footer__head">
+          <view class="badge badge--{{butlerCompanion.proactiveByMessageId[item.id].kindTone}}">{{butlerCompanion.proactiveByMessageId[item.id].kindLabel}}</view>
+          <view class="badge badge--muted">{{butlerCompanion.proactiveByMessageId[item.id].statusLabel}}</view>
+          <text class="msg-butler-footer__title">{{butlerCompanion.proactiveByMessageId[item.id].title}}</text>
+        </view>
+        <view class="msg-butler-footer__hint" wx:if="{{butlerCompanion.proactiveByMessageId[item.id].actionHint}}">
+          <text>{{butlerCompanion.proactiveByMessageId[item.id].actionHint}}</text>
+        </view>
+        <view class="msg-butler-footer__actions">
+          <button
+            class="btn btn--primary btn--sm"
+            wx:if="{{canSend && butlerCompanion.proactiveByMessageId[item.id].canApprove}}"
+            disabled="{{butlerCompanion.proactiveByMessageId[item.id].busy}}"
+            data-id="{{butlerCompanion.proactiveByMessageId[item.id].inboxId}}"
+            bindtap="onApproveButlerInbox"
+          >{{butlerCompanion.proactiveByMessageId[item.id].approveLabel}}</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{canSend && butlerCompanion.proactiveByMessageId[item.id].canDismiss}}"
+            disabled="{{butlerCompanion.proactiveByMessageId[item.id].busy}}"
+            data-id="{{butlerCompanion.proactiveByMessageId[item.id].inboxId}}"
+            bindtap="onDismissButlerInbox"
+          >忽略</button>
+          <button
+            class="btn btn--secondary btn--sm"
+            wx:if="{{butlerCompanion.proactiveByMessageId[item.id].canInspectWorktree}}"
+            data-id="{{butlerCompanion.proactiveByMessageId[item.id].dispatchId}}"
+            bindtap="onInspectButlerWorktree"
+          >预览改动</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{butlerCompanion.proactiveByMessageId[item.id].canOpenTarget}}"
+            data-id="{{butlerCompanion.proactiveByMessageId[item.id].targetConversationId}}"
+            bindtap="onOpenButlerTarget"
+          >打开会话</button>
         </view>
       </view>
     </view>

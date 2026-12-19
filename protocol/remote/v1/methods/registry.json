@@ -182,6 +182,56 @@
       "events": []
     },
     {
+      "method": "butler.overview",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/butler.schema.json",
+      "events": []
+    },
+    {
+      "method": "butler.inbox.list",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/butler.schema.json",
+      "events": []
+    },
+    {
+      "method": "butler.dispatch.list",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/butler.schema.json",
+      "events": []
+    },
+    {
+      "method": "butler.worktree.inspect",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/butler.schema.json",
+      "events": []
+    },
+    {
+      "method": "butler.memory.list",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/butler.schema.json",
+      "events": []
+    },
+    {
       "method": "attachment.transfer",
       "kind": "read",
       "timeoutMs": 60000,
@@ -390,6 +440,86 @@
       "expiresAtRequired": true,
       "schema": "methods/brief.schema.json",
       "events": []
+    },
+    {
+      "method": "butler.session.ensure",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["conversation.created"]
+    },
+    {
+      "method": "butler.inbox.resolve",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["butler.updated"]
+    },
+    {
+      "method": "butler.dispatch.cancel",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["butler.updated"]
+    },
+    {
+      "method": "butler.worktree.apply",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["butler.updated"]
+    },
+    {
+      "method": "butler.worktree.cleanup",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["butler.updated"]
+    },
+    {
+      "method": "butler.memory.upsert",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["butler.updated"]
+    },
+    {
+      "method": "butler.memory.delete",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["butler.updated"]
+    },
+    {
+      "method": "butler.settings.set",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/butler.schema.json",
+      "events": ["butler.updated"]
     }
   ]
 }

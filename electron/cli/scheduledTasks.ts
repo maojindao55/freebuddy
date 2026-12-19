@@ -19,6 +19,12 @@ import {
   isManagedAttachmentPath
 } from "./attachments.js";
 import { listCliMembers } from "./members.js";
+import { BUTLERBUDDY_AGENT_ID } from "./agentProfiles.js";
+import {
+  createButlerInboxItem,
+  formatButlerMemoryPromptPrefix
+} from "./butlerStore.js";
+import type { ScheduledTaskInboxPolicy } from "../shared/butlerDotTypes.js";
 import { getCallerUserId, isCallerAdmin, runAsCaller } from "./callerContext.js";
 import { extractVisibleStepOutput } from "./workflowScheduler.js";
 import type { WorkflowAgentRef, WorkflowPlan } from "./workflowTypes.js";
@@ -31,6 +37,9 @@ import {
   isValidLocalTime,
   localDateAndTimeFromMs,
   nextScheduledOccurrence,
+  parseRoutineInboxOutput,
+  ROUTINE_INBOX_APPROVAL_TAG,
+  ROUTINE_INBOX_NO_ACTION_TAG,
   systemTimeZone,
   type ScheduledTaskScheduleType
 } from "./scheduledTaskUtils.js";
@@ -56,6 +65,7 @@ export interface ScheduledTaskPayload {
   messageSkills?: SkillSnapshot[];
   conversationReferences?: ScheduledTaskConversationReference[];
   approvalMode?: "auto" | "ask";
+  reportToInbox?: ScheduledTaskInboxPolicy;
 }
 
 export type ScheduledTaskDispatchOutcome =
@@ -315,6 +325,13 @@ function parsePayload(value: string | null): ScheduledTaskPayload | undefined {
     if (raw.approvalMode === "auto" || raw.approvalMode === "ask") {
       payload.approvalMode = raw.approvalMode;
     }
+    if (
+      raw.reportToInbox === "always" ||
+      raw.reportToInbox === "on_attention_or_failure" ||
+      raw.reportToInbox === "never"
+    ) {
+      payload.reportToInbox = raw.reportToInbox;
+    }
     return Object.keys(payload).length > 0 ? payload : undefined;
   } catch {
     return undefined;
@@ -333,6 +350,13 @@ function serializedPayload(value: unknown): string | null {
   }
   if (raw.approvalMode === "auto" || raw.approvalMode === "ask") {
     payload.approvalMode = raw.approvalMode;
+  }
+  if (
+    raw.reportToInbox === "always" ||
+    raw.reportToInbox === "on_attention_or_failure" ||
+    raw.reportToInbox === "never"
+  ) {
+    payload.reportToInbox = raw.reportToInbox;
   }
   return Object.keys(payload).length > 0 ? JSON.stringify(payload) : null;
 }
@@ -756,8 +780,7 @@ export function updateScheduledTask(
   return { ok: true, task };
 }
 
-function previousRunContext(task: ScheduledTask): string | undefined {
-  if (task.executionMode !== "continuous" || !task.lastWorkflowRunId) return undefined;
+function extractWorkflowRunOutput(workflowRunId: string): string | undefined {
   const row = getDb()
     .prepare(
       `SELECT result_json
@@ -766,7 +789,7 @@ function previousRunContext(task: ScheduledTask): string | undefined {
        ORDER BY COALESCE(ended_at, updated_at) DESC
        LIMIT 1`
     )
-    .get(task.lastWorkflowRunId) as { result_json: string } | undefined;
+    .get(workflowRunId) as { result_json: string } | undefined;
   if (!row?.result_json) return undefined;
   try {
     const parsed = JSON.parse(row.result_json) as { items?: unknown[] };
@@ -775,6 +798,26 @@ function previousRunContext(task: ScheduledTask): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function previousRunContext(task: ScheduledTask): string | undefined {
+  if (task.executionMode !== "continuous" || !task.lastWorkflowRunId) return undefined;
+  return extractWorkflowRunOutput(task.lastWorkflowRunId);
+}
+
+export { parseRoutineInboxOutput };
+
+export function resolveRoutineInboxPolicy(
+  task: ScheduledTask
+): ScheduledTaskInboxPolicy {
+  if (
+    task.payload?.reportToInbox === "always" ||
+    task.payload?.reportToInbox === "on_attention_or_failure" ||
+    task.payload?.reportToInbox === "never"
+  ) {
+    return task.payload.reportToInbox;
+  }
+  return task.agentId === BUTLERBUDDY_AGENT_ID ? "always" : "never";
 }
 
 export function deleteScheduledTask(
@@ -1063,6 +1106,8 @@ async function executeScheduledTask(
   webContents: WebContents | undefined
 ): Promise<boolean> {
   const id = task.id;
+  const inboxPolicy = resolveRoutineInboxPolicy(task);
+  let activeConversationId: string | undefined;
   runningTaskIds.add(id);
   const startedAt = new Date();
   const taskRunId = randomUUID();
@@ -1114,6 +1159,7 @@ async function executeScheduledTask(
     const conversationId = canContinueConversation
       ? existingConversation!.id
       : randomUUID();
+    activeConversationId = conversationId;
     if (!canContinueConversation) {
       createConversation({
         id: conversationId,
@@ -1158,12 +1204,23 @@ async function executeScheduledTask(
               agentId: task.agentId,
               configOptionOverrides: task.configOptionOverrides,
               mode: "research",
-              prompt: buildScheduledTaskPrompt({
-                title: task.title,
-                prompt: task.prompt,
-                startedAt: startedAt.toISOString(),
-                previousContext: previousRunContext(task)
-              })
+              prompt: (() => {
+                const basePrompt = buildScheduledTaskPrompt({
+                  title: task.title,
+                  prompt: task.prompt,
+                  startedAt: startedAt.toISOString(),
+                  previousContext: previousRunContext(task)
+                });
+                const memoryPrefix =
+                  task.agentId === BUTLERBUDDY_AGENT_ID
+                    ? formatButlerMemoryPromptPrefix()
+                    : "";
+                const attentionInstruction =
+                  inboxPolicy === "on_attention_or_failure"
+                    ? `\n\n[Routine Inbox Policy]\nOnly escalate to the user's Butler Inbox when attention or approval is needed. If everything inspected is healthy and requires no user action, end your final response with ${ROUTINE_INBOX_NO_ACTION_TAG}. If a high-stakes action requires user sign-off, include ${ROUTINE_INBOX_APPROVAL_TAG} and clearly state the proposed decision.`
+                    : "";
+                return `${memoryPrefix}${basePrompt}${attentionInstruction}`;
+              })()
             }
           ]
         }
@@ -1206,6 +1263,37 @@ async function executeScheduledTask(
       )
       .run(new Date().toISOString(), taskRunId);
     if (completed) notifyChanged(completed);
+    if (inboxPolicy !== "never") {
+      const rawOutput =
+        extractWorkflowRunOutput(created.run.id) ?? run.summary ?? "";
+      const parsedOutput = parseRoutineInboxOutput(rawOutput, task.title);
+      if (!(inboxPolicy === "on_attention_or_failure" && parsedOutput.noActionNeeded)) {
+        try {
+          createButlerInboxItem({
+            kind: parsedOutput.needsApproval ? "approval" : "report",
+            title: task.title,
+            summary: parsedOutput.summary,
+            ...(parsedOutput.detail ? { detail: parsedOutput.detail } : {}),
+            sourceKind: "scheduled_task",
+            sourceTaskId: task.id,
+            conversationId,
+            proposedAction: parsedOutput.needsApproval
+              ? {
+                  type: "run_prompt",
+                  prompt:
+                    "Approved. Please proceed with the proposed action you outlined above.",
+                  conversationId
+                }
+              : {
+                  type: "open_conversation",
+                  conversationId
+                }
+          });
+        } catch {
+          // Best-effort inbox notification must not fail the completed task.
+        }
+      }
+    }
     return true;
   } catch (error) {
     const failed = updateRunState(id, {
@@ -1220,6 +1308,26 @@ async function executeScheduledTask(
       )
       .run(new Date().toISOString(), (error as Error).message, taskRunId);
     if (failed) notifyChanged(failed);
+    if (inboxPolicy !== "never") {
+      try {
+        createButlerInboxItem({
+          kind: "alert",
+          title: task.title,
+          summary: (error as Error).message || "Scheduled routine failed",
+          sourceKind: "scheduled_task",
+          sourceTaskId: task.id,
+          ...(activeConversationId || failed?.lastConversationId
+            ? { conversationId: activeConversationId ?? failed?.lastConversationId }
+            : {}),
+          proposedAction: {
+            type: "run_scheduled_task",
+            taskId: task.id
+          }
+        });
+      } catch {
+        // Best-effort inbox alert.
+      }
+    }
     return false;
   } finally {
     runningTaskIds.delete(id);

@@ -1,7 +1,11 @@
 import { getAdapterDefinition, cliAdapterDefinitions } from "./adapters.js";
 import { builtinCliMembers, type CLIMember } from "./cliMemberBuiltins.js";
 import { listOverrides } from "./store.js";
-import { mergeRequiredSkillIds } from "./agentProfiles.js";
+import {
+  BUTLERBUDDY_AGENT_ID,
+  mergeRequiredSkillIds
+} from "./agentProfiles.js";
+import { listButlerLearnedSkillIds } from "./butlerStore.js";
 import { getSetting } from "./settings.js";
 import { listRuntimes } from "./check.js";
 
@@ -55,6 +59,12 @@ export function listCliMembers(): CLIMember[] {
       ...(adapterOverride?.env ?? {}),
       ...(member.cli.env ?? {})
     };
+    const learnedSkillIds =
+      member.id === BUTLERBUDDY_AGENT_ID ? listButlerLearnedSkillIds() : [];
+    const baseSkillIds = [
+      ...(adapterOverride?.skillIds ?? member.cli.skillIds ?? []),
+      ...learnedSkillIds
+    ];
     return {
       ...member,
       runtimeKey: adapter,
@@ -65,10 +75,7 @@ export function listCliMembers(): CLIMember[] {
         binary: member.cli.binary ?? adapterOverride?.binary,
         ...(extraArgs.length > 0 ? { extraArgs } : {}),
         ...(Object.keys(env).length > 0 ? { env } : {}),
-        skillIds: mergeRequiredSkillIds(
-          member.id,
-          adapterOverride?.skillIds ?? member.cli.skillIds
-        )
+        skillIds: mergeRequiredSkillIds(member.id, baseSkillIds)
       }
     };
   });

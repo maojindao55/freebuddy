@@ -1737,3 +1737,28 @@ func TestAttachmentProtocolSupport(t *testing.T) {
 		}
 	}
 }
+
+func TestButlerProtocolSupport(t *testing.T) {
+	validFrames := []string{
+		`{"v":1,"type":"event","id":"msg_ev_butler_1","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"butler.updated","data":{"scope":"inbox","inboxSummary":{"pendingCount":2,"unreadCount":1,"latestPendingTitle":"审批 PR"},"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_butler_2","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":2,"payload":{"name":"butler.updated","data":{"scope":"dispatch","inboxSummary":{"pendingCount":0,"unreadCount":0},"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_butler_mark_all","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"butler.inbox.resolve","params":{"action":"mark_all_read"}}}`,
+	}
+	for _, raw := range validFrames {
+		if _, err := DecodeEnvelope([]byte(raw)); err != nil {
+			t.Fatalf("expected valid butler frame, got error: %v\nframe: %s", err, raw)
+		}
+	}
+
+	invalidFrames := []string{
+		`{"v":1,"type":"event","id":"msg_ev_butler_bad_scope","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"butler.updated","data":{"scope":"other","inboxSummary":{"pendingCount":0,"unreadCount":0},"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_butler_extra","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"butler.updated","data":{"scope":"inbox","inboxSummary":{"pendingCount":0,"unreadCount":0,"extra":1},"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_butler_neg","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"butler.updated","data":{"scope":"inbox","inboxSummary":{"pendingCount":-1,"unreadCount":0},"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_butler_missing_id","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"butler.inbox.resolve","params":{"action":"approve"}}}`,
+	}
+	for _, raw := range invalidFrames {
+		if _, err := DecodeEnvelope([]byte(raw)); err == nil {
+			t.Fatalf("expected invalid butler frame to fail: %s", raw)
+		}
+	}
+}

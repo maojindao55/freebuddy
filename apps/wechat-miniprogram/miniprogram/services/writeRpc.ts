@@ -13,6 +13,10 @@
 import {
   getMethodSpec,
   MAX_MESSAGE_ATTACHMENTS,
+  type RemoteButlerInboxResolveAction,
+  type RemoteButlerMemoryCategory,
+  type RemoteButlerProactiveReplyMode,
+  type RemoteButlerWorktreeStatus,
   type RemoteId,
   type RemoteMethodParamsMap,
   type RemoteMethodResultMap,
@@ -20,7 +24,13 @@ import {
 } from "../protocol/remote.generated";
 import type { WechatApi } from "../platform/wechatApi";
 import type { RpcClient, RpcFailure, RpcResult } from "./rpcClient";
-import { pickConversationModel } from "../stores/entityFields";
+import {
+  pickButlerDispatchedTask,
+  pickButlerInboxItem,
+  pickButlerMemoryItem,
+  pickButlerProactiveSettings,
+  pickConversationModel
+} from "../stores/entityFields";
 
 export const CREATE_WRITE_METHOD = "conversation.create" as const;
 export const SET_MODEL_WRITE_METHOD = "conversation.setModel" as const;
@@ -30,6 +40,14 @@ export const STOP_WRITE_METHOD = "run.stop" as const;
 export const PERMISSION_WRITE_METHOD = "permission.respond" as const;
 export const AUTHENTICATION_WRITE_METHOD = "authentication.respond" as const;
 export const GENERATE_BRIEF_WRITE_METHOD = "brief.generate" as const;
+export const BUTLER_SESSION_ENSURE_WRITE_METHOD = "butler.session.ensure" as const;
+export const BUTLER_INBOX_RESOLVE_WRITE_METHOD = "butler.inbox.resolve" as const;
+export const BUTLER_DISPATCH_CANCEL_WRITE_METHOD = "butler.dispatch.cancel" as const;
+export const BUTLER_WORKTREE_APPLY_WRITE_METHOD = "butler.worktree.apply" as const;
+export const BUTLER_WORKTREE_CLEANUP_WRITE_METHOD = "butler.worktree.cleanup" as const;
+export const BUTLER_MEMORY_UPSERT_WRITE_METHOD = "butler.memory.upsert" as const;
+export const BUTLER_MEMORY_DELETE_WRITE_METHOD = "butler.memory.delete" as const;
+export const BUTLER_SETTINGS_SET_WRITE_METHOD = "butler.settings.set" as const;
 export const SEND_WRITE_ALLOWLIST = [SEND_WRITE_METHOD] as const;
 export const CONVERSATION_WRITE_ALLOWLIST = [
   CREATE_WRITE_METHOD,
@@ -39,7 +57,15 @@ export const CONVERSATION_WRITE_ALLOWLIST = [
   STOP_WRITE_METHOD,
   PERMISSION_WRITE_METHOD,
   AUTHENTICATION_WRITE_METHOD,
-  GENERATE_BRIEF_WRITE_METHOD
+  GENERATE_BRIEF_WRITE_METHOD,
+  BUTLER_SESSION_ENSURE_WRITE_METHOD,
+  BUTLER_INBOX_RESOLVE_WRITE_METHOD,
+  BUTLER_DISPATCH_CANCEL_WRITE_METHOD,
+  BUTLER_WORKTREE_APPLY_WRITE_METHOD,
+  BUTLER_WORKTREE_CLEANUP_WRITE_METHOD,
+  BUTLER_MEMORY_UPSERT_WRITE_METHOD,
+  BUTLER_MEMORY_DELETE_WRITE_METHOD,
+  BUTLER_SETTINGS_SET_WRITE_METHOD
 ] as const;
 
 /** 16 bytes = 128 bits, base64url-encoded without padding => 22 URL-safe characters. */
@@ -185,6 +211,75 @@ export interface BriefGenerateRequest {
 
 export type BriefGenerateAck = RemoteMethodResultMap[typeof GENERATE_BRIEF_WRITE_METHOD];
 
+export interface ButlerSessionEnsureRequest {
+  readonly botId?: RemoteId;
+  readonly createNew?: boolean;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerSessionEnsureAck = RemoteMethodResultMap[typeof BUTLER_SESSION_ENSURE_WRITE_METHOD];
+
+export interface ButlerInboxResolveRequest {
+  readonly id?: RemoteId;
+  readonly action: RemoteButlerInboxResolveAction;
+  readonly executeAction?: boolean;
+  readonly note?: string;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerInboxResolveAck = RemoteMethodResultMap[typeof BUTLER_INBOX_RESOLVE_WRITE_METHOD];
+
+export interface ButlerDispatchCancelRequest {
+  readonly dispatchId: RemoteId;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerDispatchCancelAck = RemoteMethodResultMap[typeof BUTLER_DISPATCH_CANCEL_WRITE_METHOD];
+
+export interface ButlerWorktreeApplyRequest {
+  readonly dispatchId: RemoteId;
+  readonly cleanup?: boolean;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerWorktreeApplyAck = RemoteMethodResultMap[typeof BUTLER_WORKTREE_APPLY_WRITE_METHOD];
+
+export interface ButlerWorktreeCleanupRequest {
+  readonly dispatchId: RemoteId;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerWorktreeCleanupAck = RemoteMethodResultMap[typeof BUTLER_WORKTREE_CLEANUP_WRITE_METHOD];
+
+export interface ButlerMemoryUpsertRequest {
+  readonly id?: RemoteId;
+  readonly category?: RemoteButlerMemoryCategory;
+  readonly title: string;
+  readonly content: string;
+  readonly pinned?: boolean;
+  readonly enabled?: boolean;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerMemoryUpsertAck = RemoteMethodResultMap[typeof BUTLER_MEMORY_UPSERT_WRITE_METHOD];
+
+export interface ButlerMemoryDeleteRequest {
+  readonly id: RemoteId;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerMemoryDeleteAck = RemoteMethodResultMap[typeof BUTLER_MEMORY_DELETE_WRITE_METHOD];
+
+export interface ButlerSettingsSetRequest {
+  readonly replyMode?: RemoteButlerProactiveReplyMode;
+  readonly quietHoursEnabled?: boolean;
+  readonly quietHoursStart?: string;
+  readonly quietHoursEnd?: string;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ButlerSettingsSetAck = RemoteMethodResultMap[typeof BUTLER_SETTINGS_SET_WRITE_METHOD];
+
 export interface WriteRpcApi {
   createConversation(request: ConversationCreateRequest, retryReceipt?: WriteActionReceipt): Promise<WriteActionOutcome<ConversationCreateAck>>;
   setConversationModel(request: RemoteMethodParamsMap["conversation.setModel"]): Promise<WriteActionOutcome<RemoteMethodResultMap["conversation.setModel"]>>;
@@ -194,6 +289,14 @@ export interface WriteRpcApi {
   respondPermission(request: DecisionRespondRequest): Promise<WriteActionOutcome<DecisionRespondAck>>;
   respondAuthentication(request: DecisionRespondRequest): Promise<WriteActionOutcome<DecisionRespondAck>>;
   generateDailyBrief(request: BriefGenerateRequest): Promise<WriteActionOutcome<BriefGenerateAck>>;
+  ensureButlerSession(request?: ButlerSessionEnsureRequest): Promise<WriteActionOutcome<ButlerSessionEnsureAck>>;
+  resolveButlerInbox(request: ButlerInboxResolveRequest): Promise<WriteActionOutcome<ButlerInboxResolveAck>>;
+  cancelButlerDispatch(request: ButlerDispatchCancelRequest): Promise<WriteActionOutcome<ButlerDispatchCancelAck>>;
+  applyButlerWorktree(request: ButlerWorktreeApplyRequest): Promise<WriteActionOutcome<ButlerWorktreeApplyAck>>;
+  cleanupButlerWorktree(request: ButlerWorktreeCleanupRequest): Promise<WriteActionOutcome<ButlerWorktreeCleanupAck>>;
+  upsertButlerMemory(request: ButlerMemoryUpsertRequest): Promise<WriteActionOutcome<ButlerMemoryUpsertAck>>;
+  deleteButlerMemory(request: ButlerMemoryDeleteRequest): Promise<WriteActionOutcome<ButlerMemoryDeleteAck>>;
+  setButlerSettings(request: ButlerSettingsSetRequest): Promise<WriteActionOutcome<ButlerSettingsSetAck>>;
 }
 
 export interface WriteRpcApiOptions {
@@ -508,6 +611,284 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
             localDate: candidate.localDate,
             status: candidate.status
           };
+        },
+        request.retryReceipt
+      );
+    },
+
+    ensureButlerSession(request = {}) {
+      if (request === null || typeof request !== "object") {
+        return Promise.resolve(refused("invalid_request", "管家会话参数无效"));
+      }
+      if (request.botId !== undefined && !isValidRemoteId(request.botId)) {
+        return Promise.resolve(refused("invalid_request", "管家 ID 无效"));
+      }
+      return executeWrite(
+        BUTLER_SESSION_ENSURE_WRITE_METHOD,
+        {
+          ...(request.botId !== undefined ? { botId: request.botId } : {}),
+          ...(request.createNew === true ? { createNew: true } : {})
+        },
+        "当前连接无法打开管家对话",
+        (raw): ButlerSessionEnsureAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerSessionEnsureAck>;
+          if (
+            !isValidRemoteId(candidate.conversationId) ||
+            typeof candidate.title !== "string" ||
+            typeof candidate.created !== "boolean" ||
+            !isValidRemoteId(candidate.agentId)
+          ) {
+            return null;
+          }
+          return {
+            conversationId: candidate.conversationId,
+            title: Array.from(candidate.title.trim()).slice(0, MAX_CONVERSATION_TITLE_CHARS).join("") || "ButlerBuddy",
+            created: candidate.created,
+            agentId: candidate.agentId
+          };
+        },
+        request.retryReceipt
+      );
+    },
+
+    resolveButlerInbox(request) {
+      if (request === null || typeof request !== "object") {
+        return Promise.resolve(refused("invalid_request", "收件箱参数无效"));
+      }
+      const action = request.action;
+      if (action !== "approve" && action !== "dismiss" && action !== "mark_read" && action !== "mark_all_read") {
+        return Promise.resolve(refused("invalid_request", "不支持的收件箱操作"));
+      }
+      if (action !== "mark_all_read" && !isValidRemoteId(request.id)) {
+        return Promise.resolve(refused("invalid_request", "事项 ID 无效"));
+      }
+      if (request.id !== undefined && !isValidRemoteId(request.id)) {
+        return Promise.resolve(refused("invalid_request", "事项 ID 无效"));
+      }
+      const trimmedNote = typeof request.note === "string"
+        ? Array.from(request.note.trim()).slice(0, 400).join("")
+        : undefined;
+      return executeWrite(
+        BUTLER_INBOX_RESOLVE_WRITE_METHOD,
+        {
+          action,
+          ...(request.id !== undefined ? { id: request.id } : {}),
+          ...(typeof request.executeAction === "boolean" ? { executeAction: request.executeAction } : {}),
+          ...(trimmedNote ? { note: trimmedNote } : {})
+        },
+        "当前连接无法处理管家收件箱",
+        (raw): ButlerInboxResolveAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerInboxResolveAck>;
+          if (!("item" in candidate)) return null;
+          const item = candidate.item === null ? null : pickButlerInboxItem(candidate.item);
+          if (candidate.item !== null && item === null) return null;
+          return {
+            item,
+            ...(typeof candidate.markedCount === "number" && Number.isSafeInteger(candidate.markedCount) && candidate.markedCount >= 0
+              ? { markedCount: candidate.markedCount }
+              : {}),
+            ...(typeof candidate.executed === "boolean" ? { executed: candidate.executed } : {}),
+            ...(typeof candidate.executionMessage === "string"
+              ? { executionMessage: Array.from(candidate.executionMessage).slice(0, 400).join("") }
+              : {}),
+            ...(isValidRemoteId(candidate.targetConversationId) ? { targetConversationId: candidate.targetConversationId } : {})
+          };
+        },
+        request.retryReceipt
+      );
+    },
+
+    cancelButlerDispatch(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.dispatchId)) {
+        return Promise.resolve(refused("invalid_request", "派单 ID 无效"));
+      }
+      return executeWrite(
+        BUTLER_DISPATCH_CANCEL_WRITE_METHOD,
+        { dispatchId: request.dispatchId },
+        "当前连接无法取消后台任务",
+        (raw): ButlerDispatchCancelAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerDispatchCancelAck>;
+          if (typeof candidate.ok !== "boolean" || typeof candidate.message !== "string") return null;
+          const dispatch = candidate.dispatch === undefined ? undefined : pickButlerDispatchedTask(candidate.dispatch);
+          if (candidate.dispatch !== undefined && dispatch === null) return null;
+          return {
+            ok: candidate.ok,
+            ...(dispatch ? { dispatch } : {}),
+            message: Array.from(candidate.message).slice(0, 400).join("")
+          };
+        },
+        request.retryReceipt
+      );
+    },
+
+    applyButlerWorktree(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.dispatchId)) {
+        return Promise.resolve(refused("invalid_request", "派单 ID 无效"));
+      }
+      return executeWrite(
+        BUTLER_WORKTREE_APPLY_WRITE_METHOD,
+        {
+          dispatchId: request.dispatchId,
+          ...(typeof request.cleanup === "boolean" ? { cleanup: request.cleanup } : {})
+        },
+        "当前连接无法应用 Worktree 改动",
+        (raw): ButlerWorktreeApplyAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerWorktreeApplyAck>;
+          const status = candidate.worktreeStatus;
+          if (
+            typeof candidate.ok !== "boolean" ||
+            candidate.dispatchId !== request.dispatchId ||
+            !Array.isArray(candidate.appliedFiles) ||
+            typeof candidate.cleanedUp !== "boolean" ||
+            (status !== "active" && status !== "applied" && status !== "cleaned") ||
+            typeof candidate.message !== "string"
+          ) {
+            return null;
+          }
+          const appliedFiles = candidate.appliedFiles
+            .slice(0, 200)
+            .filter((entry): entry is string => typeof entry === "string" && entry.length > 0 && entry.length <= 320);
+          return {
+            ok: candidate.ok,
+            dispatchId: candidate.dispatchId,
+            appliedFiles,
+            cleanedUp: candidate.cleanedUp,
+            worktreeStatus: status as RemoteButlerWorktreeStatus,
+            message: Array.from(candidate.message).slice(0, 400).join("")
+          };
+        },
+        request.retryReceipt
+      );
+    },
+
+    cleanupButlerWorktree(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.dispatchId)) {
+        return Promise.resolve(refused("invalid_request", "派单 ID 无效"));
+      }
+      return executeWrite(
+        BUTLER_WORKTREE_CLEANUP_WRITE_METHOD,
+        { dispatchId: request.dispatchId },
+        "当前连接无法清理 Worktree",
+        (raw): ButlerWorktreeCleanupAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerWorktreeCleanupAck>;
+          const status = candidate.worktreeStatus;
+          if (
+            typeof candidate.ok !== "boolean" ||
+            candidate.dispatchId !== request.dispatchId ||
+            typeof candidate.removed !== "boolean" ||
+            (status !== "active" && status !== "applied" && status !== "cleaned")
+          ) {
+            return null;
+          }
+          return {
+            ok: candidate.ok,
+            dispatchId: candidate.dispatchId,
+            removed: candidate.removed,
+            worktreeStatus: status as RemoteButlerWorktreeStatus
+          };
+        },
+        request.retryReceipt
+      );
+    },
+
+    upsertButlerMemory(request) {
+      if (request === null || typeof request !== "object") {
+        return Promise.resolve(refused("invalid_request", "记忆参数无效"));
+      }
+      if (request.id !== undefined && !isValidRemoteId(request.id)) {
+        return Promise.resolve(refused("invalid_request", "记忆 ID 无效"));
+      }
+      if (
+        request.category !== undefined &&
+        request.category !== "preference" &&
+        request.category !== "project" &&
+        request.category !== "workflow" &&
+        request.category !== "fact"
+      ) {
+        return Promise.resolve(refused("invalid_request", "记忆分类无效"));
+      }
+      const title = typeof request.title === "string" ? Array.from(request.title.trim()).slice(0, 160).join("") : "";
+      const content = typeof request.content === "string" ? Array.from(request.content.trim()).slice(0, 4000).join("") : "";
+      if (!title || !content) {
+        return Promise.resolve(refused("invalid_request", "记忆标题和内容不能为空"));
+      }
+      return executeWrite(
+        BUTLER_MEMORY_UPSERT_WRITE_METHOD,
+        {
+          ...(request.id !== undefined ? { id: request.id } : {}),
+          ...(request.category !== undefined ? { category: request.category } : {}),
+          title,
+          content,
+          ...(typeof request.pinned === "boolean" ? { pinned: request.pinned } : {}),
+          ...(typeof request.enabled === "boolean" ? { enabled: request.enabled } : {})
+        },
+        "当前连接无法保存管家记忆",
+        (raw): ButlerMemoryUpsertAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerMemoryUpsertAck>;
+          const item = pickButlerMemoryItem(candidate.item);
+          return item ? { item } : null;
+        },
+        request.retryReceipt
+      );
+    },
+
+    deleteButlerMemory(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.id)) {
+        return Promise.resolve(refused("invalid_request", "记忆 ID 无效"));
+      }
+      return executeWrite(
+        BUTLER_MEMORY_DELETE_WRITE_METHOD,
+        { id: request.id },
+        "当前连接无法删除管家记忆",
+        (raw): ButlerMemoryDeleteAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerMemoryDeleteAck>;
+          if (candidate.id !== request.id || typeof candidate.deleted !== "boolean") return null;
+          return { id: candidate.id, deleted: candidate.deleted };
+        },
+        request.retryReceipt
+      );
+    },
+
+    setButlerSettings(request) {
+      if (request === null || typeof request !== "object") {
+        return Promise.resolve(refused("invalid_request", "管家设置参数无效"));
+      }
+      const hhmm = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+      if (
+        request.replyMode !== undefined &&
+        request.replyMode !== "all" &&
+        request.replyMode !== "attention_only" &&
+        request.replyMode !== "off"
+      ) {
+        return Promise.resolve(refused("invalid_request", "主动汇报模式无效"));
+      }
+      if (request.quietHoursStart !== undefined && !hhmm.test(request.quietHoursStart)) {
+        return Promise.resolve(refused("invalid_request", "免打扰开始时间格式应为 HH:MM"));
+      }
+      if (request.quietHoursEnd !== undefined && !hhmm.test(request.quietHoursEnd)) {
+        return Promise.resolve(refused("invalid_request", "免打扰结束时间格式应为 HH:MM"));
+      }
+      return executeWrite(
+        BUTLER_SETTINGS_SET_WRITE_METHOD,
+        {
+          ...(request.replyMode !== undefined ? { replyMode: request.replyMode } : {}),
+          ...(typeof request.quietHoursEnabled === "boolean" ? { quietHoursEnabled: request.quietHoursEnabled } : {}),
+          ...(request.quietHoursStart !== undefined ? { quietHoursStart: request.quietHoursStart } : {}),
+          ...(request.quietHoursEnd !== undefined ? { quietHoursEnd: request.quietHoursEnd } : {})
+        },
+        "当前连接无法更新管家设置",
+        (raw): ButlerSettingsSetAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ButlerSettingsSetAck>;
+          const settings = pickButlerProactiveSettings(candidate.settings);
+          return settings ? { settings } : null;
         },
         request.retryReceipt
       );

@@ -188,6 +188,42 @@
     </view>
   </block>
 
+  <view class="card home-info home-butler" wx:if="{{butler.visible}}">
+    <view
+      class="butler-card"
+      hover-class="row--hover"
+      role="button"
+      bindtap="onOpenButler"
+    >
+      <view class="butler-card__head">
+        <view class="butler-card__identity">
+          <image class="butler-card__avatar" src="{{butler.agentIconSrc}}" mode="aspectFit" webp="{{true}}" />
+          <view class="butler-card__titles">
+            <view class="butler-card__title-row">
+              <text class="home-info__title">{{butler.agentName}}</text>
+              <view class="badge badge--warn" wx:if="{{butler.pendingCount}}">{{butler.pendingCount}} 待确认</view>
+              <view class="badge badge--unread" wx:elif="{{butler.unreadCount}}">{{butler.unreadCount}} 未读</view>
+              <view class="badge butler-badge--running" wx:elif="{{butler.runningDispatchCount}}">{{butler.runningDispatchCount}} 运行中</view>
+            </view>
+            <text class="butler-card__status">{{butler.statusText}}</text>
+          </view>
+        </view>
+        <view class="butler-card__actions">
+          <button
+            class="btn btn--primary btn--sm butler-card__chat-btn"
+            wx:if="{{butler.canNewChat}}"
+            disabled="{{butler.chatBusy}}"
+            catchtap="onOpenButlerChat"
+          >{{butler.chatBusy ? '创建中…' : '新对话'}}</button>
+          <view class="icon-chevron icon-chevron--right brief-card__arrow" />
+        </view>
+      </view>
+      <view class="brief-card__skeleton" wx:if="{{butler.loading}}" />
+      <view class="brief-card__headline" wx:elif="{{butler.latestHeadline}}">{{butler.latestHeadline}}</view>
+      <view class="brief-card__cache" wx:if="{{butler.cachedHint}}">{{butler.cachedHint}}</view>
+    </view>
+  </view>
+
   <view class="card home-info" wx:if="{{brief.visible}}">
     <view
       class="brief-card"

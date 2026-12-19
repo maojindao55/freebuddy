@@ -4,6 +4,7 @@
     "pages/pairing/pairing",
     "pages/home/home",
     "pages/brief/brief",
+    "pages/butler/butler",
     "pages/conversations/conversations",
     "pages/settings/settings",
     "pages/computers/computers",

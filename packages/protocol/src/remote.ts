@@ -83,6 +83,11 @@ export const READ_REMOTE_METHODS = [
   "usage.summary",
   "brief.list",
   "brief.get",
+  "butler.overview",
+  "butler.inbox.list",
+  "butler.dispatch.list",
+  "butler.worktree.inspect",
+  "butler.memory.list",
   "attachment.transfer"
 ] as const;
 
@@ -106,7 +111,15 @@ export const WRITE_REMOTE_METHODS = [
   "terminal.resize",
   "terminal.snapshot",
   "terminal.close",
-  "brief.generate"
+  "brief.generate",
+  "butler.session.ensure",
+  "butler.inbox.resolve",
+  "butler.dispatch.cancel",
+  "butler.worktree.apply",
+  "butler.worktree.cleanup",
+  "butler.memory.upsert",
+  "butler.memory.delete",
+  "butler.settings.set"
 ] as const;
 
 export const REMOTE_METHODS = [...READ_REMOTE_METHODS, ...WRITE_REMOTE_METHODS] as const;
@@ -137,7 +150,8 @@ export const REMOTE_EVENT_NAMES = [
   "delegation.updated",
   "terminal.opened",
   "terminal.output",
-  "terminal.closed"
+  "terminal.closed",
+  "butler.updated"
 ] as const;
 
 export type RemoteEventName = (typeof REMOTE_EVENT_NAMES)[number];
@@ -327,6 +341,133 @@ export interface DailyBriefDetail {
   items: DailyBriefItem[];
   metrics: DailyBriefMetrics;
   warning?: DailyBriefWarning;
+  updatedAt: RemoteTimestamp;
+}
+
+export type RemoteButlerInboxKind = "approval" | "report" | "alert";
+export type RemoteButlerInboxStatus = "pending" | "approved" | "dismissed" | "resolved";
+export type RemoteButlerInboxStatusFilter = RemoteButlerInboxStatus | "all";
+export type RemoteButlerInboxResolveAction = "approve" | "dismiss" | "mark_read" | "mark_all_read";
+export type RemoteButlerMemoryCategory = "preference" | "project" | "workflow" | "fact";
+export type RemoteButlerMemorySource = "manual" | "butler_tool" | "auto_digest";
+export type RemoteButlerDispatchMode = "write" | "research";
+export type RemoteButlerDispatchWorkspaceMode = "local" | "worktree";
+export type RemoteButlerDispatchStatus = "running" | "completed" | "failed" | "cancelled";
+export type RemoteButlerDispatchStatusFilter = RemoteButlerDispatchStatus | "all";
+export type RemoteButlerWorktreeStatus = "active" | "applied" | "cleaned";
+export type RemoteButlerInboxPolicy = "always" | "on_attention_or_failure" | "never";
+export type RemoteButlerProactiveReplyMode = "all" | "attention_only" | "off";
+export type RemoteButlerUpdateScope = "inbox" | "dispatch" | "memory" | "settings";
+
+export interface RemoteButlerInboxSummary {
+  pendingCount: number;
+  unreadCount: number;
+  latestPendingTitle?: string;
+}
+
+export interface RemoteButlerInboxProposedAction {
+  type: "run_prompt" | "run_scheduled_task" | "open_conversation";
+  label?: string;
+  conversationId?: RemoteId;
+  taskId?: RemoteId;
+}
+
+export interface RemoteButlerInboxItem {
+  id: RemoteId;
+  kind: RemoteButlerInboxKind;
+  status: RemoteButlerInboxStatus;
+  title: string;
+  summary: string;
+  detail?: string;
+  proposedAction?: RemoteButlerInboxProposedAction;
+  sourceKind: "butler" | "scheduled_task" | "system";
+  sourceTaskId?: RemoteId;
+  conversationId?: RemoteId;
+  replyConversationId?: RemoteId;
+  replyMessageId?: RemoteId;
+  dispatchId?: RemoteId;
+  readAt?: RemoteTimestamp;
+  resolvedAt?: RemoteTimestamp;
+  resolutionNote?: string;
+  createdAt: RemoteTimestamp;
+  updatedAt: RemoteTimestamp;
+}
+
+export interface RemoteButlerDispatchedTask {
+  dispatchId: RemoteId;
+  conversationId: RemoteId;
+  assistantMessageId: RemoteId;
+  title: string;
+  agentId: RemoteId;
+  agentName: string;
+  projectId?: RemoteId;
+  projectName?: string;
+  mode: RemoteButlerDispatchMode;
+  workspaceMode: RemoteButlerDispatchWorkspaceMode;
+  branch?: string;
+  worktreeStatus?: RemoteButlerWorktreeStatus;
+  reportToInbox: RemoteButlerInboxPolicy;
+  replyConversationId?: RemoteId;
+  status: RemoteButlerDispatchStatus;
+  startedAt: RemoteTimestamp;
+  endedAt?: RemoteTimestamp;
+  error?: string;
+  inboxItemId?: RemoteId;
+}
+
+export interface RemoteButlerMemoryItem {
+  id: RemoteId;
+  category: RemoteButlerMemoryCategory;
+  title: string;
+  content: string;
+  source: RemoteButlerMemorySource;
+  sourceConversationId?: RemoteId;
+  pinned: boolean;
+  enabled: boolean;
+  createdAt: RemoteTimestamp;
+  updatedAt: RemoteTimestamp;
+}
+
+export interface RemoteButlerProactiveSettings {
+  replyMode: RemoteButlerProactiveReplyMode;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+}
+
+export interface RemoteButlerWorktreeChangedFile {
+  status: string;
+  path: string;
+}
+
+export interface RemoteButlerWorktreeInspectResult {
+  dispatchId: RemoteId;
+  exists: boolean;
+  worktreeStatus: RemoteButlerWorktreeStatus;
+  committedCount: number;
+  changedFiles: RemoteButlerWorktreeChangedFile[];
+  diffStat: string;
+  diffPreview: string;
+  truncated: boolean;
+  mainRepoClean: boolean;
+}
+
+export interface RemoteButlerOverview {
+  available: boolean;
+  defaultConversationId?: RemoteId;
+  agentId: RemoteId;
+  agentName: string;
+  inboxSummary: RemoteButlerInboxSummary;
+  inboxItems: RemoteButlerInboxItem[];
+  dispatches: RemoteButlerDispatchedTask[];
+  memories: RemoteButlerMemoryItem[];
+  proactiveSettings: RemoteButlerProactiveSettings;
+  updatedAt: RemoteTimestamp;
+}
+
+export interface RemoteButlerUpdatedEvent {
+  scope: RemoteButlerUpdateScope;
+  inboxSummary: RemoteButlerInboxSummary;
   updatedAt: RemoteTimestamp;
 }
 
@@ -548,6 +689,11 @@ export interface RemoteMethodParamsMap {
   "usage.summary": Record<string, never>;
   "brief.list": { limit?: number };
   "brief.get": { localDate?: string };
+  "butler.overview": Record<string, never>;
+  "butler.inbox.list": { status?: RemoteButlerInboxStatusFilter; limit?: number };
+  "butler.dispatch.list": { status?: RemoteButlerDispatchStatusFilter; limit?: number };
+  "butler.worktree.inspect": { dispatchId: RemoteId };
+  "butler.memory.list": { category?: RemoteButlerMemoryCategory; limit?: number };
   "attachment.transfer": AttachmentTransferParams;
   "conversation.create": { projectId: RemoteId; title?: string; agentId?: RemoteId };
   "conversation.setModel": { conversationId: RemoteId; modelId: RemoteId };
@@ -569,6 +715,31 @@ export interface RemoteMethodParamsMap {
   "terminal.snapshot": { terminalId: RemoteId };
   "terminal.close": { terminalId: RemoteId };
   "brief.generate": { localDate: string; force?: boolean };
+  "butler.session.ensure": { botId?: RemoteId; createNew?: boolean };
+  "butler.inbox.resolve": {
+    id?: RemoteId;
+    action: RemoteButlerInboxResolveAction;
+    executeAction?: boolean;
+    note?: string;
+  };
+  "butler.dispatch.cancel": { dispatchId: RemoteId };
+  "butler.worktree.apply": { dispatchId: RemoteId; cleanup?: boolean };
+  "butler.worktree.cleanup": { dispatchId: RemoteId };
+  "butler.memory.upsert": {
+    id?: RemoteId;
+    category?: RemoteButlerMemoryCategory;
+    title: string;
+    content: string;
+    pinned?: boolean;
+    enabled?: boolean;
+  };
+  "butler.memory.delete": { id: RemoteId };
+  "butler.settings.set": {
+    replyMode?: RemoteButlerProactiveReplyMode;
+    quietHoursEnabled?: boolean;
+    quietHoursStart?: string;
+    quietHoursEnd?: string;
+  };
 }
 
 export interface RemoteMethodResultMap {
@@ -590,6 +761,11 @@ export interface RemoteMethodResultMap {
   "usage.summary": UsageSummary;
   "brief.list": { items: DailyBriefListItem[] };
   "brief.get": { brief: DailyBriefDetail | null };
+  "butler.overview": RemoteButlerOverview;
+  "butler.inbox.list": { items: RemoteButlerInboxItem[]; summary: RemoteButlerInboxSummary };
+  "butler.dispatch.list": { items: RemoteButlerDispatchedTask[] };
+  "butler.worktree.inspect": RemoteButlerWorktreeInspectResult;
+  "butler.memory.list": { items: RemoteButlerMemoryItem[] };
   "attachment.transfer": AttachmentTransferResult;
   "conversation.create": {
     conversationId: RemoteId;
@@ -638,6 +814,41 @@ export interface RemoteMethodResultMap {
   };
   "terminal.close": { terminalId: RemoteId; closed: true };
   "brief.generate": { localDate: string; status: DailyBriefGenerateStatus };
+  "butler.session.ensure": {
+    conversationId: RemoteId;
+    title: string;
+    created: boolean;
+    agentId: RemoteId;
+  };
+  "butler.inbox.resolve": {
+    item: RemoteButlerInboxItem | null;
+    markedCount?: number;
+    executed?: boolean;
+    executionMessage?: string;
+    targetConversationId?: RemoteId;
+  };
+  "butler.dispatch.cancel": {
+    ok: boolean;
+    dispatch?: RemoteButlerDispatchedTask;
+    message: string;
+  };
+  "butler.worktree.apply": {
+    ok: boolean;
+    dispatchId: RemoteId;
+    appliedFiles: string[];
+    cleanedUp: boolean;
+    worktreeStatus: RemoteButlerWorktreeStatus;
+    message: string;
+  };
+  "butler.worktree.cleanup": {
+    ok: boolean;
+    dispatchId: RemoteId;
+    removed: boolean;
+    worktreeStatus: RemoteButlerWorktreeStatus;
+  };
+  "butler.memory.upsert": { item: RemoteButlerMemoryItem };
+  "butler.memory.delete": { id: RemoteId; deleted: boolean };
+  "butler.settings.set": { settings: RemoteButlerProactiveSettings };
 }
 
 export interface RemoteMethodSpec<M extends RemoteMethod = RemoteMethod> {
@@ -669,6 +880,11 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "usage.summary": [],
   "brief.list": [],
   "brief.get": [],
+  "butler.overview": [],
+  "butler.inbox.list": [],
+  "butler.dispatch.list": [],
+  "butler.worktree.inspect": [],
+  "butler.memory.list": [],
   "attachment.transfer": [],
   "conversation.create": ["conversation.created"],
   "conversation.setModel": ["conversation.updated"],
@@ -695,7 +911,15 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "terminal.resize": [],
   "terminal.snapshot": [],
   "terminal.close": ["terminal.closed"],
-  "brief.generate": []
+  "brief.generate": [],
+  "butler.session.ensure": ["conversation.created"],
+  "butler.inbox.resolve": ["butler.updated"],
+  "butler.dispatch.cancel": ["butler.updated"],
+  "butler.worktree.apply": ["butler.updated"],
+  "butler.worktree.cleanup": ["butler.updated"],
+  "butler.memory.upsert": ["butler.updated"],
+  "butler.memory.delete": ["butler.updated"],
+  "butler.settings.set": ["butler.updated"]
 };
 
 export const REMOTE_METHOD_SPECS: { [K in RemoteMethod]: RemoteMethodSpec<K> } =
@@ -842,6 +1066,7 @@ export type RemoteEventDataMap = {
     truncated?: boolean;
   };
   "terminal.closed": { terminalId: RemoteId };
+  "butler.updated": RemoteButlerUpdatedEvent;
 };
 
 export interface EventFrame<N extends RemoteEventName = RemoteEventName> extends EnvelopeBase {

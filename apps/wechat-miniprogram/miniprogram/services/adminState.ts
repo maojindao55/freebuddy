@@ -46,6 +46,7 @@ import type {
   HostStatus,
   MessageSummary,
   ProjectSummary,
+  RemoteButlerUpdatedEvent,
   RemoteErrorCode,
   RemoteId,
   SnapshotFrame,
@@ -83,6 +84,8 @@ export interface AdminStateOptions {
   readonly nowMs: () => number;
   readonly onSnapshotError?: (code: RemoteErrorCode) => void;
   readonly onSnapshotAccepted?: (hostId: string) => void;
+  readonly onButlerUpdated?: (event: RemoteButlerUpdatedEvent) => void;
+  readonly shouldSuppressRunUnread?: (runId: RemoteId, conversationId: RemoteId) => boolean;
 }
 
 export interface AdminState {
@@ -117,7 +120,12 @@ function isSeq(value: unknown): value is number {
 
 export function createAdminState(options: AdminStateOptions): AdminState {
   const { stores, resume, reads } = options;
-  const applier = createRemoteStateApplier({ stores, nowMs: options.nowMs });
+  const applier = createRemoteStateApplier({
+    stores,
+    nowMs: options.nowMs,
+    onButlerUpdated: options.onButlerUpdated,
+    shouldSuppressRunUnread: options.shouldSuppressRunUnread
+  });
 
   let snapshotInFlight: Promise<boolean> | null = null;
   /**

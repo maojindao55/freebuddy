@@ -354,8 +354,9 @@ export class SnapshotService {
       }
     }
     const unreadConversations = Object.fromEntries(
-      pagedEntries.flatMap(({ summary }) => {
+      pagedEntries.flatMap(({ raw, summary }) => {
         if (!ID.test(summary.conversationId)) return [];
+        if (raw.metadata?.butlerSilentUnread === true) return [];
         const info = rawUnread.get(summary.conversationId);
         return info ? [[summary.conversationId, info] as const] : [];
       })

@@ -1,5 +1,6 @@
 import { backfillMissingOwners } from "./conversations.js";
 import { backfillScheduledTaskOwners } from "./scheduledTasks.js";
+import { backfillButlerDataOwners } from "./butlerStore.js";
 import { migrateGlobalRootsToOwner } from "./users.js";
 
 // Rows created before per-user ownership existed have no owner_id, which would
@@ -8,5 +9,6 @@ import { migrateGlobalRootsToOwner } from "./users.js";
 export function applyOwnerBackfill(ownerId: string): void {
   backfillMissingOwners(ownerId);
   backfillScheduledTaskOwners(ownerId);
+  backfillButlerDataOwners(ownerId);
   migrateGlobalRootsToOwner(ownerId);
 }

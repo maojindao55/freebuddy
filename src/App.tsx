@@ -271,10 +271,10 @@ function App() {
 
   useEffect(() => {
     const off = window.freebuddy?.cli?.onConversationsChanged?.(() => {
-      void refreshConversationList();
+      void Promise.all([refreshConversationList(), refreshProjects()]);
     });
     return () => off?.();
-  }, [refreshConversationList]);
+  }, [refreshConversationList, refreshProjects]);
 
   useEffect(() => {
     const off = window.freebuddy?.skills?.onChanged?.(() => {
@@ -284,10 +284,12 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const off = window.freebuddy?.cli?.onMessagesChanged?.((conversationId) => {
+    const off = window.freebuddy?.cli?.onMessagesChanged?.((conversationId, options) => {
       const state = useConversationStore.getState();
       if (conversationId !== state.activeId || !isConversationReadingVisible() || isAppInBackground()) {
-        state.markConversationUnread(conversationId);
+        if (!options?.silent) {
+          state.markConversationUnread(conversationId);
+        }
         void state.refreshList();
         if (conversationId !== state.activeId || !isConversationReadingVisible()) return;
       }

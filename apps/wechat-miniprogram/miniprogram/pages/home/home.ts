@@ -5,6 +5,7 @@ import { createHomeController, pickHomeRenderData, type HomeController, type Hom
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 import { EMPTY_USAGE_CARD } from "../../services/usageView";
 import { EMPTY_HOME_BRIEF_CARD } from "../../services/briefView";
+import { EMPTY_HOME_BUTLER_CARD } from "../../services/butlerView";
 
 function readHeaderInsets() {
   const window = wx.getWindowInfo?.() ?? wx.getSystemInfoSync();
@@ -73,7 +74,8 @@ Page({
     showInstallGuide: false,
     hostStatusError: null,
     usage: EMPTY_USAGE_CARD,
-    brief: EMPTY_HOME_BRIEF_CARD
+    brief: EMPTY_HOME_BRIEF_CARD,
+    butler: EMPTY_HOME_BUTLER_CARD
   } as PageData,
 
   controller: null as HomeController | null,
@@ -95,6 +97,7 @@ Page({
       preloadConversations: true,
       loadUsage: true,
       loadBrief: true,
+      loadButler: true,
       setData: (data) => this.setData(pickHomeRenderData(data))
     });
   },
@@ -224,6 +227,14 @@ Page({
 
   onOpenBrief(event: DatasetEventLike) {
     this.controller?.openBrief(event?.currentTarget?.dataset?.date);
+  },
+
+  onOpenButler(event: DatasetEventLike) {
+    this.controller?.openButler(event?.currentTarget?.dataset?.tab);
+  },
+
+  onOpenButlerChat() {
+    this.controller?.openButlerChat();
   },
 
   onExitDemo(_event: DatasetEventLike) {

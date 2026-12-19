@@ -18,6 +18,8 @@ import type { PairingOutcome } from "../../services/pairingClient";
 import {
   ROUTES,
   buildConversationListView,
+  butlerRoute,
+  chatRoute,
   type ConversationListView
 } from "../../services/pageViews";
 import { pickAgent, pickProject } from "../../stores/entityFields";
@@ -31,8 +33,11 @@ type Choice = { id: RemoteId; name: string };
 type ChoiceList = { items: Choice[]; cursor: string | null; loading: boolean; error: boolean };
 type ChoiceKind = "projects" | "agents";
 
+type CreateMode = "project" | "butler";
+
 interface CreateForm {
   hostId: RemoteId;
+  mode: CreateMode;
   presetProjectId: RemoteId | null;
   projects: ChoiceList;
   agents: ChoiceList;
@@ -44,8 +49,15 @@ interface CreateForm {
 export interface ConversationsPageData extends ConversationListView {
   readonly hostName: string;
   readonly hostOnline: boolean;
+  readonly showButlerGroup: boolean;
+  readonly canCreateButler: boolean;
+  readonly creatingButlerChat: boolean;
   readonly canOpenCreate: boolean;
-  readonly createForm: (Omit<CreateForm, "hostId" | "presetProjectId"> & { projectNames: string[]; agentNames: string[] }) | null;
+  readonly createForm: (Omit<CreateForm, "hostId" | "presetProjectId"> & {
+    projectNames: string[];
+    agentNames: string[];
+    canChooseButlerMode: boolean;
+  }) | null;
   readonly canSubmitCreate: boolean;
   readonly canConfirmCreate: boolean;
   readonly createPending: boolean;
@@ -69,9 +81,14 @@ export interface ConversationsController {
   loadMore(): void;
   openConversation(conversationId: RemoteId): void;
   openHome(): void;
+  openButlerWorkbench(): void;
+  createButlerChat(): Promise<void>;
+  toggleButlerGroup(): void;
+  toggleShowAllButler(): void;
   openCreate(presetProjectId?: RemoteId): void;
   closeCreate(): void;
   dismissCreateError(): void;
+  selectCreateMode(mode: unknown): void;
   loadChoices(kind: ChoiceKind): void;
   selectChoice(kind: ChoiceKind, value: string): void;
   setCreateTitle(value: string): void;
@@ -110,6 +127,7 @@ export function createConversationsController(
   let unsubscribeMessages: (() => void) | null = null;
   let unsubscribeHost: (() => void) | null = null;
   let unsubscribeCreate: (() => void) | null = null;
+  let unsubscribeButler: (() => void) | null = null;
   let form: CreateForm | null = null;
 
   const expandedProjectIds = new Set<string>();
@@ -117,6 +135,9 @@ export function createConversationsController(
   const expandedFullProjectIds = new Set<string>();
   let showAllProjects = false;
   let showAllRecent = false;
+  let butlerExpandedOverride: boolean | null = null;
+  let showAllButler = false;
+  let butlerCreateInFlight = false;
   let projectCursors: Record<string, string | null> = {};
   const loadingProjectIds = new Set<string>();
   const failedAgentIcons = new Set<string>();
@@ -137,6 +158,9 @@ export function createConversationsController(
     expandedFullProjectIds.clear();
     showAllProjects = false;
     showAllRecent = false;
+    butlerExpandedOverride = null;
+    showAllButler = false;
+    butlerCreateInFlight = false;
     projectCursors = {};
     loadingProjectIds.clear();
     failedAgentIcons.clear();
@@ -145,6 +169,9 @@ export function createConversationsController(
   function build(): ConversationsPageData {
     syncHostScope();
     const hostState = connection.stores.host.getState();
+    const butlerState = connection.butler.getState();
+    const butlerSupported = !butlerState.unsupported &&
+      (butlerState.available || butlerState.updatedAt !== null || butlerState.cachedAtMs !== null);
     const view = buildConversationListView(
       connection.stores.conversations.getState(),
       connection.stores.connection.getState(),
@@ -159,6 +186,10 @@ export function createConversationsController(
         expandedFullProjectIds,
         showAllProjects,
         showAllRecent,
+        butlerSupported,
+        butlerDefaultConversationId: butlerState.defaultConversationId,
+        ...(butlerExpandedOverride !== null ? { butlerExpanded: butlerExpandedOverride } : {}),
+        showAllButler,
         projectCursors,
         loadingProjectIds
       }
@@ -171,22 +202,37 @@ export function createConversationsController(
       .map((name) => previewText(name ?? ""))
       .find((name) => name !== "" && name !== hostId);
     const editable = connection.canWrite() && creation.phase === "idle";
+    const creatingButlerChat = butlerCreateInFlight || butlerState.actions["session:ensure"]?.phase === "in_flight";
+    const canCreateButler = editable && (butlerSupported || view.butlerItems.length > 0) && !creatingButlerChat;
+    const showButlerGroup =
+      !butlerState.unsupported &&
+      (view.butlerItems.length > 0 || (butlerSupported && host?.online === true));
     const createForm = form && form.hostId === hostId ? {
+      mode: form.mode,
       projects: form.projects,
       agents: form.agents,
       projectNames: ["选择项目", ...form.projects.items.map(item => item.name)],
       agentNames: ["选择 Agent", ...form.agents.items.map(item => item.name)],
       projectIndex: form.projectIndex,
       agentIndex: form.agentIndex,
-      title: form.title
+      title: form.title,
+      canChooseButlerMode: form.presetProjectId === null && canCreateButler
     } : null;
+    const canSubmitCreate = createForm !== null && (
+      createForm.mode === "butler"
+        ? canCreateButler
+        : editable && createForm.projectIndex >= 0 && createForm.agentIndex >= 0
+    );
     return {
       ...view,
       hostName: hostName ?? (hostId === null ? "" : "当前电脑"),
       hostOnline: host?.online === true,
+      showButlerGroup,
+      canCreateButler,
+      creatingButlerChat,
       canOpenCreate: editable && createForm === null,
       createForm,
-      canSubmitCreate: editable && !!createForm && createForm.projectIndex >= 0 && createForm.agentIndex >= 0,
+      canSubmitCreate,
       canConfirmCreate: connection.canWrite() && creation.phase === "unknown",
       createPending: creation.phase === "creating",
       createUnknown: creation.phase === "unknown",
@@ -317,6 +363,7 @@ export function createConversationsController(
     if (status === "online" && previous !== "online") {
       void load(true);
       void loadProjects();
+      void connection.butler.refreshOverview();
     }
     render();
   }
@@ -455,10 +502,12 @@ export function createConversationsController(
       unsubscribeMessages = connection.stores.messages.subscribe(render);
       unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
       unsubscribeCreate = connection.creations.subscribe(handleCreationChange);
+      unsubscribeButler = connection.butler.subscribe(render);
       handleCreationChange();
       void load(true);
       void loadProjects();
       void loadComputers();
+      void connection.butler.refreshOverview();
     },
 
     stop() {
@@ -477,6 +526,8 @@ export function createConversationsController(
       unsubscribeHost = null;
       unsubscribeCreate?.();
       unsubscribeCreate = null;
+      unsubscribeButler?.();
+      unsubscribeButler = null;
     },
 
     render,
@@ -484,7 +535,9 @@ export function createConversationsController(
     refresh() {
       projectCursors = {};
       void loadComputers();
-      void Promise.all([load(true), loadProjects()]).then(() => runtime.stopPullDownRefresh());
+      void Promise.all([load(true), loadProjects(), connection.butler.refreshOverview({ force: true })]).then(() =>
+        runtime.stopPullDownRefresh()
+      );
     },
 
     loadMore() {
@@ -501,6 +554,47 @@ export function createConversationsController(
       runtime.switchTab(ROUTES.home);
     },
 
+    openButlerWorkbench() {
+      if (!started) return;
+      const pending = connection.butler.getState().inboxSummary.pendingCount;
+      runtime.navigateTo(butlerRoute(pending > 0 ? "inbox" : "chats"));
+    },
+
+    async createButlerChat() {
+      if (!started || !build().canCreateButler || butlerCreateInFlight) return;
+      butlerCreateInFlight = true;
+      render();
+      try {
+        const outcome = await connection.butler.ensureSession({ createNew: true });
+        if (!started) return;
+        if (!outcome.ok) {
+          runtime.showToast({ title: outcome.message, icon: "none" });
+          return;
+        }
+        if (form?.mode === "butler") {
+          form = null;
+        }
+        butlerExpandedOverride = true;
+        void connection.state.loadConversations(true);
+        connection.markConversationRead(outcome.conversationId);
+        runtime.navigateTo(chatRoute(outcome.conversationId));
+      } finally {
+        butlerCreateInFlight = false;
+        render();
+      }
+    },
+
+    toggleButlerGroup() {
+      const current = build();
+      butlerExpandedOverride = !current.butlerExpanded;
+      render();
+    },
+
+    toggleShowAllButler() {
+      showAllButler = !showAllButler;
+      render();
+    },
+
     openCreate(presetProjectId) {
       syncHostScope();
       const hostId = connection.getHostId();
@@ -510,6 +604,7 @@ export function createConversationsController(
         : null;
       form = {
         hostId,
+        mode: "project",
         presetProjectId: preset,
         projects: emptyChoices(),
         agents: emptyChoices(),
@@ -523,6 +618,15 @@ export function createConversationsController(
       }
       void loadChoices("projects", true);
       void loadChoices("agents", true);
+      render();
+    },
+
+    selectCreateMode(mode) {
+      if (!form || !started) return;
+      if (mode !== "project" && mode !== "butler") return;
+      if (mode === "butler" && (form.presetProjectId !== null || !build().canCreateButler)) return;
+      if (form.mode === mode) return;
+      form.mode = mode;
       render();
     },
 
@@ -568,6 +672,10 @@ export function createConversationsController(
 
     submitCreate() {
       if (!started || !form || !build().canSubmitCreate) return;
+      if (form.mode === "butler") {
+        void this.createButlerChat();
+        return;
+      }
       connection.creations.create({
         projectId: form.projects.items[form.projectIndex].id,
         agentId: form.agents.items[form.agentIndex].id,

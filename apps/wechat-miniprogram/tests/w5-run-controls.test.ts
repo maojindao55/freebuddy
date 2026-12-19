@@ -135,6 +135,14 @@ describe("W5 typed write seam", () => {
     assert.deepEqual([...CONVERSATION_WRITE_ALLOWLIST].sort(), [
       "authentication.respond",
       "brief.generate",
+      "butler.dispatch.cancel",
+      "butler.inbox.resolve",
+      "butler.memory.delete",
+      "butler.memory.upsert",
+      "butler.session.ensure",
+      "butler.settings.set",
+      "butler.worktree.apply",
+      "butler.worktree.cleanup",
       "conversation.create",
       "conversation.markRead",
       "conversation.send",
@@ -154,7 +162,15 @@ describe("W5 typed write seam", () => {
       await writes.stopRun({ runId: RUN }),
       await writes.respondPermission({ decisionId: DECISION, allow: true }),
       await writes.respondAuthentication({ decisionId: DECISION, allow: false }),
-      await writes.generateDailyBrief({ localDate: "2026-12-10" })
+      await writes.generateDailyBrief({ localDate: "2026-12-10" }),
+      await writes.ensureButlerSession({}),
+      await writes.resolveButlerInbox({ id: "inb_1", action: "approve" }),
+      await writes.cancelButlerDispatch({ dispatchId: "disp_1" }),
+      await writes.applyButlerWorktree({ dispatchId: "disp_1" }),
+      await writes.cleanupButlerWorktree({ dispatchId: "disp_1" }),
+      await writes.upsertButlerMemory({ title: "Rule", content: "Details" }),
+      await writes.deleteButlerMemory({ id: "mem_1" }),
+      await writes.setButlerSettings({ replyMode: "attention_only" })
     ];
     for (const outcome of outcomes) {
       assert.equal(outcome.ok, false);
@@ -348,6 +364,14 @@ function actionFixture() {
     sendText: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     markConversationRead: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     generateDailyBrief: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    ensureButlerSession: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    resolveButlerInbox: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    cancelButlerDispatch: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    applyButlerWorktree: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    cleanupButlerWorktree: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    upsertButlerMemory: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    deleteButlerMemory: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    setButlerSettings: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     stopRun(request) {
       stopCalls.push(request);
       return pendingStop.promise;

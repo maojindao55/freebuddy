@@ -37,6 +37,15 @@ import {
   type MessageSummary,
   type PongFrame,
   type ProjectSummary,
+  type RemoteButlerDispatchedTask,
+  type RemoteButlerInboxItem,
+  type RemoteButlerInboxSummary,
+  type RemoteButlerMemoryCategory,
+  type RemoteButlerMemoryItem,
+  type RemoteButlerProactiveReplyMode,
+  type RemoteButlerProactiveSettings,
+  type RemoteButlerUpdateScope,
+  type RemoteButlerWorktreeInspectResult,
   type RemoteEventDataMap,
   type RemoteEventName,
   type RemoteFrame,
@@ -298,6 +307,21 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
       archived: false,
       updatedAt: isoOffset(baseMs, -65),
       lastMessageAt: isoOffset(baseMs, -65)
+    },
+    {
+      conversationId: "conv-butler",
+      title: "ButlerBuddy · 管家对话",
+      archived: false,
+      updatedAt: isoOffset(baseMs, -3),
+      lastMessageAt: isoOffset(baseMs, -3)
+    },
+    {
+      conversationId: "conv-butler-task",
+      projectId: "proj-api",
+      title: "后台修复 healthcheck 超时阈值",
+      archived: false,
+      updatedAt: isoOffset(baseMs, -5),
+      lastMessageAt: isoOffset(baseMs, -5)
     }
   ];
 
@@ -305,19 +329,24 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
     "conv-build": agentPresentations["codebuddy-acp"],
     "conv-css": agentPresentations["qoder-acp"],
     "conv-api": agentPresentations["qoder-acp"],
-    "conv-docs": agentPresentations["codebuddy-acp"]
+    "conv-docs": agentPresentations["codebuddy-acp"],
+    "conv-butler": { agentId: "cli-butlerbuddy", name: "ButlerBuddy", iconKey: "bilibili" },
+    "conv-butler-task": agentPresentations["codebuddy-acp"]
   };
 
   const conversationModelMap: Record<RemoteId, ConversationModel> = {
     "conv-build": DEMO_MODELS[0],
     "conv-css": DEMO_MODELS[1],
     "conv-api": DEMO_MODELS[1],
-    "conv-docs": DEMO_MODELS[0]
+    "conv-docs": DEMO_MODELS[0],
+    "conv-butler": DEMO_MODELS[0],
+    "conv-butler-task": DEMO_MODELS[0]
   };
 
   const unreadMap: Record<RemoteId, ConversationUnreadInfo> = {
     "conv-css": { kind: "success", at: isoOffset(baseMs, -8) },
-    "conv-api": { kind: "message", at: isoOffset(baseMs, -22) }
+    "conv-api": { kind: "message", at: isoOffset(baseMs, -22) },
+    "conv-butler": { kind: "message", at: isoOffset(baseMs, -3) }
   };
 
   const messagesByConversation: Record<RemoteId, MessageSummary[]> = {
@@ -434,6 +463,40 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
           "本机发布核查清单：\n\n- 运行全量单元测试与类型检查\n- 确认环境变量与服务端地址指向正式配置\n- 校验版本号与更新日志",
         createdAt: isoOffset(baseMs, -65)
       }
+    ],
+    "conv-butler": [
+      {
+        messageId: "msg-demo-butler-1",
+        conversationId: "conv-butler",
+        role: "user",
+        content: "帮我盯一下发布构建和 order-service 的健康检查，改动记得先放到隔离 worktree。",
+        createdAt: isoOffset(baseMs, -9)
+      },
+      {
+        messageId: "msg-demo-butler-2",
+        conversationId: "conv-butler",
+        role: "assistant",
+        content:
+          "收到！我已为你同步了两项进展：\n\n1. `order-service` 重试阈值修复已在隔离 Worktree 完成自测（变更 2 个文件）\n2. 检测到协议 schema 更新，建议执行一次发布前依赖与契约巡检\n\n你可以直接点下方操作按钮批准或跳转查看。",
+        createdAt: isoOffset(baseMs, -3)
+      }
+    ],
+    "conv-butler-task": [
+      {
+        messageId: "msg-demo-bt-1",
+        conversationId: "conv-butler-task",
+        role: "user",
+        content: "在隔离 Worktree 中将 SQLite 初始化锁超时提升至 2000ms，并等待健康探针排空后关闭连接池。",
+        createdAt: isoOffset(baseMs, -7)
+      },
+      {
+        messageId: "msg-demo-bt-2",
+        conversationId: "conv-butler-task",
+        role: "assistant",
+        content:
+          "已在分支 `butler/task-disp-demo-wt` 完成修改并运行单元测试（12/12 通过）：\n\n- `src/db/init.ts`: 调整 `BUSY_TIMEOUT_MS = 2000`\n- `src/health/probe.ts`: 增加关闭前探针排空等待\n\n主工作区保持干净，等待确认后合入。",
+        createdAt: isoOffset(baseMs, -5)
+      }
     ]
   };
 
@@ -474,6 +537,192 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
   const activeTimers = new Set<unknown>();
   const demoBriefs = new Map<string, DailyBriefDetail>();
   let demoBriefsSeeded = false;
+
+  let butlerMemCounter = 3;
+  const demoButlerInbox: RemoteButlerInboxItem[] = [
+    {
+      id: "inbox-demo-approval",
+      kind: "approval",
+      status: "pending",
+      title: "批准执行：发布前依赖与契约巡检",
+      summary: "检测到协议 schema 今日有更新，建议在只读模式下运行一次跨端契约复核脚本。",
+      detail: "后台将核对协议清单与测试覆盖率，并在完成后将结果写回管家收件箱。",
+      proposedAction: {
+        type: "run_prompt",
+        label: "批准并后台执行",
+        conversationId: "conv-butler-task"
+      },
+      sourceKind: "scheduled_task",
+      sourceTaskId: "sched-demo-contract",
+      conversationId: "conv-butler-task",
+      replyConversationId: "conv-butler",
+      replyMessageId: "msg-demo-butler-2",
+      createdAt: isoOffset(baseMs, -3),
+      updatedAt: isoOffset(baseMs, -3)
+    },
+    {
+      id: "inbox-demo-report",
+      kind: "report",
+      status: "pending",
+      title: "后台改动待合并：order-service 超时重试优化",
+      summary: "CodeBuddy 已在隔离 Worktree 完成修改并跑通 12 项自测，主工作区保持干净。",
+      detail: "修改 src/db/init.ts 与 src/health/probe.ts，可先预览 Diff 再一键应用到主工作区。",
+      proposedAction: {
+        type: "open_conversation",
+        label: "查看执行会话",
+        conversationId: "conv-butler-task"
+      },
+      sourceKind: "butler",
+      conversationId: "conv-butler-task",
+      replyConversationId: "conv-butler",
+      dispatchId: "disp-demo-wt",
+      createdAt: isoOffset(baseMs, -5),
+      updatedAt: isoOffset(baseMs, -5)
+    },
+    {
+      id: "inbox-demo-resolved",
+      kind: "alert",
+      status: "resolved",
+      title: "昨晚构建巡检正常结束",
+      summary: "前一日定时健康巡检全数通过，无新增告警。",
+      sourceKind: "system",
+      readAt: isoOffset(baseMs, -40),
+      resolvedAt: isoOffset(baseMs, -40),
+      createdAt: isoOffset(baseMs, -60),
+      updatedAt: isoOffset(baseMs, -40)
+    }
+  ];
+
+  const demoButlerDispatches: RemoteButlerDispatchedTask[] = [
+    {
+      dispatchId: "disp-demo-wt",
+      conversationId: "conv-butler-task",
+      assistantMessageId: "msg-demo-bt-2",
+      title: "order-service 超时重试优化",
+      agentId: "codebuddy-acp",
+      agentName: "CodeBuddy",
+      projectId: "proj-api",
+      projectName: "order-service",
+      mode: "write",
+      workspaceMode: "worktree",
+      branch: "butler/task-disp-demo-wt",
+      worktreeStatus: "active",
+      reportToInbox: "on_attention_or_failure",
+      replyConversationId: "conv-butler",
+      status: "completed",
+      startedAt: isoOffset(baseMs, -7),
+      endedAt: isoOffset(baseMs, -5),
+      inboxItemId: "inbox-demo-report"
+    },
+    {
+      dispatchId: "disp-demo-run",
+      conversationId: "conv-build",
+      assistantMessageId: "msg-demo-2",
+      title: "核对 freebuddy-web 发布依赖树",
+      agentId: "qoder-acp",
+      agentName: "Qoder",
+      projectId: "proj-web",
+      projectName: "freebuddy-web",
+      mode: "research",
+      workspaceMode: "local",
+      reportToInbox: "always",
+      replyConversationId: "conv-butler",
+      status: "running",
+      startedAt: isoOffset(baseMs, -2)
+    }
+  ];
+
+  const demoWorktreeDetails = new Map<RemoteId, RemoteButlerWorktreeInspectResult>([
+    [
+      "disp-demo-wt",
+      {
+        dispatchId: "disp-demo-wt",
+        exists: true,
+        worktreeStatus: "active",
+        committedCount: 1,
+        changedFiles: [
+          { status: "M", path: "src/db/init.ts" },
+          { status: "M", path: "src/health/probe.ts" }
+        ],
+        diffStat: " src/db/init.ts | 2 +-\n src/health/probe.ts | 5 +++++\n 2 files changed, 6 insertions(+), 1 deletion(-)",
+        diffPreview:
+          "diff --git a/src/db/init.ts b/src/db/init.ts\n" +
+          "--- a/src/db/init.ts\n" +
+          "+++ b/src/db/init.ts\n" +
+          "@@ -12,1 +12,1 @@\n" +
+          "-const BUSY_TIMEOUT_MS = 500;\n" +
+          "+const BUSY_TIMEOUT_MS = 2000;\n\n" +
+          "diff --git a/src/health/probe.ts b/src/health/probe.ts\n" +
+          "--- a/src/health/probe.ts\n" +
+          "+++ b/src/health/probe.ts\n" +
+          "@@ -28,0 +28,5 @@\n" +
+          "+export async function drainInFlightProbes(pool: Pool): Promise<void> {\n" +
+          "+  await pool.waitIdle(2000);\n" +
+          "+}",
+        truncated: false,
+        mainRepoClean: true
+      }
+    ]
+  ]);
+
+  const demoButlerMemories: RemoteButlerMemoryItem[] = [
+    {
+      id: "mem-demo-1",
+      category: "workflow",
+      title: "代码写入默认走 Worktree 隔离",
+      content: "所有后台自动修复与特性开发优先创建独立 Git Worktree，自测通过后再确认合并。",
+      source: "manual",
+      pinned: true,
+      enabled: true,
+      createdAt: isoOffset(baseMs, -120),
+      updatedAt: isoOffset(baseMs, -120)
+    },
+    {
+      id: "mem-demo-2",
+      category: "preference",
+      title: "汇报先给结论和阻塞点",
+      content: "主动回复保持简洁，优先突出需要人工确认或存在失败风险的事项。",
+      source: "butler_tool",
+      sourceConversationId: "conv-butler",
+      pinned: false,
+      enabled: true,
+      createdAt: isoOffset(baseMs, -90),
+      updatedAt: isoOffset(baseMs, -45)
+    }
+  ];
+
+  let demoButlerSettings: RemoteButlerProactiveSettings = {
+    replyMode: "all",
+    quietHoursEnabled: true,
+    quietHoursStart: "23:00",
+    quietHoursEnd: "08:00"
+  };
+
+  function computeDemoButlerInboxSummary(): RemoteButlerInboxSummary {
+    let pendingCount = 0;
+    let unreadCount = 0;
+    let latestPendingTitle: string | undefined;
+    for (const item of demoButlerInbox) {
+      if (item.status === "pending") {
+        pendingCount += 1;
+        if (!latestPendingTitle) latestPendingTitle = item.title;
+      }
+      if (!item.readAt) unreadCount += 1;
+    }
+    return {
+      pendingCount,
+      unreadCount,
+      ...(latestPendingTitle ? { latestPendingTitle } : {})
+    };
+  }
+
+  function emitButlerUpdated(scope: RemoteButlerUpdateScope): void {
+    emitEvent("butler.updated", {
+      scope,
+      inboxSummary: computeDemoButlerInboxSummary(),
+      updatedAt: isoNow()
+    });
+  }
 
   function ensureDemoBriefsSeeded(): void {
     if (demoBriefsSeeded) {
@@ -1358,6 +1607,356 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
         if (stillRunning) {
           startStreamReply(decision.conversationId, decision.runId, chunks, true);
         }
+        return;
+      }
+
+      case "butler.overview": {
+        emitRpcOk(reqId, {
+          available: true,
+          defaultConversationId: conversations.find((c) => conversationAgentMap[c.conversationId]?.agentId === "cli-butlerbuddy")?.conversationId ?? "conv-butler",
+          agentId: "cli-butlerbuddy",
+          agentName: "ButlerBuddy",
+          inboxSummary: computeDemoButlerInboxSummary(),
+          inboxItems: [...demoButlerInbox],
+          dispatches: [...demoButlerDispatches],
+          memories: [...demoButlerMemories],
+          proactiveSettings: { ...demoButlerSettings },
+          updatedAt: isoNow()
+        });
+        return;
+      }
+
+      case "butler.inbox.list": {
+        const p = (params ?? {}) as { status?: string; limit?: number };
+        const filtered = p.status && p.status !== "all"
+          ? demoButlerInbox.filter((item) => item.status === p.status)
+          : demoButlerInbox;
+        const limit = typeof p.limit === "number" && Number.isInteger(p.limit) && p.limit >= 1 ? p.limit : 50;
+        emitRpcOk(reqId, {
+          items: filtered.slice(0, limit),
+          summary: computeDemoButlerInboxSummary()
+        });
+        return;
+      }
+
+      case "butler.dispatch.list": {
+        const p = (params ?? {}) as { status?: string; limit?: number };
+        const filtered = p.status && p.status !== "all"
+          ? demoButlerDispatches.filter((item) => item.status === p.status)
+          : demoButlerDispatches;
+        const limit = typeof p.limit === "number" && Number.isInteger(p.limit) && p.limit >= 1 ? p.limit : 50;
+        emitRpcOk(reqId, { items: filtered.slice(0, limit) });
+        return;
+      }
+
+      case "butler.worktree.inspect": {
+        const p = (params ?? {}) as { dispatchId?: RemoteId };
+        const detail = p.dispatchId ? demoWorktreeDetails.get(p.dispatchId) : undefined;
+        if (!detail) {
+          emitRpcError(reqId, "not_found", "未找到该任务的 Worktree 工作区");
+          return;
+        }
+        emitRpcOk(reqId, { ...detail });
+        return;
+      }
+
+      case "butler.memory.list": {
+        const p = (params ?? {}) as { category?: RemoteButlerMemoryCategory; limit?: number };
+        const filtered = p.category
+          ? demoButlerMemories.filter((item) => item.category === p.category)
+          : demoButlerMemories;
+        const limit = typeof p.limit === "number" && Number.isInteger(p.limit) && p.limit >= 1 ? p.limit : 80;
+        emitRpcOk(reqId, { items: filtered.slice(0, limit) });
+        return;
+      }
+
+      case "butler.session.ensure": {
+        const p = (params ?? {}) as { createNew?: boolean };
+        const existing = p.createNew === true
+          ? undefined
+          : conversations.find((c) => conversationAgentMap[c.conversationId]?.agentId === "cli-butlerbuddy");
+        if (existing) {
+          const result: RemoteMethodResultMap["butler.session.ensure"] = {
+            conversationId: existing.conversationId,
+            title: existing.title,
+            created: false,
+            agentId: "cli-butlerbuddy"
+          };
+          if (idemKey !== null) idempotencyResults.set(idemKey, result);
+          emitRpcOk(reqId, result);
+          return;
+        }
+        const createdAt = isoNow();
+        const conversationId: RemoteId = `conv-butler-${convCounter++}`;
+        const summary: ConversationSummary = {
+          conversationId,
+          title: "ButlerBuddy · 新管家对话",
+          archived: false,
+          updatedAt: createdAt
+        };
+        conversations.unshift(summary);
+        conversationAgentMap[conversationId] = {
+          agentId: "cli-butlerbuddy",
+          name: "ButlerBuddy",
+          iconKey: "bilibili"
+        };
+        conversationModelMap[conversationId] = DEMO_MODELS[0];
+        messagesByConversation[conversationId] = [
+          {
+            messageId: `msg-demo-${msgCounter++}`,
+            conversationId,
+            role: "assistant",
+            content: "你好，我是 ButlerBuddy。需要安排后台任务或总结进展随时告诉我。",
+            createdAt
+          }
+        ];
+        const result: RemoteMethodResultMap["butler.session.ensure"] = {
+          conversationId,
+          title: summary.title,
+          created: true,
+          agentId: "cli-butlerbuddy"
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitEvent("conversation.created", summary);
+        return;
+      }
+
+      case "butler.inbox.resolve": {
+        const p = (params ?? {}) as { id?: RemoteId; action: string; executeAction?: boolean; note?: string };
+        const nowIso = isoNow();
+        if (p.action === "mark_all_read") {
+          let markedCount = 0;
+          for (let i = 0; i < demoButlerInbox.length; i += 1) {
+            if (!demoButlerInbox[i].readAt) {
+              demoButlerInbox[i] = { ...demoButlerInbox[i], readAt: nowIso };
+              markedCount += 1;
+            }
+          }
+          const result: RemoteMethodResultMap["butler.inbox.resolve"] = {
+            item: null,
+            markedCount
+          };
+          if (idemKey !== null) idempotencyResults.set(idemKey, result);
+          emitRpcOk(reqId, result);
+          emitButlerUpdated("inbox");
+          return;
+        }
+        const idx = demoButlerInbox.findIndex((item) => item.id === p.id);
+        if (idx < 0) {
+          emitRpcError(reqId, "not_found", "未找到对应收件箱事项");
+          return;
+        }
+        const current = demoButlerInbox[idx];
+        const nextItem: RemoteButlerInboxItem = {
+          ...current,
+          readAt: current.readAt ?? nowIso,
+          updatedAt: nowIso,
+          ...(p.action === "approve"
+            ? { status: "approved" as const, resolvedAt: nowIso }
+            : p.action === "dismiss"
+              ? { status: "dismissed" as const, resolvedAt: nowIso }
+              : {}),
+          ...(p.note ? { resolutionNote: p.note } : {})
+        };
+        demoButlerInbox[idx] = nextItem;
+        const executed = p.action === "approve" && p.executeAction === true && Boolean(current.proposedAction);
+        const result: RemoteMethodResultMap["butler.inbox.resolve"] = {
+          item: nextItem,
+          ...(executed
+            ? {
+                executed: true,
+                executionMessage: "已批准并开始在演示工作区后台复核（耗时约数秒）",
+                ...(current.proposedAction?.conversationId ? { targetConversationId: current.proposedAction.conversationId } : {})
+              }
+            : {})
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitButlerUpdated("inbox");
+        return;
+      }
+
+      case "butler.dispatch.cancel": {
+        const p = (params ?? {}) as { dispatchId: RemoteId };
+        const idx = demoButlerDispatches.findIndex((item) => item.dispatchId === p.dispatchId);
+        if (idx < 0) {
+          emitRpcError(reqId, "not_found", "未找到后台派单");
+          return;
+        }
+        const current = demoButlerDispatches[idx];
+        if (current.status !== "running") {
+          const result: RemoteMethodResultMap["butler.dispatch.cancel"] = {
+            ok: false,
+            dispatch: current,
+            message: "该后台任务已结束，无需取消"
+          };
+          if (idemKey !== null) idempotencyResults.set(idemKey, result);
+          emitRpcOk(reqId, result);
+          return;
+        }
+        const updated: RemoteButlerDispatchedTask = {
+          ...current,
+          status: "cancelled",
+          endedAt: isoNow()
+        };
+        demoButlerDispatches[idx] = updated;
+        const result: RemoteMethodResultMap["butler.dispatch.cancel"] = {
+          ok: true,
+          dispatch: updated,
+          message: "已在演示主机停止该后台任务"
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitButlerUpdated("dispatch");
+        return;
+      }
+
+      case "butler.worktree.apply": {
+        const p = (params ?? {}) as { dispatchId: RemoteId; cleanup?: boolean };
+        const idx = demoButlerDispatches.findIndex((item) => item.dispatchId === p.dispatchId);
+        const detail = demoWorktreeDetails.get(p.dispatchId);
+        if (idx < 0 || !detail) {
+          emitRpcError(reqId, "not_found", "未找到对应 Worktree");
+          return;
+        }
+        if (detail.worktreeStatus !== "active") {
+          emitRpcError(reqId, "conflict", "该 Worktree 改动已合并或已清理");
+          return;
+        }
+        const cleanedUp = p.cleanup === true;
+        const nextStatus = cleanedUp ? ("cleaned" as const) : ("applied" as const);
+        demoButlerDispatches[idx] = { ...demoButlerDispatches[idx], worktreeStatus: nextStatus };
+        demoWorktreeDetails.set(p.dispatchId, {
+          ...detail,
+          exists: !cleanedUp,
+          worktreeStatus: nextStatus
+        });
+        const appliedFiles = detail.changedFiles.map((f) => f.path);
+        const result: RemoteMethodResultMap["butler.worktree.apply"] = {
+          ok: true,
+          dispatchId: p.dispatchId,
+          appliedFiles,
+          cleanedUp,
+          worktreeStatus: nextStatus,
+          message: cleanedUp ? "已应用改动到主工作区并清理 Worktree" : "已应用改动到主工作区"
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitButlerUpdated("dispatch");
+        return;
+      }
+
+      case "butler.worktree.cleanup": {
+        const p = (params ?? {}) as { dispatchId: RemoteId };
+        const idx = demoButlerDispatches.findIndex((item) => item.dispatchId === p.dispatchId);
+        const detail = demoWorktreeDetails.get(p.dispatchId);
+        if (idx < 0 || !detail) {
+          emitRpcError(reqId, "not_found", "未找到对应 Worktree");
+          return;
+        }
+        demoButlerDispatches[idx] = { ...demoButlerDispatches[idx], worktreeStatus: "cleaned" };
+        demoWorktreeDetails.set(p.dispatchId, {
+          ...detail,
+          exists: false,
+          worktreeStatus: "cleaned"
+        });
+        const result: RemoteMethodResultMap["butler.worktree.cleanup"] = {
+          ok: true,
+          dispatchId: p.dispatchId,
+          removed: true,
+          worktreeStatus: "cleaned"
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitButlerUpdated("dispatch");
+        return;
+      }
+
+      case "butler.memory.upsert": {
+        const p = (params ?? {}) as {
+          id?: RemoteId;
+          category?: RemoteButlerMemoryCategory;
+          title: string;
+          content: string;
+          pinned?: boolean;
+          enabled?: boolean;
+        };
+        const nowIso = isoNow();
+        let saved: RemoteButlerMemoryItem;
+        if (p.id) {
+          const idx = demoButlerMemories.findIndex((item) => item.id === p.id);
+          if (idx < 0) {
+            emitRpcError(reqId, "not_found", "未找到要更新的记忆");
+            return;
+          }
+          saved = {
+            ...demoButlerMemories[idx],
+            ...(p.category ? { category: p.category } : {}),
+            title: p.title,
+            content: p.content,
+            ...(typeof p.pinned === "boolean" ? { pinned: p.pinned } : {}),
+            ...(typeof p.enabled === "boolean" ? { enabled: p.enabled } : {}),
+            updatedAt: nowIso
+          };
+          demoButlerMemories[idx] = saved;
+        } else {
+          saved = {
+            id: `mem-demo-${butlerMemCounter++}`,
+            category: p.category ?? "fact",
+            title: p.title,
+            content: p.content,
+            source: "manual",
+            pinned: p.pinned === true,
+            enabled: p.enabled !== false,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          demoButlerMemories.unshift(saved);
+        }
+        const result: RemoteMethodResultMap["butler.memory.upsert"] = { item: saved };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitButlerUpdated("memory");
+        return;
+      }
+
+      case "butler.memory.delete": {
+        const p = (params ?? {}) as { id: RemoteId };
+        const idx = demoButlerMemories.findIndex((item) => item.id === p.id);
+        const deleted = idx >= 0;
+        if (deleted) {
+          demoButlerMemories.splice(idx, 1);
+        }
+        const result: RemoteMethodResultMap["butler.memory.delete"] = {
+          id: p.id,
+          deleted
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        if (deleted) emitButlerUpdated("memory");
+        return;
+      }
+
+      case "butler.settings.set": {
+        const p = (params ?? {}) as {
+          replyMode?: RemoteButlerProactiveReplyMode;
+          quietHoursEnabled?: boolean;
+          quietHoursStart?: string;
+          quietHoursEnd?: string;
+        };
+        demoButlerSettings = {
+          replyMode: p.replyMode ?? demoButlerSettings.replyMode,
+          quietHoursEnabled: p.quietHoursEnabled ?? demoButlerSettings.quietHoursEnabled,
+          quietHoursStart: p.quietHoursStart ?? demoButlerSettings.quietHoursStart,
+          quietHoursEnd: p.quietHoursEnd ?? demoButlerSettings.quietHoursEnd
+        };
+        const result: RemoteMethodResultMap["butler.settings.set"] = {
+          settings: { ...demoButlerSettings }
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitButlerUpdated("settings");
         return;
       }
 

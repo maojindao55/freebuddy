@@ -1,0 +1,614 @@
+<view class="theme-root theme--{{theme}}">
+<view class="page butler-page">
+  <view class="banner banner--{{banner.tone}} {{banner.floating && banner.status !== 'offline' ? 'banner--float' : ''}}" wx:if="{{banner.tone !== 'ok'}}">
+    <view class="banner-dot" />
+    <view class="banner-body">
+      <view class="banner-title">{{banner.label}}</view>
+      <view class="banner-detail" wx:if="{{banner.detail}}">{{banner.detail}}</view>
+    </view>
+    <button
+      class="btn btn--secondary btn--sm"
+      wx:if="{{banner.canReconnect}}"
+      bindtap="onReconnect"
+    >重连</button>
+  </view>
+
+  <block wx:if="{{unsupported}}">
+    <view class="card">
+      <view class="empty-box">
+        <view class="empty-title">当前桌面端版本暂不支持管家工作台</view>
+        <view class="empty-desc">请升级桌面端 FreeBuddy 到 0.11.15 或更高版本后重新查看。</view>
+      </view>
+    </view>
+  </block>
+
+  <block wx:else>
+    <view class="card butler-hero">
+      <view class="butler-hero__top">
+        <view class="butler-hero__id">
+          <image class="butler-hero__avatar" src="{{agentIconSrc}}" mode="aspectFit" webp="{{true}}" />
+          <view class="butler-hero__meta">
+            <view class="butler-hero__title-row">
+              <text class="butler-hero__name">{{agentName}}</text>
+              <view class="badge badge--warn" wx:if="{{pendingCount}}">{{pendingCount}} 待确认</view>
+              <view class="badge badge--unread" wx:elif="{{unreadCount}}">{{unreadCount}} 未读</view>
+            </view>
+            <text class="butler-hero__sub">{{runningDispatchCount ? (runningDispatchCount + ' 个后台任务运行中 · ') : ''}}{{memoryCount}} 条管家记忆</text>
+          </view>
+        </view>
+        <button
+          class="btn btn--primary btn--sm"
+          wx:if="{{canNewChat}}"
+          disabled="{{sessionBusy}}"
+          bindtap="onOpenSession"
+        >{{sessionBusy ? '创建中…' : '新对话'}}</button>
+      </view>
+      <view class="callout callout--warn butler-hero__banner" wx:if="{{offlineHint}}">
+        <text>{{offlineHint}}</text>
+      </view>
+      <view class="callout callout--error butler-hero__banner" wx:if="{{errorText}}">
+        <text>{{errorText}}</text>
+      </view>
+    </view>
+
+    <view class="butler-tabs">
+      <view
+        class="butler-tab {{tab === 'chats' ? 'butler-tab--active' : ''}}"
+        role="button"
+        data-tab="chats"
+        bindtap="onSelectTab"
+      >
+        <text>对话</text>
+        <text class="butler-tab__count" wx:if="{{totalChatCount}}">{{totalChatCount}}</text>
+      </view>
+      <view
+        class="butler-tab {{tab === 'inbox' ? 'butler-tab--active' : ''}}"
+        role="button"
+        data-tab="inbox"
+        bindtap="onSelectTab"
+      >
+        <text>收件箱</text>
+        <text class="butler-tab__count" wx:if="{{pendingCount || unreadCount}}">{{pendingCount || unreadCount}}</text>
+      </view>
+      <view
+        class="butler-tab {{tab === 'dispatches' ? 'butler-tab--active' : ''}}"
+        role="button"
+        data-tab="dispatches"
+        bindtap="onSelectTab"
+      >
+        <text>任务</text>
+        <text class="butler-tab__count" wx:if="{{totalDispatchCount}}">{{totalDispatchCount}}</text>
+      </view>
+      <view
+        class="butler-tab {{tab === 'memory' ? 'butler-tab--active' : ''}}"
+        role="button"
+        data-tab="memory"
+        bindtap="onSelectTab"
+      >
+        <text>记忆</text>
+        <text class="butler-tab__count" wx:if="{{memoryCount}}">{{memoryCount}}</text>
+      </view>
+    </view>
+
+    <view class="card" wx:if="{{loading}}">
+      <view class="loading-bar">
+        <text class="muted">正在同步 ButlerBuddy 状态…</text>
+      </view>
+    </view>
+
+    <block wx:elif="{{tab === 'chats'}}">
+      <view class="card" wx:if="{{!chatItems.length}}">
+        <view class="empty-box">
+          <view class="empty-title">暂无管家对话</view>
+          <view class="empty-desc">ButlerBuddy 对话脱离单个项目限制，可以跨项目安排后台任务、总结进度或回顾收件箱。</view>
+          <button
+            class="btn btn--primary btn--sm butler-retry-btn"
+            wx:if="{{canNewChat}}"
+            disabled="{{sessionBusy}}"
+            bindtap="onOpenSession"
+          >{{sessionBusy ? '创建中…' : '发起新对话'}}</button>
+        </view>
+      </view>
+      <view class="card butler-chat-list" wx:else>
+        <view
+          class="butler-chat-row {{index === 0 ? 'butler-chat-row--first' : ''}}"
+          hover-class="row--hover"
+          wx:for="{{chatItems}}"
+          wx:key="id"
+          data-id="{{item.id}}"
+          bindtap="onOpenConversation"
+        >
+          <view class="butler-chat-row__main">
+            <view class="butler-chat-row__title-line">
+              <view class="dot dot--warn" wx:if="{{item.hasPendingDecision}}" />
+              <view class="conv-spinner conv-spinner--sm" wx:elif="{{item.isRunning}}" />
+              <view class="dot dot--unread" wx:elif="{{item.isUnread}}" />
+              <text class="butler-chat-row__title {{item.archived ? 'butler-chat-row__title--archived' : ''}}">{{item.title}}</text>
+            </view>
+            <view class="butler-chat-row__right">
+              <view class="badge badge--warn" wx:if="{{item.hasPendingDecision}}">待审批</view>
+              <text class="butler-item__time mono" wx:if="{{item.updatedAt}}">{{item.updatedAt}}</text>
+              <view class="icon-chevron icon-chevron--right butler-chat-row__arrow" />
+            </view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <block wx:elif="{{tab === 'inbox'}}">
+      <view class="butler-toolbar">
+        <view class="butler-pills">
+          <view
+            class="butler-pill {{inboxFilter === 'all' ? 'butler-pill--active' : ''}}"
+            role="button"
+            data-filter="all"
+            bindtap="onSelectInboxFilter"
+          >全部 ({{totalInboxCount}})</view>
+          <view
+            class="butler-pill {{inboxFilter === 'pending' ? 'butler-pill--active' : ''}}"
+            role="button"
+            data-filter="pending"
+            bindtap="onSelectInboxFilter"
+          >待确认 ({{pendingCount}})</view>
+        </view>
+        <button
+          class="btn btn--ghost btn--sm"
+          wx:if="{{canMarkAllRead}}"
+          bindtap="onMarkAllRead"
+        >全部已读</button>
+      </view>
+
+      <view class="card" wx:if="{{!inboxItems.length}}">
+        <view class="empty-box">
+          <view class="empty-title">{{inboxFilter === 'pending' ? '当前没有待确认事项' : '收件箱暂无记录'}}</view>
+          <view class="empty-desc">后台派单完成、需要权限审批或定时任务有更新时，管家会自动汇总到这里。</view>
+        </view>
+      </view>
+
+      <view
+        class="card butler-item {{item.unread ? 'butler-item--unread' : ''}}"
+        wx:for="{{inboxItems}}"
+        wx:key="id"
+      >
+        <view class="butler-item__head">
+          <view class="butler-item__badges">
+            <view class="dot dot--unread" wx:if="{{item.unread}}" />
+            <view class="badge badge--{{item.kindTone}}">{{item.kindLabel}}</view>
+            <view class="badge badge--muted">{{item.statusLabel}}</view>
+            <text class="butler-item__source">{{item.sourceLabel}}</text>
+          </view>
+          <text class="butler-item__time mono">{{item.createdText}}</text>
+        </view>
+        <view class="butler-item__title">{{item.title}}</view>
+        <view class="butler-item__summary">{{item.summary}}</view>
+        <view class="butler-item__detail" wx:if="{{item.detail}}">{{item.detail}}</view>
+        <view class="butler-item__note" wx:if="{{item.resolutionNote}}">处理备注：{{item.resolutionNote}}</view>
+        <view class="callout callout--warn butler-item__hint" wx:if="{{item.actionHint}}">
+          <text>{{item.actionHint}}</text>
+        </view>
+        <view class="butler-item__actions">
+          <button
+            class="btn btn--primary btn--sm"
+            wx:if="{{item.canApprove}}"
+            disabled="{{item.busy}}"
+            data-id="{{item.id}}"
+            bindtap="onApproveInbox"
+          >{{item.approveLabel}}</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{item.canDismiss}}"
+            disabled="{{item.busy}}"
+            data-id="{{item.id}}"
+            bindtap="onDismissInbox"
+          >忽略</button>
+          <button
+            class="btn btn--secondary btn--sm"
+            wx:if="{{item.canInspectWorktree}}"
+            data-id="{{item.dispatchId}}"
+            bindtap="onInspectWorktree"
+          >预览改动</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{item.canOpenTarget}}"
+            data-id="{{item.targetConversationId}}"
+            bindtap="onOpenConversation"
+          >打开会话</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{item.canMarkRead}}"
+            disabled="{{item.busy}}"
+            data-id="{{item.id}}"
+            bindtap="onMarkInboxRead"
+          >标为已读</button>
+        </view>
+      </view>
+    </block>
+
+    <block wx:elif="{{tab === 'dispatches'}}">
+      <view class="card" wx:if="{{!dispatches.length}}">
+        <view class="empty-box">
+          <view class="empty-title">暂无后台派单记录</view>
+          <view class="empty-desc">向 ButlerBuddy 下达异步开发或调研任务后，可在此追踪进度与合并 Worktree 改动。</view>
+        </view>
+      </view>
+
+      <view class="card butler-item" wx:for="{{dispatches}}" wx:key="dispatchId">
+        <view class="butler-dispatch__top">
+          <view class="butler-dispatch__agent">
+            <image
+              wx:if="{{item.agentIconSrc}}"
+              class="butler-dispatch__avatar"
+              src="{{item.agentIconSrc}}"
+              mode="aspectFit"
+              webp="{{true}}"
+              data-key="{{item.agentIconKey}}"
+              binderror="onAgentAvatarError"
+            />
+            <image
+              wx:else
+              class="butler-dispatch__avatar"
+              src="/assets/icons/agent-fallback-{{theme || 'light'}}.png"
+              mode="aspectFit"
+            />
+            <text class="butler-dispatch__agent-name">{{item.agentName}}</text>
+            <view class="badge butler-status-badge--{{item.statusTone}}">{{item.statusLabel}}</view>
+          </view>
+          <text class="butler-item__time mono">{{item.startedText}}{{item.durationText ? (' · ' + item.durationText) : ''}}</text>
+        </view>
+        <view class="butler-item__title">{{item.title}}</view>
+        <view class="butler-dispatch__meta">
+          <view class="badge badge--muted" wx:if="{{item.projectName}}">{{item.projectName}}</view>
+          <view class="badge badge--muted">{{item.modeLabel}}</view>
+          <view class="badge badge--muted">{{item.workspaceLabel}}</view>
+          <view class="badge badge--warn" wx:if="{{item.worktreeStatusLabel}}">{{item.worktreeStatusLabel}}</view>
+        </view>
+        <view class="butler-dispatch__branch mono" wx:if="{{item.branch}}">分支 {{item.branch}}</view>
+        <view class="callout callout--error butler-item__hint" wx:if="{{item.error}}">
+          <text>{{item.error}}</text>
+        </view>
+        <view class="callout callout--warn butler-item__hint" wx:if="{{item.actionHint}}">
+          <text>{{item.actionHint}}</text>
+        </view>
+        <view class="butler-item__actions">
+          <button
+            class="btn btn--secondary btn--sm"
+            wx:if="{{item.canInspectWorktree}}"
+            data-id="{{item.dispatchId}}"
+            bindtap="onInspectWorktree"
+          >预览 Diff</button>
+          <button
+            class="btn btn--primary btn--sm"
+            wx:if="{{item.canApplyWorktree}}"
+            disabled="{{item.busyWorktree}}"
+            data-id="{{item.dispatchId}}"
+            bindtap="onApplyWorktree"
+          >应用到主分支</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{item.canCleanupWorktree}}"
+            disabled="{{item.busyWorktree}}"
+            data-id="{{item.dispatchId}}"
+            bindtap="onCleanupWorktree"
+          >清理</button>
+          <button
+            class="btn btn--danger btn--sm"
+            wx:if="{{item.canCancel}}"
+            disabled="{{item.busyCancel}}"
+            data-id="{{item.dispatchId}}"
+            bindtap="onCancelDispatch"
+          >停止任务</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            wx:if="{{item.canOpenChat}}"
+            data-id="{{item.conversationId}}"
+            bindtap="onOpenConversation"
+          >查看对话</button>
+        </view>
+      </view>
+    </block>
+
+    <block wx:elif="{{tab === 'memory'}}">
+      <view class="card butler-settings-card">
+        <view class="card-head">
+          <text class="section-title">主动汇报与免打扰</text>
+          <text class="muted" wx:if="{{settings.saving}}">保存中…</text>
+        </view>
+        <view class="butler-settings__group">
+          <text class="butler-settings__label">主动汇报策略</text>
+          <view class="butler-pills">
+            <view
+              class="butler-pill {{settings.replyMode === 'all' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-mode="all"
+              bindtap="onSelectReplyMode"
+            >全部汇报</view>
+            <view
+              class="butler-pill {{settings.replyMode === 'attention_only' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-mode="attention_only"
+              bindtap="onSelectReplyMode"
+            >仅需确认</view>
+            <view
+              class="butler-pill {{settings.replyMode === 'off' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-mode="off"
+              bindtap="onSelectReplyMode"
+            >关闭</view>
+          </view>
+        </view>
+        <view class="butler-settings__row">
+          <view class="butler-settings__row-copy">
+            <text class="butler-settings__label">夜间免打扰时段</text>
+            <text class="butler-settings__desc">免打扰期间非紧急汇报静默进入收件箱</text>
+          </view>
+          <switch
+            checked="{{settings.quietHoursEnabled}}"
+            disabled="{{!settings.canEdit}}"
+            bindchange="onToggleQuietHours"
+          />
+        </view>
+        <view class="butler-settings__times" wx:if="{{settings.quietHoursEnabled}}">
+          <picker
+            mode="time"
+            value="{{settings.quietHoursStart}}"
+            disabled="{{!settings.canEdit}}"
+            bindchange="onQuietStartChange"
+          >
+            <view class="butler-time-chip">开始 {{settings.quietHoursStart}}</view>
+          </picker>
+          <text class="muted">至</text>
+          <picker
+            mode="time"
+            value="{{settings.quietHoursEnd}}"
+            disabled="{{!settings.canEdit}}"
+            bindchange="onQuietEndChange"
+          >
+            <view class="butler-time-chip">结束 {{settings.quietHoursEnd}}</view>
+          </picker>
+        </view>
+        <view class="callout callout--warn butler-item__hint" wx:if="{{settings.actionHint}}">
+          <text>{{settings.actionHint}}</text>
+        </view>
+      </view>
+
+      <view class="butler-toolbar">
+        <scroll-view class="butler-cat-scroll" scroll-x="true" enable-flex="true">
+          <view class="butler-pills">
+            <view
+              class="butler-pill {{memoryCategory === 'all' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="all"
+              bindtap="onSelectMemoryCategory"
+            >全部</view>
+            <view
+              class="butler-pill {{memoryCategory === 'preference' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="preference"
+              bindtap="onSelectMemoryCategory"
+            >偏好</view>
+            <view
+              class="butler-pill {{memoryCategory === 'project' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="project"
+              bindtap="onSelectMemoryCategory"
+            >项目</view>
+            <view
+              class="butler-pill {{memoryCategory === 'workflow' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="workflow"
+              bindtap="onSelectMemoryCategory"
+            >工作流</view>
+            <view
+              class="butler-pill {{memoryCategory === 'fact' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="fact"
+              bindtap="onSelectMemoryCategory"
+            >事实</view>
+          </view>
+        </scroll-view>
+        <button
+          class="btn btn--primary btn--sm"
+          wx:if="{{canWrite}}"
+          bindtap="onOpenNewMemory"
+        >新增记忆</button>
+      </view>
+
+      <view class="card" wx:if="{{!memories.length}}">
+        <view class="empty-box">
+          <view class="empty-title">暂无长期记忆</view>
+          <view class="empty-desc">添加团队规范、项目约定或个人偏好后，ButlerBuddy 会在派单与汇报时持续记住。</view>
+        </view>
+      </view>
+
+      <view
+        class="card butler-item {{!item.enabled ? 'butler-item--muted' : ''}}"
+        wx:for="{{memories}}"
+        wx:key="id"
+      >
+        <view class="butler-item__head">
+          <view class="butler-item__badges">
+            <view class="badge badge--ok" wx:if="{{item.pinned}}">置顶</view>
+            <view class="badge badge--muted">{{item.categoryLabel}}</view>
+            <view class="badge badge--warn" wx:if="{{!item.enabled}}">已停用</view>
+            <text class="butler-item__source">{{item.sourceLabel}}</text>
+          </view>
+          <text class="butler-item__time mono">{{item.updatedText}}</text>
+        </view>
+        <view class="butler-item__title">{{item.title}}</view>
+        <view class="butler-item__summary">{{item.content}}</view>
+        <view class="callout callout--warn butler-item__hint" wx:if="{{item.actionHint}}">
+          <text>{{item.actionHint}}</text>
+        </view>
+        <view class="butler-item__actions" wx:if="{{canWrite}}">
+          <button
+            class="btn btn--secondary btn--sm"
+            disabled="{{item.busy}}"
+            data-id="{{item.id}}"
+            bindtap="onOpenEditMemory"
+          >编辑</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            disabled="{{item.busy}}"
+            data-id="{{item.id}}"
+            bindtap="onToggleMemoryPinned"
+          >{{item.pinned ? '取消置顶' : '置顶'}}</button>
+          <button
+            class="btn btn--ghost btn--sm"
+            disabled="{{item.busy}}"
+            data-id="{{item.id}}"
+            bindtap="onToggleMemoryEnabled"
+          >{{item.enabled ? '停用' : '启用'}}</button>
+          <button
+            class="btn btn--danger btn--sm"
+            disabled="{{item.busy}}"
+            data-id="{{item.id}}"
+            bindtap="onDeleteMemory"
+          >删除</button>
+        </view>
+      </view>
+    </block>
+  </block>
+
+  <view class="butler-modal" wx:if="{{worktreeInspector.open}}">
+    <view class="butler-modal__backdrop" bindtap="onCloseWorktreeInspector" catchtouchmove="onSheetTap" />
+    <view class="butler-sheet" catchtap="onSheetTap">
+      <view class="butler-sheet__head">
+        <view class="butler-sheet__heading">
+          <text class="butler-sheet__title">{{worktreeInspector.title}}</text>
+          <text class="butler-sheet__sub mono" wx:if="{{worktreeInspector.branch}}">{{worktreeInspector.branch}}</text>
+        </view>
+        <button class="btn btn--ghost btn--sm" bindtap="onCloseWorktreeInspector">关闭</button>
+      </view>
+      <scroll-view class="butler-sheet__body" scroll-y="true">
+        <view class="loading-bar" wx:if="{{worktreeInspector.loading}}">
+          <text class="muted">正在读取 Worktree 改动预览…</text>
+        </view>
+        <view class="callout callout--error" wx:elif="{{worktreeInspector.error}}">
+          <text>{{worktreeInspector.error}}</text>
+          <button class="btn btn--secondary btn--sm butler-retry-btn" bindtap="onReloadWorktreeInspector">重试</button>
+        </view>
+        <block wx:else>
+          <view class="callout callout--warn" wx:if="{{!worktreeInspector.mainRepoClean}}">
+            <text>主工作区存在未提交改动，应用隔离变更前请仔细核对文件列表。</text>
+          </view>
+          <view class="butler-wt-meta">
+            <view class="badge badge--muted" wx:if="{{worktreeInspector.worktreeStatusLabel}}">{{worktreeInspector.worktreeStatusLabel}}</view>
+            <view class="badge badge--muted">{{worktreeInspector.changedFiles.length}} 个变更文件</view>
+            <view class="badge badge--muted" wx:if="{{worktreeInspector.committedCount}}">{{worktreeInspector.committedCount}} 个提交</view>
+          </view>
+          <view class="butler-wt-files" wx:if="{{worktreeInspector.changedFiles.length}}">
+            <view class="butler-wt-file" wx:for="{{worktreeInspector.changedFiles}}" wx:key="path">
+              <text class="butler-wt-file__badge">{{item.statusLabel}}</text>
+              <text class="butler-wt-file__path mono" user-select="{{true}}">{{item.path}}</text>
+            </view>
+          </view>
+          <view class="butler-diff-box" wx:if="{{worktreeInspector.diffStat || worktreeInspector.diffPreview}}">
+            <text class="butler-diff-text mono" user-select="{{true}}">{{worktreeInspector.diffPreview || worktreeInspector.diffStat}}</text>
+          </view>
+          <view class="butler-wt-truncated" wx:if="{{worktreeInspector.truncated}}">
+            <text class="muted">Diff 内容较长，已截断展示。</text>
+          </view>
+          <view class="callout callout--warn butler-item__hint" wx:if="{{worktreeInspector.actionHint}}">
+            <text>{{worktreeInspector.actionHint}}</text>
+          </view>
+        </block>
+      </scroll-view>
+      <view class="butler-sheet__foot" wx:if="{{worktreeInspector.canApply || worktreeInspector.canCleanup}}">
+        <button
+          class="btn btn--ghost"
+          wx:if="{{worktreeInspector.canCleanup}}"
+          disabled="{{worktreeInspector.busy}}"
+          data-id="{{worktreeInspector.dispatchId}}"
+          bindtap="onCleanupWorktree"
+        >仅清理</button>
+        <button
+          class="btn btn--primary"
+          wx:if="{{worktreeInspector.canApply}}"
+          disabled="{{worktreeInspector.busy}}"
+          data-id="{{worktreeInspector.dispatchId}}"
+          bindtap="onApplyWorktree"
+        >应用到主分支</button>
+      </view>
+    </view>
+  </view>
+
+  <view class="butler-modal" wx:if="{{memoryDraft.open}}">
+    <view class="butler-modal__backdrop" bindtap="onCloseMemoryEditor" catchtouchmove="onSheetTap" />
+    <view class="butler-sheet" catchtap="onSheetTap">
+      <view class="butler-sheet__head">
+        <text class="butler-sheet__title">{{memoryDraft.editingId ? '编辑管家记忆' : '新增管家记忆'}}</text>
+        <button class="btn btn--ghost btn--sm" bindtap="onCloseMemoryEditor">取消</button>
+      </view>
+      <scroll-view class="butler-sheet__body" scroll-y="true">
+        <view class="butler-form-row">
+          <text class="butler-settings__label">分类</text>
+          <view class="butler-pills">
+            <view
+              class="butler-pill {{memoryDraft.category === 'preference' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="preference"
+              bindtap="onDraftCategorySelect"
+            >偏好</view>
+            <view
+              class="butler-pill {{memoryDraft.category === 'project' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="project"
+              bindtap="onDraftCategorySelect"
+            >项目</view>
+            <view
+              class="butler-pill {{memoryDraft.category === 'workflow' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="workflow"
+              bindtap="onDraftCategorySelect"
+            >工作流</view>
+            <view
+              class="butler-pill {{memoryDraft.category === 'fact' ? 'butler-pill--active' : ''}}"
+              role="button"
+              data-category="fact"
+              bindtap="onDraftCategorySelect"
+            >事实</view>
+          </view>
+        </view>
+        <view class="butler-form-row">
+          <text class="butler-settings__label">标题</text>
+          <input
+            class="butler-input"
+            value="{{memoryDraft.title}}"
+            maxlength="120"
+            placeholder="例如：提交前务必先运行 typecheck"
+            bindinput="onDraftTitleInput"
+          />
+        </view>
+        <view class="butler-form-row">
+          <text class="butler-settings__label">内容</text>
+          <textarea
+            class="butler-textarea"
+            value="{{memoryDraft.content}}"
+            maxlength="2000"
+            placeholder="描述需要 ButlerBuddy 长期记住的规则、项目路径习惯或输出偏好…"
+            bindinput="onDraftContentInput"
+          />
+        </view>
+        <view class="butler-form-toggles">
+          <view class="butler-pill {{memoryDraft.pinned ? 'butler-pill--active' : ''}}" role="button" bindtap="onToggleDraftPinned">
+            {{memoryDraft.pinned ? '已置顶' : '置顶记忆'}}
+          </view>
+          <view class="butler-pill {{memoryDraft.enabled ? 'butler-pill--active' : ''}}" role="button" bindtap="onToggleDraftEnabled">
+            {{memoryDraft.enabled ? '已启用' : '暂不启用'}}
+          </view>
+        </view>
+        <view class="callout callout--error butler-item__hint" wx:if="{{memoryDraft.error}}">
+          <text>{{memoryDraft.error}}</text>
+        </view>
+      </scroll-view>
+      <view class="butler-sheet__foot">
+        <button
+          class="btn btn--primary"
+          disabled="{{memoryDraft.saving}}"
+          bindtap="onSaveMemory"
+        >{{memoryDraft.saving ? '保存中…' : '保存记忆'}}</button>
+      </view>
+    </view>
+  </view>
+</view>
+</view>

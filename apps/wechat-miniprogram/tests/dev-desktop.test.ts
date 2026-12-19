@@ -239,7 +239,24 @@ describe("refusals and preserved send flow", () => {
     assert.equal(typeof connection.sends.confirm, "function");
     assert.deepEqual(
       Object.keys(connection.writes).sort(),
-      ["createConversation", "generateDailyBrief", "markConversationRead", "respondAuthentication", "respondPermission", "sendText", "setConversationModel", "stopRun"],
+      [
+        "applyButlerWorktree",
+        "cancelButlerDispatch",
+        "cleanupButlerWorktree",
+        "createConversation",
+        "deleteButlerMemory",
+        "ensureButlerSession",
+        "generateDailyBrief",
+        "markConversationRead",
+        "resolveButlerInbox",
+        "respondAuthentication",
+        "respondPermission",
+        "sendText",
+        "setButlerSettings",
+        "setConversationModel",
+        "stopRun",
+        "upsertButlerMemory"
+      ],
       "the write surface contains only the explicit conversation and turn controls"
     );
     assert.equal(typeof connection.actions.stopRun, "function");

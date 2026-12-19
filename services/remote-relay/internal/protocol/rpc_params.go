@@ -27,6 +27,7 @@ type rpcParamRule struct {
 	maxLength   int
 	pattern     string
 	constVal    string
+	enumValues  []string
 	minimum     int64
 	maximum     int64
 	maxBytes    int
@@ -38,11 +39,15 @@ type rpcParamRule struct {
 const (
 	remoteIDPattern    = `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`
 	localDatePattern   = `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`
+	hhmmPattern        = `^([01][0-9]|2[0-3]):[0-5][0-9]$`
 	opaqueTokenPattern = `^[A-Za-z0-9._~-]+$`
 	mimeTypePattern    = `^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$`
 )
 
-var localDateRegex = regexp.MustCompile(localDatePattern)
+var (
+	localDateRegex = regexp.MustCompile(localDatePattern)
+	hhmmRegex      = regexp.MustCompile(hhmmPattern)
+)
 
 func stringParam(required bool, minLength, maxLength int) rpcParamRule {
 	return rpcParamRule{kind: rpcParamString, required: required, minLength: minLength, maxLength: maxLength}
@@ -50,6 +55,14 @@ func stringParam(required bool, minLength, maxLength int) rpcParamRule {
 
 func constStringParam(required bool, val string) rpcParamRule {
 	return rpcParamRule{kind: rpcParamString, required: required, constVal: val}
+}
+
+func enumStringParam(required bool, values ...string) rpcParamRule {
+	return rpcParamRule{kind: rpcParamString, required: required, enumValues: values}
+}
+
+func hhmmParam(required bool) rpcParamRule {
+	return rpcParamRule{kind: rpcParamString, required: required, minLength: 5, maxLength: 5, pattern: hhmmPattern}
 }
 
 func remoteIDParam(required bool) rpcParamRule {
@@ -148,6 +161,59 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 	"brief.generate": {
 		"localDate": localDateParam(true),
 		"force":     booleanParam(false),
+	},
+	"butler.overview": {},
+	"butler.inbox.list": {
+		"status": enumStringParam(false, "pending", "approved", "dismissed", "resolved", "all"),
+		"limit":  integerParam(false, 1, 50),
+	},
+	"butler.dispatch.list": {
+		"status": enumStringParam(false, "running", "completed", "failed", "cancelled", "all"),
+		"limit":  integerParam(false, 1, 50),
+	},
+	"butler.worktree.inspect": {
+		"dispatchId": remoteIDParam(true),
+	},
+	"butler.memory.list": {
+		"category": enumStringParam(false, "preference", "project", "workflow", "fact"),
+		"limit":    integerParam(false, 1, 100),
+	},
+	"butler.session.ensure": {
+		"botId":     remoteIDParam(false),
+		"createNew": booleanParam(false),
+	},
+	"butler.inbox.resolve": {
+		"id":            remoteIDParam(false),
+		"action":        enumStringParam(true, "approve", "dismiss", "mark_read", "mark_all_read"),
+		"executeAction": booleanParam(false),
+		"note":          stringParam(false, 0, 500),
+	},
+	"butler.dispatch.cancel": {
+		"dispatchId": remoteIDParam(true),
+	},
+	"butler.worktree.apply": {
+		"dispatchId": remoteIDParam(true),
+		"cleanup":    booleanParam(false),
+	},
+	"butler.worktree.cleanup": {
+		"dispatchId": remoteIDParam(true),
+	},
+	"butler.memory.upsert": {
+		"id":       remoteIDParam(false),
+		"category": enumStringParam(false, "preference", "project", "workflow", "fact"),
+		"title":    stringParam(true, 1, 160),
+		"content":  stringParam(true, 1, 2000),
+		"pinned":   booleanParam(false),
+		"enabled":  booleanParam(false),
+	},
+	"butler.memory.delete": {
+		"id": remoteIDParam(true),
+	},
+	"butler.settings.set": {
+		"replyMode":         enumStringParam(false, "all", "attention_only", "off"),
+		"quietHoursEnabled": booleanParam(false),
+		"quietHoursStart":   hhmmParam(false),
+		"quietHoursEnd":     hhmmParam(false),
 	},
 	"attachment.transfer": nil,
 	"conversation.create": {
@@ -311,6 +377,19 @@ func ValidateRPCRequestParams(method string, raw json.RawMessage) error {
 		}
 	}
 
+	if method == "butler.inbox.resolve" {
+		var action string
+		if err := json.Unmarshal(params["action"], &action); err != nil {
+			return errors.New(`invalid rpc.request params for "butler.inbox.resolve": field "action" must be a string`)
+		}
+		if action != "mark_all_read" {
+			idVal, present := params["id"]
+			if !present || bytes.Equal(bytes.TrimSpace(idVal), []byte("null")) {
+				return errors.New(`rpc.request params for "butler.inbox.resolve" missing required field "id"`)
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -326,6 +405,14 @@ func validateRPCParamValue(name string, raw json.RawMessage, rule rpcParamRule) 
 				return fmt.Errorf("field %q must equal %q", name, rule.constVal)
 			}
 			return nil
+		}
+		if len(rule.enumValues) > 0 {
+			for _, candidate := range rule.enumValues {
+				if value == candidate {
+					return nil
+				}
+			}
+			return fmt.Errorf("field %q value %q is not an allowed enum value", name, value)
 		}
 		length := utf8.RuneCountInString(value)
 		if length < rule.minLength || length > rule.maxLength {
@@ -343,6 +430,10 @@ func validateRPCParamValue(name string, raw json.RawMessage, rule rpcParamRule) 
 		case mimeTypePattern:
 			if !mimeTypeRegex.MatchString(value) {
 				return fmt.Errorf("field %q does not match mimeType pattern", name)
+			}
+		case hhmmPattern:
+			if !hhmmRegex.MatchString(value) {
+				return fmt.Errorf("field %q does not match HH:MM", name)
 			}
 		}
 		if rule.pattern == localDatePattern && !localDateRegex.MatchString(value) {

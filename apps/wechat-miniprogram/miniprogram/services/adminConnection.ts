@@ -51,6 +51,11 @@ import {
   type BriefFlow
 } from "./briefFlow";
 import {
+  createButlerFlow,
+  type ButlerCacheStorage,
+  type ButlerFlow
+} from "./butlerFlow";
+import {
   CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
   isValidRemoteId,
@@ -122,6 +127,8 @@ export interface AdminConnectionOptions {
   readonly handlers?: RelaySocketHandlers;
   /** Optional persistent offline cache for daily work briefs (WeChat session only). */
   readonly briefCache?: BriefCacheStorage;
+  /** Optional persistent offline cache for ButlerBuddy state (WeChat session only). */
+  readonly butlerCache?: ButlerCacheStorage;
   /** Secure entropy for write idempotency keys. Absent means writes are refused locally. */
   readonly entropy?: SecureEntropy;
   /** Environment/credential gate supplied by the App; combined with online + selected host here. */
@@ -185,6 +192,7 @@ export interface AdminConnection {
   readonly digest: DigestFlow;
   /** App-owned daily work brief cache shared by Home and Brief. */
   readonly brief: BriefFlow;
+  readonly butler: ButlerFlow;
   readonly attachments: AttachmentClient;
   /** Full write gate, including online + selected host. */
   canWrite(): boolean;
@@ -398,6 +406,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       });
   }
 
+  let butlerFlow: ButlerFlow | null = null;
   const state: AdminState = createAdminState({
     stores,
     resume,
@@ -422,7 +431,14 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       if (pendingPairedHostId === hostId) {
         pendingPairedHostId = null;
       }
-    }
+    },
+    onButlerUpdated: (event) => {
+      butlerFlow?.onButlerUpdated(event);
+    },
+    shouldSuppressRunUnread: (runId) =>
+      butlerFlow
+        ?.getState()
+        .dispatches.some((task) => task.dispatchId === runId && task.reportToInbox !== "never") === true
   });
 
   /**
@@ -463,6 +479,16 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     scheduler: options.scheduler,
     cache: options.briefCache
   });
+  const butler = createButlerFlow({
+    reads,
+    writes,
+    getHostId: () => hostTarget.getHostId(),
+    hostStore: stores.host,
+    isOnline: () => socket.getSnapshot().status === "online",
+    scheduler: options.scheduler,
+    cache: options.butlerCache
+  });
+  butlerFlow = butler;
   const queuedRemoteReadIds = new Set<RemoteId>();
   const pendingRemoteReadIds = new Set<RemoteId>();
   const inFlightRemoteReadIds = new Set<RemoteId>();
@@ -648,6 +674,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       digest.reset();
       if (previous !== target.hostId) {
         brief.onHostChanged(target.hostId);
+        butler.onHostChanged(target.hostId);
       }
       attachments.clear();
       clearRemoteReadSyncState();
@@ -702,6 +729,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       usage.reset();
       digest.reset();
       brief.clearAll();
+      butler.clearAll();
       attachments.clear();
       clearRemoteReadSyncState();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
@@ -784,6 +812,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       usage.reset();
       digest.reset();
       brief.dispose();
+      butler.dispose();
       attachments.clear();
       clearRemoteReadSyncState();
       eventListeners.clear();
@@ -814,6 +843,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     usage,
     digest,
     brief,
+    butler,
     attachments,
     canWrite: canWriteNow,
     markConversationRead(conversationId, readOptions) {

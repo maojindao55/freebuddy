@@ -390,3 +390,17 @@ type TerminalOutputData struct {
 type TerminalClosedData struct {
 	TerminalID string `json:"terminalId"`
 }
+
+// ButlerInboxSummary is the compact Butler inbox count summary.
+type ButlerInboxSummary struct {
+	PendingCount       int    `json:"pendingCount"`
+	UnreadCount        int    `json:"unreadCount"`
+	LatestPendingTitle string `json:"latestPendingTitle,omitempty"`
+}
+
+// ButlerUpdatedData is data for butler.updated.
+type ButlerUpdatedData struct {
+	Scope        string             `json:"scope"`
+	InboxSummary ButlerInboxSummary `json:"inboxSummary"`
+	UpdatedAt    string             `json:"updatedAt"`
+}

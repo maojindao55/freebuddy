@@ -15,13 +15,19 @@
  */
 
 import type { AdminConnection } from "../../services/adminConnection";
-import { buildChatView, type ChatView } from "../../services/pageViews";
+import { buildChatView, butlerRoute, chatRoute, type ChatView } from "../../services/pageViews";
 import { MAX_MESSAGES_PER_THREAD } from "../../stores/messageStore";
 import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
 import type { WechatApi } from "../../platform/wechatApi";
 import { MAX_MESSAGE_ATTACHMENTS, type ConversationModel, type MessageAttachment, type RemoteId } from "../../protocol/remote.generated";
 import type { DecisionKind } from "../../services/actionFlow";
 import { buildUsagePillView, type UsagePillView } from "../../services/usageView";
+import {
+  buildChatButlerCompanionView,
+  EMPTY_CHAT_BUTLER_COMPANION,
+  isButlerAgentId,
+  type ChatButlerCompanionView
+} from "../../services/butlerView";
 import {
   buildDigestView,
   EMPTY_DIGEST_RAIL,
@@ -31,7 +37,7 @@ import {
 } from "../../services/digestView";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
-export { EMPTY_DIGEST_RAIL, EMPTY_DIGEST_SHEET };
+export { EMPTY_DIGEST_RAIL, EMPTY_DIGEST_SHEET, EMPTY_CHAT_BUTLER_COMPANION };
 
 export interface ChatModelPicker {
   readonly open: boolean;
@@ -55,6 +61,7 @@ export interface ChatPageData extends ChatView {
   readonly usageSheetOpen: boolean;
   readonly digestRail: DigestRailView;
   readonly digestSheet: DigestSheetView;
+  readonly butlerCompanion: ChatButlerCompanionView;
   readonly highlightedMessageId: string;
 }
 
@@ -111,6 +118,13 @@ export interface ChatController {
   onScrubDigest(topicIndex: number | null): void;
   onCommitScrubDigest(topicIndex: number | null): void;
   setActiveTopicIndex(topicIndex: number): void;
+  onOpenButlerWorkbench(): void;
+  onApproveButlerInbox(inboxId: unknown): void;
+  onDismissButlerInbox(inboxId: unknown): void;
+  onOpenButlerTarget(targetConversationId: unknown): void;
+  onInspectButlerWorktree(dispatchId: unknown): void;
+  onCancelButlerDispatch(dispatchId: unknown): void;
+  onApplyButlerWorktree(dispatchId: unknown): void;
 }
 
 import type { MessageSummary } from "../../protocol/remote.generated";
@@ -163,6 +177,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeUsage: (() => void) | null = null;
   let unsubscribeDigest: (() => void) | null = null;
   let unsubscribeAttachments: (() => void) | null = null;
+  let unsubscribeButler: (() => void) | null = null;
   let usageSheetOpen = false;
   let digestSheetOpen = false;
   let attachmentPickerOpen = false;
@@ -294,6 +309,17 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       jumpingTopicId,
       loadedMessageIds
     });
+    const butlerState = connection.butler.getState();
+    const isButlerConversation =
+      isButlerAgentId(agentId) || butlerState.defaultConversationId === conversationId;
+    const butlerCompanion = buildChatButlerCompanionView({
+      butler: butlerState,
+      conversationId,
+      isButlerConversation,
+      hasHost: hostId !== null,
+      isOnline,
+      canWrite: connection.canWrite()
+    });
     return {
       ...view,
       modelPicker: picker,
@@ -305,6 +331,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       usageSheetOpen: usageSheetOpen && usagePill !== null,
       digestRail,
       digestSheet,
+      butlerCompanion,
       highlightedMessageId
     };
   }
@@ -436,6 +463,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       refreshModels();
       void connection.usage.refresh();
       void connection.digest.refresh(conversationId);
+      void connection.butler.refreshOverview();
     }
     render();
   }
@@ -528,6 +556,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     if (runEnded) {
       void connection.usage.refresh({ force: true });
       void connection.digest.refresh(conversationId, { force: true });
+      void connection.butler.refreshOverview({ force: true });
       clearPostRunDigestTimer();
       postRunDigestTimer = scheduleTimer(() => {
         postRunDigestTimer = null;
@@ -709,11 +738,13 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeUsage = connection.usage.subscribe(render);
       unsubscribeDigest = connection.digest.subscribe(render);
       unsubscribeAttachments = connection.attachments.subscribe(render);
+      unsubscribeButler = connection.butler.subscribe(render);
       refreshModels();
       render();
       void load(true).then(() => consumeInitialMessageJump());
       void connection.usage.refresh();
       void connection.digest.refresh(conversationId);
+      void connection.butler.refreshOverview();
     },
 
     stop() {
@@ -771,6 +802,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeDigest = null;
       unsubscribeAttachments?.();
       unsubscribeAttachments = null;
+      unsubscribeButler?.();
+      unsubscribeButler = null;
       usageSheetOpen = false;
       attachmentPickerOpen = false;
       attachmentActionInFlight = false;
@@ -781,6 +814,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     refresh() {
       void connection.usage.refresh({ force: true });
       void connection.digest.refresh(conversationId, { force: true });
+      void connection.butler.refreshOverview({ force: true });
       // Refresh is the operator's explicit confirmation step after an unknown outcome; it reads
       // the existing message list and keeps the idempotency key instead of resending.
       void connection.sends
@@ -1166,6 +1200,97 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       if (!digestSheetOpen && scrubTopicIndex === null) {
         render();
       }
+    },
+
+    onOpenButlerWorkbench() {
+      const companion = build().butlerCompanion;
+      if (!started || !companion.canOpenWorkbench) return;
+      const targetTab =
+        companion.isButlerConversation && companion.pendingCount > 0
+          ? "inbox"
+          : companion.linkedDispatches.length > 0
+            ? "dispatches"
+            : "chats";
+      runtime.navigateTo(butlerRoute(targetTab));
+    },
+
+    onApproveButlerInbox(inboxId) {
+      if (!started || !connection.canWrite() || typeof inboxId !== "string") return;
+      const footer = Object.values(build().butlerCompanion.proactiveByMessageId).find(
+        (entry) => entry.inboxId === inboxId
+      );
+      if (!footer || !footer.canApprove) return;
+      void connection.butler
+        .resolveInbox({ id: footer.inboxId, action: "approve", executeAction: true })
+        .then((outcome) => {
+          if (!started) return;
+          runtime.showToast({ title: outcome.message, icon: outcome.ok ? "success" : "none" });
+        });
+    },
+
+    onDismissButlerInbox(inboxId) {
+      if (!started || !connection.canWrite() || typeof inboxId !== "string") return;
+      const footer = Object.values(build().butlerCompanion.proactiveByMessageId).find(
+        (entry) => entry.inboxId === inboxId
+      );
+      if (!footer || !footer.canDismiss) return;
+      void connection.butler
+        .resolveInbox({ id: footer.inboxId, action: "dismiss" })
+        .then((outcome) => {
+          if (!started) return;
+          runtime.showToast({ title: outcome.message, icon: outcome.ok ? "success" : "none" });
+        });
+    },
+
+    onOpenButlerTarget(targetConversationId) {
+      if (!started || typeof targetConversationId !== "string" || targetConversationId.length === 0 || targetConversationId.length > 128) {
+        return;
+      }
+      connection.markConversationRead(targetConversationId);
+      runtime.navigateTo(chatRoute(targetConversationId));
+    },
+
+    onInspectButlerWorktree(dispatchId) {
+      if (!started || typeof dispatchId !== "string" || dispatchId.length === 0) return;
+      runtime.navigateTo(butlerRoute("dispatches", dispatchId));
+    },
+
+    onCancelButlerDispatch(dispatchId) {
+      if (!started || !connection.canWrite() || typeof dispatchId !== "string") return;
+      const task = build().butlerCompanion.linkedDispatches.find((item) => item.dispatchId === dispatchId);
+      if (!task || !task.canCancel) return;
+      void runtime
+        .showConfirm({
+          title: "取消后台任务",
+          content: `确认停止「${task.title}」的继续运行？`,
+          confirmText: "停止任务"
+        })
+        .then((confirmed) => {
+          if (!confirmed || !started) return;
+          void connection.butler.cancelDispatch(dispatchId).then((outcome) => {
+            if (!started) return;
+            runtime.showToast({ title: outcome.message, icon: outcome.ok ? "success" : "none" });
+          });
+        });
+    },
+
+    onApplyButlerWorktree(dispatchId) {
+      if (!started || !connection.canWrite() || typeof dispatchId !== "string") return;
+      const task = build().butlerCompanion.linkedDispatches.find((item) => item.dispatchId === dispatchId);
+      if (!task || !task.canApplyWorktree) return;
+      void runtime
+        .showConfirm({
+          title: "应用 Worktree 改动",
+          content: `确认将「${task.title}」的隔离改动合并到主工作区并清理临时分支？`,
+          confirmText: "确认应用"
+        })
+        .then((confirmed) => {
+          if (!confirmed || !started) return;
+          void connection.butler.applyWorktree(dispatchId, true).then((outcome) => {
+            if (!started) return;
+            runtime.showToast({ title: outcome.message, icon: outcome.ok ? "success" : "none" });
+          });
+        });
     }
   };
 }

@@ -9,6 +9,7 @@ import {
   type ChatScrollRequest
 } from "../miniprogram/pages/chat/chatPatch";
 import {
+  EMPTY_CHAT_BUTLER_COMPANION,
   EMPTY_DIGEST_RAIL,
   EMPTY_DIGEST_SHEET,
   EMPTY_MODEL_PICKER,
@@ -36,6 +37,7 @@ function makePageData(overrides: Partial<ChatPageData> = {}): ChatPageData {
     usageSheetOpen: false,
     digestRail: EMPTY_DIGEST_RAIL,
     digestSheet: EMPTY_DIGEST_SHEET,
+    butlerCompanion: EMPTY_CHAT_BUTLER_COMPANION,
     highlightedMessageId: "",
     ...overrides
   };

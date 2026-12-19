@@ -17,6 +17,17 @@ import { projectRemoteStreamItems } from "./streamProjection.js";
 import { projectRemoteConversation } from "./snapshotService.js";
 import { modelContext } from "./conversationModels.js";
 import { triggerRemoteDailyBriefGenerate } from "./dailyWorkBrief.js";
+import {
+  applyRemoteButlerWorktree,
+  cancelRemoteButlerDispatch,
+  cleanupRemoteButlerWorktree,
+  deleteRemoteButlerMemory,
+  ensureRemoteButlerSession,
+  projectRemoteButlerUpdatedEvent,
+  resolveRemoteButlerInbox,
+  setRemoteButlerProactiveSettings,
+  upsertRemoteButlerMemory
+} from "./butlerService.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
 
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -215,6 +226,68 @@ export function createTurnWriteDispatcher(input: {
       return guarded.value;
     }
 
+    if (request.payload.method === "butler.session.ensure") {
+      let ensuredCreated: ConversationSummary | undefined;
+      let ensuredId: string | undefined;
+      const guarded = await guard.executeWithReceipt<DispatchOutcome>(request, (validated, database) => {
+        if (database !== getDb()) throw new Error("Butler storage differs from receipt storage");
+        const params = validated.payload.params as RemoteMethodParamsMap["butler.session.ensure"];
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, () => {
+          const outcome = ensureRemoteButlerSession(params);
+          if (!outcome.ok) return outcome;
+          ensuredCreated = outcome.value.projectedConversation;
+          ensuredId = outcome.value.response.conversationId;
+          return { ok: true, value: outcome.value.response };
+        }, true);
+      });
+      if (!guarded.ok) return guarded;
+      if (guarded.value.ok && ensuredCreated && ensuredId) {
+        safePublish(publish, { name: "conversation.created", data: { ...ensuredCreated } });
+        try { notifyDesktopConversationsChanged(ensuredId); } catch { /* event fan-out isolated */ }
+      }
+      return guarded.value;
+    }
+
+    if (
+      request.payload.method === "butler.memory.upsert" ||
+      request.payload.method === "butler.memory.delete" ||
+      request.payload.method === "butler.settings.set"
+    ) {
+      let updatedScope: "memory" | "settings" | undefined;
+      const guarded = await guard.executeWithReceipt<DispatchOutcome>(request, (validated, database) => {
+        if (database !== getDb()) throw new Error("Butler storage differs from receipt storage");
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, () => {
+          if (validated.payload.method === "butler.memory.upsert") {
+            const outcome = upsertRemoteButlerMemory(validated.payload.params as RemoteMethodParamsMap["butler.memory.upsert"]);
+            if (outcome.ok) updatedScope = "memory";
+            return outcome;
+          }
+          if (validated.payload.method === "butler.memory.delete") {
+            const params = validated.payload.params as RemoteMethodParamsMap["butler.memory.delete"];
+            const outcome = deleteRemoteButlerMemory(params.id);
+            if (outcome.ok && outcome.value.deleted) updatedScope = "memory";
+            return outcome;
+          }
+          const outcome = setRemoteButlerProactiveSettings(validated.payload.params as RemoteMethodParamsMap["butler.settings.set"]);
+          if (outcome.ok) updatedScope = "settings";
+          return outcome;
+        }, true);
+      });
+      if (!guarded.ok) return guarded;
+      if (guarded.value.ok && updatedScope) {
+        safePublish(publish, { name: "butler.updated", data: projectRemoteButlerUpdatedEvent(updatedScope) });
+      }
+      return guarded.value;
+    }
+
     const guarded = await guard.execute<DispatchOutcome>(request, async validated => {
       const method = validated.payload.method;
 
@@ -409,6 +482,49 @@ export function createTurnWriteDispatcher(input: {
         }
         const trigger = input.triggerDailyBriefGenerate ?? triggerRemoteDailyBriefGenerate;
         return runAsCaller(owner.id, () => trigger(params, { nowMs: input.now }), true);
+      }
+
+      if (
+        method === "butler.inbox.resolve" ||
+        method === "butler.dispatch.cancel" ||
+        method === "butler.worktree.apply" ||
+        method === "butler.worktree.cleanup"
+      ) {
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, async () => {
+          if (method === "butler.inbox.resolve") {
+            const outcome = await resolveRemoteButlerInbox(validated.payload.params as RemoteMethodParamsMap["butler.inbox.resolve"]);
+            if (outcome.ok) {
+              safePublish(publish, { name: "butler.updated", data: projectRemoteButlerUpdatedEvent("inbox") });
+            }
+            return outcome;
+          }
+          if (method === "butler.dispatch.cancel") {
+            const params = validated.payload.params as RemoteMethodParamsMap["butler.dispatch.cancel"];
+            const outcome = await cancelRemoteButlerDispatch(params.dispatchId);
+            if (outcome.ok) {
+              safePublish(publish, { name: "butler.updated", data: projectRemoteButlerUpdatedEvent("dispatch") });
+            }
+            return outcome;
+          }
+          if (method === "butler.worktree.apply") {
+            const params = validated.payload.params as RemoteMethodParamsMap["butler.worktree.apply"];
+            const outcome = await applyRemoteButlerWorktree(params.dispatchId, params.cleanup);
+            if (outcome.ok) {
+              safePublish(publish, { name: "butler.updated", data: projectRemoteButlerUpdatedEvent("dispatch") });
+            }
+            return outcome;
+          }
+          const params = validated.payload.params as RemoteMethodParamsMap["butler.worktree.cleanup"];
+          const outcome = await cleanupRemoteButlerWorktree(params.dispatchId);
+          if (outcome.ok) {
+            safePublish(publish, { name: "butler.updated", data: projectRemoteButlerUpdatedEvent("dispatch") });
+          }
+          return outcome;
+        }, true);
       }
 
       return { ok: false, error: { code: "method_not_allowed", message: "Method is not enabled on this host", retryable: false } };

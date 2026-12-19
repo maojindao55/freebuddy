@@ -35,16 +35,31 @@ import {
   OMITTED_ASSISTANT_CONTENT
 } from "./messagePayloadSanitize.js";
 
-let notifyMessagesChangedHandler: ((conversationId: string) => void) | null = null;
+export interface MessagesChangedNoticeOptions {
+  silent?: boolean;
+}
+
+let notifyMessagesChangedHandler:
+  | ((conversationId: string, options?: MessagesChangedNoticeOptions) => void)
+  | null = null;
 let notifyScheduledTasksChangedHandler: (() => void) | null = null;
 let notifyTurnFinishedHandler: ((conversationId: string) => void) | null = null;
 let notifyConversationDeletedHandler: ((conversationId: string) => void) | null = null;
 let notifyConversationReadHandler: ((conversationId: string) => void) | null = null;
 
 export function bindConversationNotifier(
-  fn: ((conversationId: string) => void) | null
+  fn:
+    | ((conversationId: string, options?: MessagesChangedNoticeOptions) => void)
+    | null
 ): void {
   notifyMessagesChangedHandler = fn;
+}
+
+export function notifyMessagesChanged(
+  conversationId: string,
+  options?: MessagesChangedNoticeOptions
+): void {
+  notifyMessagesChangedHandler?.(conversationId, options);
 }
 
 export function bindScheduledTasksChangedNotifier(
@@ -471,6 +486,34 @@ export function updateConversationMetadata(
   getDb()
     .prepare("UPDATE conversations SET metadata = ?, updated_at = ? WHERE id = ?")
     .run(JSON.stringify(merged), new Date().toISOString(), id);
+}
+
+/** Whether a Butler-dispatched conversation currently suppresses worker unread badges. */
+export function isConversationButlerSilentUnread(
+  conversationId: string
+): boolean {
+  const row = getDb()
+    .prepare("SELECT metadata FROM conversations WHERE id = ?")
+    .get(conversationId) as { metadata: string | null } | undefined;
+  if (!row?.metadata) return false;
+  try {
+    const parsed =
+      typeof row.metadata === "string"
+        ? (JSON.parse(row.metadata) as Record<string, unknown>)
+        : (row.metadata as Record<string, unknown>);
+    return parsed?.butlerSilentUnread === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Lift silent unread suppression on a Butler worker conversation (e.g. user takeover or fallback). */
+export function clearConversationButlerSilentUnread(
+  conversationId: string
+): boolean {
+  if (!isConversationButlerSilentUnread(conversationId)) return false;
+  updateConversationMetadata(conversationId, { butlerSilentUnread: false });
+  return true;
 }
 
 export function getConversationMcpServerIds(id: string): string[] {
@@ -943,6 +986,7 @@ export interface AppendMessageInput {
   workflowRunId?: string;
   workflowStepRowId?: string;
   authorUsername?: string | null;
+  silent?: boolean;
 }
 
 export function appendMessage(input: AppendMessageInput): ConversationMessage {
@@ -983,7 +1027,12 @@ export function appendMessage(input: AppendMessageInput): ConversationMessage {
       now
     );
   touchConversation(input.conversationId, now);
-  notifyMessagesChangedHandler?.(input.conversationId);
+  const silent =
+    input.silent ?? isConversationButlerSilentUnread(input.conversationId);
+  notifyMessagesChangedHandler?.(
+    input.conversationId,
+    silent ? { silent: true } : undefined
+  );
   return getMessage(input.id) as ConversationMessage;
 }
 
@@ -992,6 +1041,7 @@ export interface UpdateMessageInput {
   status?: string;
   content?: string;
   taskId?: string;
+  silent?: boolean;
 }
 
 export function updateMessage(input: UpdateMessageInput): void {
@@ -1017,7 +1067,12 @@ export function updateMessage(input: UpdateMessageInput): void {
   if (input.status !== undefined) {
     const msg = getMessage(input.id);
     if (msg) {
-      notifyMessagesChangedHandler?.(msg.conversationId);
+      const silent =
+        input.silent ?? isConversationButlerSilentUnread(msg.conversationId);
+      notifyMessagesChangedHandler?.(
+        msg.conversationId,
+        silent ? { silent: true } : undefined
+      );
       if (
         msg.role === "assistant" &&
         (input.status === "done" || input.status === "failed")

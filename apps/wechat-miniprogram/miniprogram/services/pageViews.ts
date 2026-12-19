@@ -30,10 +30,13 @@ import type { ConnectionStatus } from "../services/relaySocket";
 import type { DraftAttachmentItem, SendPhase, SendState } from "../services/sendFlow";
 import type { DecisionActionState, StopActionState } from "../services/actionFlow";
 import { compareConversationsByActivity, conversationActivityTimestamp } from "../utils/order";
-import { formatClock, formatConversationClock, previewText, shortId, type Tone } from "../utils/view";
+import { displayConversationTitle, formatClock, formatConversationClock, previewText, shortId, type Tone } from "../utils/view";
 import { parseMarkdown, type MarkdownBlock } from "../utils/markdown";
 import { agentAvatarSrc, inferAgentIconKey } from "../utils/agentAvatar";
+import { BUTLER_AGENT_ID, BUTLER_ICON_KEY, type ButlerWorkbenchTab } from "./butlerView";
 import { latestRunAgents } from "./pageSubscriptions";
+
+export { displayConversationTitle };
 
 /** Routes are constants so a page cannot navigate to an arbitrary path. */
 export const ROUTES = {
@@ -41,6 +44,7 @@ export const ROUTES = {
   pairing: "/pages/pairing/pairing",
   home: "/pages/home/home",
   brief: "/pages/brief/brief",
+  butler: "/pages/butler/butler",
   conversations: "/pages/conversations/conversations",
   settings: "/pages/settings/settings",
   computers: "/pages/computers/computers",
@@ -61,6 +65,17 @@ export function briefRoute(localDate?: string): string {
     return `${ROUTES.brief}?date=${encodeURIComponent(localDate)}`;
   }
   return ROUTES.brief;
+}
+
+export function butlerRoute(tab?: ButlerWorkbenchTab, dispatchId?: RemoteId): string {
+  const params: string[] = [];
+  if (tab === "chats" || tab === "inbox" || tab === "dispatches" || tab === "memory") {
+    params.push(`tab=${encodeURIComponent(tab)}`);
+  }
+  if (typeof dispatchId === "string" && dispatchId.length > 0 && dispatchId.length <= MAX_ROUTE_ID_CHARS) {
+    params.push(`dispatchId=${encodeURIComponent(dispatchId)}`);
+  }
+  return params.length > 0 ? `${ROUTES.butler}?${params.join("&")}` : ROUTES.butler;
 }
 
 export function chatRoute(conversationId: RemoteId, messageId?: RemoteId): string {
@@ -109,6 +124,17 @@ export function readMessageId(query: Record<string, unknown> | undefined): Remot
 export function readBriefDate(query: Record<string, unknown> | undefined): string | null {
   const value = readBoundedQueryId(query, "date");
   return value && BRIEF_DATE_PATTERN.test(value) ? value : null;
+}
+
+/** Reads an optional active tab from a Butler workbench query. */
+export function readButlerTab(query: Record<string, unknown> | undefined): ButlerWorkbenchTab | null {
+  const value = readBoundedQueryId(query, "tab");
+  return value === "chats" || value === "inbox" || value === "dispatches" || value === "memory" ? value : null;
+}
+
+/** Reads an optional dispatchId from a Butler workbench query (auto-opens Worktree inspector). */
+export function readButlerDispatchId(query: Record<string, unknown> | undefined): RemoteId | null {
+  return readBoundedQueryId(query, "dispatchId");
 }
 
 /** True when the transport can actually carry a read right now. */
@@ -447,7 +473,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   const activeRuns: HomeRunRowView[] = host.activeRuns.map((run) => {
     const conv = conversationsById.get(run.conversationId);
     const title = conv
-      ? previewText(conv.title, 80) || "新会话"
+      ? displayConversationTitle(conv.title, 80) || "新会话"
       : shortId(run.conversationId);
     const rawProjectId =
       typeof conv?.projectId === "string" && conv.projectId.trim().length > 0
@@ -504,7 +530,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
 
   const unreadConversations: HomeUnreadRowView[] = unreadEntries.map(({ conversationId, info, conv, activityIso }) => {
     const title = conv
-      ? previewText(conv.title, 80) || "新会话"
+      ? displayConversationTitle(conv.title, 80) || "新会话"
       : shortId(conversationId);
     const rawProjectId =
       typeof conv?.projectId === "string" && conv.projectId.trim().length > 0
@@ -587,7 +613,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
         return {
           id: conversationId,
           conversationId,
-          title: previewText(conversation.title, 80) || "新会话",
+          title: displayConversationTitle(conversation.title, 80) || "新会话",
           subtitle: [projectName, agent.name, updatedAt].filter(Boolean).join(" · "),
           route: chatRoute(conversationId),
           projectName,
@@ -647,6 +673,7 @@ export function buildHomeView(input: HomeViewInput): HomeView {
   };
 }
 
+export const BUTLER_PREVIEW_LIMIT = 5;
 export const PROJECT_PREVIEW_LIMIT = 5;
 export const PROJECT_LIST_LIMIT = 6;
 export const RECENT_PREVIEW_LIMIT = 8;
@@ -691,6 +718,10 @@ export interface ConversationListViewOptions {
   readonly expandedFullProjectIds?: ReadonlySet<string>;
   readonly showAllProjects?: boolean;
   readonly showAllRecent?: boolean;
+  readonly butlerSupported?: boolean;
+  readonly butlerDefaultConversationId?: string | null;
+  readonly butlerExpanded?: boolean;
+  readonly showAllButler?: boolean;
   readonly projectCursors?: Readonly<Record<string, string | null | undefined>>;
   readonly loadingProjectIds?: ReadonlySet<string>;
   readonly nowMs?: number;
@@ -699,6 +730,15 @@ export interface ConversationListViewOptions {
 export interface ConversationListView {
   readonly banner: ConnectionBanner;
   readonly items: readonly ConversationRowView[];
+  readonly butlerItems: readonly ConversationRowView[];
+  readonly visibleButlerItems: readonly ConversationRowView[];
+  readonly hiddenButlerCount: number;
+  readonly butlerExpanded: boolean;
+  readonly showAllButler: boolean;
+  readonly butlerHasRunning: boolean;
+  readonly butlerHasUnread: boolean;
+  readonly butlerHasPendingDecision: boolean;
+  readonly butlerIconSrc: string;
   readonly projectGroups: readonly ConversationProjectGroupView[];
   readonly visibleProjectGroups: readonly ConversationProjectGroupView[];
   readonly hiddenProjectCount: number;
@@ -783,11 +823,16 @@ export function buildConversationListView(
   }
 
   const sortedConversations = [...list.items].sort(compareConversationsByActivity);
+  const butlerItems: ConversationRowView[] = [];
   const projectBuckets = new Map<string, ConversationRowView[]>();
   const projectLatestMs = new Map<string, number>();
   const projectLatestAt = new Map<string, string>();
   const items: ConversationRowView[] = [];
   const recentItems: ConversationRowView[] = [];
+  const defaultButlerId =
+    typeof options?.butlerDefaultConversationId === "string" && options.butlerDefaultConversationId.trim().length > 0
+      ? options.butlerDefaultConversationId.trim()
+      : null;
 
   for (const conversation of sortedConversations) {
     const rawProjectId =
@@ -802,6 +847,13 @@ export function buildConversationListView(
       ? list.unreadConversations?.[conversation.conversationId]
       : undefined;
     const isUnread = unreadInfo !== undefined;
+    const directAgentId =
+      list.conversationAgents?.[conversation.conversationId]?.agentId ??
+      options?.messages?.threads[conversation.conversationId]?.conversationAgent?.agentId ??
+      latestRunAgentByConversation.get(conversation.conversationId);
+    const isButlerConversation =
+      rawProjectId === null &&
+      (directAgentId === BUTLER_AGENT_ID || (defaultButlerId !== null && conversation.conversationId === defaultButlerId));
     const agent = resolveConversationAgentView(
       conversation.conversationId,
       latestRunAgentByConversation.get(conversation.conversationId),
@@ -813,7 +865,7 @@ export function buildConversationListView(
     const row: ConversationRowView = {
       id: conversation.conversationId,
       projectId: rawProjectId,
-      title: previewText(conversation.title, 80),
+      title: displayConversationTitle(conversation.title, 80) || (isButlerConversation ? "ButlerBuddy 对话" : ""),
       subtitle: shortId(conversation.conversationId),
       updatedAt,
       archived: conversation.archived,
@@ -840,6 +892,8 @@ export function buildConversationListView(
         projectLatestMs.set(rawProjectId, activityMs);
         projectLatestAt.set(rawProjectId, updatedAt);
       }
+    } else if (isButlerConversation) {
+      butlerItems.push(row);
     } else {
       recentItems.push(row);
     }
@@ -927,13 +981,34 @@ export function buildConversationListView(
   }
   const hiddenProjectCount = projectGroups.length - visibleProjectGroups.length;
 
+  const showAllButler = options?.showAllButler === true;
+  const butlerHasRunning = butlerItems.some((item) => item.isRunning);
+  const butlerHasUnread = butlerItems.some((item) => item.isUnread);
+  const butlerHasPendingDecision = butlerItems.some((item) => item.hasPendingDecision);
+  const butlerExpanded =
+    options?.butlerExpanded !== undefined
+      ? options.butlerExpanded
+      : butlerItems.length > 0;
+  const butlerSlice = butlerExpanded
+    ? sliceWithUrgent(butlerItems, BUTLER_PREVIEW_LIMIT, showAllButler)
+    : { visible: [] as readonly ConversationRowView[], hiddenCount: 0 };
+
   const showAllRecent = options?.showAllRecent === true;
   const recentSlice = sliceWithUrgent(recentItems, RECENT_PREVIEW_LIMIT, showAllRecent);
-  const hasContent = projectGroups.length > 0 || recentItems.length > 0;
+  const hasContent = projectGroups.length > 0 || butlerItems.length > 0 || recentItems.length > 0;
 
   return {
     banner,
     items,
+    butlerItems,
+    visibleButlerItems: butlerSlice.visible,
+    hiddenButlerCount: butlerSlice.hiddenCount,
+    butlerExpanded,
+    showAllButler,
+    butlerHasRunning,
+    butlerHasUnread,
+    butlerHasPendingDecision,
+    butlerIconSrc: agentAvatarSrc(BUTLER_ICON_KEY),
     projectGroups,
     visibleProjectGroups,
     hiddenProjectCount,
@@ -1644,7 +1719,7 @@ export function buildChatView(
   return {
     banner,
     conversationId,
-    title: conversationTitle === null ? shortId(conversationId) : previewText(conversationTitle, 80),
+    title: conversationTitle === null ? shortId(conversationId) : (displayConversationTitle(conversationTitle, 80) || shortId(conversationId)),
     subtitle: shortId(conversationId),
     messages,
     loading: thread.loading,

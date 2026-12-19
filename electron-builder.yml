@@ -23,6 +23,7 @@ files:
   - protocol/remote/v1/methods/run.schema.json
   - protocol/remote/v1/methods/decision.schema.json
   - protocol/remote/v1/methods/brief.schema.json
+  - protocol/remote/v1/methods/butler.schema.json
   - assets/app-icon.png
   - package.json
   # Native tokscale packages are staged per target by beforePack below.

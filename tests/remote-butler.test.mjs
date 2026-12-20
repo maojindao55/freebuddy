@@ -54,6 +54,7 @@ const validateSettingsSet = ajv.compile({ $ref: `${butlerSchema.$id}#/$defs/butl
 const validateButlerUpdatedEvent = ajv.compile({ $ref: `${eventsSchema.$id}#/$defs/EventPayload` });
 
 const { migrate, setDbForTest } = await import("../dist-electron/cli/db.js");
+const { safeRmSync } = await import("../dist-electron/cli/remoteWorkspaces.js");
 const users = await import("../dist-electron/cli/users.js");
 const { AdminDispatcher } = await import("../dist-electron/remote/adminDispatcher.js");
 const { SnapshotService } = await import("../dist-electron/remote/snapshotService.js");
@@ -227,7 +228,7 @@ test("AdminDispatcher and TurnWriteDispatcher execute full remote Butler lifecyc
     users.setDbForTest(null);
     setDbForTest(null);
     db.close();
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    safeRmSync(tempRoot);
   });
 
   const { user: owner } = users.createUser({

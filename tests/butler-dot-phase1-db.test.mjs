@@ -33,6 +33,8 @@ try {
   bindingAvailable = false;
 }
 
+const { safeRmSync } = await import("../dist-electron/cli/remoteWorkspaces.js");
+
 function makeDb() {
   const db = new Database(":memory:");
   db.pragma("foreign_keys = ON");
@@ -42,6 +44,40 @@ function makeDb() {
 test("Butler Git isolation uses a regular config file and disables autocrlf", () => {
   assert.equal(fs.statSync(process.env.GIT_CONFIG_GLOBAL).isFile(), true);
   assert.equal(execFileSync("git", ["config", "--get", "core.autocrlf"], { encoding: "utf8" }).trim(), "false");
+});
+
+test("Butler fixture cleanup clears read-only Git objects after Windows EPERM", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "freebuddy-butler-cleanup-"));
+  const objects = path.join(root, "repo", ".git", "objects");
+  fs.mkdirSync(objects, { recursive: true });
+  const objectPath = path.join(objects, "object");
+  fs.writeFileSync(objectPath, "fixture", { mode: 0o444 });
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  const originalRm = fs.rmSync;
+  const originalChmod = fs.chmodSync;
+  const madeWritable = [];
+  let removals = 0;
+  const rmMock = t.mock.method(fs, "rmSync", (target, options) => {
+    assert.equal(target, root);
+    if (++removals === 1) throw Object.assign(new Error("read-only Git object"), { code: "EPERM" });
+    assert.ok(madeWritable.includes(objectPath));
+    originalRm(target, options);
+  });
+  const chmodMock = t.mock.method(fs, "chmodSync", (target, mode) => {
+    madeWritable.push(target);
+    originalChmod(target, mode);
+  });
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    safeRmSync(root);
+    assert.equal(removals, 2);
+    assert.equal(fs.existsSync(root), false);
+  } finally {
+    Object.defineProperty(process, "platform", originalPlatform);
+    rmMock.mock.restore();
+    chmodMock.mock.restore();
+    originalRm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
 
 test("butler memories support CRUD, deduplication, pinning, prompt formatting, and owner isolation", async (t) => {
@@ -535,7 +571,7 @@ test("dispatchButlerTask isolates write work in a Git worktree and posts Inbox a
     delete globalThis.__freebuddyElectronGetPath;
     setDbForTest(null);
     db.close();
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    safeRmSync(tempRoot);
   });
 
   const project = createProject({
@@ -1494,7 +1530,7 @@ test("Git worktree lifecycle inspects diff, enforces clean main checkout, applie
     delete globalThis.__freebuddyElectronGetPath;
     setDbForTest(null);
     db.close();
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    safeRmSync(tempRoot);
   });
 
   const dispatched = await runAsCaller("alice", () =>

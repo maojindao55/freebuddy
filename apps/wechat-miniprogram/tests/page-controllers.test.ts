@@ -145,7 +145,26 @@ async function connectedConversations(): Promise<PageHarness> {
 }
 
 describe("connect page controller", () => {
-  test("the WeChat login button starts the real login and enables the console", async () => {
+  test("opening the welcome page or canceling a computer connection never starts login", async () => {
+    const { controller, runtime, authApi } = loginFixture("release", "prod");
+    controller.start();
+    assert.equal(runtime.confirms.length, 0);
+    assert.deepEqual(runtime.relaunches, []);
+    assert.equal(authApi.loginCalls(), 0);
+
+    runtime.confirmResult = false;
+    await controller.requestComputerConnection();
+    assert.match(runtime.confirms[0].content, /微信账号登录/);
+    assert.equal(authApi.loginCalls(), 0);
+
+    runtime.confirmResult = true;
+    const pending = controller.requestComputerConnection();
+    controller.stop();
+    await pending;
+    assert.equal(authApi.loginCalls(), 0);
+  });
+
+  test("a confirmed computer connection starts login and enables the console", async () => {
     const { controller, renders, runtime, h, authApi } = loginFixture();
     controller.start();
     assert.equal(renders.last().wechatActionEnabled, true);
@@ -153,9 +172,10 @@ describe("connect page controller", () => {
     assert.equal(renders.last().hasCredential, false);
 
     authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("login", 600, 3_600) });
-    controller.wechatLogin();
+    await controller.requestComputerConnection();
     await settle();
 
+    assert.equal(authApi.loginCalls(), 1);
     assert.equal(renders.last().hasCredential, true);
     assert.equal(renders.last().credentialMode, "wechat");
     assert.equal(renders.last().wechatActionEnabled, false, "登录后按钮显示已登录");

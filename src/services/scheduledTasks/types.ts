@@ -1,4 +1,7 @@
-import type { ChatAttachment } from "@/services/cli/types";
+import type {
+  ChatAttachment,
+  ScheduledTaskInboxPolicy
+} from "@/services/cli/types";
 import type { SkillSnapshot } from "@/services/skills/types";
 import type { ConversationReferenceDraft } from "@/utils/conversationReferences";
 
@@ -25,6 +28,7 @@ export interface ScheduledTaskPayload {
   messageSkills?: SkillSnapshot[];
   conversationReferences?: ConversationReferenceDraft[];
   approvalMode?: "auto" | "ask";
+  reportToInbox?: ScheduledTaskInboxPolicy;
 }
 
 export type ScheduledTaskDispatchOutcome =

@@ -46,6 +46,19 @@ import {
   startDailyWorkBriefScheduler,
   shutdownDailyWorkBrief
 } from "./cli/dailyWorkBrief.js";
+import {
+  bindButlerInboxChangedNotifier,
+  bindButlerMemoriesChangedNotifier,
+  getButlerInboxSummary
+} from "./cli/butlerStore.js";
+import {
+  cancelButlerMemoryConsolidation,
+  scheduleButlerMemoryConsolidation
+} from "./cli/butlerMemoryConsolidator.js";
+import {
+  enqueueButlerInboxProactiveReply,
+  stopButlerInboxResponder
+} from "./cli/butlerInboxResponder.js";
 import { broadcastEvent } from "./eventBus.js";
 import { bindDelegationRunFinishedNotifier } from "./cli/delegationRuns.js";
 import { applyOwnerBackfill } from "./cli/ownerBackfill.js";
@@ -838,17 +851,30 @@ function isButlerBuddyTaskResultSender(sender: WebContents): boolean {
 
 function getButlerBuddyRuntimeState() {
   const snapshot = butlerBuddyStateCoordinator.getState();
-  return butlerBuddyTask
-    ? {
-        ...snapshot,
-        taskConversationId: butlerBuddyTask.conversationId,
-        taskKind: butlerBuddyTask.taskKind,
-        taskCount: butlerBuddyTask.taskCount,
-        ...(butlerBuddyTask.taskText
-          ? { taskText: butlerBuddyTask.taskText }
-          : {})
-      }
-    : snapshot;
+  let inboxPendingCount = 0;
+  let inboxLatestTitle: string | undefined;
+  try {
+    const summary = getButlerInboxSummary();
+    inboxPendingCount = summary.pendingCount;
+    inboxLatestTitle = summary.latestPendingTitle;
+  } catch {
+    // Database may not be initialized during early probes.
+  }
+  return {
+    ...snapshot,
+    ...(butlerBuddyTask
+      ? {
+          taskConversationId: butlerBuddyTask.conversationId,
+          taskKind: butlerBuddyTask.taskKind,
+          taskCount: butlerBuddyTask.taskCount,
+          ...(butlerBuddyTask.taskText
+            ? { taskText: butlerBuddyTask.taskText }
+            : {})
+        }
+      : {}),
+    inboxPendingCount,
+    ...(inboxLatestTitle ? { inboxLatestTitle } : {})
+  };
 }
 
 function broadcastButlerBuddyRuntimeState(): void {
@@ -1639,6 +1665,29 @@ function registerButlerBuddyWindowIpc() {
       conversationId
     );
   });
+  ipcMain.on("butlerBuddy:openInbox", (event) => {
+    if (!isButlerBuddyWindowSender(event.sender)) return;
+    const chat = ensureButlerChatWindow();
+    revealButlerChat(chat, () => {
+      safeSendToWebContents(chat.webContents, "butlerBuddy:openPanel", "inbox");
+    });
+  });
+  ipcMain.on(
+    "butlerBuddy:openConversationInMain",
+    (event, conversationId: unknown) => {
+      if (!isButlerBuddyWindowSender(event.sender)) return;
+      if (typeof conversationId !== "string" || !conversationId.trim()) return;
+      hideButlerChat();
+      revealMainWindow();
+      const win = mainWindow;
+      if (!win || win.isDestroyed()) return;
+      safeSendToWebContents(
+        win.webContents,
+        "window:open-conversation",
+        conversationId.trim()
+      );
+    }
+  );
   registerHandler(
     "docStudio:openConversationInMain",
     (event, conversationId: unknown, options?: { embed?: boolean }) => {
@@ -1925,6 +1974,11 @@ function shutdownAppServices(): Promise<void> {
         shutdownDailyWorkBrief();
       } catch {
         /* daily brief scheduler may not have started */
+      }
+      try {
+        stopButlerInboxResponder();
+      } catch {
+        /* inbox responder may not have started */
       }
       try {
         await shutdownCliProcesses();
@@ -2518,17 +2572,91 @@ async function bootstrap(): Promise<void> {
   powerMonitor.on("resume", () => cloudRemoteControl.handleSystemResume());
   registerTaskNotificationIpc();
   registerButlerBuddyWindowIpc();
-  bindConversationNotifier((conversationId) => {
-    broadcastEvent("messages://changed", { conversationId });
+  bindConversationNotifier((conversationId, options) => {
+    const payload = options?.silent
+      ? { conversationId, silent: true }
+      : { conversationId };
+    broadcastEvent("messages://changed", payload);
     for (const win of BrowserWindow.getAllWindows()) {
-      safeSendToWebContents(win.webContents, "messages://changed", { conversationId });
+      safeSendToWebContents(win.webContents, "messages://changed", payload);
     }
   });
   bindConversationTurnFinishedNotifier((conversationId) => {
     scheduleConversationDigest(conversationId);
+    scheduleButlerMemoryConsolidation(conversationId);
   });
   bindConversationDeletedNotifier((conversationId) => {
     cancelConversationDigest(conversationId);
+    cancelButlerMemoryConsolidation(conversationId);
+  });
+  bindButlerMemoriesChangedNotifier(() => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        safeSendToWebContents(win.webContents, "butlerBuddy:memoriesChanged", undefined);
+      }
+    }
+    try {
+      broadcastEvent("butler://changed", { scope: "memory" });
+    } catch {
+      // Best-effort remote notification.
+    }
+  });
+  bindButlerInboxChangedNotifier((event) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        safeSendToWebContents(win.webContents, "butlerBuddy:inboxChanged", undefined);
+      }
+    }
+    try {
+      broadcastEvent("butler://changed", { scope: event.scope ?? "inbox" });
+    } catch {
+      // Best-effort remote notification.
+    }
+    broadcastButlerBuddyRuntimeState();
+    if (
+      event.reason === "created" &&
+      event.item?.status === "pending" &&
+      !event.suppressProactiveReply
+    ) {
+      enqueueButlerInboxProactiveReply(event.item, {
+        webContents:
+          mainWindow && !mainWindow.isDestroyed()
+            ? mainWindow.webContents
+            : undefined
+      });
+    }
+    const anyFocused = Boolean(
+      (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) ||
+        (butlerChatWindow && !butlerChatWindow.isDestroyed() && butlerChatWindow.isFocused())
+    );
+    if (event.reason === "created" && event.item?.status === "pending" && !anyFocused) {
+      butlerBuddyStateCoordinator.reportTaskResult(
+        event.item.kind === "alert" ? "failure" : "success"
+      );
+      try {
+        if (Notification.isSupported()) {
+          const notification = new Notification({
+            title: `ButlerBuddy · ${event.item.title}`,
+            body: event.item.summary,
+            silent: true,
+            icon: loadAppIcon()
+          });
+          notification.on("click", () => {
+            const chat = ensureButlerChatWindow();
+            revealButlerChat(chat, () => {
+              safeSendToWebContents(
+                chat.webContents,
+                "butlerBuddy:openPanel",
+                "inbox"
+              );
+            });
+          });
+          notification.show();
+        }
+      } catch {
+        // Best-effort OS notification.
+      }
+    }
   });
   bindConversationDigestNotifier((event) => {
     const windows = BrowserWindow.getAllWindows();

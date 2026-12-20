@@ -17,6 +17,22 @@ import {
   type ScheduledTaskInput
 } from "./cli/scheduledTasks.js";
 import { listCliMembers } from "./cli/members.js";
+import { BUTLERBUDDY_AGENT_ID } from "./cli/agentProfiles.js";
+import {
+  createButlerInboxItem,
+  deleteButlerMemory,
+  getButlerInboxSummary,
+  getButlerProactiveSettings,
+  listButlerInboxItems,
+  listButlerMemories,
+  resolveButlerInboxItem,
+  setButlerProactiveSettings,
+  upsertButlerMemory
+} from "./cli/butlerStore.js";
+import type {
+  ButlerProactiveReplyMode,
+  ScheduledTaskInboxPolicy
+} from "./shared/butlerDotTypes.js";
 import { listSkills, setSkillEnabled, setSkillTrusted, importSkills } from "./cli/skills.js";
 import {
   listWorkflowTeams,
@@ -47,14 +63,39 @@ import {
   getConversation,
   listMessages,
   requireOwnedConversation,
+  setConversationTodo,
   notifyConversationsChanged,
   type ConversationMessage
 } from "./cli/conversations.js";
+import {
+  generateDailyWorkBrief,
+  getDailyWorkBrief,
+  listDailyWorkBriefs
+} from "./cli/dailyWorkBrief.js";
+import {
+  isValidLocalDate,
+  localDateKeyFromMs,
+  shiftLocalDate,
+  systemTimeZone
+} from "./cli/scheduledTaskUtils.js";
+import {
+  applyDispatchedTaskWorktree,
+  approveAndRunButlerInboxItem,
+  cancelDispatchedButlerTask,
+  cleanupDispatchedTaskWorktree,
+  dispatchButlerTask,
+  inspectDispatchedTaskWorktree,
+  listDispatchedButlerTasks,
+  type ButlerDispatchMode,
+  type ButlerDispatchStatus,
+  type ButlerDispatchWorkspaceChoice
+} from "./cli/butlerTaskDispatcher.js";
 import {
   getConversationDigest,
   searchConversationTopics
 } from "./cli/conversationDigest.js";
 import { getDb } from "./cli/db.js";
+import { listProjects } from "./cli/projects.js";
 import { cliCheck, listRuntimes } from "./cli/check.js";
 import { setSetting } from "./cli/settings.js";
 import { safeSendToWebContents } from "./cli/ipcSend.js";
@@ -70,6 +111,9 @@ interface ButlerToolBinding {
   taskSessionId: string;
   agentId: string;
   userId: string | null;
+  isAdmin?: boolean;
+  conversationId?: string;
+  isProactiveReply?: boolean;
   webContents: WebContents | undefined;
 }
 
@@ -153,7 +197,24 @@ type ButlerToolAction =
   | "team_edge_delete"
   | "team_set_enabled"
   | "team_update"
-  | "team_delete";
+  | "team_delete"
+  | "memory_list"
+  | "memory_upsert"
+  | "memory_delete"
+  | "inbox_list"
+  | "inbox_create"
+  | "inbox_resolve"
+  | "task_dispatch"
+  | "task_dispatch_list"
+  | "task_dispatch_cancel"
+  | "task_worktree_inspect"
+  | "task_worktree_apply"
+  | "task_worktree_cleanup"
+  | "proactive_settings_set"
+  | "todo_list"
+  | "todo_set"
+  | "daily_brief_get"
+  | "daily_brief_generate";
 
 function isButlerToolAction(value: unknown): value is ButlerToolAction {
   return (
@@ -201,8 +262,72 @@ function isButlerToolAction(value: unknown): value is ButlerToolAction {
     value === "team_edge_delete" ||
     value === "team_set_enabled" ||
     value === "team_update" ||
-    value === "team_delete"
+    value === "team_delete" ||
+    value === "memory_list" ||
+    value === "memory_upsert" ||
+    value === "memory_delete" ||
+    value === "inbox_list" ||
+    value === "inbox_create" ||
+    value === "inbox_resolve" ||
+    value === "task_dispatch" ||
+    value === "task_dispatch_list" ||
+    value === "task_dispatch_cancel" ||
+    value === "task_worktree_inspect" ||
+    value === "task_worktree_apply" ||
+    value === "task_worktree_cleanup" ||
+    value === "proactive_settings_set" ||
+    value === "todo_list" ||
+    value === "todo_set" ||
+    value === "daily_brief_get" ||
+    value === "daily_brief_generate"
   );
+}
+
+function latestMessageStatusesByConversation(
+  conversationIds: string[]
+): Map<string, { status: string; role: string }> {
+  const map = new Map<string, { status: string; role: string }>();
+  if (conversationIds.length === 0) return map;
+  const placeholders = conversationIds.map(() => "?").join(",");
+  const rows = getDb()
+    .prepare(
+      `SELECT conversation_id, status, role FROM (
+         SELECT conversation_id, status, role,
+           ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY created_at DESC) AS rn
+         FROM conversation_messages
+         WHERE conversation_id IN (${placeholders})
+       ) WHERE rn = 1`
+    )
+    .all(...conversationIds) as Array<{
+    conversation_id: string;
+    status: string;
+    role: string;
+  }>;
+  for (const row of rows) {
+    map.set(row.conversation_id, { status: row.status, role: row.role });
+  }
+  return map;
+}
+
+function resolveBriefDateInput(
+  raw: unknown
+): { ok: true; date?: string; today: string } | { ok: false; error: string } {
+  const today =
+    localDateKeyFromMs(Date.now(), systemTimeZone()) ??
+    new Date().toISOString().slice(0, 10);
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    return { ok: true, today };
+  }
+  const value = String(raw).trim().toLowerCase();
+  if (value === "today") return { ok: true, date: today, today };
+  if (value === "yesterday") {
+    return { ok: true, date: shiftLocalDate(today, -1), today };
+  }
+  if (isValidLocalDate(value)) return { ok: true, date: value, today };
+  return {
+    ok: false,
+    error: "Invalid localDate. Use 'today', 'yesterday', or YYYY-MM-DD."
+  };
 }
 
 function createCapabilityToken(): string {
@@ -214,7 +339,9 @@ function butlerMcpServerPath(): string {
 }
 
 function withCaller<T>(binding: ButlerToolBinding, fn: () => T): T {
-  return binding.userId ? runAsCaller(binding.userId, fn) : fn();
+  return binding.userId
+    ? runAsCaller(binding.userId, fn, binding.isAdmin ?? false)
+    : fn();
 }
 
 const MAX_MESSAGE_TEXT_CHARS = 4000;
@@ -289,7 +416,8 @@ function publicTask(task: ReturnType<typeof listScheduledTasks>[number]) {
     nextRunAt: task.nextRunAt,
     lastRunAt: task.lastRunAt,
     lastStatus: task.lastStatus,
-    lastError: task.lastError
+    lastError: task.lastError,
+    reportToInbox: task.payload?.reportToInbox
   };
 }
 
@@ -350,6 +478,9 @@ export async function registerButlerToolSession(input: {
   taskSessionId: string;
   agentId: string;
   userId: string | null;
+  isAdmin?: boolean;
+  conversationId?: string;
+  isProactiveReply?: boolean;
   webContents: WebContents | undefined;
 }): Promise<AcpStdioMcpServer> {
   unregisterButlerToolSession(input.taskSessionId);
@@ -411,6 +542,28 @@ async function dispatchButlerAction(
       const taskCount = withCaller(binding, () => listScheduledTasks()).length;
       const workflowTeamCount = listWorkflowTeams().length;
       const delegationTeamCount = listDelegationTeams().length;
+      const butlerMemoryCount = withCaller(binding, () => listButlerMemories()).length;
+      const butlerInboxPendingCount = withCaller(
+        binding,
+        () => getButlerInboxSummary().pendingCount
+      );
+      const todoCount = withCaller(
+        binding,
+        () =>
+          listConversations({ archived: false, includeTodos: true }).filter(
+            (c) => c.todo
+          ).length
+      );
+      const dispatchedRunningCount = withCaller(
+        binding,
+        () => listDispatchedButlerTasks({ status: "running" }).length
+      );
+      const projects = listProjects().map((p) => ({
+        id: p.id,
+        name: p.name,
+        primaryPath: p.primaryPath,
+        folders: p.folders
+      }));
       return {
         agents: members.map((member) => ({
           id: member.id,
@@ -418,6 +571,7 @@ async function dispatchButlerAction(
           adapter: member.cli.adapter,
           enabled: member.enabled
         })),
+        projects,
         skills: skills.map((skill) => ({
           id: skill.id,
           name: skill.name,
@@ -436,6 +590,11 @@ async function dispatchButlerAction(
         teamCount: workflowTeamCount + delegationTeamCount,
         workflowTeamCount,
         delegationTeamCount,
+        butlerMemoryCount,
+        butlerInboxPendingCount,
+        butlerProactiveSettings: getButlerProactiveSettings(),
+        todoCount,
+        dispatchedRunningCount,
         mainWindow: getMainWindowPresence()
       };
     }
@@ -444,8 +603,26 @@ async function dispatchButlerAction(
       return { tasks: tasks.map(publicTask) };
     }
     case "scheduled_task_create": {
-      const input = params.input as ScheduledTaskInput | undefined;
-      const result = withCaller(binding, () => createScheduledTask(input!));
+      const rawInput = (params.input ?? {}) as ScheduledTaskInput & {
+        reportToInbox?: ScheduledTaskInboxPolicy;
+      };
+      const reportToInbox =
+        rawInput.reportToInbox ??
+        (rawInput.agentId === BUTLERBUDDY_AGENT_ID
+          ? "on_attention_or_failure"
+          : undefined);
+      const input: ScheduledTaskInput = {
+        ...rawInput,
+        ...(reportToInbox
+          ? {
+              payload: {
+                ...(rawInput.payload ?? {}),
+                reportToInbox
+              }
+            }
+          : {})
+      };
+      const result = withCaller(binding, () => createScheduledTask(input));
       if (!result.ok) {
         return { ok: false, error: result.errors.join("; ") };
       }
@@ -466,8 +643,24 @@ async function dispatchButlerAction(
       if (!owned) {
         return { ok: false, error: "Task not found or not owned by the caller." };
       }
-      const input = params.input as ScheduledTaskInput | undefined;
-      const result = withCaller(binding, () => updateScheduledTask(id, input!));
+      const rawInput = (params.input ?? {}) as ScheduledTaskInput & {
+        reportToInbox?: ScheduledTaskInboxPolicy;
+      };
+      const nextPayload =
+        rawInput.reportToInbox || owned.payload || rawInput.payload
+          ? {
+              ...(owned.payload ?? {}),
+              ...(rawInput.payload ?? {}),
+              ...(rawInput.reportToInbox
+                ? { reportToInbox: rawInput.reportToInbox }
+                : {})
+            }
+          : undefined;
+      const input: ScheduledTaskInput = {
+        ...rawInput,
+        ...(nextPayload ? { payload: nextPayload } : {})
+      };
+      const result = withCaller(binding, () => updateScheduledTask(id, input));
       if (!result.ok) {
         return { ok: false, error: result.errors.join("; ") };
       }
@@ -537,31 +730,9 @@ async function dispatchButlerAction(
       const conversations = withCaller(binding, () =>
         listConversations(archived === undefined ? {} : { archived })
       );
-      const lastStatusById = new Map<string, { status: string; role: string }>();
-      if (conversations.length > 0) {
-        const ids = conversations.map((c) => c.id);
-        const placeholders = ids.map(() => "?").join(",");
-        const rows = getDb()
-          .prepare(
-            `SELECT conversation_id, status, role FROM (
-               SELECT conversation_id, status, role,
-                 ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY created_at DESC) AS rn
-               FROM conversation_messages
-               WHERE conversation_id IN (${placeholders})
-             ) WHERE rn = 1`
-          )
-          .all(...ids) as Array<{
-          conversation_id: string;
-          status: string;
-          role: string;
-        }>;
-        for (const row of rows) {
-          lastStatusById.set(row.conversation_id, {
-            status: row.status,
-            role: row.role
-          });
-        }
-      }
+      const lastStatusById = latestMessageStatusesByConversation(
+        conversations.map((c) => c.id)
+      );
       return {
         conversations: conversations.map((c) => {
           const last = lastStatusById.get(c.id);
@@ -572,6 +743,10 @@ async function dispatchButlerAction(
             agentName: c.agentName,
             adapter: c.adapter,
             archived: c.archived,
+            todo: c.todo,
+            ...(c.todoAt ? { todoAt: c.todoAt } : {}),
+            ...(c.cwd ? { cwd: c.cwd } : {}),
+            ...(c.sourceCwd ? { sourceCwd: c.sourceCwd } : {}),
             updatedAt: c.updatedAt,
             lastMessageStatus: last?.status,
             lastMessageRole: last?.role
@@ -814,13 +989,16 @@ async function dispatchButlerAction(
       const view = String(params.view ?? "").trim();
       if (
         view !== "chat" &&
+        view !== "todos" &&
+        view !== "dailyBrief" &&
         view !== "scheduledTasks" &&
         view !== "workflowTeams" &&
         view !== "usage"
       ) {
         return {
           ok: false,
-          error: "view must be one of: chat, scheduledTasks, workflowTeams, usage."
+          error:
+            "view must be one of: chat, todos, dailyBrief, scheduledTasks, workflowTeams, usage."
         };
       }
       const target = resolveButlerAppWebContents(binding.webContents);
@@ -834,6 +1012,14 @@ async function dispatchButlerAction(
         }
         if (params.create === true) {
           payload.create = true;
+        }
+      } else if (view === "dailyBrief" && typeof params.date === "string" && params.date.trim()) {
+        const resolved = resolveBriefDateInput(params.date);
+        if (!resolved.ok) {
+          return { ok: false, error: resolved.error };
+        }
+        if (resolved.date) {
+          payload.date = resolved.date;
         }
       }
       focusButlerAppWindow();
@@ -1266,6 +1452,418 @@ async function dispatchButlerAction(
       }
       const ok = deleteWorkflowTeam(id);
       return { ok, id };
+    }
+    case "memory_list": {
+      const includeDisabled = Boolean(params.includeDisabled);
+      const memories = withCaller(binding, () =>
+        listButlerMemories({ includeDisabled })
+      );
+      return { memories };
+    }
+    case "memory_upsert": {
+      const memory = withCaller(binding, () =>
+        upsertButlerMemory({
+          id: typeof params.id === "string" ? params.id : undefined,
+          category:
+            typeof params.category === "string"
+              ? (params.category as any)
+              : undefined,
+          title: String(params.title ?? ""),
+          content: String(params.content ?? ""),
+          source: "butler_tool",
+          pinned: typeof params.pinned === "boolean" ? params.pinned : undefined,
+          enabled:
+            typeof params.enabled === "boolean" ? params.enabled : undefined
+        })
+      );
+      return { memory };
+    }
+    case "memory_delete": {
+      const id = String(params.id ?? "").trim();
+      if (!id) {
+        return { ok: false, error: "Memory id is required." };
+      }
+      const ok = withCaller(binding, () => deleteButlerMemory(id));
+      return { ok, id };
+    }
+    case "inbox_list": {
+      const status =
+        typeof params.status === "string" ? (params.status as any) : undefined;
+      const limit =
+        typeof params.limit === "number" ? params.limit : undefined;
+      const items = withCaller(binding, () =>
+        listButlerInboxItems({ status, limit })
+      );
+      const summary = withCaller(binding, () => getButlerInboxSummary());
+      return { items, summary };
+    }
+    case "inbox_create": {
+      const item = withCaller(binding, () =>
+        createButlerInboxItem({
+          kind: String(params.kind ?? "report") as any,
+          title: String(params.title ?? ""),
+          summary: String(params.summary ?? ""),
+          detail: typeof params.detail === "string" ? params.detail : undefined,
+          proposedAction:
+            params.proposedAction && typeof params.proposedAction === "object"
+              ? (params.proposedAction as any)
+              : undefined,
+          sourceKind: "butler",
+          conversationId:
+            typeof params.conversationId === "string"
+              ? params.conversationId
+              : undefined,
+          suppressProactiveReply: true
+        })
+      );
+      return { item };
+    }
+    case "inbox_resolve": {
+      const id = String(params.id ?? "").trim();
+      if (!id) {
+        return { ok: false, error: "Inbox item id is required." };
+      }
+      const status = String(params.status ?? "") as
+        | "approved"
+        | "dismissed"
+        | "resolved";
+      const resolutionNote =
+        typeof params.resolutionNote === "string"
+          ? params.resolutionNote
+          : undefined;
+      if (status === "approved" && params.executeProposedAction === true) {
+        const targetWebContents = resolveButlerAppWebContents(binding.webContents);
+        try {
+          return await withCaller(binding, () =>
+            approveAndRunButlerInboxItem(
+              { id, resolutionNote },
+              { webContents: targetWebContents }
+            )
+          );
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error)
+          };
+        }
+      }
+      const item = withCaller(binding, () =>
+        resolveButlerInboxItem({
+          id,
+          status,
+          resolutionNote
+        })
+      );
+      if (!item) {
+        return { ok: false, error: "Inbox item not found." };
+      }
+      return { item };
+    }
+    case "task_dispatch": {
+      const targetWebContents = resolveButlerAppWebContents(binding.webContents);
+      try {
+        const task = await withCaller(binding, () =>
+          dispatchButlerTask(
+            {
+              title: String(params.title ?? ""),
+              prompt: String(params.prompt ?? ""),
+              agentId: String(params.agentId ?? ""),
+              replyConversationId: binding.conversationId,
+              projectId:
+                typeof params.projectId === "string"
+                  ? params.projectId
+                  : undefined,
+              projectName:
+                typeof params.projectName === "string"
+                  ? params.projectName
+                  : undefined,
+              cwd: typeof params.cwd === "string" ? params.cwd : undefined,
+              workspaceMode:
+                typeof params.workspaceMode === "string"
+                  ? (params.workspaceMode as ButlerDispatchWorkspaceChoice)
+                  : undefined,
+              branch:
+                typeof params.branch === "string" ? params.branch : undefined,
+              mode:
+                typeof params.mode === "string"
+                  ? (params.mode as ButlerDispatchMode)
+                  : undefined,
+              reportToInbox:
+                typeof params.reportToInbox === "string"
+                  ? (params.reportToInbox as ScheduledTaskInboxPolicy)
+                  : undefined,
+              skillIds: Array.isArray(params.skillIds)
+                ? params.skillIds.map(String)
+                : undefined,
+              configOptionOverrides:
+                params.configOptionOverrides &&
+                typeof params.configOptionOverrides === "object" &&
+                !Array.isArray(params.configOptionOverrides)
+                  ? (params.configOptionOverrides as Record<string, string>)
+                  : undefined
+            },
+            { webContents: targetWebContents }
+          )
+        );
+        return { ok: true, task };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    }
+    case "task_dispatch_list": {
+      const status =
+        typeof params.status === "string"
+          ? (params.status as ButlerDispatchStatus | "all")
+          : undefined;
+      const limit = typeof params.limit === "number" ? params.limit : undefined;
+      return {
+        tasks: withCaller(binding, () =>
+          listDispatchedButlerTasks({ status, limit })
+        )
+      };
+    }
+    case "task_dispatch_cancel": {
+      const dispatchId = String(params.dispatchId ?? "").trim();
+      if (!dispatchId) {
+        return { ok: false, error: "dispatchId is required." };
+      }
+      try {
+        const task = await withCaller(binding, () =>
+          cancelDispatchedButlerTask(dispatchId)
+        );
+        return { ok: true, task };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    }
+    case "task_worktree_inspect": {
+      const dispatchId = String(params.dispatchId ?? "").trim();
+      if (!dispatchId) {
+        return { ok: false, error: "dispatchId is required." };
+      }
+      try {
+        const inspection = await withCaller(binding, () =>
+          inspectDispatchedTaskWorktree(dispatchId)
+        );
+        return { ok: true, inspection };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    }
+    case "task_worktree_apply": {
+      const dispatchId = String(params.dispatchId ?? "").trim();
+      if (!dispatchId) {
+        return { ok: false, error: "dispatchId is required." };
+      }
+      try {
+        const result = await withCaller(binding, () =>
+          applyDispatchedTaskWorktree(dispatchId, {
+            allowDirtyTarget: params.allowDirtyTarget === true,
+            cleanupAfterApply: params.cleanupAfterApply === true
+          })
+        );
+        return { ...result };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    }
+    case "task_worktree_cleanup": {
+      const dispatchId = String(params.dispatchId ?? "").trim();
+      if (!dispatchId) {
+        return { ok: false, error: "dispatchId is required." };
+      }
+      try {
+        const result = await withCaller(binding, () =>
+          cleanupDispatchedTaskWorktree(dispatchId)
+        );
+        return { ...result };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    }
+    case "proactive_settings_set": {
+      try {
+        const settings = setButlerProactiveSettings({
+          ...(typeof params.replyMode === "string"
+            ? { replyMode: params.replyMode as ButlerProactiveReplyMode }
+            : {}),
+          ...(typeof params.quietHoursEnabled === "boolean"
+            ? { quietHoursEnabled: params.quietHoursEnabled }
+            : {}),
+          ...(typeof params.quietHoursStart === "string"
+            ? { quietHoursStart: params.quietHoursStart }
+            : {}),
+          ...(typeof params.quietHoursEnd === "string"
+            ? { quietHoursEnd: params.quietHoursEnd }
+            : {})
+        });
+        return { ok: true, settings };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
+    }
+    case "todo_list": {
+      const includeArchived = params.includeArchived === true;
+      const items = withCaller(binding, () => {
+        const active = listConversations({
+          archived: false,
+          includeTodos: true
+        }).filter((c) => c.todo);
+        if (!includeArchived) return active;
+        const archived = listConversations({
+          archived: true,
+          includeTodos: true
+        }).filter((c) => c.todo);
+        return [...active, ...archived];
+      }).sort((a, b) =>
+        (b.todoAt ?? b.updatedAt).localeCompare(a.todoAt ?? a.updatedAt)
+      );
+      const lastStatusById = latestMessageStatusesByConversation(
+        items.map((c) => c.id)
+      );
+      return {
+        todos: items.map((c) => ({
+          id: c.id,
+          title: c.title,
+          agentId: c.agentId,
+          agentName: c.agentName,
+          ...(c.cwd ? { cwd: c.cwd } : {}),
+          ...(c.sourceCwd ? { sourceCwd: c.sourceCwd } : {}),
+          archived: c.archived,
+          todo: true,
+          ...(c.todoAt ? { todoAt: c.todoAt } : {}),
+          updatedAt: c.updatedAt,
+          lastMessageStatus: lastStatusById.get(c.id)?.status
+        }))
+      };
+    }
+    case "todo_set": {
+      if (typeof params.todo !== "boolean") {
+        return { ok: false, error: "todo (boolean) is required." };
+      }
+      const explicitId = String(params.id ?? "").trim();
+      const titleQuery = String(params.titleQuery ?? "").trim().toLowerCase();
+      const useMainWindowActive = params.useMainWindowActive === true;
+
+      let conv: ReturnType<typeof requireOwnedConversation>;
+      if (explicitId) {
+        conv = withCaller(binding, () => requireOwnedConversation(explicitId));
+        if (!conv) {
+          return { ok: false, error: "Conversation not found." };
+        }
+      } else if (useMainWindowActive) {
+        const activeId = getMainWindowPresence()?.activeConversation?.id?.trim();
+        if (!activeId) {
+          return {
+            ok: false,
+            error: "No active conversation in the main FreeBuddy window."
+          };
+        }
+        conv = withCaller(binding, () => requireOwnedConversation(activeId));
+        if (!conv) {
+          return { ok: false, error: "Conversation not found." };
+        }
+      } else if (titleQuery) {
+        const matches = withCaller(binding, () =>
+          listConversations({ archived: false })
+        ).filter((c) => c.title.toLowerCase().includes(titleQuery));
+        if (matches.length === 0) {
+          return { ok: false, error: "No matching conversation found." };
+        }
+        if (matches.length > 1) {
+          return {
+            ok: false,
+            error: "Multiple conversations matched; pass id to disambiguate.",
+            matches: matches.slice(0, 10).map((c) => ({
+              id: c.id,
+              title: c.title,
+              agentId: c.agentId,
+              agentName: c.agentName,
+              todo: c.todo
+            }))
+          };
+        }
+        conv = matches[0];
+      } else {
+        return {
+          ok: false,
+          error: "Provide id, titleQuery, or useMainWindowActive=true."
+        };
+      }
+
+      const updated = withCaller(binding, () =>
+        setConversationTodo(conv!.id, Boolean(params.todo))
+      );
+      notifyConversationsChanged();
+      return {
+        ok: true,
+        conversation: {
+          id: updated.id,
+          title: updated.title,
+          todo: updated.todo,
+          ...(updated.todoAt ? { todoAt: updated.todoAt } : {})
+        }
+      };
+    }
+    case "daily_brief_get": {
+      const resolved = resolveBriefDateInput(params.localDate);
+      if (!resolved.ok) {
+        return { ok: false, error: resolved.error };
+      }
+      const recentLimit =
+        typeof params.recentLimit === "number" &&
+        Number.isFinite(params.recentLimit)
+          ? Math.max(1, Math.min(30, Math.trunc(params.recentLimit)))
+          : 7;
+      const targetDate = resolved.date ?? resolved.today;
+      const result = withCaller(binding, () => ({
+        todayDate: resolved.today,
+        requestedDate: targetDate,
+        brief: getDailyWorkBrief(targetDate),
+        latestBrief: getDailyWorkBrief(),
+        recentBriefs: listDailyWorkBriefs(recentLimit)
+      }));
+      return result;
+    }
+    case "daily_brief_generate": {
+      const resolved = resolveBriefDateInput(params.localDate ?? "today");
+      if (!resolved.ok) {
+        return { ok: false, error: resolved.error };
+      }
+      const force = params.force !== false;
+      try {
+        const brief = await withCaller(binding, () =>
+          generateDailyWorkBrief({
+            localDate: resolved.date,
+            force,
+            trigger: "manual"
+          })
+        );
+        return { ok: true, brief };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        };
+      }
     }
   }
 }

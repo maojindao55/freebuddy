@@ -18,11 +18,23 @@ import { SnapshotService } from "./snapshotService.js";
 import { listConversationModels } from "./conversationModels.js";
 import { readRemoteConversationDigest } from "./conversationDigest.js";
 import { readRemoteDailyBrief, readRemoteDailyBriefList } from "./dailyWorkBrief.js";
+import {
+  ButlerRemoteConflictError,
+  ButlerRemoteNotFoundError,
+  inspectRemoteButlerWorktree,
+  readRemoteButlerDispatchList,
+  readRemoteButlerInboxList,
+  readRemoteButlerMemoryList,
+  readRemoteButlerOverview
+} from "./butlerService.js";
 import { readUsageSummary } from "./usageSummary.js";
 import { RemoteAttachmentInvalidError, RemoteAttachmentNotFoundError } from "./attachmentService.js";
 
-type ErrorCode = "invalid_request" | "method_not_allowed" | "not_found" | "internal_error";
+type ErrorCode = "invalid_request" | "method_not_allowed" | "not_found" | "conflict" | "internal_error";
 const allowed = new Set<string>(READ_REMOTE_METHODS);
+const BUTLER_INBOX_STATUS_FILTER = new Set(["pending", "approved", "dismissed", "resolved", "all"]);
+const BUTLER_DISPATCH_STATUS_FILTER = new Set(["running", "completed", "failed", "cancelled", "all"]);
+const BUTLER_MEMORY_CATEGORY = new Set(["preference", "project", "workflow", "fact"]);
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const only = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 const page = (value: unknown) => object(value) && (value.cursor === undefined || typeof value.cursor === "string") && (value.limit === undefined || typeof value.limit === "number" && Number.isInteger(value.limit) && value.limit >= 1 && value.limit <= 100);
@@ -59,7 +71,8 @@ export class AdminDispatcher {
       if (error instanceof LocalOwnerUnavailable) return this.fail(request, "internal_error", "Local owner administrator is unavailable");
       if (error instanceof MethodNotAllowed) return this.fail(request, "method_not_allowed", "Method is not enabled on this host");
       if (error instanceof RemoteAttachmentInvalidError) return this.fail(request, "invalid_request", error.message);
-      if (error instanceof RemoteAttachmentNotFoundError || error instanceof NotFound) return this.fail(request, "not_found", "Resource was not found");
+      if (error instanceof ButlerRemoteConflictError) return this.fail(request, "conflict", error.message);
+      if (error instanceof RemoteAttachmentNotFoundError || error instanceof ButlerRemoteNotFoundError || error instanceof NotFound) return this.fail(request, "not_found", "Resource was not found");
       return this.fail(request, "internal_error", "Read request failed");
     }
   }
@@ -75,9 +88,25 @@ export class AdminDispatcher {
   }
   private validParams(method: RemoteMethod, params: unknown): boolean {
     if (!object(params)) return false;
-    if (method === "host.status" || method === "usage.summary") return only(params, []);
+    if (method === "host.status" || method === "usage.summary" || method === "butler.overview") return only(params, []);
     if (method === "brief.list") return only(params, ["limit"]) && (params.limit === undefined || typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit >= 1 && params.limit <= 30);
     if (method === "brief.get") return only(params, ["localDate"]) && (params.localDate === undefined || localDate(params.localDate));
+    if (method === "butler.inbox.list") {
+      return only(params, ["status", "limit"])
+        && (params.status === undefined || (typeof params.status === "string" && BUTLER_INBOX_STATUS_FILTER.has(params.status)))
+        && (params.limit === undefined || (typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit >= 1 && params.limit <= 50));
+    }
+    if (method === "butler.dispatch.list") {
+      return only(params, ["status", "limit"])
+        && (params.status === undefined || (typeof params.status === "string" && BUTLER_DISPATCH_STATUS_FILTER.has(params.status)))
+        && (params.limit === undefined || (typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit >= 1 && params.limit <= 50));
+    }
+    if (method === "butler.worktree.inspect") return only(params, ["dispatchId"]) && id(params.dispatchId);
+    if (method === "butler.memory.list") {
+      return only(params, ["category", "limit"])
+        && (params.category === undefined || (typeof params.category === "string" && BUTLER_MEMORY_CATEGORY.has(params.category)))
+        && (params.limit === undefined || (typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit >= 1 && params.limit <= 100));
+    }
     if (method === "sync.snapshot") return only(params, ["conversationLimit"]) && (params.conversationLimit === undefined || typeof params.conversationLimit === "number" && Number.isInteger(params.conversationLimit) && params.conversationLimit >= 1 && params.conversationLimit <= 100);
     if (["project.list", "workflow.list", "delegation.list"].includes(method)) return page(params) && only(params, ["cursor", "limit"]);
     if (method === "agent.list" || method === "conversation.list" || method === "task.list") return page(params) && only(params, method === "task.list" ? ["cursor", "limit", "projectId", "conversationId"] : ["cursor", "limit", "projectId"]) && Object.values(params).every(v => v === undefined || typeof v === "string" || Number.isInteger(v));
@@ -159,6 +188,11 @@ export class AdminDispatcher {
       case "usage.summary": return (this.options.readUsageSummary ?? readUsageSummary)();
       case "brief.list": return (this.options.readDailyBriefList ?? readRemoteDailyBriefList)(params.limit as number | undefined);
       case "brief.get": return (this.options.readDailyBrief ?? readRemoteDailyBrief)(params.localDate as string | undefined);
+      case "butler.overview": return readRemoteButlerOverview();
+      case "butler.inbox.list": return readRemoteButlerInboxList(params as any);
+      case "butler.dispatch.list": return readRemoteButlerDispatchList(params as any);
+      case "butler.worktree.inspect": return await inspectRemoteButlerWorktree(params.dispatchId as string);
+      case "butler.memory.list": return readRemoteButlerMemoryList(params as any);
       case "attachment.transfer":
         if (!this.options.attachmentTransfer) throw new MethodNotAllowed();
         return await this.options.attachmentTransfer(params as unknown as AttachmentTransferParams);

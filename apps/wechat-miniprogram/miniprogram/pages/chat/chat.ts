@@ -18,6 +18,7 @@ import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createChatDataFlusher, type ChatDataFlusher } from "./chatPatch";
 import {
   createChatController,
+  EMPTY_CHAT_BUTLER_COMPANION,
   EMPTY_DIGEST_RAIL,
   EMPTY_DIGEST_SHEET,
   EMPTY_MODEL_PICKER,
@@ -107,6 +108,7 @@ Page({
     usageSheetOpen: false,
     digestRail: EMPTY_DIGEST_RAIL,
     digestSheet: EMPTY_DIGEST_SHEET,
+    butlerCompanion: EMPTY_CHAT_BUTLER_COMPANION,
     highlightedMessageId: "",
     composerFocused: false,
     composerMultiline: false,
@@ -697,5 +699,33 @@ Page({
     if (wasScrub) {
       this.controller?.onScrubDigest(null);
     }
+  },
+
+  onOpenButlerWorkbench() {
+    this.controller?.onOpenButlerWorkbench();
+  },
+
+  onApproveButlerInbox(event: DatasetEventLike) {
+    this.controller?.onApproveButlerInbox(event?.currentTarget?.dataset?.id);
+  },
+
+  onDismissButlerInbox(event: DatasetEventLike) {
+    this.controller?.onDismissButlerInbox(event?.currentTarget?.dataset?.id);
+  },
+
+  onOpenButlerTarget(event: DatasetEventLike) {
+    this.controller?.onOpenButlerTarget(event?.currentTarget?.dataset?.id);
+  },
+
+  onInspectButlerWorktree(event: DatasetEventLike) {
+    this.controller?.onInspectButlerWorktree(event?.currentTarget?.dataset?.id);
+  },
+
+  onCancelButlerDispatch(event: DatasetEventLike) {
+    this.controller?.onCancelButlerDispatch(event?.currentTarget?.dataset?.id);
+  },
+
+  onApplyButlerWorktree(event: DatasetEventLike) {
+    this.controller?.onApplyButlerWorktree(event?.currentTarget?.dataset?.id);
   }
 });

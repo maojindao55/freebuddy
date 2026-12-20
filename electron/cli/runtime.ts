@@ -555,7 +555,7 @@ async function runCliAgent(
 
   if (built.protocol !== "acp" && !built.promptViaStdin) metrics.promptSubmitted();
   const warmKey = webContents && built.protocol === "acp" && args.adapter === "agy-acp" && args.conversationId &&
-      !processSandboxed && !remoteIsolated && !args.delegation && !userControlsResume
+      !processSandboxed && !remoteIsolated && !args.delegation && !userControlsResume && !args.butlerProactiveReply
     ? JSON.stringify([getCallerUserId(), webContents.id, args.conversationId, args.agentId, toolSessionScope]) : undefined;
   const mcpServerIds = args.conversationId ? getConversationMcpServerIds(args.conversationId) : [];
   const warmFingerprint = createHash("sha256").update(JSON.stringify({

@@ -257,3 +257,35 @@ export function buildScheduledTaskPrompt(input: {
   lines.push("", "User instructions:", input.prompt.trim());
   return lines.join("\n");
 }
+
+export const ROUTINE_INBOX_NO_ACTION_TAG = "[NO_ACTION_NEEDED]";
+export const ROUTINE_INBOX_APPROVAL_TAG = "[NEEDS_APPROVAL]";
+
+export function parseRoutineInboxOutput(
+  raw: string,
+  fallbackTitle: string
+): {
+  summary: string;
+  detail?: string;
+  needsApproval: boolean;
+  noActionNeeded: boolean;
+} {
+  const noActionNeeded = raw.includes(ROUTINE_INBOX_NO_ACTION_TAG);
+  const needsApproval = raw.includes(ROUTINE_INBOX_APPROVAL_TAG);
+  const cleaned = raw
+    .replaceAll(ROUTINE_INBOX_NO_ACTION_TAG, "")
+    .replaceAll(ROUTINE_INBOX_APPROVAL_TAG, "")
+    .trim();
+  const firstParagraph =
+    cleaned
+      .split(/\r?\n\s*\r?\n/)[0]
+      ?.replace(/\[([^\]]+)\]\((?:<[^>\n]+>|[^)\n]+)\)/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim() || fallbackTitle;
+  const summary =
+    firstParagraph.length > 280
+      ? `${firstParagraph.slice(0, 279)}…`
+      : firstParagraph;
+  const detail = cleaned ? cleaned.slice(0, 4_000) : undefined;
+  return { summary, detail, needsApproval, noActionNeeded };
+}

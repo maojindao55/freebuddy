@@ -12,6 +12,14 @@ import type {
   DraftToolResolution
 } from "./shared/browserToolProtocol.js";
 import type { McpSchemeImportEvent } from "./shared/mcpSchemeLink.js";
+import type {
+  ButlerCompanionPanel,
+  ButlerDispatchStatus,
+  ButlerInboxCreateInput,
+  ButlerInboxStatus,
+  ButlerMemoryUpsertInput,
+  ButlerProactiveSettings
+} from "./shared/butlerDotTypes.js";
 
 type CliInstallEvent =
   | { type: "stdout" | "stderr"; content: string }
@@ -56,10 +64,17 @@ const cli = {
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.off(channel, handler);
   },
-  onMessagesChanged: (cb: (conversationId: string) => void): (() => void) => {
+  onMessagesChanged: (
+    cb: (conversationId: string, options?: { silent?: boolean }) => void
+  ): (() => void) => {
     const channel = "messages://changed";
-    const handler = (_e: IpcRendererEvent, payload: { conversationId?: string }) => {
-      if (payload?.conversationId) cb(payload.conversationId);
+    const handler = (
+      _e: IpcRendererEvent,
+      payload: { conversationId?: string; silent?: boolean }
+    ) => {
+      if (payload?.conversationId) {
+        cb(payload.conversationId, payload.silent ? { silent: true } : undefined);
+      }
     };
     ipcRenderer.on(channel, handler);
     return () => ipcRenderer.off(channel, handler);
@@ -709,7 +724,19 @@ type ButlerBuddyRuntimeStatePayload = {
   taskConversationId?: string;
   taskKind?: "running" | "completed" | "failure";
   taskCount?: number;
+  inboxPendingCount?: number;
+  inboxLatestTitle?: string;
 };
+
+let pendingButlerOpenPanel: ButlerCompanionPanel | null = null;
+ipcRenderer.on(
+  "butlerBuddy:openPanel",
+  (_event: IpcRendererEvent, panel: unknown) => {
+    if (panel === "inbox" || panel === "memory" || panel === "distill") {
+      pendingButlerOpenPanel = panel;
+    }
+  }
+);
 
 type ButlerBuddyScreenBallSessionPayload = {
   sessionId: string;
@@ -733,6 +760,9 @@ const butlerBuddy = {
   endDrag: () => ipcRenderer.send("butlerBuddy:endDrag"),
   openMenu: () => ipcRenderer.send("butlerBuddy:openMenu"),
   openCurrentTask: () => ipcRenderer.send("butlerBuddy:openCurrentTask"),
+  openInbox: () => ipcRenderer.send("butlerBuddy:openInbox"),
+  openConversationInMain: (conversationId: string) =>
+    ipcRenderer.send("butlerBuddy:openConversationInMain", conversationId),
   startScreenBall: () => ipcRenderer.send("butlerBuddy:startScreenBall"),
   stopScreenBall: () => ipcRenderer.send("butlerBuddy:stopScreenBall"),
   getScreenBallSession: (): Promise<ButlerBuddyScreenBallSessionPayload | null> =>
@@ -802,7 +832,83 @@ const butlerBuddy = {
     ) => cb(state);
     ipcRenderer.on("butlerBuddy:runtimeStateChanged", handler);
     return () => ipcRenderer.off("butlerBuddy:runtimeStateChanged", handler);
-  }
+  },
+  onOpenPanel(cb: (panel: ButlerCompanionPanel) => void): () => void {
+    if (pendingButlerOpenPanel) {
+      const next = pendingButlerOpenPanel;
+      pendingButlerOpenPanel = null;
+      queueMicrotask(() => cb(next));
+    }
+    const handler = (_event: IpcRendererEvent, panel: unknown) => {
+      if (panel === "inbox" || panel === "memory" || panel === "distill") {
+        pendingButlerOpenPanel = null;
+        cb(panel);
+      }
+    };
+    ipcRenderer.on("butlerBuddy:openPanel", handler);
+    return () => ipcRenderer.off("butlerBuddy:openPanel", handler);
+  },
+  onInboxChanged(cb: () => void): () => void {
+    const handler = () => cb();
+    ipcRenderer.on("butlerBuddy:inboxChanged", handler);
+    return () => ipcRenderer.off("butlerBuddy:inboxChanged", handler);
+  },
+  onMemoriesChanged(cb: () => void): () => void {
+    const handler = () => cb();
+    ipcRenderer.on("butlerBuddy:memoriesChanged", handler);
+    return () => ipcRenderer.off("butlerBuddy:memoriesChanged", handler);
+  },
+  listMemories: (opts?: { includeDisabled?: boolean }) =>
+    ipcRenderer.invoke("butler:listMemories", opts),
+  upsertMemory: (input: ButlerMemoryUpsertInput) =>
+    ipcRenderer.invoke("butler:upsertMemory", input),
+  deleteMemory: (id: string) => ipcRenderer.invoke("butler:deleteMemory", id),
+  listInbox: (opts?: { status?: ButlerInboxStatus | "all"; limit?: number }) =>
+    ipcRenderer.invoke("butler:listInbox", opts),
+  getInboxSummary: () => ipcRenderer.invoke("butler:inboxSummary"),
+  createInboxItem: (input: ButlerInboxCreateInput) =>
+    ipcRenderer.invoke("butler:createInboxItem", input),
+  markInboxRead: (id?: string) => ipcRenderer.invoke("butler:markInboxRead", id),
+  resolveInboxItem: (input: {
+    id: string;
+    status: "approved" | "dismissed" | "resolved";
+    resolutionNote?: string;
+  }) => ipcRenderer.invoke("butler:resolveInboxItem", input),
+  approveInboxItem: (input: { id: string; resolutionNote?: string }) =>
+    ipcRenderer.invoke("butler:approveInboxItem", input),
+  getProactiveSettings: () => ipcRenderer.invoke("butler:getProactiveSettings"),
+  setProactiveSettings: (patch: Partial<ButlerProactiveSettings>) =>
+    ipcRenderer.invoke("butler:setProactiveSettings", patch),
+  listDispatches: (opts?: {
+    status?: ButlerDispatchStatus | "all";
+    limit?: number;
+  }) => ipcRenderer.invoke("butler:listDispatches", opts),
+  cancelDispatch: (dispatchId: string) =>
+    ipcRenderer.invoke("butler:cancelDispatch", dispatchId),
+  inspectWorktree: (dispatchId: string) =>
+    ipcRenderer.invoke("butler:inspectWorktree", dispatchId),
+  applyWorktree: (input: {
+    dispatchId: string;
+    allowDirtyTarget?: boolean;
+    cleanupAfterApply?: boolean;
+  }) => ipcRenderer.invoke("butler:applyWorktree", input),
+  cleanupWorktree: (dispatchId: string) =>
+    ipcRenderer.invoke("butler:cleanupWorktree", dispatchId),
+  deleteInboxItem: (id: string) =>
+    ipcRenderer.invoke("butler:deleteInboxItem", id),
+  draftSkillFromConversation: (input: {
+    conversationId: string;
+    hint?: string;
+  }) => ipcRenderer.invoke("butler:draftSkillFromConversation", input),
+  saveDistilledSkill: (input: {
+    markdown: string;
+    attachToButler?: boolean;
+    conversationId?: string;
+    allowOverwrite?: boolean;
+  }) => ipcRenderer.invoke("butler:saveDistilledSkill", input),
+  listLearnedSkills: () => ipcRenderer.invoke("butler:listLearnedSkills"),
+  removeLearnedSkill: (skillId: string) =>
+    ipcRenderer.invoke("butler:removeLearnedSkill", skillId)
 };
 
 const settings: {

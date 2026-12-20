@@ -33,7 +33,12 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import { ONBOARDING_GUIDE_AGENT_ID } from "@/config/agentProfiles";
+import {
+  BUTLERBUDDY_AGENT_ID,
+  ONBOARDING_GUIDE_AGENT_ID
+} from "@/config/agentProfiles";
+import { ButlerCompanionBar } from "@/components/ButlerBuddy/ButlerCompanionBar";
+import { ButlerProactiveMessageFooter } from "@/components/ButlerBuddy/ButlerProactiveMessageFooter";
 import { OnboardingGuideSetupCard } from "@/components/Onboarding/OnboardingGuideSetupCard";
 import { useConversationStore } from "@/store/conversationStore";
 import { useMessageQueueStore } from "@/store/messageQueueStore";
@@ -3335,6 +3340,12 @@ export function ChatView({
     <div className={`chat-view${variant === "mini" ? " chat-view-mini" : ""}`}>
       {referencePicker}
       {variant !== "mini" && <CodeWhipOverlay />}
+      {conv?.agentId === BUTLERBUDDY_AGENT_ID && variant !== "mini" && (
+        <ButlerCompanionBar
+          conversationId={conv.id}
+          hasMessages={displayMessages.length > 0}
+        />
+      )}
       <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         {isGuide && variant !== "mini" && (
           <div className="guide-chat-banner" role="status">
@@ -3520,12 +3531,21 @@ export function ChatView({
                 cwd={conv?.cwd || conv?.sourceCwd}
                 afterContent={
                   (shareReferences && shareReferences.length > 0) ||
-                  (m.role === "assistant" && renderMessageFooter) ? (
+                  (m.role === "assistant" &&
+                    (renderMessageFooter ||
+                      conv?.agentId === BUTLERBUDDY_AGENT_ID)) ? (
                     <>
                       {shareReferences && shareReferences.length > 0 ? (
                         <SharedConversationReferences
                           references={shareReferences}
                           conversations={conversations}
+                        />
+                      ) : null}
+                      {m.role === "assistant" &&
+                      conv?.agentId === BUTLERBUDDY_AGENT_ID ? (
+                        <ButlerProactiveMessageFooter
+                          messageId={m.id}
+                          variant={variant}
                         />
                       ) : null}
                       {m.role === "assistant" ? renderMessageFooter?.(m) : null}

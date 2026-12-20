@@ -160,7 +160,7 @@ export function createButlerMcpServer(): McpServer {
     {
       title: "Get FreeBuddy Status",
       description:
-        "List installed agents (id/name/adapter/enabled), skills (id/name/source/enabled/trusted), adapter runtimes, scheduled-task/team counts, and mainWindow (current FreeBuddy UI presence: workspace view, settings tab, active conversation metadata, streaming). Read-only. Use to understand the current setup and what the user is looking at before recommending changes.",
+        "List installed agents (id/name/adapter/enabled), configured projects (id/name/primaryPath/folders), skills (id/name/source/enabled/trusted), adapter runtimes, scheduled-task/team counts, and mainWindow (current FreeBuddy UI presence: workspace view, settings tab, active conversation metadata, streaming). Read-only. Use to understand the current setup, project paths, and what the user is looking at before recommending changes.",
       inputSchema: {},
       annotations: {
         readOnlyHint: true,
@@ -241,7 +241,13 @@ export function createButlerMcpServer(): McpServer {
               .optional()
               .describe("Absolute working directory for the task."),
             executionMode: executionModeSchema,
-            enabled: z.boolean().default(true)
+            enabled: z.boolean().default(true),
+            reportToInbox: z
+              .enum(["always", "on_attention_or_failure", "never"])
+              .optional()
+              .describe(
+                "Controls whether runs post into Butler Inbox. Use 'on_attention_or_failure' for quiet monitoring routines that only ping the user when attention or approval is needed."
+              )
           })
           .describe("The scheduled task definition.")
       },
@@ -304,7 +310,13 @@ export function createButlerMcpServer(): McpServer {
             monthDay: z.number().int().min(1).max(31).optional(),
             cwd: z.string().optional(),
             executionMode: executionModeSchema,
-            enabled: z.boolean().default(true)
+            enabled: z.boolean().default(true),
+            reportToInbox: z
+              .enum(["always", "on_attention_or_failure", "never"])
+              .optional()
+              .describe(
+                "Optional Butler Inbox delivery policy for this routine."
+              )
           })
           .describe("The updated scheduled task definition.")
       },
@@ -778,10 +790,17 @@ export function createButlerMcpServer(): McpServer {
     {
       title: "Open a Main Workspace View",
       description:
-        "Focus the main FreeBuddy window and switch to a workspace page. Views: chat, scheduledTasks, workflowTeams, usage. For workflowTeams, optional teamId selects a team and create=true opens the create flow.",
+        "Focus the main FreeBuddy window and switch to a workspace page. Views: chat, todos, dailyBrief, scheduledTasks, workflowTeams, usage. For workflowTeams, optional teamId selects a team and create=true opens the create flow. For dailyBrief, optional date selects 'today', 'yesterday', or YYYY-MM-DD.",
       inputSchema: {
         view: z
-          .enum(["chat", "scheduledTasks", "workflowTeams", "usage"])
+          .enum([
+            "chat",
+            "todos",
+            "dailyBrief",
+            "scheduledTasks",
+            "workflowTeams",
+            "usage"
+          ])
           .describe("Main workspace view to open."),
         teamId: z
           .string()
@@ -790,7 +809,12 @@ export function createButlerMcpServer(): McpServer {
         create: z
           .boolean()
           .optional()
-          .describe("When view=workflowTeams, open the create-team flow.")
+          .describe("When view=workflowTeams, open the create-team flow."),
+        date: z
+          .string()
+          .trim()
+          .optional()
+          .describe("For dailyBrief: 'today', 'yesterday', or YYYY-MM-DD.")
       },
       annotations: {
         destructiveHint: false,
@@ -1518,6 +1542,597 @@ export function createButlerMcpServer(): McpServer {
     async (args) => {
       try {
         return toolResult(await invokeButlerBridge("team_delete", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_memory_list",
+    {
+      title: "List Butler Memories",
+      description:
+        "List persistent cross-session Butler memories (preferences, project facts, workflows). Read-only.",
+      inputSchema: {
+        includeDisabled: z
+          .boolean()
+          .optional()
+          .describe("Include disabled memories when true.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("memory_list", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_memory_upsert",
+    {
+      title: "Save Butler Memory",
+      description:
+        "Save or update a persistent cross-session Butler memory (preference, project fact, workflow rule). Never store secrets, passwords, or API keys.",
+      inputSchema: {
+        id: z.string().trim().optional().describe("Existing memory id to update."),
+        category: z
+          .enum(["preference", "project", "workflow", "fact"])
+          .default("fact")
+          .describe("Memory category."),
+        title: z.string().trim().min(1).max(160).describe("Short memory title."),
+        content: z
+          .string()
+          .trim()
+          .min(1)
+          .max(2000)
+          .describe("Concise durable fact or rule."),
+        pinned: z
+          .boolean()
+          .optional()
+          .describe("Pin high-priority standing instructions."),
+        enabled: z
+          .boolean()
+          .optional()
+          .describe("Whether this memory is injected into future turns.")
+      },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("memory_upsert", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_memory_delete",
+    {
+      title: "Delete Butler Memory",
+      description: "Delete a persistent Butler memory by id.",
+      inputSchema: {
+        id: z.string().trim().min(1).describe("Memory id to delete.")
+      },
+      annotations: {
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("memory_delete", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_inbox_list",
+    {
+      title: "List Butler Inbox Items",
+      description:
+        "List proactive Butler Inbox items (pending approvals, routine reports, alerts) and counts. Read-only.",
+      inputSchema: {
+        status: z
+          .enum(["pending", "approved", "dismissed", "resolved", "all"])
+          .optional()
+          .describe("Filter by status; defaults to all."),
+        limit: z.number().int().min(1).max(200).optional()
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("inbox_list", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_inbox_create",
+    {
+      title: "Post to Butler Inbox",
+      description:
+        "Post an approval request, background report, or alert to the user's Butler Inbox.",
+      inputSchema: {
+        kind: z
+          .enum(["approval", "report", "alert"])
+          .describe(
+            "approval = needs user decision; report = completed summary; alert = attention needed."
+          ),
+        title: z.string().trim().min(1).max(200),
+        summary: z.string().trim().min(1).max(800),
+        detail: z.string().trim().max(8000).optional(),
+        conversationId: z.string().trim().optional(),
+        proposedAction: z
+          .discriminatedUnion("type", [
+            z.object({
+              type: z.literal("run_prompt"),
+              label: z.string().trim().max(80).optional(),
+              prompt: z.string().trim().min(1).max(4000),
+              conversationId: z.string().trim().optional(),
+              agentId: z.string().trim().optional(),
+              cwd: z.string().trim().optional()
+            }),
+            z.object({
+              type: z.literal("run_scheduled_task"),
+              label: z.string().trim().max(80).optional(),
+              taskId: z.string().trim().min(1)
+            }),
+            z.object({
+              type: z.literal("open_conversation"),
+              label: z.string().trim().max(80).optional(),
+              conversationId: z.string().trim().min(1)
+            })
+          ])
+          .optional()
+      },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("inbox_create", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_inbox_resolve",
+    {
+      title: "Resolve Butler Inbox Item",
+      description:
+        "Mark a Butler Inbox item as approved, dismissed, or resolved after discussing it with the user.",
+      inputSchema: {
+        id: z.string().trim().min(1).describe("Inbox item id."),
+        status: z.enum(["approved", "dismissed", "resolved"]),
+        resolutionNote: z.string().trim().max(1000).optional(),
+        executeProposedAction: z
+          .boolean()
+          .optional()
+          .describe(
+            "When status is 'approved', set true to execute the item's proposedAction in the background without leaving the current chat."
+          )
+      },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("inbox_resolve", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_task_dispatch",
+    {
+      title: "Dispatch Background Worker Task",
+      description:
+        "Dispatches an asynchronous background worker conversation (automatically isolating Git write work in a Git worktree when workspaceMode is 'auto' or 'worktree') and posts the outcome into Butler Inbox when finished. Confirm target agent, workspace/worktree mode, and goal with the user before dispatching write tasks.",
+      inputSchema: {
+        title: z
+          .string()
+          .trim()
+          .min(1)
+          .max(160)
+          .describe("Short descriptive title for the background conversation."),
+        prompt: z
+          .string()
+          .trim()
+          .min(1)
+          .describe("Complete autonomous instructions for the worker agent."),
+        agentId: z
+          .string()
+          .trim()
+          .min(1)
+          .describe("Target enabled Agent id from freebuddy_status_get."),
+        projectId: z
+          .string()
+          .trim()
+          .optional()
+          .describe("Optional FreeBuddy project id from freebuddy_status_get."),
+        projectName: z
+          .string()
+          .trim()
+          .optional()
+          .describe(
+            "Optional FreeBuddy project name (auto-resolves primaryPath and sidebar Project group)."
+          ),
+        cwd: z
+          .string()
+          .trim()
+          .optional()
+          .describe(
+            "Absolute repository or directory path. Optional if projectId or projectName is provided."
+          ),
+        workspaceMode: z
+          .enum(["auto", "worktree", "local"])
+          .optional()
+          .describe(
+            "auto (default: worktree for write tasks on Git repos, local otherwise), worktree (forced isolated Git worktree), or local."
+          ),
+        branch: z
+          .string()
+          .trim()
+          .optional()
+          .describe("Optional Git branch to base the worktree on."),
+        mode: z
+          .enum(["write", "research"])
+          .optional()
+          .describe(
+            "write (default, allows code edits) or research (read-only)."
+          ),
+        reportToInbox: z
+          .enum(["always", "on_attention_or_failure", "never"])
+          .optional()
+          .describe("Butler Inbox delivery policy when finished (default always)."),
+        skillIds: z
+          .array(z.string().trim().min(1))
+          .optional()
+          .describe("Optional extra skill ids to attach to the worker.")
+      },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("task_dispatch", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_task_dispatch_list",
+    {
+      title: "List Dispatched Background Tasks",
+      description:
+        "List background tasks dispatched by ButlerBuddy in this session (status, conversationId, worktreeRoot, inboxItemId). Read-only.",
+      inputSchema: {
+        status: z
+          .enum(["running", "completed", "failed", "cancelled", "all"])
+          .optional()
+          .describe("Optional status filter."),
+        limit: z.number().int().min(1).max(100).optional()
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("task_dispatch_list", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_task_dispatch_cancel",
+    {
+      title: "Cancel Dispatched Background Task",
+      description:
+        "Cancel a running background task dispatched by ButlerBuddy and terminate its worker run. Confirm first when cancelling active work.",
+      inputSchema: {
+        dispatchId: z.string().trim().min(1).describe("Dispatch id from task_dispatch or task_dispatch_list.")
+      },
+      annotations: {
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("task_dispatch_cancel", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_task_worktree_inspect",
+    {
+      title: "Inspect Dispatched Task Worktree Diff",
+      description:
+        "Inspect changed files, commit count, diffstat, diff preview, and whether the target main repository checkout is clean for a worktree-isolated dispatch. Read-only.",
+      inputSchema: {
+        dispatchId: z.string().trim().min(1).describe("Dispatch id for the worktree task.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("task_worktree_inspect", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_task_worktree_apply",
+    {
+      title: "Apply Worktree Changes to Main Repository",
+      description:
+        "Apply all committed, staged, and untracked changes from a dispatched task's isolated Git worktree onto the source repository. Inspect with freebuddy_task_worktree_inspect and confirm with the user first.",
+      inputSchema: {
+        dispatchId: z.string().trim().min(1).describe("Dispatch id for the worktree task."),
+        allowDirtyTarget: z
+          .boolean()
+          .optional()
+          .describe("Set true only if the user explicitly approves applying onto a dirty main checkout."),
+        cleanupAfterApply: z
+          .boolean()
+          .optional()
+          .describe("Whether to remove the temporary worktree directory after applying successfully.")
+      },
+      annotations: {
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("task_worktree_apply", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_task_worktree_cleanup",
+    {
+      title: "Clean Up Dispatched Task Worktree",
+      description:
+        "Remove a finished/cancelled task's isolated Git worktree directory from disk. Confirm before discarding unapplied worktree edits.",
+      inputSchema: {
+        dispatchId: z.string().trim().min(1).describe("Dispatch id for the worktree task.")
+      },
+      annotations: {
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("task_worktree_cleanup", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_proactive_settings_set",
+    {
+      title: "Update ButlerBuddy Proactive Reply Settings",
+      description:
+        "Configure whether ButlerBuddy proactively replies in chat for new Inbox items ('all', 'attention_only', or 'off') and quiet hours ('HH:MM'). Confirm with the user first.",
+      inputSchema: {
+        replyMode: z.enum(["all", "attention_only", "off"]).optional(),
+        quietHoursEnabled: z.boolean().optional(),
+        quietHoursStart: z
+          .string()
+          .trim()
+          .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+          .optional()
+          .describe("24-hour HH:MM start time (e.g. '23:00')."),
+        quietHoursEnd: z
+          .string()
+          .trim()
+          .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+          .optional()
+          .describe("24-hour HH:MM end time (e.g. '08:00').")
+      },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("proactive_settings_set", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_todo_list",
+    {
+      title: "List Todo Conversations",
+      description:
+        "List conversations currently marked as Todos in FreeBuddy. Read-only.",
+      inputSchema: {
+        includeArchived: z
+          .boolean()
+          .optional()
+          .describe("Include archived Todo conversations when true.")
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("todo_list", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_todo_set",
+    {
+      title: "Mark or Unmark Conversation Todo",
+      description:
+        "Mark or unmark a conversation as a FreeBuddy Todo by conversation id, titleQuery, or useMainWindowActive=true.",
+      inputSchema: {
+        todo: z.boolean().describe("true to mark as Todo, false to clear."),
+        id: z.string().trim().optional().describe("Target conversation id."),
+        titleQuery: z
+          .string()
+          .trim()
+          .optional()
+          .describe("Optional fuzzy title match across active conversations."),
+        useMainWindowActive: z
+          .boolean()
+          .optional()
+          .describe(
+            "Set true to target the conversation currently open in the main FreeBuddy window."
+          )
+      },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("todo_set", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_daily_brief_get",
+    {
+      title: "Get Daily Work Brief",
+      description:
+        "Read FreeBuddy's Daily Work Brief for today, yesterday, or a specific YYYY-MM-DD date along with recent brief history. Read-only.",
+      inputSchema: {
+        localDate: z
+          .string()
+          .trim()
+          .optional()
+          .describe("'today', 'yesterday', or YYYY-MM-DD."),
+        recentLimit: z.number().int().min(1).max(30).optional()
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(await invokeButlerBridge("daily_brief_get", args));
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    "freebuddy_daily_brief_generate",
+    {
+      title: "Generate Daily Work Brief",
+      description:
+        "Generate or refresh FreeBuddy's Daily Work Brief for a local date (defaults to today).",
+      inputSchema: {
+        localDate: z
+          .string()
+          .trim()
+          .optional()
+          .describe("'today' (default), 'yesterday', or YYYY-MM-DD."),
+        force: z
+          .boolean()
+          .optional()
+          .describe("Rebuild even if a snapshot already exists (default true).")
+      },
+      annotations: {
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false
+      }
+    },
+    async (args) => {
+      try {
+        return toolResult(
+          await invokeButlerBridge("daily_brief_generate", args)
+        );
       } catch (error) {
         return toolError(error);
       }

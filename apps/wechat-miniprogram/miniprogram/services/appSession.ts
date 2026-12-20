@@ -58,6 +58,7 @@ import {
 } from "./demoSandbox";
 import type { AuthTokenStore } from "./tokenStore";
 import { createWechatBriefCacheStorage } from "./briefFlow";
+import { createWechatButlerCacheStorage } from "./butlerFlow";
 import { createAdminStores, type AdminStores } from "../stores/adminStores";
 
 /** The admin endpoint is derived from the environment table; it is never operator input. */
@@ -216,7 +217,11 @@ export function createAppSession(options: AppSessionOptions): AppSession {
       briefCache:
         options.lockTarget === true || options.resumeStorage
           ? undefined
-          : createWechatBriefCacheStorage(api, () => auth.getState().mode === "wechat")
+          : createWechatBriefCacheStorage(api, () => auth.getState().mode === "wechat"),
+      butlerCache:
+        options.lockTarget === true || options.resumeStorage
+          ? undefined
+          : createWechatButlerCacheStorage(api, () => auth.getState().mode === "wechat")
     });
 
   const dev = createDevConnectController({

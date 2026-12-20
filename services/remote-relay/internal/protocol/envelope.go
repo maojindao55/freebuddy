@@ -2273,6 +2273,66 @@ func ValidateEventData(name string, data []byte) error {
 		}
 		return ValidateRemoteID(d.TerminalID)
 
+	case "butler.updated":
+		var raw map[string]json.RawMessage
+		if err := unmarshalStrict(data, &raw); err != nil {
+			return err
+		}
+		for _, req := range []string{"scope", "inboxSummary", "updatedAt"} {
+			val, ok := raw[req]
+			if !ok {
+				return fmt.Errorf("butler.updated missing required field %q", req)
+			}
+			if string(bytes.TrimSpace(val)) == "null" {
+				return fmt.Errorf("butler.updated %s must not be null", req)
+			}
+		}
+		for k := range raw {
+			if k != "scope" && k != "inboxSummary" && k != "updatedAt" {
+				return fmt.Errorf("unknown field %q in butler.updated data", k)
+			}
+		}
+		var rawSummary map[string]json.RawMessage
+		if err := unmarshalStrict(raw["inboxSummary"], &rawSummary); err != nil {
+			return fmt.Errorf("invalid butler.updated inboxSummary: %w", err)
+		}
+		for _, req := range []string{"pendingCount", "unreadCount"} {
+			val, ok := rawSummary[req]
+			if !ok {
+				return fmt.Errorf("butler.updated inboxSummary missing required field %q", req)
+			}
+			if string(bytes.TrimSpace(val)) == "null" {
+				return fmt.Errorf("butler.updated inboxSummary.%s must not be null", req)
+			}
+		}
+		for k := range rawSummary {
+			if k != "pendingCount" && k != "unreadCount" && k != "latestPendingTitle" {
+				return fmt.Errorf("unknown field %q in butler.updated inboxSummary", k)
+			}
+		}
+		var d ButlerUpdatedData
+		if err := unmarshalStrict(data, &d); err != nil {
+			return err
+		}
+		switch d.Scope {
+		case "inbox", "dispatch", "memory", "settings":
+		default:
+			return fmt.Errorf("invalid butler.updated scope %q", d.Scope)
+		}
+		if d.InboxSummary.PendingCount < 0 || d.InboxSummary.UnreadCount < 0 {
+			return errors.New("butler.updated inboxSummary counts must be >= 0")
+		}
+		if rawTitle, hasTitle := rawSummary["latestPendingTitle"]; hasTitle {
+			if string(bytes.TrimSpace(rawTitle)) == "null" {
+				return errors.New("butler.updated inboxSummary.latestPendingTitle must not be null")
+			}
+			titleLen := utf8.RuneCountInString(d.InboxSummary.LatestPendingTitle)
+			if titleLen < 1 || titleLen > 200 {
+				return fmt.Errorf("butler.updated inboxSummary.latestPendingTitle length %d out of bounds (1-200)", titleLen)
+			}
+		}
+		return ValidateTimestamp(d.UpdatedAt)
+
 	default:
 		return fmt.Errorf("event %q is not registered in remote protocol v1", name)
 	}

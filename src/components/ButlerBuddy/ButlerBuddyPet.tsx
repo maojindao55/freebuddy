@@ -141,6 +141,7 @@ export function ButlerBuddyPet() {
     0,
     (runtimeState.taskCount ?? 1) - 1
   );
+  const inboxPendingCount = Math.max(0, runtimeState.inboxPendingCount ?? 0);
   const beginDrag = () => window.freebuddy?.butlerBuddy?.beginDrag?.();
   const endDrag = () => window.freebuddy?.butlerBuddy?.endDrag?.();
 
@@ -350,6 +351,19 @@ export function ButlerBuddyPet() {
           </span>
         )}
       </button>
+      {inboxPendingCount > 0 && (
+        <button
+          type="button"
+          className="butler-pet-inbox-badge"
+          aria-label={t("butler.inbox.petBadgeAria", {
+            count: inboxPendingCount
+          })}
+          title={runtimeState.inboxLatestTitle || t("butler.inbox.title")}
+          onClick={() => window.freebuddy?.butlerBuddy?.openInbox?.()}
+        >
+          {inboxPendingCount > 99 ? "99+" : inboxPendingCount}
+        </button>
+      )}
       {taskText && (
         <button
           type="button"

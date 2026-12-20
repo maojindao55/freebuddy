@@ -300,3 +300,65 @@
   padding: 14rpx 0 8rpx;
   text-align: center;
 }
+
+.create-mode-pills {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.create-mode-pill {
+  padding: 10rpx 22rpx;
+  border-radius: 999rpx;
+  font-size: 24rpx;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1rpx solid var(--border);
+}
+
+.create-mode-pill--active {
+  color: var(--brand-text);
+  background: var(--brand-bg);
+  border-color: var(--brand-border);
+  font-weight: 600;
+}
+
+.create-butler-hint {
+  padding: 16rpx 18rpx;
+  border-radius: 14rpx;
+  background: var(--bg-surface);
+  font-size: 24rpx;
+  line-height: 1.5;
+}
+
+.butler-group {
+  margin-bottom: 22rpx;
+}
+
+.butler-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  padding: 16rpx 16rpx 16rpx 22rpx;
+}
+
+.butler-group--expanded .butler-group-head {
+  padding: 14rpx 8rpx 12rpx 14rpx;
+}
+
+.butler-group-icon {
+  border-radius: 10rpx;
+  background: var(--bg-surface);
+}
+
+.butler-group-workbench {
+  justify-content: space-between;
+  padding: 18rpx 22rpx;
+}
+
+.butler-group-workbench__arrow {
+  width: 10rpx;
+  height: 10rpx;
+  color: var(--text-chevron);
+}

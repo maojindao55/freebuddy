@@ -197,6 +197,77 @@
   color: var(--text-primary);
 }
 
+.home-butler {
+  margin-bottom: 18rpx;
+}
+
+.butler-card {
+  padding: 24rpx 28rpx;
+}
+
+.butler-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+
+.butler-card__identity {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  min-width: 0;
+  flex: 1;
+}
+
+.butler-card__avatar {
+  width: 56rpx;
+  height: 56rpx;
+  border-radius: 14rpx;
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.butler-card__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+  min-width: 0;
+  flex: 1;
+}
+
+.butler-card__title-row {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  flex-wrap: wrap;
+}
+
+.butler-card__status {
+  font-size: 23rpx;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.butler-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  flex-shrink: 0;
+}
+
+.butler-card__chat-btn {
+  flex-shrink: 0;
+}
+
+.butler-badge--running {
+  background: var(--brand-bg);
+  color: var(--brand-text);
+  border: 1rpx solid var(--brand-border);
+}
+
 .brief-card {
   padding: 24rpx 28rpx;
 }

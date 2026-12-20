@@ -14,6 +14,7 @@ import { runAsCaller } from "../cli/callerContext.js";
 import { pickAutoApprovedOption } from "../cli/acp.js";
 import {
   appendMessage,
+  clearConversationButlerSilentUnread,
   listMessages,
   notifyConversationsChanged,
   renameConversation,
@@ -25,6 +26,8 @@ import {
 } from "../cli/conversations.js";
 import { getDb } from "../cli/db.js";
 import { listCliMembers, type CLIMember } from "../cli/members.js";
+import { BUTLERBUDDY_AGENT_ID } from "../cli/agentProfiles.js";
+import { formatButlerMemoryPromptPrefix } from "../cli/butlerStore.js";
 import { getProject, resolveWorkspaceRootsForConversation } from "../cli/projects.js";
 import { getToolSession } from "../cli/store.js";
 import { getActiveAccountContext } from "../cli/accounts/accountContext.js";
@@ -119,6 +122,7 @@ export interface TurnCoordinatorDependencies {
   resolveWorkspaceRoots(conversation: Conversation): string[];
   getContextReferences(conversationId: string): ReturnType<typeof listResolvedConversationContextPayloads>;
   getContextPrompt(references: ReturnType<typeof listResolvedConversationContextPayloads>): string;
+  getButlerMemoryPromptPrefix?(): string;
   getAdapterDefinition(adapter: string): ReturnType<typeof getAdapterDefinition>;
   consumeAttachments?(attachmentIds: readonly string[]): ChatAttachment[];
   /** Persist inline base64 images to generated media files (defaults to the shared attachment service). */
@@ -572,7 +576,11 @@ export class RemoteTurnCoordinator {
     const effectivePrompt = composeRemotePromptWithAttachments(content, attachments);
     const contextPrompt = resumedSessionId ? effectivePrompt : followupPrompt(previousMessages, effectivePrompt);
     const contextPrefix = this.dependencies.getContextPrompt(references);
-    const prompt = contextPrefix ? `${contextPrefix}${contextPrompt}` : contextPrompt;
+    const memoryPrefix =
+      member.id === BUTLERBUDDY_AGENT_ID
+        ? this.dependencies.getButlerMemoryPromptPrefix?.() ?? ""
+        : "";
+    const prompt = `${memoryPrefix}${contextPrefix ? `${contextPrefix}${contextPrompt}` : contextPrompt}`;
     const workspaceRoots = this.dependencies.resolveWorkspaceRoots(conversation);
     const memberDefaultModel = this.dependencies.getMemberDefaultModel(member)?.trim();
     const configOptionOverrides = {
@@ -975,10 +983,13 @@ const productionDependencies: TurnCoordinatorDependencies = {
   getProject,
   getMembers: listCliMembers,
   listMessages,
-  appendTurnMessages: (userInput, assistantInput) => getDb().transaction(() => [
-    appendMessage(userInput),
-    appendMessage(assistantInput)
-  ] as [ConversationMessage, ConversationMessage])(),
+  appendTurnMessages: (userInput, assistantInput) => getDb().transaction(() => {
+    clearConversationButlerSilentUnread(userInput.conversationId);
+    return [
+      appendMessage(userInput),
+      appendMessage(assistantInput)
+    ] as [ConversationMessage, ConversationMessage];
+  })(),
   updateMessage,
   renameConversation: (id, title, source) => {
     renameConversation(id, title, source);
@@ -1011,6 +1022,7 @@ const productionDependencies: TurnCoordinatorDependencies = {
   resolveWorkspaceRoots: resolveWorkspaceRootsForConversation,
   getContextReferences: listResolvedConversationContextPayloads,
   getContextPrompt: conversationContextPromptPrefix,
+  getButlerMemoryPromptPrefix: formatButlerMemoryPromptPrefix,
   getAdapterDefinition,
   consumeAttachments: (attachmentIds) => remoteAttachmentService.consumeForSend(attachmentIds),
   listDesktopRuns: listActiveDesktopRuns,

@@ -38,6 +38,7 @@ export function getDb(): DB {
   recoverInterruptedFileCaptures(db);
   // Never resume unattended work after restarting the application.
   recoverMessageQueues(db);
+  recoverInterruptedButlerDispatches(db);
   const transcriptRows = db
     .prepare(
       `SELECT transcript_path FROM handoff_briefs WHERE transcript_path IS NOT NULL
@@ -70,6 +71,20 @@ export function recoverMessageQueues(db: DB): void {
     db.exec(`UPDATE conversation_queue_state SET paused = 1, reason = 'restart';
       UPDATE conversation_message_queue SET claim_token = NULL;`);
   })();
+}
+
+export function recoverInterruptedButlerDispatches(db: DB): number {
+  const now = new Date().toISOString();
+  const result = db
+    .prepare(
+      `UPDATE butler_dispatched_tasks
+       SET status = 'failed',
+           ended_at = COALESCE(ended_at, ?),
+           error = COALESCE(error, 'Interrupted by application restart')
+       WHERE status = 'running'`
+    )
+    .run(now);
+  return result.changes;
 }
 
 export function getLogDir(): string {
@@ -1517,6 +1532,96 @@ export function migrate(db: DB) {
     if (!briefColumns.has(name)) {
       db.exec(`ALTER TABLE daily_work_briefs ADD COLUMN ${name} ${definition}`);
     }
+  }
+
+  // ---- ButlerBuddy 2.0 (Persistent Memory & Proactive Inbox) ----
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS butler_memories (
+      id TEXT PRIMARY KEY,
+      category TEXT NOT NULL DEFAULT 'fact',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'manual',
+      source_conversation_id TEXT,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      owner_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_butler_memories_owner_updated
+      ON butler_memories(owner_id, enabled, pinned DESC, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS butler_inbox_items (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      detail TEXT,
+      proposed_action_json TEXT,
+      source_kind TEXT NOT NULL DEFAULT 'butler',
+      source_task_id TEXT,
+      conversation_id TEXT,
+      reply_conversation_id TEXT,
+      reply_message_id TEXT,
+      dispatch_id TEXT,
+      read_at TEXT,
+      resolved_at TEXT,
+      resolution_note TEXT,
+      owner_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_butler_inbox_owner_status
+      ON butler_inbox_items(owner_id, status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS butler_dispatched_tasks (
+      dispatch_id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL,
+      assistant_message_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      agent_name TEXT NOT NULL,
+      project_id TEXT,
+      project_name TEXT,
+      mode TEXT NOT NULL DEFAULT 'write',
+      workspace_mode TEXT NOT NULL DEFAULT 'local',
+      cwd TEXT,
+      source_cwd TEXT,
+      branch TEXT,
+      git_root TEXT,
+      worktree_root TEXT,
+      base_commit TEXT,
+      worktree_status TEXT,
+      report_to_inbox TEXT NOT NULL DEFAULT 'always',
+      reply_conversation_id TEXT,
+      status TEXT NOT NULL DEFAULT 'running',
+      started_at TEXT NOT NULL,
+      ended_at TEXT,
+      error TEXT,
+      inbox_item_id TEXT,
+      owner_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_butler_dispatched_owner_started
+      ON butler_dispatched_tasks(owner_id, status, started_at DESC);
+  `);
+
+  const butlerInboxCols = new Set(
+    (
+      db.prepare("PRAGMA table_info(butler_inbox_items)").all() as Array<{
+        name: string;
+      }>
+    ).map((col) => col.name)
+  );
+  if (!butlerInboxCols.has("reply_conversation_id")) {
+    db.exec("ALTER TABLE butler_inbox_items ADD COLUMN reply_conversation_id TEXT");
+  }
+  if (!butlerInboxCols.has("reply_message_id")) {
+    db.exec("ALTER TABLE butler_inbox_items ADD COLUMN reply_message_id TEXT");
+  }
+  if (!butlerInboxCols.has("dispatch_id")) {
+    db.exec("ALTER TABLE butler_inbox_items ADD COLUMN dispatch_id TEXT");
   }
 
   installHostIdempotencySchema(db);

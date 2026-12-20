@@ -26,7 +26,11 @@ import {
 
 import { cliClient } from "@/services/cli/client";
 import { findMainModelConfigOption } from "@/utils/sessionConfigOptions";
-import type { SessionConfigOption, SessionConfigProbeInput } from "@/services/cli/types";
+import type {
+  ScheduledTaskInboxPolicy,
+  SessionConfigOption,
+  SessionConfigProbeInput
+} from "@/services/cli/types";
 import { scheduledTasksClient } from "@/services/scheduledTasks/client";
 import type {
   ScheduledTask,
@@ -93,6 +97,7 @@ function inputFromTask(task: ScheduledTask): ScheduledTaskInput {
     cwd: task.cwd,
     configOptionOverrides: task.configOptionOverrides,
     executionMode: task.executionMode,
+    ...(task.payload ? { payload: task.payload } : {}),
     enabled: task.enabled
   };
 }
@@ -288,6 +293,21 @@ export function ScheduledTasksTab({
         ...current,
         configOptionOverrides:
           Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined
+      };
+    });
+  };
+
+  const setReportToInbox = (value: "" | ScheduledTaskInboxPolicy) => {
+    setDraft((current) => {
+      const nextPayload = { ...(current.payload ?? {}) };
+      if (value) {
+        nextPayload.reportToInbox = value;
+      } else {
+        delete nextPayload.reportToInbox;
+      }
+      return {
+        ...current,
+        payload: Object.keys(nextPayload).length > 0 ? nextPayload : undefined
       };
     });
   };
@@ -595,6 +615,26 @@ export function ScheduledTasksTab({
                   <option value="continuous">{t("scheduledTasks.execution.continuous")}</option>
                 </select>
                 <small>{t(`scheduledTasks.executionHint.${draft.executionMode}`)}</small>
+              </label>
+
+              <label className="scheduled-task-condition-field">
+                <span>{t("scheduledTasks.reportToInbox")}</span>
+                <select
+                  value={draft.payload?.reportToInbox ?? ""}
+                  onChange={(event) =>
+                    setReportToInbox(
+                      event.currentTarget.value as "" | ScheduledTaskInboxPolicy
+                    )
+                  }
+                >
+                  <option value="">{t("scheduledTasks.inboxPolicy.default")}</option>
+                  <option value="on_attention_or_failure">
+                    {t("scheduledTasks.inboxPolicy.attention")}
+                  </option>
+                  <option value="always">{t("scheduledTasks.inboxPolicy.always")}</option>
+                  <option value="never">{t("scheduledTasks.inboxPolicy.never")}</option>
+                </select>
+                <small>{t("scheduledTasks.reportToInboxHint")}</small>
               </label>
 
               <div className="scheduled-task-workspace-field">

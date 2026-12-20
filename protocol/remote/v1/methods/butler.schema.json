@@ -1,0 +1,517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json",
+  "title": "ButlerBuddy remote method params and results",
+  "$defs": {
+    "ButlerInboxKind": {
+      "type": "string",
+      "enum": ["approval", "report", "alert"]
+    },
+    "ButlerInboxStatus": {
+      "type": "string",
+      "enum": ["pending", "approved", "dismissed", "resolved"]
+    },
+    "ButlerInboxStatusFilter": {
+      "type": "string",
+      "enum": ["pending", "approved", "dismissed", "resolved", "all"]
+    },
+    "ButlerInboxResolveAction": {
+      "type": "string",
+      "enum": ["approve", "dismiss", "mark_read", "mark_all_read"]
+    },
+    "ButlerMemoryCategory": {
+      "type": "string",
+      "enum": ["preference", "project", "workflow", "fact"]
+    },
+    "ButlerMemorySource": {
+      "type": "string",
+      "enum": ["manual", "butler_tool", "auto_digest"]
+    },
+    "ButlerDispatchMode": {
+      "type": "string",
+      "enum": ["write", "research"]
+    },
+    "ButlerDispatchWorkspaceMode": {
+      "type": "string",
+      "enum": ["local", "worktree"]
+    },
+    "ButlerDispatchStatus": {
+      "type": "string",
+      "enum": ["running", "completed", "failed", "cancelled"]
+    },
+    "ButlerDispatchStatusFilter": {
+      "type": "string",
+      "enum": ["running", "completed", "failed", "cancelled", "all"]
+    },
+    "ButlerWorktreeStatus": {
+      "type": "string",
+      "enum": ["active", "applied", "cleaned"]
+    },
+    "ButlerInboxPolicy": {
+      "type": "string",
+      "enum": ["always", "on_attention_or_failure", "never"]
+    },
+    "ButlerProactiveReplyMode": {
+      "type": "string",
+      "enum": ["all", "attention_only", "off"]
+    },
+    "ButlerUpdateScope": {
+      "type": "string",
+      "enum": ["inbox", "dispatch", "memory", "settings"]
+    },
+    "ButlerHHMM": {
+      "type": "string",
+      "minLength": 5,
+      "maxLength": 5,
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "ButlerInboxSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pendingCount", "unreadCount"],
+      "properties": {
+        "pendingCount": { "type": "integer", "minimum": 0 },
+        "unreadCount": { "type": "integer", "minimum": 0 },
+        "latestPendingTitle": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
+    "ButlerInboxProposedAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["run_prompt", "run_scheduled_task", "open_conversation"]
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "taskId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "ButlerInboxItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "status", "title", "summary", "sourceKind", "createdAt", "updatedAt"],
+      "properties": {
+        "id": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "kind": { "$ref": "#/$defs/ButlerInboxKind" },
+        "status": { "$ref": "#/$defs/ButlerInboxStatus" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "summary": { "type": "string", "minLength": 0, "maxLength": 800 },
+        "detail": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "proposedAction": { "$ref": "#/$defs/ButlerInboxProposedAction" },
+        "sourceKind": { "type": "string", "enum": ["butler", "scheduled_task", "system"] },
+        "sourceTaskId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "replyConversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "replyMessageId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "readAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "resolvedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "resolutionNote": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "createdAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "ButlerDispatchedTask": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dispatchId",
+        "conversationId",
+        "assistantMessageId",
+        "title",
+        "agentId",
+        "agentName",
+        "mode",
+        "workspaceMode",
+        "reportToInbox",
+        "status",
+        "startedAt"
+      ],
+      "properties": {
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "assistantMessageId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "agentId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "agentName": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+        "projectId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "projectName": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+        "mode": { "$ref": "#/$defs/ButlerDispatchMode" },
+        "workspaceMode": { "$ref": "#/$defs/ButlerDispatchWorkspaceMode" },
+        "branch": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "worktreeStatus": { "$ref": "#/$defs/ButlerWorktreeStatus" },
+        "reportToInbox": { "$ref": "#/$defs/ButlerInboxPolicy" },
+        "replyConversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "status": { "$ref": "#/$defs/ButlerDispatchStatus" },
+        "startedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "endedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "error": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "inboxItemId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "ButlerMemoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "category", "title", "content", "source", "pinned", "enabled", "createdAt", "updatedAt"],
+      "properties": {
+        "id": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "category": { "$ref": "#/$defs/ButlerMemoryCategory" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "source": { "$ref": "#/$defs/ButlerMemorySource" },
+        "sourceConversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "pinned": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "ButlerProactiveSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replyMode", "quietHoursEnabled", "quietHoursStart", "quietHoursEnd"],
+      "properties": {
+        "replyMode": { "$ref": "#/$defs/ButlerProactiveReplyMode" },
+        "quietHoursEnabled": { "type": "boolean" },
+        "quietHoursStart": { "$ref": "#/$defs/ButlerHHMM" },
+        "quietHoursEnd": { "$ref": "#/$defs/ButlerHHMM" }
+      }
+    },
+    "ButlerWorktreeChangedFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "path"],
+      "properties": {
+        "status": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 260 }
+      }
+    },
+    "ButlerOverview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "agentId",
+        "agentName",
+        "inboxSummary",
+        "inboxItems",
+        "dispatches",
+        "memories",
+        "proactiveSettings",
+        "updatedAt"
+      ],
+      "properties": {
+        "available": { "type": "boolean" },
+        "defaultConversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "agentId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "agentName": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+        "inboxSummary": { "$ref": "#/$defs/ButlerInboxSummary" },
+        "inboxItems": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/ButlerInboxItem" }
+        },
+        "dispatches": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/ButlerDispatchedTask" }
+        },
+        "memories": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/ButlerMemoryItem" }
+        },
+        "proactiveSettings": { "$ref": "#/$defs/ButlerProactiveSettings" },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "butler.overview.params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "butler.overview.result": {
+      "$ref": "#/$defs/ButlerOverview"
+    },
+    "butler.inbox.list.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "#/$defs/ButlerInboxStatusFilter" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+      }
+    },
+    "butler.inbox.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "summary"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/ButlerInboxItem" }
+        },
+        "summary": { "$ref": "#/$defs/ButlerInboxSummary" }
+      }
+    },
+    "butler.dispatch.list.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": { "$ref": "#/$defs/ButlerDispatchStatusFilter" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+      }
+    },
+    "butler.dispatch.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/ButlerDispatchedTask" }
+        }
+      }
+    },
+    "butler.worktree.inspect.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dispatchId"],
+      "properties": {
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "butler.worktree.inspect.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dispatchId",
+        "exists",
+        "worktreeStatus",
+        "committedCount",
+        "changedFiles",
+        "diffStat",
+        "diffPreview",
+        "truncated",
+        "mainRepoClean"
+      ],
+      "properties": {
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "exists": { "type": "boolean" },
+        "worktreeStatus": { "$ref": "#/$defs/ButlerWorktreeStatus" },
+        "committedCount": { "type": "integer", "minimum": 0 },
+        "changedFiles": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/ButlerWorktreeChangedFile" }
+        },
+        "diffStat": { "type": "string", "minLength": 0, "maxLength": 4096 },
+        "diffPreview": { "type": "string", "minLength": 0, "maxLength": 24576 },
+        "truncated": { "type": "boolean" },
+        "mainRepoClean": { "type": "boolean" }
+      }
+    },
+    "butler.memory.list.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "category": { "$ref": "#/$defs/ButlerMemoryCategory" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+      }
+    },
+    "butler.memory.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/ButlerMemoryItem" }
+        }
+      }
+    },
+    "butler.session.ensure.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "botId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "createNew": { "type": "boolean" }
+      }
+    },
+    "butler.session.ensure.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId", "title", "created", "agentId"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "title": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Title" },
+        "created": { "type": "boolean" },
+        "agentId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "butler.inbox.resolve.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "id": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "action": { "$ref": "#/$defs/ButlerInboxResolveAction" },
+        "executeAction": { "type": "boolean" },
+        "note": { "type": "string", "minLength": 0, "maxLength": 500 }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "action": { "not": { "const": "mark_all_read" } }
+            },
+            "required": ["action"]
+          },
+          "then": {
+            "required": ["id"]
+          }
+        }
+      ]
+    },
+    "butler.inbox.resolve.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item"],
+      "properties": {
+        "item": {
+          "anyOf": [
+            { "$ref": "#/$defs/ButlerInboxItem" },
+            { "type": "null" }
+          ]
+        },
+        "markedCount": { "type": "integer", "minimum": 0, "maximum": 1000 },
+        "executed": { "type": "boolean" },
+        "executionMessage": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "targetConversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "butler.dispatch.cancel.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dispatchId"],
+      "properties": {
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "butler.dispatch.cancel.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "message"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "dispatch": { "$ref": "#/$defs/ButlerDispatchedTask" },
+        "message": { "type": "string", "minLength": 0, "maxLength": 500 }
+      }
+    },
+    "butler.worktree.apply.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dispatchId"],
+      "properties": {
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "cleanup": { "type": "boolean" }
+      }
+    },
+    "butler.worktree.apply.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "dispatchId", "appliedFiles", "cleanedUp", "worktreeStatus", "message"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "appliedFiles": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "type": "string", "minLength": 1, "maxLength": 260 }
+        },
+        "cleanedUp": { "type": "boolean" },
+        "worktreeStatus": { "$ref": "#/$defs/ButlerWorktreeStatus" },
+        "message": { "type": "string", "minLength": 0, "maxLength": 500 }
+      }
+    },
+    "butler.worktree.cleanup.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dispatchId"],
+      "properties": {
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "butler.worktree.cleanup.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "dispatchId", "removed", "worktreeStatus"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "dispatchId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "removed": { "type": "boolean" },
+        "worktreeStatus": { "$ref": "#/$defs/ButlerWorktreeStatus" }
+      }
+    },
+    "butler.memory.upsert.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "content"],
+      "properties": {
+        "id": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "category": { "$ref": "#/$defs/ButlerMemoryCategory" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "pinned": { "type": "boolean" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "butler.memory.upsert.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item"],
+      "properties": {
+        "item": { "$ref": "#/$defs/ButlerMemoryItem" }
+      }
+    },
+    "butler.memory.delete.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "butler.memory.delete.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "deleted"],
+      "properties": {
+        "id": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "deleted": { "type": "boolean" }
+      }
+    },
+    "butler.settings.set.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replyMode": { "$ref": "#/$defs/ButlerProactiveReplyMode" },
+        "quietHoursEnabled": { "type": "boolean" },
+        "quietHoursStart": { "$ref": "#/$defs/ButlerHHMM" },
+        "quietHoursEnd": { "$ref": "#/$defs/ButlerHHMM" }
+      }
+    },
+    "butler.settings.set.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["settings"],
+      "properties": {
+        "settings": { "$ref": "#/$defs/ButlerProactiveSettings" }
+      }
+    }
+  }
+}

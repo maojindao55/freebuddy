@@ -203,7 +203,9 @@ declare global {
     verifyUpgrade(request: CliRuntimeUpdateRequest, plan: CliUpgradePlan): Promise<CliCheckResult>;
     onRuntimeUpdated(cb: (runtime: CliRuntime) => void): () => void;
     onConversationsChanged(cb: () => void): () => void;
-    onMessagesChanged(cb: (conversationId: string) => void): () => void;
+    onMessagesChanged(
+      cb: (conversationId: string, options?: { silent?: boolean }) => void
+    ): () => void;
     onConversationRead?(cb: (conversationId: string) => void): () => void;
     onConversationDigestChanged?(
       cb: (event: ConversationDigestChangedEvent) => void
@@ -658,6 +660,8 @@ declare global {
     taskConversationId?: string;
     taskKind?: ButlerBuddyTaskKind;
     taskCount?: number;
+    inboxPendingCount?: number;
+    inboxLatestTitle?: string;
   }
 
   interface FreebuddyButlerBuddy {
@@ -667,6 +671,8 @@ declare global {
     endDrag(): void;
     openMenu(): void;
     openCurrentTask(): void;
+    openInbox(): void;
+    openConversationInMain(conversationId: string): void;
     startScreenBall(): void;
     stopScreenBall(): void;
     getScreenBallSession(): Promise<{
@@ -711,6 +717,78 @@ declare global {
     onRuntimeStateChanged(
       cb: (state: ButlerBuddyRuntimeState) => void
     ): () => void;
+    onOpenPanel(
+      cb: (panel: import("@/services/cli/types").ButlerCompanionPanel) => void
+    ): () => void;
+    onInboxChanged(cb: () => void): () => void;
+    onMemoriesChanged(cb: () => void): () => void;
+    listMemories(opts?: {
+      includeDisabled?: boolean;
+    }): Promise<import("@/services/cli/types").ButlerMemoryItem[]>;
+    upsertMemory(
+      input: import("@/services/cli/types").ButlerMemoryUpsertInput
+    ): Promise<import("@/services/cli/types").ButlerMemoryItem>;
+    deleteMemory(id: string): Promise<boolean>;
+    listInbox(opts?: {
+      status?: import("@/services/cli/types").ButlerInboxStatus | "all";
+      limit?: number;
+    }): Promise<import("@/services/cli/types").ButlerInboxItem[]>;
+    getInboxSummary(): Promise<import("@/services/cli/types").ButlerInboxSummary>;
+    createInboxItem(
+      input: import("@/services/cli/types").ButlerInboxCreateInput
+    ): Promise<import("@/services/cli/types").ButlerInboxItem>;
+    markInboxRead(id?: string): Promise<number>;
+    resolveInboxItem(input: {
+      id: string;
+      status: "approved" | "dismissed" | "resolved";
+      resolutionNote?: string;
+    }): Promise<import("@/services/cli/types").ButlerInboxItem | undefined>;
+    approveInboxItem(input: {
+      id: string;
+      resolutionNote?: string;
+    }): Promise<{
+      item: import("@/services/cli/types").ButlerInboxItem;
+      executed: boolean;
+      backgroundRunStarted?: boolean;
+      conversationId?: string;
+    }>;
+    getProactiveSettings(): Promise<
+      import("@/services/cli/types").ButlerProactiveSettings
+    >;
+    setProactiveSettings(
+      patch: Partial<import("@/services/cli/types").ButlerProactiveSettings>
+    ): Promise<import("@/services/cli/types").ButlerProactiveSettings>;
+    listDispatches(opts?: {
+      status?: import("@/services/cli/types").ButlerDispatchStatus | "all";
+      limit?: number;
+    }): Promise<import("@/services/cli/types").ButlerDispatchedTask[]>;
+    cancelDispatch(
+      dispatchId: string
+    ): Promise<import("@/services/cli/types").ButlerDispatchedTask>;
+    inspectWorktree(
+      dispatchId: string
+    ): Promise<import("@/services/cli/types").ButlerWorktreeInspectResult>;
+    applyWorktree(input: {
+      dispatchId: string;
+      allowDirtyTarget?: boolean;
+      cleanupAfterApply?: boolean;
+    }): Promise<import("@/services/cli/types").ButlerWorktreeApplyResult>;
+    cleanupWorktree(
+      dispatchId: string
+    ): Promise<import("@/services/cli/types").ButlerWorktreeCleanupResult>;
+    deleteInboxItem(id: string): Promise<boolean>;
+    draftSkillFromConversation(input: {
+      conversationId: string;
+      hint?: string;
+    }): Promise<import("@/services/cli/types").ButlerSkillDraft>;
+    saveDistilledSkill(input: {
+      markdown: string;
+      attachToButler?: boolean;
+      conversationId?: string;
+      allowOverwrite?: boolean;
+    }): Promise<import("@/services/skills/types").SkillRecord>;
+    listLearnedSkills(): Promise<string[]>;
+    removeLearnedSkill(skillId: string): Promise<string[]>;
   }
 
   interface FreebuddySettings {

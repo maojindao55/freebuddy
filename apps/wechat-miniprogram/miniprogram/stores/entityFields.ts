@@ -42,6 +42,27 @@ import {
   type MessageAttachment,
   type MessageSummary,
   type ProjectSummary,
+  type RemoteButlerDispatchMode,
+  type RemoteButlerDispatchStatus,
+  type RemoteButlerDispatchWorkspaceMode,
+  type RemoteButlerDispatchedTask,
+  type RemoteButlerInboxItem,
+  type RemoteButlerInboxKind,
+  type RemoteButlerInboxPolicy,
+  type RemoteButlerInboxProposedAction,
+  type RemoteButlerInboxStatus,
+  type RemoteButlerInboxSummary,
+  type RemoteButlerMemoryCategory,
+  type RemoteButlerMemoryItem,
+  type RemoteButlerMemorySource,
+  type RemoteButlerOverview,
+  type RemoteButlerProactiveReplyMode,
+  type RemoteButlerProactiveSettings,
+  type RemoteButlerUpdateScope,
+  type RemoteButlerUpdatedEvent,
+  type RemoteButlerWorktreeChangedFile,
+  type RemoteButlerWorktreeInspectResult,
+  type RemoteButlerWorktreeStatus,
   type RemoteId,
   type RemoteStreamItem,
   type RemoteTimestamp,
@@ -160,6 +181,16 @@ function cleanSingleLine(value: unknown, maxChars: number): string {
   const raw = text(value)?.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
   if (!raw) return "";
   return Array.from(raw).slice(0, maxChars).join("");
+}
+
+function cleanMultiLine(value: unknown, maxChars: number): string {
+  const raw = text(value)?.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+  if (!raw) return "";
+  return Array.from(raw).slice(0, maxChars).join("");
+}
+
+function hhmmValue(value: unknown): string | null {
+  return typeof value === "string" && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value) ? value : null;
 }
 
 function pickConversationDigestTopic(value: unknown): ConversationDigestTopic | null {
@@ -897,4 +928,299 @@ export function pickDecisionResolved(
   const allow = flag(value.allow);
   if (decisionId === null || allow === null) return null;
   return { decisionId, allow };
+}
+
+export function pickButlerInboxSummary(value: unknown): RemoteButlerInboxSummary | null {
+  if (!isRecord(value)) return null;
+  const pendingCount = count(value.pendingCount);
+  const unreadCount = count(value.unreadCount);
+  if (pendingCount === null || unreadCount === null) return null;
+  const latestPendingTitle = cleanSingleLine(value.latestPendingTitle, 160);
+  return {
+    pendingCount,
+    unreadCount,
+    ...(latestPendingTitle ? { latestPendingTitle } : {})
+  };
+}
+
+function pickButlerProposedAction(value: unknown): RemoteButlerInboxProposedAction | undefined {
+  if (!isRecord(value)) return undefined;
+  const type = oneOf(value.type, ["run_prompt", "run_scheduled_task", "open_conversation"] as const);
+  if (type === null) return undefined;
+  const label = cleanSingleLine(value.label, 80);
+  const conversationId = optionalId(value.conversationId);
+  const taskId = optionalId(value.taskId);
+  return {
+    type,
+    ...(label ? { label } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    ...(taskId ? { taskId } : {})
+  };
+}
+
+export function pickButlerInboxItem(value: unknown): RemoteButlerInboxItem | null {
+  if (!isRecord(value)) return null;
+  const itemId = id(value.id);
+  const kind = oneOf(value.kind, ["approval", "report", "alert"] as readonly RemoteButlerInboxKind[]);
+  const status = oneOf(value.status, ["pending", "approved", "dismissed", "resolved"] as readonly RemoteButlerInboxStatus[]);
+  const title = cleanSingleLine(value.title, 160);
+  const sourceKind = oneOf(value.sourceKind, ["butler", "scheduled_task", "system"] as const);
+  const createdAt = timestamp(value.createdAt);
+  const updatedAt = timestamp(value.updatedAt);
+  if (
+    itemId === null ||
+    kind === null ||
+    status === null ||
+    !title ||
+    text(value.summary) === null ||
+    sourceKind === null ||
+    createdAt === null ||
+    updatedAt === null
+  ) {
+    return null;
+  }
+  const summary = cleanSingleLine(value.summary, 400);
+  const detailRaw = cleanMultiLine(value.detail, 4000);
+  const detail = detailRaw.trim().length > 0 ? detailRaw : undefined;
+  const proposedAction = pickButlerProposedAction(value.proposedAction);
+  const sourceTaskId = optionalId(value.sourceTaskId);
+  const conversationId = optionalId(value.conversationId);
+  const replyConversationId = optionalId(value.replyConversationId);
+  const replyMessageId = optionalId(value.replyMessageId);
+  const dispatchId = optionalId(value.dispatchId);
+  const readAt = optionalTimestamp(value.readAt);
+  const resolvedAt = optionalTimestamp(value.resolvedAt);
+  const resolutionNote = cleanSingleLine(value.resolutionNote, 320);
+  return {
+    id: itemId,
+    kind,
+    status,
+    title,
+    summary,
+    ...(detail ? { detail } : {}),
+    ...(proposedAction ? { proposedAction } : {}),
+    sourceKind,
+    ...(sourceTaskId ? { sourceTaskId } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    ...(replyConversationId ? { replyConversationId } : {}),
+    ...(replyMessageId ? { replyMessageId } : {}),
+    ...(dispatchId ? { dispatchId } : {}),
+    ...(readAt ? { readAt } : {}),
+    ...(resolvedAt ? { resolvedAt } : {}),
+    ...(resolutionNote ? { resolutionNote } : {}),
+    createdAt,
+    updatedAt
+  };
+}
+
+export function pickButlerDispatchedTask(value: unknown): RemoteButlerDispatchedTask | null {
+  if (!isRecord(value)) return null;
+  const dispatchId = id(value.dispatchId);
+  const conversationId = id(value.conversationId);
+  const assistantMessageId = id(value.assistantMessageId);
+  const title = cleanSingleLine(value.title, 160);
+  const agentId = id(value.agentId);
+  const agentName = cleanSingleLine(value.agentName, 60);
+  const mode = oneOf(value.mode, ["write", "research"] as readonly RemoteButlerDispatchMode[]);
+  const workspaceMode = oneOf(value.workspaceMode, ["local", "worktree"] as readonly RemoteButlerDispatchWorkspaceMode[]);
+  const reportToInbox = oneOf(value.reportToInbox, ["always", "on_attention_or_failure", "never"] as readonly RemoteButlerInboxPolicy[]);
+  const status = oneOf(value.status, ["running", "completed", "failed", "cancelled"] as readonly RemoteButlerDispatchStatus[]);
+  const startedAt = timestamp(value.startedAt);
+  if (
+    dispatchId === null ||
+    conversationId === null ||
+    assistantMessageId === null ||
+    !title ||
+    agentId === null ||
+    !agentName ||
+    mode === null ||
+    workspaceMode === null ||
+    reportToInbox === null ||
+    status === null ||
+    startedAt === null
+  ) {
+    return null;
+  }
+  const projectId = optionalId(value.projectId);
+  const projectName = cleanSingleLine(value.projectName, 80);
+  const branch = cleanSingleLine(value.branch, 120);
+  const worktreeStatus = oneOf(value.worktreeStatus, ["active", "applied", "cleaned"] as readonly RemoteButlerWorktreeStatus[]);
+  const replyConversationId = optionalId(value.replyConversationId);
+  const endedAt = optionalTimestamp(value.endedAt);
+  const error = cleanSingleLine(value.error, 400);
+  const inboxItemId = optionalId(value.inboxItemId);
+  return {
+    dispatchId,
+    conversationId,
+    assistantMessageId,
+    title,
+    agentId,
+    agentName,
+    ...(projectId ? { projectId } : {}),
+    ...(projectName ? { projectName } : {}),
+    mode,
+    workspaceMode,
+    ...(branch ? { branch } : {}),
+    ...(worktreeStatus ? { worktreeStatus } : {}),
+    reportToInbox,
+    ...(replyConversationId ? { replyConversationId } : {}),
+    status,
+    startedAt,
+    ...(endedAt ? { endedAt } : {}),
+    ...(error ? { error } : {}),
+    ...(inboxItemId ? { inboxItemId } : {})
+  };
+}
+
+function pickButlerWorktreeChangedFile(value: unknown): RemoteButlerWorktreeChangedFile | null {
+  if (!isRecord(value)) return null;
+  const status = cleanSingleLine(value.status, 16);
+  const path = cleanSingleLine(value.path, 320);
+  if (!status || !path) return null;
+  return { status, path };
+}
+
+export function pickButlerWorktreeInspect(value: unknown): RemoteButlerWorktreeInspectResult | null {
+  if (!isRecord(value)) return null;
+  const dispatchId = id(value.dispatchId);
+  const exists = flag(value.exists);
+  const worktreeStatus = oneOf(value.worktreeStatus, ["active", "applied", "cleaned"] as readonly RemoteButlerWorktreeStatus[]);
+  const committedCount = count(value.committedCount);
+  const rawFiles = list(value.changedFiles);
+  const rawDiffStat = text(value.diffStat);
+  const rawDiffPreview = text(value.diffPreview);
+  const truncated = flag(value.truncated);
+  const mainRepoClean = flag(value.mainRepoClean);
+  if (
+    dispatchId === null ||
+    exists === null ||
+    worktreeStatus === null ||
+    committedCount === null ||
+    rawFiles === null ||
+    rawDiffStat === null ||
+    rawDiffPreview === null ||
+    truncated === null ||
+    mainRepoClean === null
+  ) {
+    return null;
+  }
+  return {
+    dispatchId,
+    exists,
+    worktreeStatus,
+    committedCount,
+    changedFiles: [...pickArray(rawFiles, pickButlerWorktreeChangedFile)],
+    diffStat: cleanMultiLine(rawDiffStat, 4000),
+    diffPreview: cleanMultiLine(rawDiffPreview, 24000),
+    truncated,
+    mainRepoClean
+  };
+}
+
+export function pickButlerMemoryItem(value: unknown): RemoteButlerMemoryItem | null {
+  if (!isRecord(value)) return null;
+  const itemId = id(value.id);
+  const category = oneOf(value.category, ["preference", "project", "workflow", "fact"] as readonly RemoteButlerMemoryCategory[]);
+  const title = cleanSingleLine(value.title, 160);
+  const rawContent = text(value.content);
+  const source = oneOf(value.source, ["manual", "butler_tool", "auto_digest"] as readonly RemoteButlerMemorySource[]);
+  const pinned = flag(value.pinned);
+  const enabled = flag(value.enabled);
+  const createdAt = timestamp(value.createdAt);
+  const updatedAt = timestamp(value.updatedAt);
+  if (
+    itemId === null ||
+    category === null ||
+    !title ||
+    rawContent === null ||
+    source === null ||
+    pinned === null ||
+    enabled === null ||
+    createdAt === null ||
+    updatedAt === null
+  ) {
+    return null;
+  }
+  const sourceConversationId = optionalId(value.sourceConversationId);
+  return {
+    id: itemId,
+    category,
+    title,
+    content: cleanMultiLine(rawContent, 4000),
+    source,
+    ...(sourceConversationId ? { sourceConversationId } : {}),
+    pinned,
+    enabled,
+    createdAt,
+    updatedAt
+  };
+}
+
+export function pickButlerProactiveSettings(value: unknown): RemoteButlerProactiveSettings | null {
+  if (!isRecord(value)) return null;
+  const replyMode = oneOf(value.replyMode, ["all", "attention_only", "off"] as readonly RemoteButlerProactiveReplyMode[]);
+  const quietHoursEnabled = flag(value.quietHoursEnabled);
+  const quietHoursStart = hhmmValue(value.quietHoursStart);
+  const quietHoursEnd = hhmmValue(value.quietHoursEnd);
+  if (
+    replyMode === null ||
+    quietHoursEnabled === null ||
+    quietHoursStart === null ||
+    quietHoursEnd === null
+  ) {
+    return null;
+  }
+  return {
+    replyMode,
+    quietHoursEnabled,
+    quietHoursStart,
+    quietHoursEnd
+  };
+}
+
+export function pickButlerOverview(value: unknown): RemoteButlerOverview | null {
+  if (!isRecord(value)) return null;
+  const available = flag(value.available);
+  const agentId = id(value.agentId);
+  const agentName = cleanSingleLine(value.agentName, 60);
+  const inboxSummary = pickButlerInboxSummary(value.inboxSummary);
+  const proactiveSettings = pickButlerProactiveSettings(value.proactiveSettings);
+  const updatedAt = timestamp(value.updatedAt);
+  if (
+    available === null ||
+    agentId === null ||
+    !agentName ||
+    inboxSummary === null ||
+    list(value.inboxItems) === null ||
+    list(value.dispatches) === null ||
+    list(value.memories) === null ||
+    proactiveSettings === null ||
+    updatedAt === null
+  ) {
+    return null;
+  }
+  const defaultConversationId = optionalId(value.defaultConversationId);
+  return {
+    available,
+    ...(defaultConversationId ? { defaultConversationId } : {}),
+    agentId,
+    agentName,
+    inboxSummary,
+    inboxItems: [...pickArray(value.inboxItems, pickButlerInboxItem)],
+    dispatches: [...pickArray(value.dispatches, pickButlerDispatchedTask)],
+    memories: [...pickArray(value.memories, pickButlerMemoryItem)],
+    proactiveSettings,
+    updatedAt
+  };
+}
+
+export function pickButlerUpdatedEvent(value: unknown): RemoteButlerUpdatedEvent | null {
+  if (!isRecord(value)) return null;
+  const scope = oneOf(value.scope, ["inbox", "dispatch", "memory", "settings"] as readonly RemoteButlerUpdateScope[]);
+  const inboxSummary = pickButlerInboxSummary(value.inboxSummary);
+  const updatedAt = timestamp(value.updatedAt);
+  if (scope === null || inboxSummary === null || updatedAt === null) {
+    return null;
+  }
+  return { scope, inboxSummary, updatedAt };
 }

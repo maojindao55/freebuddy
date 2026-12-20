@@ -101,6 +101,24 @@
       <button class="btn btn--secondary" disabled="{{!canConfirmCreate}}" bindtap="onConfirmCreate">确认结果</button>
     </view>
     <block wx:if="{{createForm && !createPending && !createUnknown}}">
+      <view class="create-mode-pills" wx:if="{{createForm.canChooseButlerMode}}">
+        <view
+          class="create-mode-pill {{createForm.mode === 'project' ? 'create-mode-pill--active' : ''}}"
+          role="button"
+          data-mode="project"
+          bindtap="onSelectCreateMode"
+        >项目会话</view>
+        <view
+          class="create-mode-pill {{createForm.mode === 'butler' ? 'create-mode-pill--active' : ''}}"
+          role="button"
+          data-mode="butler"
+          bindtap="onSelectCreateMode"
+        >ButlerBuddy 管家</view>
+      </view>
+      <view class="create-butler-hint" wx:if="{{createForm.mode === 'butler'}}">
+        <text class="muted">将创建一条跨项目 ButlerBuddy 管家对话，可随时调用收件箱、长期记忆与后台派单，发送首条消息后会自动命名。</text>
+      </view>
+      <block wx:else>
       <view class="create-field">
         <text class="create-label">项目</text>
         <picker
@@ -158,9 +176,10 @@
           bindinput="onCreateTitle"
         />
       </view>
+      </block>
       <view class="create-actions">
         <button class="btn btn--secondary" bindtap="onCloseCreate">取消</button>
-        <button class="btn btn--primary" disabled="{{!canSubmitCreate}}" bindtap="onSubmitCreate">创建会话</button>
+        <button class="btn btn--primary" disabled="{{!canSubmitCreate}}" bindtap="onSubmitCreate">{{createForm.mode === 'butler' ? (creatingButlerChat ? '创建中…' : '创建管家对话') : '创建会话'}}</button>
       </view>
     </block>
   </view>
@@ -177,9 +196,83 @@
     <text>本地仅保留最近 200 条会话，更早的内容未缓存。</text>
   </view>
 
-  <view class="empty-box" wx:if="{{empty}}">
+  <view class="empty-box" wx:if="{{empty && !showButlerGroup}}">
     <view class="empty-title">暂无会话</view>
     <view class="empty-desc">{{emptyMessage}}</view>
+  </view>
+
+  <view
+    class="project-group butler-group {{butlerExpanded ? 'butler-group--expanded' : ''}} {{!butlerExpanded && butlerHasPendingDecision ? 'project-group--warn' : (!butlerExpanded && butlerHasRunning) ? 'project-group--active' : ''}}"
+    wx:if="{{showButlerGroup}}"
+  >
+    <view class="butler-group-head">
+      <view
+        class="project-head__main"
+        hover-class="row--hover"
+        bindtap="onToggleButlerGroup"
+      >
+        <image
+          class="project-folder-icon butler-group-icon"
+          mode="aspectFit"
+          webp="{{true}}"
+          src="{{butlerIconSrc}}"
+        />
+        <text class="project-head__name">ButlerBuddy 管家</text>
+        <view
+          class="badge badge--warn conv-badge"
+          wx:if="{{!butlerExpanded && butlerHasPendingDecision}}"
+        >待审批</view>
+        <view
+          class="conv-spinner conv-spinner--sm"
+          wx:elif="{{!butlerExpanded && butlerHasRunning}}"
+        />
+        <view
+          class="dot conv-row__dot dot--unread"
+          wx:elif="{{!butlerExpanded && butlerHasUnread}}"
+        />
+        <text class="project-head__count">{{butlerItems.length}}</text>
+        <view class="icon-chevron project-head__chevron {{butlerExpanded ? 'project-head__chevron--open' : ''}}" />
+      </view>
+      <view
+        class="project-head__add"
+        hover-class="project-head__add--active"
+        wx:if="{{canCreateButler}}"
+        catchtap="onCreateButlerChat"
+      >
+        <view class="icon-plus" />
+      </view>
+    </view>
+
+    <view class="project-sheet butler-group-sheet" wx:if="{{butlerExpanded}}">
+      <view class="conv-list" wx:if="{{visibleButlerItems.length}}">
+        <template
+          is="conversationRow"
+          wx:for="{{visibleButlerItems}}"
+          wx:key="id"
+          data="{{item, theme}}"
+        />
+      </view>
+      <view class="project-empty" wx:else>
+        <text class="muted">暂无管家对话，点右上角 + 发起新对话</text>
+      </view>
+      <view
+        class="sheet-more"
+        hover-class="row--hover"
+        wx:if="{{hiddenButlerCount > 0 || (showAllButler && butlerItems.length > 5)}}"
+        bindtap="onToggleShowAllButler"
+      >
+        <text>{{hiddenButlerCount > 0 ? '展开其余 ' + hiddenButlerCount + ' 条对话' : '收起部分对话'}}</text>
+        <view class="icon-chevron icon-chevron--down sheet-more__chevron" />
+      </view>
+      <view
+        class="sheet-more butler-group-workbench"
+        hover-class="row--hover"
+        bindtap="onOpenButlerWorkbench"
+      >
+        <text>打开管家工作台</text>
+        <view class="icon-chevron icon-chevron--right butler-group-workbench__arrow" />
+      </view>
+    </view>
   </view>
 
   <block wx:if="{{visibleProjectGroups.length}}">

@@ -50,6 +50,8 @@ interface Room {
 }
 interface Snapshot {
   activities: Activity[];
+  activityTotal?: number;
+  activityAgents?: {agent: string; count: number}[];
   serverTime: number;
   joined: boolean;
   admin: boolean;
@@ -73,11 +75,14 @@ interface IMState extends Snapshot {
   pending: boolean;
   drafts: Record<string, string>;
   activityEnabled: boolean;
+  activityBoardOpen: boolean;
+  activityWatch: string[];
+  activityChecked: string[];
   tracked?: LocalRun & { nonce: string };
 }
 
 const empty: IMState = {
-  activities: [], serverTime: 0, activityEnabled: false, tracked: undefined,
+  activities: [], activityTotal: undefined, activityWatch: [], activityChecked: [], activityBoardOpen: false, activityAgents: undefined, serverTime: 0, activityEnabled: false, tracked: undefined,
   uid: "", room: "lobby", active: false, ready: false, loaded: false, joined: false, admin: false,
   mutedUntil: 0, online: 0, rooms: [], people: {}, messages: [], directory: [], blocked: [],
   search: "", error: "", more: false, pending: false, drafts: {}
@@ -113,10 +118,13 @@ export async function syncIM(mode: "refresh" | "join" | "older" | "reset" = "ref
   const first = mode === "reset" || !prev.loaded;
   const before = mode === "older" ? prev.messages[0]?.id : undefined;
   const after = !first && !before && prev.active ? prev.messages.at(-1)?.id : undefined;
+  const watch = prev.active && prev.activityTotal !== undefined ? prev.activityWatch : [];
   setState({ pending: true });
   try {
     const snap = await imCall<Snapshot>(prev.uid, mode === "join" ? "join" : "sync", {
       activityPulse: prev.tracked?.nonce,
+      activityWatch: watch.length ? watch : undefined,
+      activityStats: prev.active && prev.activityBoardOpen && prev.activityTotal !== undefined ? true : undefined,
       room: prev.active ? prev.room : undefined, search: prev.search, before, after,
       avatars: Object.fromEntries(Object.values(prev.people).filter(p => p.avatar).slice(-400).map(p => [p.uid, p.version]))
     });
@@ -141,6 +149,7 @@ export async function syncIM(mode: "refresh" | "join" | "older" | "reset" = "ref
     const messages = before ? [...snap.messages, ...prev.messages] : after ? [...prev.messages, ...snap.messages] : snap.messages;
     setState({
       ...snap, activities, tracked, activityEnabled: Array.isArray(snap.activities),
+      activityTotal: snap.activityTotal, activityAgents: snap.activityAgents, activityChecked: watch,
       ready: true, pending: false, error: "", people,
       loaded: prev.active, more: after ? prev.more : snap.more,
       messages: changedBlocks ? messages.filter(m => !snap.blocked.includes(m.sender))

@@ -72,34 +72,192 @@ func pulseActivity(ctx context.Context, tx *sql.Tx, uid, pulse string, now int64
 	return err
 }
 
-// Background sync only needs the caller's own publication. Foreground sync
-// includes recent activity and cards already in the current page, even if the
-// directory was filtered. Blocking in either direction hides the status.
-func (s *Snapshot) loadActivities(ctx context.Context, tx *sql.Tx, uid string, active bool, wanted map[string]bool, now int64) error {
-	people, err := json.Marshal(wanted)
+// The same visibility rules apply to the summary, agent totals, search and pages.
+// Filter before limiting so blocked members never consume a slot.
+const excludedMembers = `SELECT target FROM blocks WHERE uid=?
+	UNION SELECT uid FROM blocks WHERE target=?
+	UNION SELECT uid FROM members WHERE muted_until>0 AND muted_until>?`
+
+const visibleActivity = " FROM activities a WHERE a.expires>? AND a.uid NOT IN (" + excludedMembers + ")"
+
+const activityColumns = "SELECT a.uid,a.nonce,a.agent,a.description,a.linked,a.updated,a.expires"
+const activityOrder = " ORDER BY a.updated DESC,a.uid ASC"
+
+func readActivities(ctx context.Context, tx *sql.Tx, uid string, now int64, filter string, args ...any) ([]Activity, error) {
+	params := append([]any{now, uid, uid, now}, args...)
+	rows, err := tx.QueryContext(ctx, activityColumns+visibleActivity+filter, params...)
 	if err != nil {
-		return err
-	}
-	rows, err := tx.QueryContext(ctx, `WITH visible AS (
-		SELECT a.* FROM activities a JOIN members m ON m.uid=a.uid
-		WHERE a.expires>? AND m.muted_until<=? AND (a.uid=? OR ?)
-		AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.uid=? AND b.target=a.uid) OR (b.uid=a.uid AND b.target=?))
-	)
-	SELECT uid,nonce,agent,description,linked,updated,expires FROM visible
-	WHERE uid IN (SELECT uid FROM visible ORDER BY updated DESC, uid LIMIT 24)
-		OR uid IN (SELECT key FROM json_each(?))
-	ORDER BY updated DESC, uid`, now, now, uid, active, uid, uid, string(people))
-	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
+	list := []Activity{}
 	for rows.Next() {
 		var a Activity
 		if err := rows.Scan(&a.UID, &a.Nonce, &a.Agent, &a.Text, &a.Linked, &a.Updated, &a.Expires); err != nil {
+			return nil, err
+		}
+		list = append(list, a)
+	}
+	return list, rows.Err()
+}
+
+// Only the lobby needs a global count. Background sync only renews the owner's
+// status. A drawer can watch the rows currently in view, even deep in the list.
+func (s *Snapshot) loadActivities(ctx context.Context, tx *sql.Tx, uid string, q Request, wanted map[string]bool, now int64) error {
+	if len(q.ActivityWatch) > 64 {
+		return Invalid
+	}
+	ids := []string{uid}
+	if q.Room != "" {
+		for _, id := range q.ActivityWatch {
+			if !uidRE.MatchString(id) {
+				return Invalid
+			}
+			ids = append(ids, id)
+		}
+		ids = append(ids, s.Directory...)
+		if q.Room != "lobby" {
+			ids = append(ids, q.Room)
+		}
+	}
+	if q.Room == "lobby" {
+		var count int
+		if q.ActivityStats {
+			var err error
+			s.ActivityAgents, count, err = activityCounts(ctx, tx, uid, now)
+			if err != nil {
+				return err
+			}
+		} else {
+			// pulseActivity has already removed expired rows in this transaction.
+			// Count the table and subtract only the caller's exclusions, without
+			// scanning every publication on each three-second lobby refresh.
+			err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM activities) -
+				(SELECT count(*) FROM activities WHERE uid IN (`+excludedMembers+`))`, uid, uid, now).Scan(&count)
+			if err != nil {
+				return err
+			}
+		}
+		s.ActivityTotal = &count
+		rows, err := readActivities(ctx, tx, uid, now, activityOrder+" LIMIT 5")
+		if err != nil {
 			return err
 		}
-		s.Activities = append(s.Activities, a)
+		for _, a := range rows {
+			ids = append(ids, a.UID)
+		}
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	s.Activities, err = readActivities(ctx, tx, uid, now, " AND a.uid IN (SELECT value FROM json_each(?))"+activityOrder, string(raw))
+	if err != nil {
+		return err
+	}
+	for _, a := range s.Activities {
 		wanted[a.UID] = true
 	}
-	return rows.Err()
+	return nil
+}
+
+const feedSize = 20
+
+type ActivityCursor struct {
+	Updated int64  `json:"updated"`
+	UID     string `json:"uid"`
+}
+type AgentCount struct {
+	Agent string `json:"agent"`
+	Count int    `json:"count"`
+}
+type ActivityPage struct {
+	ServerTime int64              `json:"serverTime"`
+	Activities []Activity         `json:"activities"`
+	People     map[string]*Person `json:"people"`
+	Agents     []AgentCount       `json:"agents,omitempty"`
+	Total      int                `json:"total"`
+	Latest     string             `json:"latest"`
+	Next       *ActivityCursor    `json:"next,omitempty"`
+}
+
+func activityCounts(ctx context.Context, tx *sql.Tx, uid string, now int64) ([]AgentCount, int, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT a.agent,count(*)"+visibleActivity+" GROUP BY a.agent ORDER BY count(*) DESC,a.agent", now, uid, uid, now)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var stats []AgentCount
+	total := 0
+	for rows.Next() {
+		var stat AgentCount
+		if err := rows.Scan(&stat.Agent, &stat.Count); err != nil {
+			return nil, 0, err
+		}
+		stats = append(stats, stat)
+		total += stat.Count
+	}
+	return stats, total, rows.Err()
+}
+
+// A stable pair of keys handles identical millisecond timestamps. Newer
+// publications never shift a later page or displace rows already being read.
+func activityFeed(ctx context.Context, tx *sql.Tx, uid string, q Request, now int64) (*ActivityPage, error) {
+	page := &ActivityPage{ServerTime: now, People: map[string]*Person{}}
+	var params []any
+	filter := ""
+	if cursor := q.ActivityCursor; cursor != nil {
+		if cursor.Updated <= 0 || !uidRE.MatchString(cursor.UID) {
+			return nil, Invalid
+		}
+		filter += " AND a.updated<=? AND (a.updated<? OR a.uid>?)"
+		params = append(params, cursor.Updated, cursor.Updated, cursor.UID)
+	} else {
+		var err error
+		page.Agents, page.Total, err = activityCounts(ctx, tx, uid, now)
+		if err != nil {
+			return nil, err
+		}
+		latest, err := readActivities(ctx, tx, uid, now, activityOrder+" LIMIT 1")
+		if err != nil {
+			return nil, err
+		}
+		if len(latest) > 0 {
+			page.Latest = latest[0].Nonce
+		}
+	}
+	if q.ActivityAgent != nil {
+		if *q.ActivityAgent != "" && !valid(*q.ActivityAgent, 40) {
+			return nil, Invalid
+		}
+		filter += " AND a.agent=?"
+		params = append(params, *q.ActivityAgent)
+	}
+	if search := strings.TrimSpace(q.Search); search != "" {
+		matches, err := json.Marshal(q.NicknameMatches)
+		if err != nil {
+			return nil, err
+		}
+		filter += ` AND (instr(lower(a.description),lower(?)) OR instr(lower(a.agent),lower(?))
+			OR instr(a.uid,upper(?)) OR a.uid IN (SELECT value FROM json_each(?)))`
+		params = append(params, search, search, search, string(matches))
+	}
+	list, err := readActivities(ctx, tx, uid, now, filter+activityOrder+" LIMIT ?", append(params, feedSize+1)...)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) > feedSize {
+		list = list[:feedSize]
+		last := list[feedSize-1]
+		page.Next = &ActivityCursor{Updated: last.Updated, UID: last.UID}
+	}
+	page.Activities = list
+	wanted := map[string]bool{}
+	for _, a := range list {
+		wanted[a.UID] = true
+	}
+	if err := loadPeople(ctx, tx, wanted, page.People, now); err != nil {
+		return nil, err
+	}
+	return page, nil
 }

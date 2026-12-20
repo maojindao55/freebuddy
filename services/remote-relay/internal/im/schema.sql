@@ -32,3 +32,5 @@ CREATE TABLE IF NOT EXISTS activities(
 );
 CREATE INDEX IF NOT EXISTS activity_expiry ON activities(expires);
 CREATE INDEX IF NOT EXISTS activity_recent ON activities(updated DESC,uid);
+CREATE INDEX IF NOT EXISTS blocked_by ON blocks(target,uid);
+CREATE INDEX IF NOT EXISTS muted_members ON members(muted_until,uid) WHERE muted_until>0;

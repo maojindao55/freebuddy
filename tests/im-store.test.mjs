@@ -106,3 +106,30 @@ test("a replacement from another desktop cancels renewal and legacy servers hide
   assert.equal(useIM.getState().activityEnabled, false);
   assert.deepEqual(useIM.getState().activities, []);
 });
+
+test("the board requests live stats only while open and associates watched rows with their response", async () => {
+  const requests = [];
+  const lobby = { ...snapshot, activities: [], serverTime: 1000, activityTotal: 128 };
+  const stats = [{agent: "Codex", count: 128}];
+  start(async (_action, data) => {
+    requests.push(data);
+    return data.activityStats ? { ...lobby, activityAgents: stats } : lobby;
+  });
+  await syncIM();
+  assert.equal(requests.at(-1).activityStats, undefined);
+  assert.equal(useIM.getState().activityTotal, 128);
+  useIM.setState({ activityBoardOpen: true, activityWatch: [peer] });
+  const pending = syncIM();
+  useIM.setState({ activityWatch: [uid] });
+  await pending;
+  assert.equal(requests.at(-1).activityStats, true);
+  assert.deepEqual(requests.at(-1).activityWatch, [peer]);
+  assert.deepEqual(useIM.getState().activityChecked, [peer]);
+  assert.deepEqual(useIM.getState().activityWatch, [uid]);
+  assert.deepEqual(useIM.getState().activityAgents, stats);
+  useIM.setState({ activityBoardOpen: false, activityWatch: [] });
+  await syncIM();
+  assert.equal(requests.at(-1).activityStats, undefined);
+  assert.equal(requests.at(-1).activityWatch, undefined);
+  assert.equal(useIM.getState().activityAgents, undefined);
+});

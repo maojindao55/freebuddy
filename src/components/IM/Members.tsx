@@ -20,6 +20,12 @@ export function Members({ sheet, editActivity, setSheet }: { sheet: Sheet; editA
   const p = sheet.kind === "person" ? people[sheet.target] : undefined;
   const me = p?.uid === uid;
   const activity = activities.find(a => a.uid === p?.uid);
+  // Continue monitoring a profile opened from a later page of the board.
+  useEffect(() => {
+    if (!p || me) return;
+    useIM.setState({ activityWatch: [p.uid] });
+    return () => useIM.setState({ activityWatch: [] });
+  }, [p?.uid, me]);
   const [bio, setBio] = useState(p?.bio ?? "");
   const [agents, setAgents] = useState(p?.agents ?? []);
   const [text, setText] = useState("");

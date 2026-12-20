@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/auth"
@@ -28,7 +29,7 @@ func (s *Server) RegisterIM(social *im.Service) {
 			return
 		}
 		action := r.PathValue("action")
-		if action != "sync" && action != "read" && action != "image" {
+		if action != "activityFeed" && action != "sync" && action != "read" && action != "image" {
 			if ok, _ := writes.Allow(uid); !ok {
 				fail(429, "rate")
 				return
@@ -43,6 +44,17 @@ func (s *Server) RegisterIM(social *im.Service) {
 			fail(400, "invalid")
 			return
 		}
+		if search := strings.TrimSpace(req.Search); action == "activityFeed" && search != "" {
+			if len(req.Search) > 96 || req.UID != uid {
+				fail(400, "invalid")
+				return
+			}
+			req.NicknameMatches, err = s.activityNameMatches(r.Context(), search)
+			if err != nil {
+				fail(500, "unavailable")
+				return
+			}
+		}
 		admin := auth.ComputeAdminSubject(s.cfg.WeChatAppID, s.cfg.AdminOpenID)
 		principal := im.Principal{UID: uid, Admin: admin != "" && subject == admin}
 		data, err := social.Do(r.Context(), principal, action, req)
@@ -55,8 +67,15 @@ func (s *Server) RegisterIM(social *im.Service) {
 			}
 			return
 		}
-		if snap, ok := data.(*im.Snapshot); ok && snap.Joined {
-			if err := s.populateIMProfiles(r.Context(), snap, req.Avatars); err != nil {
+		var people map[string]*im.Person
+		switch v := data.(type) {
+		case *im.Snapshot:
+			people = v.People
+		case *im.ActivityPage:
+			people = v.People
+		}
+		if len(people) > 0 {
+			if err := s.populateIMProfiles(r.Context(), people, req.Avatars); err != nil {
 				fail(500, "unavailable")
 				return
 			}
@@ -67,9 +86,9 @@ func (s *Server) RegisterIM(social *im.Service) {
 
 // Scope the lookup to the server-generated list of opted-in members. Client
 // versions only suppress unchanged avatars and cannot request other profiles.
-func (s *Server) populateIMProfiles(ctx context.Context, snap *im.Snapshot, cached map[string]string) error {
-	versions := make(map[string]string, len(snap.People))
-	for uid := range snap.People {
+func (s *Server) populateIMProfiles(ctx context.Context, people map[string]*im.Person, cached map[string]string) error {
+	versions := make(map[string]string, len(people))
+	for uid := range people {
 		versions[uid] = cached[uid]
 	}
 	raw, err := json.Marshal(versions)
@@ -89,8 +108,28 @@ func (s *Server) populateIMProfiles(ctx context.Context, snap *im.Snapshot, cach
 		if err := rows.Scan(&uid, &name, &version, &mime, &avatar); err != nil {
 			return err
 		}
-		p := snap.People[uid]
+		p := people[uid]
 		p.Name, p.Version, p.Avatar = name, version, encodeDataURL(mime, avatar)
 	}
 	return rows.Err()
+}
+
+// Account data lives in a separate database. Only pass opaque public IDs into
+// the activity query, which applies membership, expiry and both block directions.
+func (s *Server) activityNameMatches(ctx context.Context, search string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT uid FROM owner_profiles JOIN accounts USING(owner_subject)
+		WHERE instr(lower(nickname),lower(?))>0`, search)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }

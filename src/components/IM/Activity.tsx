@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { Modal } from "antd";
-import { Activity as Pulse, ChevronDown, ChevronRight, Clock3, MessagesSquare, PencilLine, Plus, Radio } from "lucide-react";
+import { Activity as Pulse, ChevronRight, Clock3, PencilLine, Plus, Radio } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useConversationStore, type ConversationState } from "@/store/conversationStore";
-import { endActivity, errorKey, openRoom, publishActivity, useIM, type Activity } from "@/store/imStore";
+import { endActivity, errorKey, publishActivity, useIM, type Activity } from "@/store/imStore";
 import { Avatar } from "./Avatar";
 
 // Track a single assistant turn. Starting another turn in the same conversation
@@ -41,64 +41,30 @@ export function ActivityStatus({ activity }: { activity: Activity }) {
   </div>;
 }
 
-export function ActivityStrip({ onEdit, onCard, onBrowse }: {
-  onEdit(): void; onCard(id: string): void; onBrowse(): void;
-}) {
+export function ActivityStrip({ onEdit, onBrowse }: { onEdit(): void; onBrowse(): void }) {
   const { t } = useTranslation();
-  const { activities, people, uid, activityEnabled } = useIM();
-  const [collapsed, setCollapsed] = useState(false);
+  const { activities, activityTotal, people, uid, activityEnabled } = useIM();
   if (!activityEnabled) return null;
-  const mine = activities.find(a => a.uid === uid);
-  const expanded = !!activities.length && !collapsed;
+  const count = activityTotal ?? activities.length;
+  const mine = activities.some(a => a.uid === uid);
+  const latest = activities[0];
+  const summary = latest && count <= 5
+    ? (latest.uid === uid ? t("im.activity.you") : people[latest.uid]?.name || latest.uid)
+      + " · " + (latest.text || t("im.activity.using", { agent: latest.agent }))
+    : "";
   return <section className="im-activity" aria-label={t("im.activity.title")}>
-    <div className="im-activity-heading">
-      <button onClick={() => activities.length ? setCollapsed(!collapsed) : onEdit()}
-        aria-expanded={activities.length ? expanded : undefined}>
-        <Pulse size={16} /><strong>{t("im.activity.title")}</strong>
-        {activities.length > 0 && (expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
-      </button>
-      {activities.length > 0 && <button onClick={onBrowse}>{t("im.activity.browse", { count: activities.length })}</button>}
-      <button className="im-activity-edit" onClick={onEdit}>
-        {mine ? <PencilLine size={14} /> : <Plus size={14} />}{t(mine ? "im.activity.edit" : "im.activity.publish")}
-      </button>
-    </div>
-    {expanded && <div className="im-activity-strip">
-      {activities.map(a => <button key={a.uid} className="im-activity-card" onClick={() => a.uid === uid ? onEdit() : onCard(a.uid)}
-        title={a.text || a.agent}>
-        <Avatar person={people[a.uid]} />
-        <span className="im-expand">
-          <span className="im-activity-person">
-            <strong>{a.uid === uid ? t("im.activity.you") : people[a.uid]?.name || a.uid}</strong>
-            {a.agent && <bdi>{a.agent}</bdi>}
-          </span>
-          <small>{a.text || t("im.activity.using", { agent: a.agent })}</small>
-        </span>
-      </button>)}
-    </div>}
+    {count > 0 && <button className="im-activity-open" onClick={onBrowse} aria-label={t("im.activity.board")}>
+      <Pulse size={16} /><strong>{t("im.activity.title")}</strong>
+      <span className="im-stack" aria-hidden="true">
+        {activities.slice(0, 4).map(a => <Avatar person={people[a.uid]} key={a.uid} />)}
+      </span>
+      <span className="im-snippet">{summary}</span>
+      <span className="im-browse">{t("im.activity.browse", { count })}</span><ChevronRight size={14} />
+    </button>}
+    <button className="im-activity-edit" onClick={onEdit}>
+      {mine ? <PencilLine size={14} /> : <Plus size={14} />}{t(mine ? "im.activity.edit" : "im.activity.publish")}
+    </button>
   </section>;
-}
-
-export function ActivityList({ close, onCard }: { close(): void; onCard(id: string): void }) {
-  const { t } = useTranslation();
-  const { activities, people, uid } = useIM();
-  return <Modal open onCancel={close} width={520} footer={null} title={t("im.activity.title")}>
-    <div className="im-dialog"><div className="im-scroll">
-      {activities.map(a => <div className="im-activity-member" key={a.uid}>
-        <button className="im-row" onClick={() => onCard(a.uid)}>
-          <Avatar person={people[a.uid]} />
-          <span className="im-expand">
-            <strong>{people[a.uid]?.name || a.uid}</strong>
-            <small>{a.agent}</small>
-            <span className="im-text">{a.text || t("im.activity.using", { agent: a.agent })}</span>
-          </span>
-        </button>
-        {a.uid !== uid && <button title={t("im.dm")} aria-label={t("im.dm")} onClick={() => { close(); openRoom(a.uid); }}>
-          <MessagesSquare size={17} />
-        </button>}
-      </div>)}
-      {!activities.length && <small>{t("im.activity.empty")}</small>}
-    </div></div>
-  </Modal>;
 }
 
 export function ActivityEditor({ close, fromConversation }: { close(): void; fromConversation?: string }) {

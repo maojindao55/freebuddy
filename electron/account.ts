@@ -4,7 +4,7 @@ import type { SafeStoragePort } from "./remote/credentials.js";
 export const ACCOUNT_SESSION_KEY = "account.session.v1";
 
 const IM_ACTIONS = new Set([
-  "join", "sync", "send", "read", "image", "profile", "activity", "block", "report", "reports", "resolve", "evidence", "mute"
+  "join", "sync", "send", "read", "image", "profile", "activity", "activityFeed", "block", "report", "reports", "resolve", "evidence", "mute"
 ]);
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const UID = /^[A-F0-9]{12}$/;

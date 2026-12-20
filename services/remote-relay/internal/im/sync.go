@@ -42,18 +42,20 @@ type Message struct {
 	Quote   *Preview `json:"quote,omitempty"`
 }
 type Snapshot struct {
-	Activities []Activity         `json:"activities"`
-	ServerTime int64              `json:"serverTime"`
-	Joined     bool               `json:"joined"`
-	Admin      bool               `json:"admin"`
-	MutedUntil int64              `json:"mutedUntil"`
-	Online     int                `json:"online"`
-	Rooms      []Room             `json:"rooms"`
-	People     map[string]*Person `json:"people"`
-	Messages   []Message          `json:"messages"`
-	Directory  []string           `json:"directory"`
-	Blocked    []string           `json:"blocked"`
-	More       bool               `json:"more"`
+	ActivityAgents []AgentCount       `json:"activityAgents,omitempty"`
+	ActivityTotal  *int               `json:"activityTotal,omitempty"`
+	Activities     []Activity         `json:"activities"`
+	ServerTime     int64              `json:"serverTime"`
+	Joined         bool               `json:"joined"`
+	Admin          bool               `json:"admin"`
+	MutedUntil     int64              `json:"mutedUntil"`
+	Online         int                `json:"online"`
+	Rooms          []Room             `json:"rooms"`
+	People         map[string]*Person `json:"people"`
+	Messages       []Message          `json:"messages"`
+	Directory      []string           `json:"directory"`
+	Blocked        []string           `json:"blocked"`
+	More           bool               `json:"more"`
 }
 
 func snapshot(ctx context.Context, tx *sql.Tx, user Principal, q Request, now, muted int64) (*Snapshot, error) {
@@ -152,39 +154,47 @@ func snapshot(ctx context.Context, tx *sql.Tx, user Principal, q Request, now, m
 			return nil, err
 		}
 	}
-	if err := out.loadActivities(ctx, tx, uid, q.Room != "", wanted, now); err != nil {
+	if err := out.loadActivities(ctx, tx, uid, q, wanted, now); err != nil {
 		return nil, err
 	}
+	if err := loadPeople(ctx, tx, wanted, out.People, now); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func loadPeople(ctx context.Context, tx *sql.Tx, wanted map[string]bool, people map[string]*Person, now int64) error {
+	since := now - 45000
 	// Resolve a whole page at once. The number of queries per poll must not
 	// grow with the number of direct conversations.
 	idsJSON, err := json.Marshal(wanted)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	members, err := tx.QueryContext(ctx, `SELECT uid,bio,agents,seen>=?,muted_until>?
 		FROM members WHERE uid IN (SELECT key FROM json_each(?))`, since, now, string(idsJSON))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer members.Close()
 	for members.Next() {
 		var tags string
 		p := new(Person)
 		if err := members.Scan(&p.UID, &p.Bio, &tags, &p.Online, &p.Muted); err != nil {
-			return nil, err
+			return err
 		}
 		if err := json.Unmarshal([]byte(tags), &p.Agents); err != nil {
-			return nil, err
+			return err
 		}
-		out.People[p.UID] = p
+		people[p.UID] = p
 	}
 	if err := members.Err(); err != nil {
-		return nil, err
+		return err
 	}
-	if len(out.People) != len(wanted) {
-		return nil, Missing
+	if len(people) != len(wanted) {
+		return Missing
 	}
-	return out, nil
+	return nil
 }
 
 const pageSize = 32

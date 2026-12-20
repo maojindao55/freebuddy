@@ -10,7 +10,8 @@ import { useAccountStore } from "@/store/accountStore";
 import { errorKey, imCall, openRoom, saveIMDraft, syncIM, useIM, type Excerpt, type Post, type Preview } from "@/store/imStore";
 import { excerptText } from "@/utils/imShare";
 import { AccountLogin } from "../AccountLogin";
-import { ActivityEditor, ActivityList, ActivityStrip } from "./Activity";
+import { ActivityList } from "./ActivityList";
+import { ActivityEditor, ActivityStrip } from "./Activity";
 import { Avatar } from "./Avatar";
 import { Members, type Sheet } from "./Members";
 import { Photo, compressPhoto } from "./Media";
@@ -181,7 +182,7 @@ function Thread({ label, summary, sheet, show, activity, covered }: ThreadProps)
           : t(people[room]?.online ? "im.online" : "im.offline")}
       </button>
     </header>
-    {lobby && <ActivityStrip onEdit={() => activity("edit")} onBrowse={() => activity("list")} onCard={card} />}
+    {lobby && <ActivityStrip onEdit={() => activity("edit")} onBrowse={() => activity("list")} />}
     <div className="im-feed" ref={feed} onScroll={e => {
       const el = e.currentTarget;
       setBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 26);

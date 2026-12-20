@@ -165,4 +165,15 @@ func TestPublicDesktopIM(t *testing.T) {
 	if json.Unmarshal(request("sync", 200), &synced) != nil || synced.People[uid] == nil || synced.People[uid].Avatar != "" {
 		t.Fatal("unchanged avatar should not be sent twice")
 	}
+
+	on := true
+	req = im.Request{UID: uid, Enable: &on, Text: "Building an editor", Agent: "Codex", Minutes: 60, Nonce: "activity-public-11"}
+	request("activity", 200)
+	req = im.Request{UID: uid, Search: "meMBer"}
+	var page im.ActivityPage
+	raw := request("activityFeed", 200)
+	if json.Unmarshal(raw, &page) != nil || len(page.Activities) != 1 || page.People[uid] == nil || page.People[uid].Name != "Member" ||
+		page.Total != 1 || strings.Contains(string(raw), subject) {
+		t.Fatal("expected public activity by nickname")
+	}
 }

@@ -120,6 +120,7 @@ export interface LoginController {
   openPairing(): void;
   findComputers(): void;
   selectComputer(hostId: unknown): void;
+  requestComputerConnection(): Promise<void>;
   /** Starts a WeChat administrator login. Single-flight inside the auth session. */
   wechatLogin(): void;
   /** Enters the public in-memory Demo Sandbox so anyone can try the app without a desktop host. */
@@ -451,6 +452,19 @@ export function createLoginController(options: LoginControllerOptions): LoginCon
 
     findComputers,
     selectComputer,
+
+    async requestComputerConnection() {
+      if (!started || disposed || !describeWeChatLogin(auth.getState()).actionEnabled) return;
+      const epoch = viewEpoch;
+      const sessionEpoch = options.getEpoch?.();
+      const confirmed = await runtime.showConfirm({
+        title: "连接电脑",
+        content: "需要用当前微信账号登录，才能查看已绑定的电脑或扫码配对新电脑。",
+        confirmText: "继续连接"
+      });
+      if (!confirmed || disposed || epoch !== viewEpoch || sessionEpoch !== options.getEpoch?.()) return;
+      this.wechatLogin();
+    },
 
     wechatLogin() {
       // Single-flight inside the auth session, so a double tap cannot spend two login codes.

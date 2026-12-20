@@ -184,17 +184,16 @@
       >{{message}}</view>
       <button
         class="btn btn--primary welcome-cta"
-        disabled="{{!wechatActionEnabled}}"
-        bindtap="onWechatLogin"
-      >{{wechatActionLabel}}</button>
-      <button
-        class="btn btn--secondary welcome-demo-cta"
         bindtap="onStartDemo"
-      >先体验演示模式</button>
-      <desktop-install
-        action-label="已安装，微信登录"
+      >体验演示模式</button>
+      <button
+        class="btn btn--secondary welcome-connect-cta"
         disabled="{{!wechatActionEnabled}}"
-        bind:connect="onWechatLogin"
+        bindtap="onConnectComputer"
+      >连接电脑</button>
+      <desktop-install
+        disabled="{{!wechatActionEnabled}}"
+        bind:connect="onConnectComputer"
       />
     </view>
   </view>

@@ -5,8 +5,8 @@
  * `./controller`. The token field is `password`-masked, is never re-read after being committed,
  * and is explicitly emptied on `onHide`/`onUnload` so the value does not linger in page data.
  *
- * The WeChat login button starts the real flow (`wx.login` -> `/v1/auth/wechat`) through the
- * App-scoped auth session; this page never calls `wx.login` or `wx.request` itself.
+ * Guests can try the demo directly. Connecting to a personal computer requires confirmation
+ * before the app-scoped auth session starts a WeChat login.
  */
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
@@ -213,6 +213,10 @@ Page({
 
   onWechatLogin(_event: DatasetEventLike) {
     this.controller?.wechatLogin();
+  },
+
+  onConnectComputer() {
+    void this.controller?.requestComputerConnection();
   },
 
   onStartDemo(_event: DatasetEventLike) {

@@ -378,7 +378,7 @@
   box-shadow: none;
 }
 
-.welcome-demo-cta {
+.welcome-connect-cta {
   width: 100% !important;
   margin-top: 18rpx !important;
   min-height: 88rpx !important;

@@ -258,7 +258,11 @@ describe("declared pages are complete", () => {
     const indexWxml = read(join(MP_ROOT, "pages", "index", "index.wxml"));
     assert.ok(indexWxml.includes("welcome-shell"), "未登录页应采用全屏欢迎页结构");
     assert.ok(indexWxml.includes("brand-app-icon.png"), "未登录页应使用正式品牌图标");
-    assert.ok(indexWxml.includes("onStartDemo"), "未登录页应提供公开的体验演示模式入口");
+    const welcome = indexWxml.slice(indexWxml.indexOf('class="welcome-shell"'), indexWxml.indexOf('class="card connect-logout-card"'));
+    assert.match(welcome, /<button\b[^>]*btn--primary[^>]*bindtap="onStartDemo"/);
+    assert.doesNotMatch(welcome, /微信登录|onWechatLogin|wechatActionLabel/);
+    assert.match(welcome, /<button\b[^>]*bindtap="onConnectComputer"/);
+    assert.match(welcome, /<desktop-install\b[^>]*bind:connect="onConnectComputer"/);
     assert.ok(indexWxml.includes("connect-computer-row"), "连接设置页应采用精致列表项展示电脑");
     assert.ok(indexWxml.includes("connect-logout-card"), "连接设置页退出操作应独立成卡片");
     assert.ok(!indexWxml.includes("›"), "连接设置页不得使用粗糙文本箭头字符");

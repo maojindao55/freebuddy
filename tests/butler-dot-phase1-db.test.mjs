@@ -1,14 +1,19 @@
 import "./fixtures/electron-stub.mjs";
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// Worktree subprocesses inherit these settings, not the runner's Git configuration.
+const gitConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "freebuddy-butler-gitcfg-"));
+const gitConfigPath = path.join(gitConfigDir, "gitconfig");
+fs.writeFileSync(gitConfigPath, "");
+after(() => fs.rmSync(gitConfigDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+// Git for Windows cannot read Node's \\.\nul device path as a config file.
 Object.assign(process.env, {
-  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_GLOBAL: gitConfigPath,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_COUNT: "3",
   GIT_CONFIG_KEY_0: "core.autocrlf",
@@ -33,6 +38,11 @@ function makeDb() {
   db.pragma("foreign_keys = ON");
   return db;
 }
+
+test("Butler Git isolation uses a regular config file and disables autocrlf", () => {
+  assert.equal(fs.statSync(process.env.GIT_CONFIG_GLOBAL).isFile(), true);
+  assert.equal(execFileSync("git", ["config", "--get", "core.autocrlf"], { encoding: "utf8" }).trim(), "false");
+});
 
 test("butler memories support CRUD, deduplication, pinning, prompt formatting, and owner isolation", async (t) => {
   if (!bindingAvailable) {

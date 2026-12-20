@@ -1,5 +1,5 @@
 import "./fixtures/electron-stub.mjs";
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -10,9 +10,14 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { installHostIdempotencySchema } from "@freebuddy/storage-sqlite";
 import { MAX_FRAME_BYTES } from "@freebuddy/protocol/remote";
 
-// Worktree subprocesses inherit these settings, not the runner's Git configuration.
+const gitConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), "freebuddy-remote-butler-gitcfg-"));
+const gitConfigPath = path.join(gitConfigDir, "gitconfig");
+fs.writeFileSync(gitConfigPath, "");
+after(() => fs.rmSync(gitConfigDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+// Git for Windows cannot read Node's \\.\nul device path as a config file.
 Object.assign(process.env, {
-  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_GLOBAL: gitConfigPath,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_COUNT: "3",
   GIT_CONFIG_KEY_0: "core.autocrlf",
@@ -111,6 +116,11 @@ function createCoordinator(owner) {
     getAdapterDefinition: () => ({ streamMode: "codex-json", protocol: "acp", capabilities: {} })
   });
 }
+
+test("remote Butler Git isolation uses a regular config file and disables autocrlf", () => {
+  assert.equal(fs.statSync(process.env.GIT_CONFIG_GLOBAL).isFile(), true);
+  assert.equal(execFileSync("git", ["config", "--get", "core.autocrlf"], { encoding: "utf8" }).trim(), "false");
+});
 
 test("remote Butler projections strip local paths, redact secrets, and validate event payloads", () => {
   const projectedInbox = projectRemoteButlerInboxItem({

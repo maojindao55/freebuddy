@@ -35,6 +35,7 @@ import {
   pickRunStarted,
   pickRunStream,
   pickRunTerminal,
+  pickScheduledSendUpdatedEvent,
   pickSnapshotPayload,
   pickTask
 } from "./entityFields";
@@ -42,6 +43,7 @@ import type {
   EventFrame,
   RemoteButlerUpdatedEvent,
   RemoteId,
+  RemoteScheduledSendUpdatedEvent,
   SnapshotPayload
 } from "../protocol/remote.generated";
 
@@ -55,6 +57,7 @@ export interface RemoteStateApplierOptions {
   readonly stores: AdminStores;
   readonly nowMs: () => number;
   readonly onButlerUpdated?: (event: RemoteButlerUpdatedEvent) => void;
+  readonly onScheduledSendUpdated?: (event: RemoteScheduledSendUpdatedEvent) => void;
   readonly shouldSuppressRunUnread?: (runId: RemoteId, conversationId: RemoteId) => boolean;
 }
 
@@ -223,6 +226,14 @@ export function createRemoteStateApplier(options: RemoteStateApplierOptions): Re
             return false;
           }
           options.onButlerUpdated?.(event);
+          return true;
+        }
+        case "scheduledSend.updated": {
+          const event = pickScheduledSendUpdatedEvent(data);
+          if (event === null) {
+            return false;
+          }
+          options.onScheduledSendUpdated?.(event);
           return true;
         }
         default:

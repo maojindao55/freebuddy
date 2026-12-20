@@ -28,6 +28,7 @@ import type {
   DigestTopicView
 } from "../../services/digestView";
 import type { ChatButlerCompanionView } from "../../services/butlerView";
+import type { ChatScheduledSendView } from "../../services/scheduledSendView";
 import type { MarkdownBlock, MarkdownSpan } from "../../utils/markdown";
 import type { ChatModelPicker, ChatPageData } from "./controller";
 
@@ -348,6 +349,66 @@ function sameButlerCompanion(a: ChatButlerCompanionView, b: ChatButlerCompanionV
   return true;
 }
 
+function sameScheduledSendView(a: ChatScheduledSendView, b: ChatScheduledSendView): boolean {
+  if (a === b) return true;
+  if (a.composerPlaceholder !== b.composerPlaceholder) return false;
+  const ap = a.pill;
+  const bp = b.pill;
+  if (
+    ap.visible !== bp.visible ||
+    ap.mode !== bp.mode ||
+    ap.tone !== bp.tone ||
+    ap.text !== bp.text ||
+    ap.showSpinner !== bp.showSpinner ||
+    ap.showArrow !== bp.showArrow ||
+    ap.showClear !== bp.showClear
+  ) {
+    return false;
+  }
+  const ak = a.pickerSheet;
+  const bk = b.pickerSheet;
+  if (
+    ak.open !== bk.open ||
+    ak.busy !== bk.busy ||
+    ak.customDate !== bk.customDate ||
+    ak.customTime !== bk.customTime ||
+    ak.customLabel !== bk.customLabel ||
+    ak.customError !== bk.customError ||
+    ak.submitLabel !== bk.submitLabel ||
+    ak.quotaReset.visible !== bk.quotaReset.visible ||
+    ak.quotaReset.targetMs !== bk.quotaReset.targetMs ||
+    ak.quotaReset.desc !== bk.quotaReset.desc ||
+    ak.presets.length !== bk.presets.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < ak.presets.length; i += 1) {
+    if (
+      ak.presets[i].minutes !== bk.presets[i].minutes ||
+      ak.presets[i].timeText !== bk.presets[i].timeText ||
+      ak.presets[i].selected !== bk.presets[i].selected
+    ) {
+      return false;
+    }
+  }
+  const ad = a.detailSheet;
+  const bd = b.detailSheet;
+  return (
+    ad.open === bd.open &&
+    ad.taskId === bd.taskId &&
+    ad.status === bd.status &&
+    ad.statusTone === bd.statusTone &&
+    ad.badgeText === bd.badgeText &&
+    ad.targetTimeText === bd.targetTimeText &&
+    ad.content === bd.content &&
+    ad.attachmentSummary === bd.attachmentSummary &&
+    ad.errorText === bd.errorText &&
+    ad.primaryLabel === bd.primaryLabel &&
+    ad.canAct === bd.canAct &&
+    ad.busy === bd.busy
+  );
+}
+
 function sameModelPicker(a: ChatModelPicker, b: ChatModelPicker): boolean {
   if (a === b) return true;
   if (
@@ -622,6 +683,10 @@ export function diffChatPageData(
     patch.butlerCompanion = next.butlerCompanion;
     hasChanges = true;
   }
+  if (!sameScheduledSendView(prev.scheduledSend, next.scheduledSend)) {
+    patch.scheduledSend = next.scheduledSend;
+    hasChanges = true;
+  }
   if (!sameDecisions(prev.decisions, next.decisions)) {
     patch.decisions = next.decisions;
     hasChanges = true;
@@ -666,7 +731,8 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     !sameUsagePill(prev.usagePill, next.usagePill) ||
     !sameDigestRail(prev.digestRail, next.digestRail) ||
     !sameDigestSheet(prev.digestSheet, next.digestSheet) ||
-    !sameButlerCompanion(prev.butlerCompanion, next.butlerCompanion)
+    !sameButlerCompanion(prev.butlerCompanion, next.butlerCompanion) ||
+    !sameScheduledSendView(prev.scheduledSend, next.scheduledSend)
   ) {
     return false;
   }

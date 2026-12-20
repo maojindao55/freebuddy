@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://freebuddy.dev/protocol/remote/v1/methods/scheduledSend.schema.json",
+  "title": "Single-conversation scheduled message send method params and results",
+  "$defs": {
+    "ScheduledSendStatus": {
+      "type": "string",
+      "enum": ["pending", "waiting", "sending", "failed", "missed"]
+    },
+    "ScheduledSendTriggerKind": {
+      "type": "string",
+      "enum": ["schedule", "delay", "quota_reset"]
+    },
+    "ScheduledSendItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "conversationId",
+        "content",
+        "triggerKind",
+        "fireAt",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "taskId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "content": { "type": "string", "minLength": 0, "maxLength": 32768 },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "items": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/MessageAttachment" }
+        },
+        "triggerKind": { "$ref": "#/$defs/ScheduledSendTriggerKind" },
+        "fireAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "status": { "$ref": "#/$defs/ScheduledSendStatus" },
+        "error": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "createdAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "scheduledSend.list.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "scheduledSend.list.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "serverTime"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/ScheduledSendItem" }
+        },
+        "serverTime": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "scheduledSend.set.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId", "content", "triggerKind"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "content": { "type": "string", "minLength": 0, "maxLength": 32768 },
+        "attachmentIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 10,
+          "uniqueItems": true,
+          "items": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+        },
+        "triggerKind": { "$ref": "#/$defs/ScheduledSendTriggerKind" },
+        "fireAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "delayMs": { "type": "integer", "minimum": 60000, "maximum": 2592000000 }
+      },
+      "allOf": [
+        {
+          "anyOf": [
+            { "properties": { "content": { "minLength": 1 } } },
+            { "required": ["attachmentIds"] }
+          ]
+        },
+        {
+          "oneOf": [
+            { "required": ["fireAt"], "not": { "required": ["delayMs"] } },
+            { "required": ["delayMs"], "not": { "required": ["fireAt"] } }
+          ]
+        }
+      ]
+    },
+    "scheduledSend.set.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item", "serverTime"],
+      "properties": {
+        "item": { "$ref": "#/$defs/ScheduledSendItem" },
+        "serverTime": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "scheduledSend.cancel.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "taskId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "scheduledSend.cancel.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId", "cancelled"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "cancelled": { "type": "boolean" },
+        "taskId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "scheduledSend.sendNow.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "taskId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" }
+      }
+    },
+    "scheduledSend.sendNow.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item", "triggered"],
+      "properties": {
+        "item": {
+          "oneOf": [
+            { "$ref": "#/$defs/ScheduledSendItem" },
+            { "type": "null" }
+          ]
+        },
+        "triggered": { "type": "boolean" }
+      }
+    }
+  }
+}

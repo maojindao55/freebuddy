@@ -38,6 +38,7 @@ type rpcParamRule struct {
 
 const (
 	remoteIDPattern    = `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`
+	timestampPattern   = `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$`
 	localDatePattern   = `^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$`
 	hhmmPattern        = `^([01][0-9]|2[0-3]):[0-5][0-9]$`
 	opaqueTokenPattern = `^[A-Za-z0-9._~-]+$`
@@ -87,6 +88,10 @@ func integerParam(required bool, minimum, maximum int64) rpcParamRule {
 
 func booleanParam(required bool) rpcParamRule {
 	return rpcParamRule{kind: rpcParamBoolean, required: required}
+}
+
+func timestampParam(required bool) rpcParamRule {
+	return rpcParamRule{kind: rpcParamString, required: required, minLength: 20, maxLength: 40, pattern: timestampPattern}
 }
 
 func remoteIDArrayParam(required bool, minItems, maxItems int) rpcParamRule {
@@ -214,6 +219,25 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 		"quietHoursEnabled": booleanParam(false),
 		"quietHoursStart":   hhmmParam(false),
 		"quietHoursEnd":     hhmmParam(false),
+	},
+	"scheduledSend.list": {
+		"conversationId": remoteIDParam(false),
+	},
+	"scheduledSend.set": {
+		"conversationId": remoteIDParam(true),
+		"content":        stringParam(true, 0, 32768),
+		"attachmentIds":  remoteIDArrayParam(false, 1, MaxMessageAttachments),
+		"triggerKind":    enumStringParam(true, "schedule", "delay", "quota_reset"),
+		"fireAt":         timestampParam(false),
+		"delayMs":        integerParam(false, 60000, 2592000000),
+	},
+	"scheduledSend.cancel": {
+		"conversationId": remoteIDParam(true),
+		"taskId":         remoteIDParam(false),
+	},
+	"scheduledSend.sendNow": {
+		"conversationId": remoteIDParam(true),
+		"taskId":         remoteIDParam(false),
 	},
 	"attachment.transfer": nil,
 	"conversation.create": {
@@ -390,6 +414,23 @@ func ValidateRPCRequestParams(method string, raw json.RawMessage) error {
 		}
 	}
 
+	if method == "scheduledSend.set" {
+		var content string
+		if err := json.Unmarshal(params["content"], &content); err != nil {
+			return errors.New(`invalid rpc.request params for "scheduledSend.set": field "content" must be a string`)
+		}
+		if utf8.RuneCountInString(content) == 0 {
+			if _, hasAttachments := params["attachmentIds"]; !hasAttachments {
+				return errors.New(`invalid rpc.request params for "scheduledSend.set": content or attachmentIds must be non-empty`)
+			}
+		}
+		_, hasFireAt := params["fireAt"]
+		_, hasDelayMs := params["delayMs"]
+		if hasFireAt == hasDelayMs {
+			return errors.New(`invalid rpc.request params for "scheduledSend.set": exactly one of fireAt or delayMs must be provided`)
+		}
+	}
+
 	return nil
 }
 
@@ -434,6 +475,10 @@ func validateRPCParamValue(name string, raw json.RawMessage, rule rpcParamRule) 
 		case hhmmPattern:
 			if !hhmmRegex.MatchString(value) {
 				return fmt.Errorf("field %q does not match HH:MM", name)
+			}
+		case timestampPattern:
+			if err := ValidateTimestamp(value); err != nil {
+				return fmt.Errorf("field %q invalid timestamp: %w", name, err)
 			}
 		}
 		if rule.pattern == localDatePattern && !localDateRegex.MatchString(value) {

@@ -148,7 +148,10 @@ describe("W5 typed write seam", () => {
       "conversation.send",
       "conversation.setModel",
       "permission.respond",
-      "run.stop"
+      "run.stop",
+      "scheduledSend.cancel",
+      "scheduledSend.sendNow",
+      "scheduledSend.set"
     ]);
   });
 
@@ -170,7 +173,10 @@ describe("W5 typed write seam", () => {
       await writes.cleanupButlerWorktree({ dispatchId: "disp_1" }),
       await writes.upsertButlerMemory({ title: "Rule", content: "Details" }),
       await writes.deleteButlerMemory({ id: "mem_1" }),
-      await writes.setButlerSettings({ replyMode: "attention_only" })
+      await writes.setButlerSettings({ replyMode: "attention_only" }),
+      await writes.setScheduledSend({ conversationId: CONVERSATION, content: "later", triggerKind: "delay", delayMs: 900_000 }),
+      await writes.cancelScheduledSend({ conversationId: CONVERSATION }),
+      await writes.sendScheduledNow({ conversationId: CONVERSATION })
     ];
     for (const outcome of outcomes) {
       assert.equal(outcome.ok, false);
@@ -372,6 +378,9 @@ function actionFixture() {
     upsertButlerMemory: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     deleteButlerMemory: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     setButlerSettings: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    setScheduledSend: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    cancelScheduledSend: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    sendScheduledNow: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     stopRun(request) {
       stopCalls.push(request);
       return pendingStop.promise;

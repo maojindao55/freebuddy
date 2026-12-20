@@ -377,9 +377,10 @@
     </view>
   </view>
 
-  <view class="chat-dock" wx:if="{{canSend || usagePill}}">
-    <view class="chat-dock__usage" wx:if="{{usagePill}}">
+  <view class="chat-dock" wx:if="{{canSend || usagePill || scheduledSend.pill.visible}}">
+    <view class="chat-dock__pills" wx:if="{{usagePill || scheduledSend.pill.visible}}">
       <view
+        wx:if="{{usagePill}}"
         class="usage-pill usage-pill--{{usagePill.tone}}"
         hover-class="row--hover"
         role="button"
@@ -389,6 +390,28 @@
         <view class="dot dot--{{usagePill.tone}}" />
         <text class="usage-pill__text">{{usagePill.text}}</text>
         <view class="icon-chevron icon-chevron--right usage-pill__arrow" />
+      </view>
+      <view
+        wx:if="{{scheduledSend.pill.visible}}"
+        class="sched-pill sched-pill--{{scheduledSend.pill.tone}}"
+        hover-class="row--hover"
+        role="button"
+        aria-label="{{scheduledSend.pill.ariaLabel}}"
+        bindtap="onTapSchedulePill"
+      >
+        <view class="conv-spinner conv-spinner--sm sched-pill__spinner" wx:if="{{scheduledSend.pill.showSpinner}}" aria-hidden="true" />
+        <view class="sched-clock" wx:else aria-hidden="true" />
+        <text class="sched-pill__text">{{scheduledSend.pill.text}}</text>
+        <view class="icon-chevron icon-chevron--right sched-pill__arrow" wx:if="{{scheduledSend.pill.showArrow}}" aria-hidden="true" />
+        <view
+          wx:if="{{scheduledSend.pill.showClear}}"
+          class="sched-pill__clear"
+          role="button"
+          aria-label="取消预定时模式"
+          catchtap="onClearArmedSchedule"
+        >
+          <view class="icon-close sched-pill__clear-icon" aria-hidden="true" />
+        </view>
       </view>
     </view>
 
@@ -469,7 +492,7 @@
           <textarea
             class="composer__input {{composerScrollable ? 'composer__input--scrollable' : ''}}"
             value="{{draft}}"
-            placeholder="{{activeRun.isRunning ? 'Agent 正在回复…' : (draftAttachments.length ? '添加说明，或点右侧直接发送…' : '输入消息…')}}"
+            placeholder="{{activeRun.isRunning ? 'Agent 正在回复…' : (scheduledSend.composerPlaceholder || (draftAttachments.length ? '添加说明，或点右侧直接发送…' : '输入消息…'))}}"
             placeholder-class="input-placeholder"
             placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
             maxlength="32768"
@@ -710,13 +733,172 @@
     </view>
   </view>
 
+  <view class="model-picker attach-sheet" wx:if="{{canSend && scheduledSend.pickerSheet.open}}">
+    <view class="model-picker__backdrop attach-sheet__backdrop" bindtap="onCloseSchedulePicker" />
+    <view class="model-picker__panel attach-sheet__panel">
+      <view class="attach-sheet__grabber" aria-hidden="true" />
+      <view class="attach-sheet__header">
+        <view class="attach-sheet__heading">
+          <text class="attach-sheet__title">定时发送</text>
+          <text class="attach-sheet__subtitle">由电脑主机托管执行，退出小程序不影响发送</text>
+        </view>
+        <view
+          class="digest-sheet__close"
+          hover-class="digest-sheet__close--hover"
+          hover-stay-time="80"
+          role="button"
+          aria-label="关闭定时发送选择"
+          bindtap="onCloseSchedulePicker"
+        >
+          <view class="icon-close" aria-hidden="true" />
+        </view>
+      </view>
+
+      <view class="sched-grid">
+        <view
+          wx:for="{{scheduledSend.pickerSheet.presets}}"
+          wx:key="minutes"
+          class="sched-chip {{item.selected ? 'sched-chip--selected' : ''}}"
+          hover-class="attach-card--hover"
+          hover-stay-time="80"
+          role="button"
+          data-id="{{item.minutes}}"
+          bindtap="onSelectSchedulePreset"
+        >
+          <text class="sched-chip__label">{{item.label}}</text>
+          <text class="sched-chip__time mono">{{item.timeText}}</text>
+        </view>
+      </view>
+
+      <view
+        wx:if="{{scheduledSend.pickerSheet.quotaReset.visible}}"
+        class="sched-row sched-row--quota"
+        hover-class="attach-card--hover"
+        hover-stay-time="80"
+        role="button"
+        bindtap="onSelectScheduleQuotaReset"
+      >
+        <view class="sched-row__icon sched-row__icon--brand" aria-hidden="true">
+          <view class="sched-clock sched-clock--lg" />
+        </view>
+        <view class="sched-row__body">
+          <text class="sched-row__title">额度重置时发送</text>
+          <text class="sched-row__desc">{{scheduledSend.pickerSheet.quotaReset.desc}}</text>
+        </view>
+        <view class="icon-chevron icon-chevron--right attach-card__arrow" aria-hidden="true" />
+      </view>
+
+      <view class="sched-custom">
+        <view class="sched-custom__head">
+          <text class="sched-row__title">自定义日期与时间</text>
+          <text class="sched-custom__preview mono">{{scheduledSend.pickerSheet.customLabel}}</text>
+        </view>
+        <view class="sched-custom__pickers">
+          <picker
+            class="sched-picker-wrap"
+            mode="date"
+            value="{{scheduledSend.pickerSheet.customDate}}"
+            start="{{scheduledSend.pickerSheet.customMinDate}}"
+            bindchange="onScheduleDateChange"
+          >
+            <view class="sched-picker-field">
+              <text class="sched-picker-field__label">日期</text>
+              <text class="sched-picker-field__val mono">{{scheduledSend.pickerSheet.customDate}}</text>
+            </view>
+          </picker>
+          <picker
+            class="sched-picker-wrap"
+            mode="time"
+            value="{{scheduledSend.pickerSheet.customTime}}"
+            bindchange="onScheduleTimeChange"
+          >
+            <view class="sched-picker-field">
+              <text class="sched-picker-field__label">时间</text>
+              <text class="sched-picker-field__val mono">{{scheduledSend.pickerSheet.customTime}}</text>
+            </view>
+          </picker>
+        </view>
+        <text class="sched-custom__error" wx:if="{{scheduledSend.pickerSheet.customError}}">{{scheduledSend.pickerSheet.customError}}</text>
+        <button
+          class="btn btn--primary sched-custom__submit"
+          disabled="{{scheduledSend.pickerSheet.busy}}"
+          bindtap="onConfirmCustomSchedule"
+        >{{scheduledSend.pickerSheet.submitLabel}}</button>
+      </view>
+    </view>
+  </view>
+
+  <view class="model-picker attach-sheet" wx:if="{{scheduledSend.detailSheet.open}}">
+    <view class="model-picker__backdrop attach-sheet__backdrop" bindtap="onCloseScheduleDetail" />
+    <view class="model-picker__panel attach-sheet__panel">
+      <view class="attach-sheet__grabber" aria-hidden="true" />
+      <view class="attach-sheet__header">
+        <view class="attach-sheet__heading">
+          <text class="attach-sheet__title">已计划的定时消息</text>
+          <text class="attach-sheet__subtitle">与桌面端实时同步，修改会立即生效</text>
+        </view>
+        <view
+          class="digest-sheet__close"
+          hover-class="digest-sheet__close--hover"
+          hover-stay-time="80"
+          role="button"
+          aria-label="关闭定时消息详情"
+          bindtap="onCloseScheduleDetail"
+        >
+          <view class="icon-close" aria-hidden="true" />
+        </view>
+      </view>
+
+      <view class="sched-detail__meta">
+        <view class="badge sched-badge--{{scheduledSend.detailSheet.statusTone}}">
+          <view class="sched-clock" aria-hidden="true" />
+          <text>{{scheduledSend.detailSheet.badgeText}}</text>
+        </view>
+        <view class="badge badge--muted" wx:if="{{scheduledSend.detailSheet.targetTimeText}}">
+          <text class="mono">{{scheduledSend.detailSheet.targetTimeText}}</text>
+        </view>
+      </view>
+
+      <view class="sched-detail__preview">
+        <text class="sched-detail__label">待发送内容</text>
+        <text class="sched-detail__content" user-select="{{true}}">{{scheduledSend.detailSheet.content || '（仅附件消息）'}}</text>
+        <text class="sched-detail__attachments" wx:if="{{scheduledSend.detailSheet.attachmentSummary}}">{{scheduledSend.detailSheet.attachmentSummary}}</text>
+      </view>
+
+      <view class="callout callout--error sched-detail__error" wx:if="{{scheduledSend.detailSheet.errorText}}">
+        <text>{{scheduledSend.detailSheet.errorText}}</text>
+      </view>
+
+      <text class="sched-detail__note">{{scheduledSend.detailSheet.noteText}}</text>
+
+      <view class="sched-detail__actions" wx:if="{{canSend}}">
+        <button
+          class="btn btn--primary sched-detail__btn"
+          disabled="{{!scheduledSend.detailSheet.canSendNow}}"
+          bindtap="onSendScheduledNow"
+        >{{scheduledSend.detailSheet.primaryLabel}}</button>
+        <button
+          class="btn btn--secondary sched-detail__btn"
+          disabled="{{!scheduledSend.detailSheet.canAct}}"
+          bindtap="onEditScheduledSend"
+        >重新编辑</button>
+      </view>
+      <button
+        wx:if="{{canSend}}"
+        class="btn btn--danger sched-detail__cancel"
+        disabled="{{!scheduledSend.detailSheet.canAct}}"
+        bindtap="onCancelScheduledSend"
+      >取消定时</button>
+    </view>
+  </view>
+
   <view class="readonly-footer" wx:if="{{!canSend && readonlyNotice}}">
     <text class="muted">{{readonlyNotice}}</text>
   </view>
 
   <view
-    class="chat-dock-spacer {{usagePill ? 'chat-dock-spacer--with-usage' : ''}} {{canSend ? 'chat-dock-spacer--composer' : ''}} {{canSend && draftAttachments.length ? 'chat-dock-spacer--attachments' : ''}}"
-    wx:if="{{canSend || usagePill}}"
+    class="chat-dock-spacer {{usagePill || scheduledSend.pill.visible ? 'chat-dock-spacer--with-usage' : ''}} {{canSend ? 'chat-dock-spacer--composer' : ''}} {{canSend && draftAttachments.length ? 'chat-dock-spacer--attachments' : ''}}"
+    wx:if="{{canSend || usagePill || scheduledSend.pill.visible}}"
   />
 </view>
 </view>

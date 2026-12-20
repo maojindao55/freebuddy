@@ -1410,6 +1410,27 @@ export class RemoteAttachmentService {
     return resolved;
   }
 
+  projectChatAttachments(
+    attachments: readonly ChatAttachment[] | undefined,
+    context?: AttachmentProjectionContext
+  ): MessageAttachment[] {
+    if (!Array.isArray(attachments) || attachments.length === 0) return [];
+    const roots = normalizeCandidateRoots(context);
+    const rawCandidates: RawAttachmentCandidate[] = [];
+    for (const att of attachments) {
+      if (!att || typeof att.path !== "string" || !att.path.trim()) continue;
+      rawCandidates.push({
+        filePath: att.path.trim(),
+        displayName: att.name,
+        mimeType: att.mimeType,
+        extension: att.extension,
+        managed: Boolean(att.managed),
+        allowZeroBytes: true
+      });
+    }
+    return this.projectAttachmentCandidates(rawCandidates, roots);
+  }
+
   projectMessageAttachments(
     message: ConversationMessage,
     context?: AttachmentProjectionContext
@@ -1442,6 +1463,13 @@ export class RemoteAttachmentService {
       }
     }
 
+    return this.projectAttachmentCandidates(rawCandidates, roots);
+  }
+
+  private projectAttachmentCandidates(
+    rawCandidates: readonly RawAttachmentCandidate[],
+    roots: string[]
+  ): MessageAttachment[] {
     const projected: MessageAttachment[] = [];
     const seenRealPaths = new Set<string>();
 

@@ -44,6 +44,10 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"butler.memory.upsert":   `{"id":"mem_1","category":"project","title":"Style","content":"Use TS","pinned":true,"enabled":true}`,
 		"butler.memory.delete":   `{"id":"mem_1"}`,
 		"butler.settings.set":    `{"replyMode":"attention_only","quietHoursEnabled":true,"quietHoursStart":"23:00","quietHoursEnd":"08:00"}`,
+		"scheduledSend.list":     `{"conversationId":"conversation_1"}`,
+		"scheduledSend.set":      `{"conversationId":"conversation_1","content":"hello later","triggerKind":"delay","delayMs":900000}`,
+		"scheduledSend.cancel":   `{"conversationId":"conversation_1","taskId":"task_1"}`,
+		"scheduledSend.sendNow":  `{"conversationId":"conversation_1","taskId":"task_1"}`,
 		"attachment.transfer":    `{"direction":"download","transferId":"xfer_1","transferToken":"tok_0123456789abcdef0123456789abcdef","attachmentId":"att_1"}`,
 		"conversation.create":    `{"projectId":"project_1","title":"Title","agentId":"agent_1"}`,
 		"conversation.models":    `{"conversationId":"conversation_1"}`,
@@ -233,7 +237,7 @@ func TestRPCRequestParamSpecsMatchAuthority(t *testing.T) {
 
 		if method.Method == "conversation.send" {
 			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties", "anyOf")
-		} else if method.Method == "butler.inbox.resolve" {
+		} else if method.Method == "butler.inbox.resolve" || method.Method == "scheduledSend.set" {
 			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties", "allOf")
 		} else {
 			assertOnlySchemaKeys(t, resolvedRaw, "type", "additionalProperties", "required", "properties")

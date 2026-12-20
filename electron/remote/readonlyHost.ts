@@ -12,6 +12,7 @@ import type { DevConversationSendHandler } from "./devConversationSend.js";
 import type { TurnWriteDispatcher } from "./turnWriteDispatcher.js";
 import { isTurnWriteMethod } from "./turnWriteParams.js";
 import { projectRemoteButlerUpdatedEvent } from "./butlerService.js";
+import { projectRemoteScheduledSendUpdatedEvent } from "./scheduledSendService.js";
 
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const eventNames: Record<string, RemoteEventInput["name"]> = {
@@ -19,6 +20,7 @@ const eventNames: Record<string, RemoteEventInput["name"]> = {
   "tasks://changed": "task.updated", "workflows://changed": "workflow.updated",
   "delegation://finished": "delegation.updated",
   "butler://changed": "butler.updated",
+  "scheduledTasks://changed": "scheduledSend.updated",
   "remote-run://started": "run.started",
   "remote-run://stream": "run.stream",
   "remote-run://finished": "run.finished",
@@ -44,6 +46,16 @@ function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService)
         ? record.scope
         : "inbox";
     return { name, data: projectRemoteButlerUpdatedEvent(scope) };
+  }
+  if (
+    name === "scheduledSend.updated" &&
+    typeof record.conversationId === "string" &&
+    REMOTE_ID_RE.test(record.conversationId)
+  ) {
+    return {
+      name,
+      data: projectRemoteScheduledSendUpdatedEvent(record.conversationId) as unknown as Record<string, unknown>
+    };
   }
   if (
     name === "run.started" ||

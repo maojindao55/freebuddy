@@ -10,6 +10,7 @@ import {
 } from "../miniprogram/pages/chat/chatPatch";
 import {
   EMPTY_CHAT_BUTLER_COMPANION,
+  EMPTY_CHAT_SCHEDULED_SEND,
   EMPTY_DIGEST_RAIL,
   EMPTY_DIGEST_SHEET,
   EMPTY_MODEL_PICKER,
@@ -38,6 +39,7 @@ function makePageData(overrides: Partial<ChatPageData> = {}): ChatPageData {
     digestRail: EMPTY_DIGEST_RAIL,
     digestSheet: EMPTY_DIGEST_SHEET,
     butlerCompanion: EMPTY_CHAT_BUTLER_COMPANION,
+    scheduledSend: EMPTY_CHAT_SCHEDULED_SEND,
     highlightedMessageId: "",
     ...overrides
   };

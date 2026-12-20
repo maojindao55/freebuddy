@@ -2333,6 +2333,134 @@ func ValidateEventData(name string, data []byte) error {
 		}
 		return ValidateTimestamp(d.UpdatedAt)
 
+	case "scheduledSend.updated":
+		var raw map[string]json.RawMessage
+		if err := unmarshalStrict(data, &raw); err != nil {
+			return err
+		}
+		for _, req := range []string{"conversationId", "updatedAt"} {
+			val, ok := raw[req]
+			if !ok {
+				return fmt.Errorf("scheduledSend.updated missing required field %q", req)
+			}
+			if string(bytes.TrimSpace(val)) == "null" {
+				return fmt.Errorf("scheduledSend.updated %s must not be null", req)
+			}
+		}
+		for k := range raw {
+			if k != "conversationId" && k != "item" && k != "updatedAt" {
+				return fmt.Errorf("unknown field %q in scheduledSend.updated data", k)
+			}
+		}
+		var d ScheduledSendUpdatedData
+		if err := unmarshalStrict(data, &d); err != nil {
+			return err
+		}
+		if err := ValidateRemoteID(d.ConversationID); err != nil {
+			return fmt.Errorf("invalid scheduledSend.updated conversationId: %w", err)
+		}
+		if rawItem, hasItem := raw["item"]; hasItem {
+			if string(bytes.TrimSpace(rawItem)) == "null" {
+				return errors.New("scheduledSend.updated item must not be null")
+			}
+			var itemRaw map[string]json.RawMessage
+			if err := unmarshalStrict(rawItem, &itemRaw); err != nil || itemRaw == nil {
+				return fmt.Errorf("invalid scheduledSend.updated item: %w", err)
+			}
+			for _, req := range []string{"taskId", "conversationId", "content", "triggerKind", "fireAt", "status", "createdAt", "updatedAt"} {
+				val, ok := itemRaw[req]
+				if !ok || string(bytes.TrimSpace(val)) == "null" {
+					return fmt.Errorf("scheduledSend.updated item field %q missing or null", req)
+				}
+			}
+			for k := range itemRaw {
+				switch k {
+				case "taskId", "conversationId", "content", "attachments", "triggerKind", "fireAt", "status", "error", "createdAt", "updatedAt":
+				default:
+					return fmt.Errorf("unknown field %q in scheduledSend.updated item", k)
+				}
+			}
+			if rawAtts, hasAtts := itemRaw["attachments"]; hasAtts {
+				if string(bytes.TrimSpace(rawAtts)) == "null" {
+					return errors.New("scheduledSend.updated item.attachments must not be null")
+				}
+				var attList []json.RawMessage
+				if err := unmarshalStrict(rawAtts, &attList); err != nil {
+					return fmt.Errorf("invalid scheduledSend.updated item.attachments: %w", err)
+				}
+				for _, elem := range attList {
+					var attMap map[string]json.RawMessage
+					if err := unmarshalStrict(elem, &attMap); err != nil || attMap == nil {
+						return errors.New("scheduledSend.updated item attachment must be a JSON object")
+					}
+					for _, req := range []string{"attachmentId", "kind", "name", "mimeType", "size"} {
+						v, present := attMap[req]
+						if !present || string(bytes.TrimSpace(v)) == "null" {
+							return fmt.Errorf("scheduledSend.updated item attachment field %q missing or null", req)
+						}
+					}
+					for k := range attMap {
+						switch k {
+						case "attachmentId", "kind", "name", "mimeType", "size":
+						default:
+							return fmt.Errorf("unknown field %q in scheduledSend.updated item attachment", k)
+						}
+					}
+				}
+			}
+			if rawErr, hasErr := itemRaw["error"]; hasErr && string(bytes.TrimSpace(rawErr)) == "null" {
+				return errors.New("scheduledSend.updated item.error must not be null")
+			}
+			if d.Item == nil {
+				return errors.New("scheduledSend.updated item failed to decode")
+			}
+			if err := ValidateRemoteID(d.Item.TaskID); err != nil {
+				return fmt.Errorf("invalid scheduledSend.updated item.taskId: %w", err)
+			}
+			if err := ValidateRemoteID(d.Item.ConversationID); err != nil {
+				return fmt.Errorf("invalid scheduledSend.updated item.conversationId: %w", err)
+			}
+			if utf8.RuneCountInString(d.Item.Content) > 32768 || int64(len([]byte(d.Item.Content))) > MaxAllowedChunkBytes {
+				return errors.New("scheduledSend.updated item.content exceeds limit")
+			}
+			if d.Item.Attachments != nil {
+				if len(d.Item.Attachments) < 1 || len(d.Item.Attachments) > MaxMessageAttachments {
+					return fmt.Errorf("scheduledSend.updated item.attachments count %d out of bounds [1, %d]", len(d.Item.Attachments), MaxMessageAttachments)
+				}
+				for _, att := range d.Item.Attachments {
+					if err := ValidateMessageAttachment(att); err != nil {
+						return fmt.Errorf("invalid scheduledSend.updated item attachment: %w", err)
+					}
+				}
+			}
+			switch d.Item.TriggerKind {
+			case "schedule", "delay", "quota_reset":
+			default:
+				return fmt.Errorf("invalid scheduledSend.updated item.triggerKind %q", d.Item.TriggerKind)
+			}
+			switch d.Item.Status {
+			case "pending", "waiting", "sending", "failed", "missed":
+			default:
+				return fmt.Errorf("invalid scheduledSend.updated item.status %q", d.Item.Status)
+			}
+			if _, hasErr := itemRaw["error"]; hasErr {
+				errLen := utf8.RuneCountInString(d.Item.Error)
+				if errLen < 1 || errLen > 512 {
+					return fmt.Errorf("scheduledSend.updated item.error length %d out of bounds (1-512)", errLen)
+				}
+			}
+			if err := ValidateTimestamp(d.Item.FireAt); err != nil {
+				return fmt.Errorf("invalid scheduledSend.updated item.fireAt: %w", err)
+			}
+			if err := ValidateTimestamp(d.Item.CreatedAt); err != nil {
+				return fmt.Errorf("invalid scheduledSend.updated item.createdAt: %w", err)
+			}
+			if err := ValidateTimestamp(d.Item.UpdatedAt); err != nil {
+				return fmt.Errorf("invalid scheduledSend.updated item.updatedAt: %w", err)
+			}
+		}
+		return ValidateTimestamp(d.UpdatedAt)
+
 	default:
 		return fmt.Errorf("event %q is not registered in remote protocol v1", name)
 	}

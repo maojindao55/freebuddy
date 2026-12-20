@@ -292,6 +292,30 @@ export class RemoteTurnCoordinator {
       this.startAsOwner(owner, conversationId, content, onEvent, attachmentIds));
   }
 
+  /**
+   * Starts a headless turn using already-persisted ChatAttachment entries (for
+   * example scheduled sends consumed when the task was created).
+   */
+  startWithAttachments(
+    conversationId: string,
+    content: string,
+    attachments: readonly ChatAttachment[],
+    onEvent?: RemoteTurnEventSink
+  ): RemoteTurnResult {
+    if (
+      typeof conversationId !== "string" || !conversationId ||
+      typeof content !== "string" || content.length > MAX_CONTENT_LENGTH ||
+      !Array.isArray(attachments) || attachments.length > MAX_MESSAGE_ATTACHMENTS ||
+      (!content.trim() && attachments.length === 0)
+    ) {
+      throw new Error("invalid_request");
+    }
+    const owner = this.getEnabledOwner();
+    if (!owner) throw new Error("owner_unavailable");
+    return this.dependencies.runAsOwner(owner.id, () =>
+      this.startAsOwner(owner, conversationId, content, onEvent, undefined, attachments));
+  }
+
   async stop(runId: string): Promise<boolean> {
     const turn = this.activeByRunId.get(runId);
     if (!turn) {
@@ -517,7 +541,8 @@ export class RemoteTurnCoordinator {
     conversationId: string,
     content: string,
     onEvent?: RemoteTurnEventSink,
-    attachmentIds?: readonly string[]
+    attachmentIds?: readonly string[],
+    preloadedAttachments?: readonly ChatAttachment[]
   ): RemoteTurnResult {
     const conversation = this.getOwnedConversation(owner.id, conversationId);
     if (!conversation || conversation.archived) throw new Error("conversation_not_found");
@@ -533,7 +558,17 @@ export class RemoteTurnCoordinator {
     const claim = { conversationId, sessionId: runId };
     if (!this.dependencies.claimConversationSend(claim)) throw new Error("conversation_busy");
     try {
-      return this.startClaimedTurn(owner, conversation, member, definition, runId, content, onEvent, attachmentIds);
+      return this.startClaimedTurn(
+        owner,
+        conversation,
+        member,
+        definition,
+        runId,
+        content,
+        onEvent,
+        attachmentIds,
+        preloadedAttachments
+      );
     } catch (error) {
       this.dependencies.releaseConversationSend(claim);
       throw error;
@@ -548,11 +583,12 @@ export class RemoteTurnCoordinator {
     runId: string,
     content: string,
     onEvent?: RemoteTurnEventSink,
-    attachmentIds?: readonly string[]
+    attachmentIds?: readonly string[],
+    preloadedAttachments?: readonly ChatAttachment[]
   ): RemoteTurnResult {
     const conversationId = conversation.id;
-    let attachments: ChatAttachment[] = [];
-    if (attachmentIds && attachmentIds.length > 0) {
+    let attachments: ChatAttachment[] = preloadedAttachments ? [...preloadedAttachments] : [];
+    if (!preloadedAttachments && attachmentIds && attachmentIds.length > 0) {
       if (!this.dependencies.consumeAttachments) {
         throw new Error("attachment_not_found");
       }

@@ -404,3 +404,24 @@ type ButlerUpdatedData struct {
 	InboxSummary ButlerInboxSummary `json:"inboxSummary"`
 	UpdatedAt    string             `json:"updatedAt"`
 }
+
+// ScheduledSendItem is a single-conversation scheduled message item.
+type ScheduledSendItem struct {
+	TaskID         string              `json:"taskId"`
+	ConversationID string              `json:"conversationId"`
+	Content        string              `json:"content"`
+	Attachments    []MessageAttachment `json:"attachments,omitempty"`
+	TriggerKind    string              `json:"triggerKind"`
+	FireAt         string              `json:"fireAt"`
+	Status         string              `json:"status"`
+	Error          string              `json:"error,omitempty"`
+	CreatedAt      string              `json:"createdAt"`
+	UpdatedAt      string              `json:"updatedAt"`
+}
+
+// ScheduledSendUpdatedData is data for scheduledSend.updated.
+type ScheduledSendUpdatedData struct {
+	ConversationID string             `json:"conversationId"`
+	Item           *ScheduledSendItem `json:"item,omitempty"`
+	UpdatedAt      string             `json:"updatedAt"`
+}

@@ -88,6 +88,7 @@ export const READ_REMOTE_METHODS = [
   "butler.dispatch.list",
   "butler.worktree.inspect",
   "butler.memory.list",
+  "scheduledSend.list",
   "attachment.transfer"
 ] as const;
 
@@ -119,7 +120,10 @@ export const WRITE_REMOTE_METHODS = [
   "butler.worktree.cleanup",
   "butler.memory.upsert",
   "butler.memory.delete",
-  "butler.settings.set"
+  "butler.settings.set",
+  "scheduledSend.set",
+  "scheduledSend.cancel",
+  "scheduledSend.sendNow"
 ] as const;
 
 export const REMOTE_METHODS = [...READ_REMOTE_METHODS, ...WRITE_REMOTE_METHODS] as const;
@@ -151,7 +155,8 @@ export const REMOTE_EVENT_NAMES = [
   "terminal.opened",
   "terminal.output",
   "terminal.closed",
-  "butler.updated"
+  "butler.updated",
+  "scheduledSend.updated"
 ] as const;
 
 export type RemoteEventName = (typeof REMOTE_EVENT_NAMES)[number];
@@ -471,6 +476,28 @@ export interface RemoteButlerUpdatedEvent {
   updatedAt: RemoteTimestamp;
 }
 
+export type RemoteScheduledSendStatus = "pending" | "waiting" | "sending" | "failed" | "missed";
+export type RemoteScheduledSendTriggerKind = "schedule" | "delay" | "quota_reset";
+
+export interface RemoteScheduledSendItem {
+  taskId: RemoteId;
+  conversationId: RemoteId;
+  content: string;
+  attachments?: MessageAttachment[];
+  triggerKind: RemoteScheduledSendTriggerKind;
+  fireAt: RemoteTimestamp;
+  status: RemoteScheduledSendStatus;
+  error?: string;
+  createdAt: RemoteTimestamp;
+  updatedAt: RemoteTimestamp;
+}
+
+export interface RemoteScheduledSendUpdatedEvent {
+  conversationId: RemoteId;
+  item?: RemoteScheduledSendItem;
+  updatedAt: RemoteTimestamp;
+}
+
 export interface AgentPresentation {
   agentId?: RemoteId;
   name: string;
@@ -694,6 +721,7 @@ export interface RemoteMethodParamsMap {
   "butler.dispatch.list": { status?: RemoteButlerDispatchStatusFilter; limit?: number };
   "butler.worktree.inspect": { dispatchId: RemoteId };
   "butler.memory.list": { category?: RemoteButlerMemoryCategory; limit?: number };
+  "scheduledSend.list": { conversationId?: RemoteId };
   "attachment.transfer": AttachmentTransferParams;
   "conversation.create": { projectId: RemoteId; title?: string; agentId?: RemoteId };
   "conversation.setModel": { conversationId: RemoteId; modelId: RemoteId };
@@ -740,6 +768,22 @@ export interface RemoteMethodParamsMap {
     quietHoursStart?: string;
     quietHoursEnd?: string;
   };
+  "scheduledSend.set": {
+    conversationId: RemoteId;
+    content: string;
+    attachmentIds?: RemoteId[];
+    triggerKind: RemoteScheduledSendTriggerKind;
+    fireAt?: RemoteTimestamp;
+    delayMs?: number;
+  };
+  "scheduledSend.cancel": {
+    conversationId: RemoteId;
+    taskId?: RemoteId;
+  };
+  "scheduledSend.sendNow": {
+    conversationId: RemoteId;
+    taskId?: RemoteId;
+  };
 }
 
 export interface RemoteMethodResultMap {
@@ -766,6 +810,7 @@ export interface RemoteMethodResultMap {
   "butler.dispatch.list": { items: RemoteButlerDispatchedTask[] };
   "butler.worktree.inspect": RemoteButlerWorktreeInspectResult;
   "butler.memory.list": { items: RemoteButlerMemoryItem[] };
+  "scheduledSend.list": { items: RemoteScheduledSendItem[]; serverTime: RemoteTimestamp };
   "attachment.transfer": AttachmentTransferResult;
   "conversation.create": {
     conversationId: RemoteId;
@@ -849,6 +894,9 @@ export interface RemoteMethodResultMap {
   "butler.memory.upsert": { item: RemoteButlerMemoryItem };
   "butler.memory.delete": { id: RemoteId; deleted: boolean };
   "butler.settings.set": { settings: RemoteButlerProactiveSettings };
+  "scheduledSend.set": { item: RemoteScheduledSendItem; serverTime: RemoteTimestamp };
+  "scheduledSend.cancel": { conversationId: RemoteId; cancelled: boolean; taskId?: RemoteId };
+  "scheduledSend.sendNow": { item: RemoteScheduledSendItem | null; triggered: boolean };
 }
 
 export interface RemoteMethodSpec<M extends RemoteMethod = RemoteMethod> {
@@ -885,6 +933,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "butler.dispatch.list": [],
   "butler.worktree.inspect": [],
   "butler.memory.list": [],
+  "scheduledSend.list": [],
   "attachment.transfer": [],
   "conversation.create": ["conversation.created"],
   "conversation.setModel": ["conversation.updated"],
@@ -919,7 +968,10 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "butler.worktree.cleanup": ["butler.updated"],
   "butler.memory.upsert": ["butler.updated"],
   "butler.memory.delete": ["butler.updated"],
-  "butler.settings.set": ["butler.updated"]
+  "butler.settings.set": ["butler.updated"],
+  "scheduledSend.set": ["scheduledSend.updated"],
+  "scheduledSend.cancel": ["scheduledSend.updated"],
+  "scheduledSend.sendNow": ["scheduledSend.updated"]
 };
 
 export const REMOTE_METHOD_SPECS: { [K in RemoteMethod]: RemoteMethodSpec<K> } =
@@ -1067,6 +1119,7 @@ export type RemoteEventDataMap = {
   };
   "terminal.closed": { terminalId: RemoteId };
   "butler.updated": RemoteButlerUpdatedEvent;
+  "scheduledSend.updated": RemoteScheduledSendUpdatedEvent;
 };
 
 export interface EventFrame<N extends RemoteEventName = RemoteEventName> extends EnvelopeBase {

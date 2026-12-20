@@ -215,7 +215,7 @@ func (r *Router) handleAdminRpcRequest(conn *wsconn.WSConn, env *protocol.Envelo
 	if req.Method == "attachment.transfer" {
 		return conn.SendEnvelope(protocol.NewErrorEnvelope(env.ID, env.HostID, protocol.ErrCodeMethodNotAllowed, "attachment.transfer is reserved for Relay transfer coordination", false, nil))
 	}
-	if req.Method == "conversation.send" {
+	if req.Method == "conversation.send" || req.Method == "scheduledSend.set" {
 		var sendParams struct {
 			AttachmentIDs []string `json:"attachmentIds"`
 		}
@@ -729,6 +729,22 @@ var versionGatedMethods = map[string]struct {
 	"butler.settings.set": {
 		minVersion:         [3]uint64{0, 11, 15},
 		unsupportedMessage: "this host does not support ButlerBuddy remote controls",
+	},
+	"scheduledSend.list": {
+		minVersion:         [3]uint64{0, 11, 19},
+		unsupportedMessage: "this host does not support remote scheduled sends",
+	},
+	"scheduledSend.set": {
+		minVersion:         [3]uint64{0, 11, 19},
+		unsupportedMessage: "this host does not support remote scheduled sends",
+	},
+	"scheduledSend.cancel": {
+		minVersion:         [3]uint64{0, 11, 19},
+		unsupportedMessage: "this host does not support remote scheduled sends",
+	},
+	"scheduledSend.sendNow": {
+		minVersion:         [3]uint64{0, 11, 19},
+		unsupportedMessage: "this host does not support remote scheduled sends",
 	},
 }
 

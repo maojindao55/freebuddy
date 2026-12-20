@@ -31,6 +31,7 @@ import {
   pickConversationModel,
   pickDailyBriefDetail,
   pickDailyBriefListItem,
+  pickScheduledSendItem,
   pickUsageSummary
 } from "../stores/entityFields";
 
@@ -74,6 +75,7 @@ export interface ReadRpcApi {
   listButlerDispatches(params?: RemoteMethodParamsMap["butler.dispatch.list"]): Promise<RpcResult<RemoteMethodResultMap["butler.dispatch.list"]>>;
   inspectButlerWorktree(dispatchId: RemoteId): Promise<RpcResult<RemoteMethodResultMap["butler.worktree.inspect"]>>;
   listButlerMemories(params?: RemoteMethodParamsMap["butler.memory.list"]): Promise<RpcResult<RemoteMethodResultMap["butler.memory.list"]>>;
+  listScheduledSends(conversationId?: RemoteId): Promise<RpcResult<RemoteMethodResultMap["scheduledSend.list"]>>;
 }
 
 const NO_HOST_FAILURE = {
@@ -340,6 +342,26 @@ export function createReadRpcApi(client: RpcClient, getHostId: () => string | nu
       }
       const items = result.value.items.slice(0, 120).flatMap((raw) => pickButlerMemoryItem(raw) ?? []);
       return { ok: true, value: { items } };
+    },
+
+    async listScheduledSends(conversationId) {
+      const hostId = getHostId();
+      if (hostId === null) return NO_HOST_FAILURE;
+      const params: RemoteMethodParamsMap["scheduledSend.list"] =
+        conversationId === undefined ? {} : { conversationId };
+      let result = await client.request("scheduledSend.list", hostId, params);
+      if (!result.ok && result.error.code === "conflict" && result.error.retryable && getHostId() === hostId) {
+        const status = await client.request("host.status", hostId, {});
+        if (status.ok && status.value?.hostId === hostId && getHostId() === hostId) {
+          result = await client.request("scheduledSend.list", hostId, params);
+        }
+      }
+      if (!result.ok) return result;
+      if (!Array.isArray(result.value?.items) || typeof result.value?.serverTime !== "string") {
+        return { ok: false, error: { code: "internal_error", message: "主机返回的定时消息无效", retryable: false } };
+      }
+      const items = result.value.items.slice(0, 100).flatMap((raw) => pickScheduledSendItem(raw) ?? []);
+      return { ok: true, value: { items, serverTime: result.value.serverTime } };
     }
   };
 }

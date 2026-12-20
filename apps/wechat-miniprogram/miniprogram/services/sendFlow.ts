@@ -73,6 +73,8 @@ export interface SendFlow {
   attachments(conversationId: RemoteId): readonly DraftAttachmentItem[];
   /** Typing a draft never overwrites an in-flight or unknown send. */
   setDraft(conversationId: RemoteId, text: string): void;
+  /** Clears draft text and staged attachments after scheduling a message (no-op when locked). */
+  clearDraft(conversationId: RemoteId): void;
   addAttachments(conversationId: RemoteId, files: readonly PickedLocalFile[]): Promise<void>;
   removeAttachment(conversationId: RemoteId, localId: string): void;
   retryAttachment(conversationId: RemoteId, localId: string): Promise<void>;
@@ -217,6 +219,14 @@ export function createSendFlow(options: SendFlowOptions): SendFlow {
       }
       const value = typeof text === "string" ? text : "";
       put(conversationId, { ...(current ?? blank(conversationId, value, "draft")), draft: value, phase: "draft" });
+    },
+
+    clearDraft(conversationId) {
+      const current = entries.get(conversationId);
+      if (!current || isLocked(current)) {
+        return;
+      }
+      put(conversationId, null);
     },
 
     async addAttachments(conversationId, files) {

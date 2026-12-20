@@ -28,6 +28,12 @@ import {
   setRemoteButlerProactiveSettings,
   upsertRemoteButlerMemory
 } from "./butlerService.js";
+import {
+  cancelRemoteScheduledSend,
+  projectRemoteScheduledSendUpdatedEvent,
+  sendNowRemoteScheduledSend,
+  setRemoteScheduledSend
+} from "./scheduledSendService.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
 
 const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -288,6 +294,45 @@ export function createTurnWriteDispatcher(input: {
       return guarded.value;
     }
 
+    if (
+      request.payload.method === "scheduledSend.set" ||
+      request.payload.method === "scheduledSend.cancel"
+    ) {
+      let updatedConversationId: string | undefined;
+      const guarded = await guard.executeWithReceipt<DispatchOutcome>(request, (validated, database) => {
+        if (database !== getDb()) throw new Error("Scheduled send storage differs from receipt storage");
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, () => {
+          if (validated.payload.method === "scheduledSend.set") {
+            const params = validated.payload.params as RemoteMethodParamsMap["scheduledSend.set"];
+            const outcome = setRemoteScheduledSend(params, { now: input.now });
+            if (outcome.ok) updatedConversationId = params.conversationId;
+            return outcome;
+          }
+          const params = validated.payload.params as RemoteMethodParamsMap["scheduledSend.cancel"];
+          const outcome = cancelRemoteScheduledSend(params);
+          if (outcome.ok && outcome.value.cancelled) updatedConversationId = params.conversationId;
+          return outcome;
+        }, true);
+      });
+      if (!guarded.ok) return guarded;
+      if (guarded.value.ok && updatedConversationId) {
+        const owner = getOwnerUser();
+        if (owner?.isOwner && !owner.disabled) {
+          const eventData = runAsCaller(
+            owner.id,
+            () => projectRemoteScheduledSendUpdatedEvent(updatedConversationId!, { now: input.now }),
+            true
+          );
+          safePublish(publish, { name: "scheduledSend.updated", data: eventData as unknown as Record<string, unknown> });
+        }
+      }
+      return guarded.value;
+    }
+
     const guarded = await guard.execute<DispatchOutcome>(request, async validated => {
       const method = validated.payload.method;
 
@@ -522,6 +567,24 @@ export function createTurnWriteDispatcher(input: {
           const outcome = await cleanupRemoteButlerWorktree(params.dispatchId);
           if (outcome.ok) {
             safePublish(publish, { name: "butler.updated", data: projectRemoteButlerUpdatedEvent("dispatch") });
+          }
+          return outcome;
+        }, true);
+      }
+
+      if (method === "scheduledSend.sendNow") {
+        const params = validated.payload.params as RemoteMethodParamsMap["scheduledSend.sendNow"];
+        const owner = getOwnerUser();
+        if (!owner?.isOwner || owner.disabled) {
+          return { ok: false, error: { code: "forbidden", message: "Local owner administrator is unavailable", retryable: false } };
+        }
+        return runAsCaller(owner.id, async () => {
+          const outcome = await sendNowRemoteScheduledSend(params, { now: input.now });
+          if (outcome.ok) {
+            safePublish(publish, {
+              name: "scheduledSend.updated",
+              data: projectRemoteScheduledSendUpdatedEvent(params.conversationId, { now: input.now }) as unknown as Record<string, unknown>
+            });
           }
           return outcome;
         }, true);

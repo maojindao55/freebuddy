@@ -20,6 +20,7 @@ import {
   type RemoteId,
   type RemoteMethodParamsMap,
   type RemoteMethodResultMap,
+  type RemoteScheduledSendTriggerKind,
   type WriteRemoteMethod
 } from "../protocol/remote.generated";
 import type { WechatApi } from "../platform/wechatApi";
@@ -29,7 +30,8 @@ import {
   pickButlerInboxItem,
   pickButlerMemoryItem,
   pickButlerProactiveSettings,
-  pickConversationModel
+  pickConversationModel,
+  pickScheduledSendItem
 } from "../stores/entityFields";
 
 export const CREATE_WRITE_METHOD = "conversation.create" as const;
@@ -48,6 +50,9 @@ export const BUTLER_WORKTREE_CLEANUP_WRITE_METHOD = "butler.worktree.cleanup" as
 export const BUTLER_MEMORY_UPSERT_WRITE_METHOD = "butler.memory.upsert" as const;
 export const BUTLER_MEMORY_DELETE_WRITE_METHOD = "butler.memory.delete" as const;
 export const BUTLER_SETTINGS_SET_WRITE_METHOD = "butler.settings.set" as const;
+export const SCHEDULED_SEND_SET_WRITE_METHOD = "scheduledSend.set" as const;
+export const SCHEDULED_SEND_CANCEL_WRITE_METHOD = "scheduledSend.cancel" as const;
+export const SCHEDULED_SEND_NOW_WRITE_METHOD = "scheduledSend.sendNow" as const;
 export const SEND_WRITE_ALLOWLIST = [SEND_WRITE_METHOD] as const;
 export const CONVERSATION_WRITE_ALLOWLIST = [
   CREATE_WRITE_METHOD,
@@ -65,7 +70,10 @@ export const CONVERSATION_WRITE_ALLOWLIST = [
   BUTLER_WORKTREE_CLEANUP_WRITE_METHOD,
   BUTLER_MEMORY_UPSERT_WRITE_METHOD,
   BUTLER_MEMORY_DELETE_WRITE_METHOD,
-  BUTLER_SETTINGS_SET_WRITE_METHOD
+  BUTLER_SETTINGS_SET_WRITE_METHOD,
+  SCHEDULED_SEND_SET_WRITE_METHOD,
+  SCHEDULED_SEND_CANCEL_WRITE_METHOD,
+  SCHEDULED_SEND_NOW_WRITE_METHOD
 ] as const;
 
 /** 16 bytes = 128 bits, base64url-encoded without padding => 22 URL-safe characters. */
@@ -280,6 +288,34 @@ export interface ButlerSettingsSetRequest {
 
 export type ButlerSettingsSetAck = RemoteMethodResultMap[typeof BUTLER_SETTINGS_SET_WRITE_METHOD];
 
+export interface ScheduledSendSetRequest {
+  readonly conversationId: RemoteId;
+  readonly content: string;
+  readonly attachmentIds?: readonly RemoteId[];
+  readonly triggerKind: RemoteScheduledSendTriggerKind;
+  readonly fireAt?: string;
+  readonly delayMs?: number;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ScheduledSendSetAck = RemoteMethodResultMap[typeof SCHEDULED_SEND_SET_WRITE_METHOD];
+
+export interface ScheduledSendCancelRequest {
+  readonly conversationId: RemoteId;
+  readonly taskId?: RemoteId;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ScheduledSendCancelAck = RemoteMethodResultMap[typeof SCHEDULED_SEND_CANCEL_WRITE_METHOD];
+
+export interface ScheduledSendNowRequest {
+  readonly conversationId: RemoteId;
+  readonly taskId?: RemoteId;
+  readonly retryReceipt?: WriteActionReceipt;
+}
+
+export type ScheduledSendNowAck = RemoteMethodResultMap[typeof SCHEDULED_SEND_NOW_WRITE_METHOD];
+
 export interface WriteRpcApi {
   createConversation(request: ConversationCreateRequest, retryReceipt?: WriteActionReceipt): Promise<WriteActionOutcome<ConversationCreateAck>>;
   setConversationModel(request: RemoteMethodParamsMap["conversation.setModel"]): Promise<WriteActionOutcome<RemoteMethodResultMap["conversation.setModel"]>>;
@@ -297,6 +333,9 @@ export interface WriteRpcApi {
   upsertButlerMemory(request: ButlerMemoryUpsertRequest): Promise<WriteActionOutcome<ButlerMemoryUpsertAck>>;
   deleteButlerMemory(request: ButlerMemoryDeleteRequest): Promise<WriteActionOutcome<ButlerMemoryDeleteAck>>;
   setButlerSettings(request: ButlerSettingsSetRequest): Promise<WriteActionOutcome<ButlerSettingsSetAck>>;
+  setScheduledSend(request: ScheduledSendSetRequest): Promise<WriteActionOutcome<ScheduledSendSetAck>>;
+  cancelScheduledSend(request: ScheduledSendCancelRequest): Promise<WriteActionOutcome<ScheduledSendCancelAck>>;
+  sendScheduledNow(request: ScheduledSendNowRequest): Promise<WriteActionOutcome<ScheduledSendNowAck>>;
 }
 
 export interface WriteRpcApiOptions {
@@ -889,6 +928,133 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
           const candidate = raw as Partial<ButlerSettingsSetAck>;
           const settings = pickButlerProactiveSettings(candidate.settings);
           return settings ? { settings } : null;
+        },
+        request.retryReceipt
+      );
+    },
+
+    setScheduledSend(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.conversationId)) {
+        return Promise.resolve(refused("invalid_request", "会话 ID 无效"));
+      }
+      const content = request.content;
+      if (typeof content !== "string" || content.length > MAX_SEND_CONTENT_CHARS) {
+        return Promise.resolve(refused("invalid_request", `消息过长（≤${MAX_SEND_CONTENT_CHARS} 字符）`));
+      }
+      if (
+        request.triggerKind !== "schedule" &&
+        request.triggerKind !== "delay" &&
+        request.triggerKind !== "quota_reset"
+      ) {
+        return Promise.resolve(refused("invalid_request", "定时触发类型无效"));
+      }
+      let attachmentIds: RemoteId[] | undefined;
+      if (request.attachmentIds !== undefined) {
+        if (!Array.isArray(request.attachmentIds) || request.attachmentIds.length > MAX_MESSAGE_ATTACHMENTS) {
+          return Promise.resolve(refused("invalid_request", `单次最多发送 ${MAX_MESSAGE_ATTACHMENTS} 个附件`));
+        }
+        const seen = new Set<RemoteId>();
+        for (const attId of request.attachmentIds) {
+          if (!isValidRemoteId(attId) || seen.has(attId)) {
+            return Promise.resolve(refused("invalid_request", "附件 ID 无效或重复"));
+          }
+          seen.add(attId);
+        }
+        if (request.attachmentIds.length > 0) {
+          attachmentIds = [...request.attachmentIds];
+        }
+      }
+      if (content.trim().length === 0 && attachmentIds === undefined) {
+        return Promise.resolve(refused("invalid_request", "请输入要定时发送的文本"));
+      }
+      const hasDelay = typeof request.delayMs === "number";
+      const hasFireAt = typeof request.fireAt === "string";
+      if (hasDelay === hasFireAt) {
+        return Promise.resolve(refused("invalid_request", "请指定一个有效的发送时间"));
+      }
+      if (hasDelay && (!Number.isInteger(request.delayMs) || request.delayMs! < 60_000 || request.delayMs! > 2_592_000_000)) {
+        return Promise.resolve(refused("invalid_request", "延迟时间需在 1 分钟到 30 天之间"));
+      }
+      if (hasFireAt && !Number.isFinite(Date.parse(request.fireAt!))) {
+        return Promise.resolve(refused("invalid_request", "定时时间格式无效"));
+      }
+      return executeWrite(
+        SCHEDULED_SEND_SET_WRITE_METHOD,
+        {
+          conversationId: request.conversationId,
+          content,
+          ...(attachmentIds !== undefined ? { attachmentIds } : {}),
+          triggerKind: request.triggerKind,
+          ...(hasDelay ? { delayMs: request.delayMs } : { fireAt: request.fireAt })
+        },
+        "当前连接无法设置定时发送",
+        (raw): ScheduledSendSetAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ScheduledSendSetAck>;
+          const item = pickScheduledSendItem(candidate.item);
+          if (!item || typeof candidate.serverTime !== "string" || !Number.isFinite(Date.parse(candidate.serverTime))) {
+            return null;
+          }
+          return { item, serverTime: candidate.serverTime };
+        },
+        request.retryReceipt
+      );
+    },
+
+    cancelScheduledSend(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.conversationId)) {
+        return Promise.resolve(refused("invalid_request", "会话 ID 无效"));
+      }
+      if (request.taskId !== undefined && !isValidRemoteId(request.taskId)) {
+        return Promise.resolve(refused("invalid_request", "定时任务 ID 无效"));
+      }
+      return executeWrite(
+        SCHEDULED_SEND_CANCEL_WRITE_METHOD,
+        {
+          conversationId: request.conversationId,
+          ...(request.taskId !== undefined ? { taskId: request.taskId } : {})
+        },
+        "当前连接无法取消定时发送",
+        (raw): ScheduledSendCancelAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ScheduledSendCancelAck>;
+          if (candidate.conversationId !== request.conversationId || typeof candidate.cancelled !== "boolean") {
+            return null;
+          }
+          if (candidate.taskId !== undefined && !isValidRemoteId(candidate.taskId)) {
+            return null;
+          }
+          return {
+            conversationId: candidate.conversationId,
+            cancelled: candidate.cancelled,
+            ...(candidate.taskId !== undefined ? { taskId: candidate.taskId } : {})
+          };
+        },
+        request.retryReceipt
+      );
+    },
+
+    sendScheduledNow(request) {
+      if (request === null || typeof request !== "object" || !isValidRemoteId(request.conversationId)) {
+        return Promise.resolve(refused("invalid_request", "会话 ID 无效"));
+      }
+      if (request.taskId !== undefined && !isValidRemoteId(request.taskId)) {
+        return Promise.resolve(refused("invalid_request", "定时任务 ID 无效"));
+      }
+      return executeWrite(
+        SCHEDULED_SEND_NOW_WRITE_METHOD,
+        {
+          conversationId: request.conversationId,
+          ...(request.taskId !== undefined ? { taskId: request.taskId } : {})
+        },
+        "当前连接无法立即发送定时消息",
+        (raw): ScheduledSendNowAck | null => {
+          if (raw === null || typeof raw !== "object") return null;
+          const candidate = raw as Partial<ScheduledSendNowAck>;
+          if (!("item" in candidate) || typeof candidate.triggered !== "boolean") return null;
+          const item = candidate.item === null ? null : pickScheduledSendItem(candidate.item);
+          if (candidate.item !== null && item === null) return null;
+          return { item, triggered: candidate.triggered };
         },
         request.retryReceipt
       );

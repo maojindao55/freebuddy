@@ -27,6 +27,11 @@ import {
   readRemoteButlerMemoryList,
   readRemoteButlerOverview
 } from "./butlerService.js";
+import {
+  ScheduledSendRemoteConflictError,
+  ScheduledSendRemoteNotFoundError,
+  readRemoteScheduledSendList
+} from "./scheduledSendService.js";
 import { readUsageSummary } from "./usageSummary.js";
 import { RemoteAttachmentInvalidError, RemoteAttachmentNotFoundError } from "./attachmentService.js";
 
@@ -71,8 +76,8 @@ export class AdminDispatcher {
       if (error instanceof LocalOwnerUnavailable) return this.fail(request, "internal_error", "Local owner administrator is unavailable");
       if (error instanceof MethodNotAllowed) return this.fail(request, "method_not_allowed", "Method is not enabled on this host");
       if (error instanceof RemoteAttachmentInvalidError) return this.fail(request, "invalid_request", error.message);
-      if (error instanceof ButlerRemoteConflictError) return this.fail(request, "conflict", error.message);
-      if (error instanceof RemoteAttachmentNotFoundError || error instanceof ButlerRemoteNotFoundError || error instanceof NotFound) return this.fail(request, "not_found", "Resource was not found");
+      if (error instanceof ButlerRemoteConflictError || error instanceof ScheduledSendRemoteConflictError) return this.fail(request, "conflict", error.message);
+      if (error instanceof RemoteAttachmentNotFoundError || error instanceof ButlerRemoteNotFoundError || error instanceof ScheduledSendRemoteNotFoundError || error instanceof NotFound) return this.fail(request, "not_found", "Resource was not found");
       return this.fail(request, "internal_error", "Read request failed");
     }
   }
@@ -106,6 +111,9 @@ export class AdminDispatcher {
       return only(params, ["category", "limit"])
         && (params.category === undefined || (typeof params.category === "string" && BUTLER_MEMORY_CATEGORY.has(params.category)))
         && (params.limit === undefined || (typeof params.limit === "number" && Number.isInteger(params.limit) && params.limit >= 1 && params.limit <= 100));
+    }
+    if (method === "scheduledSend.list") {
+      return only(params, ["conversationId"]) && (params.conversationId === undefined || id(params.conversationId));
     }
     if (method === "sync.snapshot") return only(params, ["conversationLimit"]) && (params.conversationLimit === undefined || typeof params.conversationLimit === "number" && Number.isInteger(params.conversationLimit) && params.conversationLimit >= 1 && params.conversationLimit <= 100);
     if (["project.list", "workflow.list", "delegation.list"].includes(method)) return page(params) && only(params, ["cursor", "limit"]);
@@ -193,6 +201,7 @@ export class AdminDispatcher {
       case "butler.dispatch.list": return readRemoteButlerDispatchList(params as any);
       case "butler.worktree.inspect": return await inspectRemoteButlerWorktree(params.dispatchId as string);
       case "butler.memory.list": return readRemoteButlerMemoryList(params as any);
+      case "scheduledSend.list": return readRemoteScheduledSendList(params.conversationId as string | undefined, { now: this.now });
       case "attachment.transfer":
         if (!this.options.attachmentTransfer) throw new MethodNotAllowed();
         return await this.options.attachmentTransfer(params as unknown as AttachmentTransferParams);

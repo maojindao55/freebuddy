@@ -95,8 +95,13 @@ import {
   shouldMergeLoginShellVariable
 } from "./remote/localDevelopment.js";
 import { CloudRemoteControl, type CloudRemoteStatus } from "./remote/cloudControl.js";
+import { createMainProcessScheduledSendFallbackDispatcher } from "./remote/scheduledSendService.js";
+import { remoteTurnCoordinator } from "./remote/turnCoordinator.js";
 import { initAutoUpdater, registerUpdaterIpc } from "./updater.js";
-import { initializeScheduledTaskScheduler } from "./cli/scheduledTasks.js";
+import {
+  initializeScheduledTaskScheduler,
+  registerConversationMessageFallbackDispatcher
+} from "./cli/scheduledTasks.js";
 import { initializeTelemetry, shutdownTelemetry } from "./telemetry.js";
 import { getFreshWindowsEnvironment } from "./cli/windowsEnv.js";
 import { ensureManagedNodeRuntime } from "./cli/managedNodeRuntime.js";
@@ -2762,6 +2767,9 @@ async function bootstrap(): Promise<void> {
     logMain().warn("speech", "dictation shortcut unavailable");
   }
   app.once("will-quit", () => setVoiceShortcut(false));
+  registerConversationMessageFallbackDispatcher(
+    createMainProcessScheduledSendFallbackDispatcher(remoteTurnCoordinator)
+  );
   initializeScheduledTaskScheduler(() =>
     mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : undefined
   );

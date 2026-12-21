@@ -438,9 +438,9 @@ sudo -n /opt/freebuddy-m4/freebuddy-relay-deploy.sh
 sudoers 必须保持 `env_reset` 且不允许 `SETENV`，调用方不能传入 `RELAY_ENV_FILE`、`RELAY_DEPLOY_ROOT` 或其他变量。脚本以 root 读取 bundle，只做这些事：
 
 1. 核对 `trusted.sha256`。`/opt/freebuddy-m4` 保持 `0700`，部署账号读不到这些文件，所以校验在 root 脚本里完成。不一致就退出 `2`，磁盘上的 compose 和脚本都不会被改写。
-2. 在线备份 SQLite（含 `integrity_check`）和一份 `0600` 的环境文件副本。脚本不打印环境文件，只改其中一行 `RELAY_IMAGE`。
+2. 在线备份 SQLite（含 `integrity_check`；若存在 `relay.db.im` 也一并备份）和一份 `0600` 的环境文件副本。脚本不打印环境文件，只改其中一行 `RELAY_IMAGE`。
 3. `docker compose up -d --no-deps --no-build relay`。只重建 `relay`。Caddy 和其他业务容器不动，也不执行 `compose down`、镜像清理以外的 prune。
-4. 等待健康检查，核对镜像 revision label、本机与公网 `/readyz`，并确认 `schema_migrations` 没有变化。
+4. 等待健康检查，核对镜像 revision label、本机与公网 `/readyz`，并核对 `schema_migrations`（允许与 manifest 中 `RELAY_EXPECTED_MIGRATIONS` 完全一致的前向升级，其余变更一律判定失败）。
 5. 校验失败且没有新 migration 时，恢复环境文件备份并拉回原来的镜像，退出 `3`。已经执行了新 migration 时不自动回滚，退出 `4`，并留下备份路径。
 
 镜像仓库必须是 `freebuddy/remote-relay`，tag 必须是 `m4-` 加 commit sha 前缀，且与 label `org.opencontainers.image.revision` 一致。`RELAY_DRY_RUN=1` 时脚本只打印计划，不创建 release 目录，也不写备份。

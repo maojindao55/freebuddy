@@ -48,12 +48,14 @@ RELAY_KEEP_IMAGES="${RELAY_KEEP_IMAGES:-5}"
 RELAY_MIN_FREE_KB="${RELAY_MIN_FREE_KB:-3145728}"
 DEPLOY_DRY_RUN="${DEPLOY_DRY_RUN:-0}"
 
-unset RELAY_IMAGE RELAY_SHA RELAY_DOMAIN RELAY_SOURCE
+unset RELAY_IMAGE RELAY_SHA RELAY_DOMAIN RELAY_SOURCE RELAY_EXPECTED_MIGRATIONS
 
 MANIFEST_TEXT=""
 RELEASE_DIR=""
 DB_PATH=""
 DB_BACKUP=""
+IM_DB_PATH=""
+IM_DB_BACKUP=""
 ENV_BACKUP=""
 PREVIOUS_IMAGE=""
 MIGRATIONS_BEFORE=""
@@ -140,6 +142,20 @@ conn.close()
 PY
 }
 
+migrations_forward_only() { # before after -> 0 iff before is a prefix of after
+  python3 - "$1" "$2" <<'PY'
+import sys
+def parse(snap):
+    if snap == "none":
+        return []
+    _, rest = snap.split(":", 1)
+    return [int(x) for x in rest.split(",") if x]
+before = parse(sys.argv[1])
+after = parse(sys.argv[2])
+sys.exit(0 if len(after) >= len(before) and after[:len(before)] == before else 1)
+PY
+}
+
 wait_healthy() { # container id -> 0 once healthy; gives up on exit/crash loops
   local cid="$1" deadline=$((SECONDS + RELAY_HEALTH_TIMEOUT)) status state restarts
   while ((SECONDS < deadline)); do
@@ -195,6 +211,7 @@ preflight() {
     RELAY_DATA_DIR="${RELAY_DATA_DIR:-/var/lib/freebuddy/remote-relay-m4}"
   fi
   DB_PATH="$RELAY_DATA_DIR/relay.db"
+  IM_DB_PATH="${DB_PATH}.im"
   [ -f "$DB_PATH" ] || die_preflight "relay database not found: $DB_PATH"
 
   local free_kb
@@ -223,6 +240,11 @@ read_bundle() { # validates the manifest in memory. A dry run stops before any w
   RELAY_IMAGE=$(manifest_value RELAY_IMAGE)
   RELAY_DOMAIN=$(manifest_value RELAY_DOMAIN)
   RELAY_SOURCE=$(manifest_value RELAY_SOURCE)
+  RELAY_EXPECTED_MIGRATIONS=$(manifest_value RELAY_EXPECTED_MIGRATIONS)
+  if [ -n "$RELAY_EXPECTED_MIGRATIONS" ]; then
+    [[ "$RELAY_EXPECTED_MIGRATIONS" =~ ^(none|[0-9]+:[0-9]+(,[0-9]+)*)$ ]] \
+      || die_preflight "manifest RELAY_EXPECTED_MIGRATIONS has invalid format"
+  fi
   [ "$DEPLOY_DRY_RUN" = "1" ] || DEPLOY_DRY_RUN="$(manifest_value RELAY_DRY_RUN)"
   DEPLOY_DRY_RUN="${DEPLOY_DRY_RUN:-0}"
 
@@ -273,13 +295,10 @@ load_image() {
 
 # ----------------------------------------------------------------- steps ----
 
-backup_database() { # -> DB_BACKUP (online sqlite backup, WAL-consistent, integrity checked)
-  local stamp tag
-  stamp=$(date -u +%Y%m%dT%H%M%SZ)
-  tag="${RELAY_IMAGE##*:}"
-  DB_BACKUP="$RELAY_BACKUP_DIR/relay-m4-before-${tag}-${stamp}.db"
-  install -m 0600 /dev/null "$DB_BACKUP"
-  python3 - "$DB_PATH" "$DB_BACKUP" <<'PY'
+backup_sqlite_file() { # src dst label (online sqlite backup, WAL-consistent, integrity checked)
+  local src="$1" dst="$2" label="$3"
+  install -m 0600 /dev/null "$dst"
+  python3 - "$src" "$dst" <<'PY'
 import sqlite3, sys
 src = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
 dst = sqlite3.connect(sys.argv[2])
@@ -291,7 +310,19 @@ chk.close()
 if result != "ok":
     raise SystemExit("integrity_check failed: %s" % result)
 PY
-  log "database backup: $DB_BACKUP ($(wc -c < "$DB_BACKUP" | tr -d ' ') bytes, integrity ok)"
+  log "$label backup: $dst ($(wc -c < "$dst" | tr -d ' ') bytes, integrity ok)"
+}
+
+backup_database() { # -> DB_BACKUP (and IM_DB_BACKUP when relay.db.im exists)
+  local stamp tag
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  tag="${RELAY_IMAGE##*:}"
+  DB_BACKUP="$RELAY_BACKUP_DIR/relay-m4-before-${tag}-${stamp}.db"
+  backup_sqlite_file "$DB_PATH" "$DB_BACKUP" "database"
+  if [ -f "$IM_DB_PATH" ]; then
+    IM_DB_BACKUP="$RELAY_BACKUP_DIR/relay-m4-im-before-${tag}-${stamp}.db"
+    backup_sqlite_file "$IM_DB_PATH" "$IM_DB_BACKUP" "im database"
+  fi
 }
 
 backup_env_file() { # -> ENV_BACKUP (contains secrets: 0600, root-only)
@@ -335,17 +366,33 @@ verify_deployment() { # -> 0 when every check passes; sets MIGRATIONS_CHANGED on
   after=$(migrations_snapshot) || { log "cannot read schema_migrations after deploy"; return 1; }
   if [ "$after" != "$MIGRATIONS_BEFORE" ]; then
     MIGRATIONS_CHANGED=1
-    log "schema migrations changed: $MIGRATIONS_BEFORE -> $after"
-    return 1
+    if [ -n "$RELAY_EXPECTED_MIGRATIONS" ] && [ "$after" = "$RELAY_EXPECTED_MIGRATIONS" ] \
+      && migrations_forward_only "$MIGRATIONS_BEFORE" "$after"; then
+      log "schema migrations applied as expected: $MIGRATIONS_BEFORE -> $after"
+    else
+      log "schema migrations changed unexpectedly: $MIGRATIONS_BEFORE -> $after (expected ${RELAY_EXPECTED_MIGRATIONS:-$MIGRATIONS_BEFORE})"
+      return 1
+    fi
   fi
   return 0
 }
 
 rollback() { # reason; never returns
   log "deployment failed: $1"
+  if [ "$MIGRATIONS_CHANGED" -eq 0 ] && [ -n "$MIGRATIONS_BEFORE" ]; then
+    local current_migrations
+    if current_migrations=$(migrations_snapshot 2>/dev/null); then
+      [ "$current_migrations" = "$MIGRATIONS_BEFORE" ] || MIGRATIONS_CHANGED=1
+    else
+      MIGRATIONS_CHANGED=1
+    fi
+  fi
   if [ "$MIGRATIONS_CHANGED" -eq 1 ]; then
     log "new migrations were applied; automatic rollback is NOT allowed (runbook: restore the backup instead)."
     log "backup taken before this deploy: $DB_BACKUP"
+    if [ -n "$IM_DB_BACKUP" ]; then
+      log "im database backup taken before this deploy: $IM_DB_BACKUP"
+    fi
     exit 4
   fi
   if [ -z "$ENV_BACKUP" ] || [ ! -f "$ENV_BACKUP" ]; then
@@ -423,13 +470,16 @@ fi
 
 log "target image: $RELAY_IMAGE (revision $RELAY_SHA${RELAY_SOURCE:+, source $RELAY_SOURCE})"
 log "public domain for verification: $RELAY_DOMAIN"
+if [ -n "$RELAY_EXPECTED_MIGRATIONS" ]; then
+  log "expected schema migrations: $RELAY_EXPECTED_MIGRATIONS"
+fi
 if [ "$DEPLOY_DRY_RUN" = "1" ]; then
   cat <<EOF
 [dry-run] no changes were made. A real run would:
-  1. back up $DB_PATH -> $RELAY_BACKUP_DIR/relay-m4-before-<tag>-<utc>.db (sqlite online backup + integrity_check)
+  1. back up $DB_PATH -> $RELAY_BACKUP_DIR/relay-m4-before-<tag>-<utc>.db (and $IM_DB_PATH if present; sqlite online backup + integrity_check)
   2. back up $RELAY_ENV_FILE (0600) and set RELAY_IMAGE=$RELAY_IMAGE
   3. docker compose ... up -d --no-deps --no-build relay   (only the relay service)
-  4. wait for health, verify the revision label, local + public /readyz, migrations unchanged
+  4. wait for health, verify the revision label, local + public /readyz, schema migrations (${RELAY_EXPECTED_MIGRATIONS:-unchanged})
   5. on failure without new migrations: restore the env backup and bring $PREVIOUS_IMAGE back
   6. keep the newest $RELAY_KEEP_IMAGES ${RELAY_IMAGE_REPO}:${RELAY_IMAGE_PREFIX}* images
 EOF

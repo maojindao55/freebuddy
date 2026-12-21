@@ -45,6 +45,7 @@ func TestDeployRemoteScriptContract(t *testing.T) {
 		"src.backup(dst)",                  // online SQLite backup (WAL-consistent), not a file copy
 		"pragma integrity_check",
 		"schema_migrations", // rollback is blocked once new migrations ran
+		"RELAY_EXPECTED_MIGRATIONS",
 		"org.opencontainers.image.revision",
 		"/readyz",
 		"RELAY_DRY_RUN",
@@ -268,6 +269,7 @@ func TestDeployRemoteScriptRefusesInvalidInput(t *testing.T) {
 		{"non m4 tag", "RELAY_SHA=" + deployRemoteFixtureSHA + "\nRELAY_IMAGE=freebuddy/remote-relay:latest\n", "1", "image tag must look like"},
 		{"unprivileged real run", "RELAY_SHA=" + deployRemoteFixtureSHA + "\nRELAY_IMAGE=freebuddy/remote-relay:m4-9e6cc669\n", "0", "must run as root"},
 		{"env file world readable", "RELAY_SHA=" + deployRemoteFixtureSHA + "\nRELAY_IMAGE=freebuddy/remote-relay:m4-9e6cc669\n", "1", "mode 0600"},
+		{"invalid expected migrations", "RELAY_SHA=" + deployRemoteFixtureSHA + "\nRELAY_IMAGE=freebuddy/remote-relay:m4-9e6cc669\nRELAY_EXPECTED_MIGRATIONS=bogus\n", "1", "RELAY_EXPECTED_MIGRATIONS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -318,6 +320,22 @@ func TestDeployRemoteScriptRefusesDriftedTrustedAsset(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(f.root, "opt", "releases")); !os.IsNotExist(statErr) {
 		t.Fatal("refused run created a release directory")
+	}
+}
+
+func TestDeployRemoteScriptDryRunAcceptsExpectedMigrations(t *testing.T) {
+	f := newDeployRemoteFixture(t)
+	f.writeBundle(t, "RELAY_SHA="+deployRemoteFixtureSHA+"\n"+
+		"RELAY_IMAGE=freebuddy/remote-relay:m4-9e6cc669\n"+
+		"RELAY_EXPECTED_MIGRATIONS=8:1,2,3,4,5,6,7,8\n")
+	owner, _ := os.LookupEnv("USER")
+
+	out, err := f.run(t, map[string]string{"DEPLOY_DRY_RUN": "1", "owner": owner})
+	if err != nil {
+		t.Fatalf("dry run with valid RELAY_EXPECTED_MIGRATIONS must succeed, got %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "expected schema migrations: 8:1,2,3,4,5,6,7,8") {
+		t.Fatalf("dry run output missing expected schema migrations line:\n%s", out)
 	}
 }
 

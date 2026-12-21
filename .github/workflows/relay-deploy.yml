@@ -101,10 +101,22 @@ jobs:
         run: |
           mkdir -p bundle
           docker save "${{ steps.meta.outputs.image }}" | gzip -1 > bundle/image.tar.gz
+          expected_migrations=$(python3 - "$RELAY_DIR/internal/store/migrations" <<'PY'
+          import os, re, sys
+          versions = []
+          for name in os.listdir(sys.argv[1]):
+              m = re.match(r"^([0-9]+)_.*\.sql$", name)
+              if m:
+                  versions.append(int(m.group(1)))
+          versions.sort()
+          print("none" if not versions else f"{len(versions)}:{','.join(str(v) for v in versions)}")
+          PY
+          )
           {
             echo "RELAY_SHA=${{ steps.meta.outputs.sha }}"
             echo "RELAY_IMAGE=${{ steps.meta.outputs.image }}"
             echo "RELAY_SOURCE=${{ github.server_url }}/${{ github.repository }}/commit/${{ steps.meta.outputs.sha }}"
+            echo "RELAY_EXPECTED_MIGRATIONS=${expected_migrations}"
             if [ "$DRY_RUN" = "true" ]; then echo "RELAY_DRY_RUN=1"; else echo "RELAY_DRY_RUN=0"; fi
           } > bundle/manifest
           # The root script checks these before changing anything. /opt/freebuddy-m4

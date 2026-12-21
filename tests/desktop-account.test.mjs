@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   ACCOUNT_DEV_SESSION_KEY,
+  ACCOUNT_HOST_SIGNIN_OPTOUT_KEY,
   ACCOUNT_SESSION_KEY,
   DEV_ACCOUNT_PERSONAS,
   DesktopAccount,
@@ -257,7 +258,123 @@ test("DesktopAccount supports captured dev override and ignores forged dev confi
 test("isPrivateAccountSettingKey protects both production and dev session keys", () => {
   assert.equal(isPrivateAccountSettingKey(ACCOUNT_SESSION_KEY), true);
   assert.equal(isPrivateAccountSettingKey(ACCOUNT_DEV_SESSION_KEY), true);
+  assert.equal(isPrivateAccountSettingKey(ACCOUNT_HOST_SIGNIN_OPTOUT_KEY), true);
   assert.equal(isPrivateAccountSettingKey("theme"), false);
+});
+
+test("DesktopAccount bridges paired host session automatically, respects logout opt-out, and degrades gracefully", async () => {
+  let stored = "";
+  let optOut = "";
+  let pairedHostId = "host_pair_1";
+  let hostStatus = 200;
+  let hostCalls = 0;
+  let logoutCalls = 0;
+  const hostTokens = ["h".repeat(43), "j".repeat(43), "k".repeat(43), "m".repeat(43)];
+  let nextHostToken = 0;
+  let pendingResponse;
+  const hostBridge = {
+    pairedHostId: () => pairedHostId,
+    signHostSessionRequest: () => ({
+      hostId: pairedHostId,
+      keyId: "key_1",
+      timestamp: new Date().toISOString(),
+      nonce: "nonce_test_1234567890",
+      proof: "p".repeat(86)
+    }),
+    readOptOutHostId: () => optOut || null,
+    writeOptOutHostId: (next) => { optOut = next; }
+  };
+  const ports = {
+    storage: {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from("wrapped:" + s),
+      decryptString: (s) => s.toString().slice(8)
+    },
+    read: () => stored,
+    write: (next) => { stored = next; },
+    hostBridge,
+    async fetch(url, init) {
+      if (url === "https://fb.okrd.cn/v1/account/host-session") {
+        hostCalls += 1;
+        assert.equal(init.method, "POST");
+        assert.equal(init.redirect, "error");
+        if (pendingResponse) return pendingResponse.promise;
+        if (hostStatus !== 200) return new Response(null, { status: hostStatus });
+        return Response.json({ token: hostTokens[nextHostToken++], ...account });
+      }
+      if (url === "https://fb.okrd.cn/v1/account/me") {
+        return Response.json(account);
+      }
+      if (url === "https://fb.okrd.cn/v1/account/logout") {
+        logoutCalls += 1;
+        return new Response(null, { status: 204 });
+      }
+      if (url === "https://fb.okrd.cn/v1/im/sync") {
+        assert.equal(init.headers.Authorization, "Bearer " + hostTokens[0]);
+        return Response.json({ joined: false });
+      }
+      if (url === "https://fb.okrd.cn/v1/account/start") {
+        return Response.json({ token, scan, expiresAt: new Date(Date.now() + 100000).toISOString() });
+      }
+      throw new Error("Unexpected URL: " + url);
+    }
+  };
+  const client = new DesktopAccount(ports);
+
+  // 1. Auto-exchanges paired host proof and authorizes IM.
+  assert.deepEqual(await client.current(), account);
+  assert.equal(hostCalls, 1);
+  assert.equal(Buffer.from(stored, "base64").toString(), "wrapped:" + hostTokens[0]);
+  assert.deepEqual(await client.im("sync", { uid: account.uid }), { joined: false });
+
+  // 2. Explicit logout sets per-host opt-out so auto-refresh does not re-login.
+  assert.equal(await client.logout(), true);
+  assert.equal(optOut, "host_pair_1");
+  assert.equal(stored, "");
+  assert.equal(await client.current(), null);
+  assert.equal(hostCalls, 1);
+
+  // 3. Explicit one-click sign-in clears opt-out and signs back in.
+  assert.deepEqual(await client.signInFromPairedHost(), account);
+  assert.equal(optOut, "");
+  assert.equal(hostCalls, 2);
+
+  // 4. Logout again, then re-pair a new hostId -> auto-bridge works for the new host.
+  await client.logout();
+  assert.equal(optOut, "host_pair_1");
+  pairedHostId = "host_pair_2";
+  assert.deepEqual(await client.current(), account);
+  assert.equal(optOut, "");
+  assert.equal(hostCalls, 3);
+
+  // 5. 404 from older Relay degrades to null and respects cooldown; active QR suppresses auto-bridge.
+  await client.logout();
+  pairedHostId = "host_pair_3";
+  hostStatus = 404;
+  assert.equal(await client.current(), null);
+  assert.equal(hostCalls, 4);
+  assert.equal(await client.current(), null);
+  assert.equal(hostCalls, 4);
+  await assert.rejects(client.signInFromPairedHost(), /unsupported/);
+  assert.equal(hostCalls, 5);
+  hostStatus = 200;
+  await client.start();
+  pairedHostId = "host_pair_4";
+  assert.equal(await client.current(), null);
+  assert.equal(hostCalls, 5);
+  client.cancel();
+
+  // 6. Late in-flight host-session result after logout is discarded and revoked.
+  const revokesBefore = logoutCalls;
+  pendingResponse = Promise.withResolvers();
+  const inFlight = client.current();
+  await client.logout();
+  pendingResponse.resolve(Response.json({ token: hostTokens[3], ...account }));
+  pendingResponse = undefined;
+  assert.equal(await inFlight, null);
+  await Promise.resolve();
+  assert.equal(stored, "");
+  assert.ok(logoutCalls > revokesBefore);
 });
 
 test("DesktopAccount fetches IM images via binary GET with ETag caching, fallback, and logout cleanup", async () => {

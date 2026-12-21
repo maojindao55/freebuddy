@@ -206,7 +206,7 @@ func (rl *RouteRateLimiter) selectLimiter(path string) (string, *IPRateLimiter) 
 		return "pairing_start", rl.pairingStart
 	case "/v1/pairings/claim", "/v1/pairings/preview", "/v1/pairings/cancel":
 		return "pairing_claim", rl.pairingClaim
-	case "/v1/auth/wechat", "/v1/auth/refresh", "/v1/account/start", "/v1/account/confirm":
+	case "/v1/auth/wechat", "/v1/auth/refresh", "/v1/account/start", "/v1/account/confirm", "/v1/account/host-session":
 		return "auth", rl.auth
 	default:
 		return "api", rl.api

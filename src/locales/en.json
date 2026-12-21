@@ -317,6 +317,8 @@
     "local": "Local only",
     "signIn": "Sign in",
     "wechatLogin": "Sign in with WeChat",
+    "pairedLogin": "Sign in with paired account",
+    "pairedLoginFailed": "Quick sign-in failed. Please use WeChat QR sign-in.",
     "wechatUser": "WeChat user",
     "phone": "Phone remote",
     "phoneKept": "Signed out. The paired phone profile is still shown.",

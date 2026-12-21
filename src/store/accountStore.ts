@@ -10,12 +10,13 @@ interface AccountState {
   refresh(): Promise<void>;
   setPhone(status: CloudRemoteStatus | null): void;
   signedIn(account: DesktopAccountInfo): void;
+  signInFromPairedHost(): Promise<boolean>;
   logout(): Promise<boolean>;
 }
 
 let revision = 0;
 
-export const useAccountStore = create<AccountState>((set) => ({
+export const useAccountStore = create<AccountState>((set, get) => ({
   session: null,
   phone: null,
   unavailable: false,
@@ -31,11 +32,35 @@ export const useAccountStore = create<AccountState>((set) => ({
     }
   },
   setPhone(phone) {
+    const prev = get().phone;
+    const hasSession = Boolean(get().session);
     set({ phone });
+    if (
+      !hasSession &&
+      phone?.hostId &&
+      phone.state === "online" &&
+      isOfficialCloudRelayEndpoint(phone.endpoint) &&
+      (prev?.state !== "online" || prev.hostId !== phone.hostId)
+    ) {
+      void get().refresh();
+    }
   },
   signedIn(session) {
     revision++;
     set({ session, unavailable: false });
+  },
+  async signInFromPairedHost() {
+    const api = window.freebuddy?.account?.signInFromPairedHost;
+    if (!api) return false;
+    const request = ++revision;
+    try {
+      const session = await api();
+      if (!session) return false;
+      if (request === revision) set({ session, unavailable: false });
+      return true;
+    } catch {
+      return false;
+    }
   },
   async logout() {
     revision++;

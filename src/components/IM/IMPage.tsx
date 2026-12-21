@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isOfficialCloudRelayEndpoint } from "@freebuddy/protocol/remote";
 import { Bell, Compass, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useAccountStore } from "@/store/accountStore";
+import { pairedIdentity, useAccountStore } from "@/store/accountStore";
 import { selectSocialView, setSharingMode, syncIM, useIM, type SharingMode } from "@/store/imStore";
 import { AccountLogin } from "../AccountLogin";
 import { ActivityEditor, ActivityStrip, SharingChoice, SharingSettings } from "./Activity";
@@ -23,18 +24,63 @@ interface PageProps {
 export function IMPage(props: PageProps) {
   const { t } = useTranslation();
   const session = useAccountStore(s => s.session);
+  const phone = useAccountStore(s => s.phone);
+  const refresh = useAccountStore(s => s.refresh);
+  const signInFromPairedHost = useAccountStore(s => s.signInFromPairedHost);
   const { uid, ready, joined, pending, error, momentUnread } = useIM();
   const [sharing, change] = useState<SharingMode>("off");
   useEffect(() => change("off"), [uid]);
   const [login, setLogin] = useState(false);
+  const [pairedSigningIn, setPairedSigningIn] = useState(false);
+  const [pairedError, setPairedError] = useState(false);
+  const attemptedHostRef = useRef<string | null>(null);
   const back = useCallback(() => setLogin(false), []);
+  const paired = pairedIdentity(phone);
+  const pairedHostId = phone?.hostId ?? null;
+  const canPairedSignIn = Boolean(
+    !session &&
+    paired &&
+    phone?.endpoint &&
+    isOfficialCloudRelayEndpoint(phone.endpoint) &&
+    window.freebuddy?.account?.signInFromPairedHost
+  );
+  useEffect(() => {
+    if (session) {
+      attemptedHostRef.current = null;
+      setPairedError(false);
+      return;
+    }
+    if (canPairedSignIn && pairedHostId && attemptedHostRef.current !== pairedHostId) {
+      attemptedHostRef.current = pairedHostId;
+      void refresh();
+    }
+  }, [session, canPairedSignIn, pairedHostId, refresh]);
   if (session && uid === session.uid && joined) return <Community key={uid} {...props} />;
   return <div className="fb-im im-welcome">
     {login && !session ? <AccountLogin onBack={back} /> : <>
       <div className="im-mark"><Compass size={32} /></div>
       <h2>{t("im.social.title")}</h2>
       <p>{t("im.welcome")}</p>
-      {!session ? <button className="im-primary" onClick={() => setLogin(true)}>{t("account.wechatLogin")}</button>
+      {!session ? (
+        canPairedSignIn ? <>
+          {pairedError && <small role="alert">{t("account.pairedLoginFailed")}</small>}
+          <button
+            className="im-primary"
+            disabled={pairedSigningIn}
+            onClick={async () => {
+              setPairedSigningIn(true);
+              setPairedError(false);
+              try {
+                const ok = await signInFromPairedHost();
+                if (!ok) setPairedError(true);
+              } finally {
+                setPairedSigningIn(false);
+              }
+            }}
+          >{t("account.pairedLogin")}</button>
+          <button onClick={() => setLogin(true)}>{t("account.wechatLogin")}</button>
+        </> : <button className="im-primary" onClick={() => setLogin(true)}>{t("account.wechatLogin")}</button>
+      )
         : error ? <><small role="alert">{t(error)}</small>
           <button disabled={pending} onClick={() => syncIM()}>{t("account.retry")}</button></>
         : !ready || uid !== session.uid ? <small>{t("account.loading")}</small> : <>

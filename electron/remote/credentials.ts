@@ -221,6 +221,30 @@ export function signHostOwnerProfileRequest(
   return parsed.value;
 }
 
+export const HOST_ACCOUNT_SESSION_CANONICAL_PREFIX = "freebuddy-remote-host-account-session-v1";
+
+/** Builds a domain-separated host-signed request to exchange a paired host key for a scoped desktop account session. */
+export function signHostAccountSessionRequest(
+  storage: SafeStoragePort,
+  record: HostCredentialRecord,
+  options: { now?: number; nonce?: string } = {}
+): HostOwnerProfileRequest {
+  const now = options.now ?? Date.now();
+  const timestamp = new Date(now).toISOString();
+  const nonce = options.nonce ?? base64url(randomBytes(16));
+  const canonical = `${HOST_ACCOUNT_SESSION_CANONICAL_PREFIX}\nhostId:${record.hostId}\nkeyId:${record.keyId}\ntimestamp:${timestamp}\nnonce:${nonce}\n`;
+  const request: HostOwnerProfileRequest = {
+    hostId: record.hostId,
+    keyId: record.keyId,
+    timestamp,
+    nonce,
+    proof: base64url(sign(null, Buffer.from(canonical, "utf8"), decryptPrivateKey(storage, record)))
+  };
+  const parsed = parseHostOwnerProfileRequest(request);
+  if (!parsed.ok) throw new RemoteCredentialsUnavailableError("Host account session request material is invalid");
+  return parsed.value;
+}
+
 // Keeps the protocol prefix referenced locally so accidental local canonicalization cannot drift silently.
 export const hostAuthCanonicalPrefix = HOST_AUTH_CANONICAL_PREFIX;
 

@@ -1175,6 +1175,7 @@ declare global {
     poll(): Promise<DesktopAccountInfo | "pending" | "expired">;
     cancel(): Promise<void>;
     logout(): Promise<boolean>;
+    signInFromPairedHost?(): Promise<DesktopAccountInfo | null>;
     devConfirm?(persona?: "admin" | "member"): Promise<boolean>;
   }
 

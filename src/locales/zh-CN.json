@@ -307,6 +307,8 @@
     "local": "本地使用中",
     "signIn": "登录",
     "wechatLogin": "微信扫码登录",
+    "pairedLogin": "使用已绑定账号一键登录",
+    "pairedLoginFailed": "快捷登录失败，请改用微信扫码登录。",
     "wechatUser": "微信用户",
     "phone": "手机远程",
     "phoneKept": "已退出桌面账号，仍显示手机绑定的资料。",

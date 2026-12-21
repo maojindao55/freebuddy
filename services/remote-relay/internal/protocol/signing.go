@@ -37,6 +37,14 @@ func BuildHostOwnerProfileCanonicalPayload(hostID, keyID, timestamp, nonce strin
 	)
 }
 
+// BuildHostAccountSessionCanonicalPayload constructs the domain-separated canonical signing bytes for POST /v1/account/host-session.
+func BuildHostAccountSessionCanonicalPayload(hostID, keyID, timestamp, nonce string) string {
+	return fmt.Sprintf(
+		"freebuddy-remote-host-account-session-v1\nhostId:%s\nkeyId:%s\ntimestamp:%s\nnonce:%s\n",
+		hostID, keyID, timestamp, nonce,
+	)
+}
+
 // ComputePairingSecretHash computes SHA-256 over wire secret bytes and encodes as base64url unpadded.
 func ComputePairingSecretHash(secret string) string {
 	h := sha256.Sum256([]byte(secret))

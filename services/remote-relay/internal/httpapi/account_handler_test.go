@@ -288,3 +288,150 @@ func TestDesktopIMMediaEndpoint(t *testing.T) {
 		t.Fatalf("expected 401 json unauthorized, got %d ct=%q body=%s", resp401.StatusCode, resp401.Header.Get("Content-Type"), body401)
 	}
 }
+
+func TestDesktopAccountHostSession(t *testing.T) {
+	ts, srv, cfg := setupAuthTLSServer(t, setupFakeWeChatServer(t).URL, false)
+	social, err := im.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer social.Close()
+	srv.RegisterIM(social)
+
+	ctx := context.Background()
+	subject := auth.ComputeAdminSubject(cfg.WeChatAppID, cfg.AdminOpenID)
+	pubKey, privKey, err := protocol.GenerateEd25519KeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostID := "host_bridge_valid"
+	keyID := "key_bridge_valid"
+	now := time.Now().UTC()
+	if err := srv.pairingStore.CreatePairing(ctx, &store.Pairing{
+		ID:          "pair_bridge_1",
+		HostID:      hostID,
+		KeyID:       keyID,
+		PublicKey:   pubKey,
+		DisplayName: "Dev Mac",
+		SecretHash:  protocol.ComputePairingSecretHash("secret_bridge_01234567890123456789012345678901"),
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.pairingStore.ClaimPairingForOwner(ctx, "pair_bridge_1", protocol.ComputePairingSecretHash("secret_bridge_01234567890123456789012345678901"), subject, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.profileStore.UpsertProfile(ctx, &store.OwnerProfileRecord{
+		OwnerSubject: subject, Nickname: "BridgeUser", AvatarStatus: "approved", AvatarMIME: "image/jpeg", AvatarData: []byte("img"), UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	signReq := func(hID, kID, priv, tsStr, nonce string, useOwnerProfilePrefix bool) protocol.HostOwnerProfileRequest {
+		var canonical string
+		if useOwnerProfilePrefix {
+			canonical = protocol.BuildHostOwnerProfileCanonicalPayload(hID, kID, tsStr, nonce)
+		} else {
+			canonical = protocol.BuildHostAccountSessionCanonicalPayload(hID, kID, tsStr, nonce)
+		}
+		proof, err := protocol.SignCanonicalPayload(priv, canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return protocol.HostOwnerProfileRequest{
+			HostID:    hID,
+			KeyID:     kID,
+			Timestamp: tsStr,
+			Nonce:     nonce,
+			Proof:     proof,
+		}
+	}
+
+	tsNow := now.Format(time.RFC3339Nano)
+	validReq := signReq(hostID, keyID, privKey, tsNow, "nonce_bridge_valid_0001", false)
+	status, raw := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", validReq)
+	if status != 200 {
+		t.Fatalf("valid host-session: got %d %s", status, raw)
+	}
+	var resp struct {
+		Token   string                 `json:"token"`
+		UID     string                 `json:"uid"`
+		Profile *protocol.OwnerProfile `json:"profile"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Token) != 43 || len(resp.UID) != 12 || resp.Profile == nil || resp.Profile.Nickname != "BridgeUser" {
+		t.Fatalf("unexpected host-session response: %s", raw)
+	}
+	if strings.Contains(string(raw), subject) || strings.Contains(string(raw), testAdminOpenID) {
+		t.Fatalf("host-session leaked private subject: %s", raw)
+	}
+
+	// Token works for account/me and IM, but never for remote admin endpoints.
+	if s, _ := doJSONReq(t, ts.Client(), "GET", ts.URL+"/v1/account/me", resp.Token, nil); s != 200 {
+		t.Fatalf("/v1/account/me with bridged token: got %d", s)
+	}
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/im/join", resp.Token, map[string]any{"uid": resp.UID, "active": true}); s != 200 {
+		t.Fatalf("/v1/im/join with bridged token: got %d", s)
+	}
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/im/sync", resp.Token, map[string]any{"uid": resp.UID, "active": true}); s != 200 {
+		t.Fatalf("/v1/im/sync with bridged token: got %d", s)
+	}
+	if s, _ := doJSONReq(t, ts.Client(), "GET", ts.URL+"/v1/hosts", resp.Token, nil); s != 401 {
+		t.Fatalf("/v1/hosts must reject bridged token: got %d", s)
+	}
+	if s, _ := doJSONReq(t, ts.Client(), "GET", ts.URL+"/v1/profile", resp.Token, nil); s != 401 {
+		t.Fatalf("/v1/profile must reject bridged token: got %d", s)
+	}
+
+	// Replaying the same signed request is rejected.
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", validReq); s != 401 {
+		t.Fatalf("replayed proof must return 401, got %d", s)
+	}
+
+	// Wrong canonical prefix (owner-profile proof) is rejected.
+	wrongPrefix := signReq(hostID, keyID, privKey, tsNow, "nonce_bridge_wrong_prefix", true)
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", wrongPrefix); s != 401 {
+		t.Fatalf("owner-profile proof must return 401, got %d", s)
+	}
+
+	// Unknown host, mismatched keyId, and expired timestamp are rejected.
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", signReq("host_unknown_1", keyID, privKey, tsNow, "nonce_bridge_unknown_1", false)); s != 401 {
+		t.Fatalf("unknown host must return 401, got %d", s)
+	}
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", signReq(hostID, "key_wrong_1234", privKey, tsNow, "nonce_bridge_bad_key_1", false)); s != 401 {
+		t.Fatalf("mismatched keyId must return 401, got %d", s)
+	}
+	oldTs := now.Add(-10 * time.Minute).Format(time.RFC3339Nano)
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", signReq(hostID, keyID, privKey, oldTs, "nonce_bridge_expired_1", false)); s != 401 {
+		t.Fatalf("expired timestamp must return 401, got %d", s)
+	}
+
+	// DevAdminSubject host is rejected with 401.
+	devPub, devPriv, _ := protocol.GenerateEd25519KeyPair()
+	if err := srv.pairingStore.CreatePairing(ctx, &store.Pairing{
+		ID:          "pair_bridge_dev",
+		HostID:      "host_bridge_dev",
+		KeyID:       "key_bridge_dev",
+		PublicKey:   devPub,
+		DisplayName: "Dev Host",
+		SecretHash:  protocol.ComputePairingSecretHash("secret_dev_01234567890123456789012345678901234"),
+		CreatedAt:   now,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.pairingStore.ClaimPairingForOwner(ctx, "pair_bridge_dev", protocol.ComputePairingSecretHash("secret_dev_01234567890123456789012345678901234"), auth.DevAdminSubject, now); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", signReq("host_bridge_dev", "key_bridge_dev", devPriv, tsNow, "nonce_bridge_dev_0001", false)); s != 401 {
+		t.Fatalf("DevAdminSubject host must return 401, got %d", s)
+	}
+
+	// Revoked host is rejected with 403.
+	if err := srv.pairingStore.RevokeHost(ctx, hostID, now); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/account/host-session", "", signReq(hostID, keyID, privKey, tsNow, "nonce_bridge_revoked_1", false)); s != 403 {
+		t.Fatalf("revoked host must return 403, got %d", s)
+	}
+}

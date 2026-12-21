@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/auth"
@@ -13,13 +14,58 @@ import (
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/store"
 )
 
+const maxHostNonceReplayEntries = 4096
+
+type hostNonceReplayCache struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+}
+
+func newHostNonceReplayCache() *hostNonceReplayCache {
+	return &hostNonceReplayCache{entries: make(map[string]time.Time)}
+}
+
+func (c *hostNonceReplayCache) CheckAndRecord(hostID, nonce string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[string]time.Time)
+	}
+	for k, exp := range c.entries {
+		if now.After(exp) {
+			delete(c.entries, k)
+		}
+	}
+	key := hostID + "\x00" + nonce
+	if exp, exists := c.entries[key]; exists && !now.After(exp) {
+		return false
+	}
+	if len(c.entries) >= maxHostNonceReplayEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range c.entries {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = exp
+			}
+		}
+		if oldestKey != "" {
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.entries[key] = now.Add(2 * hostProfileClockSkew)
+	return true
+}
+
 // Desktop tokens authorize account and IM actions only. They never enter
 // admin_sessions, host authentication, or the remote control router.
 type desktopAccounts struct {
 	cfg      config.Config
 	admins   store.SessionStore
+	hosts    store.PairingStore
 	profiles store.ProfileStore
 	sessions store.DesktopSessions
+	nonces   *hostNonceReplayCache
 }
 
 func accountFailure(w http.ResponseWriter) {
@@ -119,4 +165,105 @@ func (a desktopAccounts) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a desktopAccounts) fromHost(w http.ResponseWriter, r *http.Request) {
+	if !checkContentTypeJSON(r) {
+		writeStructuredError(w, http.StatusBadRequest, protocol.ErrCodeInvalidRequest, "Content-Type must be application/json", false)
+		return
+	}
+	if a.hosts == nil || a.profiles == nil {
+		accountFailure(w)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, protocol.MaxAllowedFrameBytes)
+	var req protocol.HostOwnerProfileRequest
+	if err := protocol.DecodeHTTPJSONBody(r.Body, &req); err != nil {
+		writeStructuredError(w, http.StatusBadRequest, protocol.ErrCodeInvalidRequest, "invalid json body or unknown fields", false)
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeStructuredError(w, http.StatusBadRequest, protocol.ErrCodeInvalidRequest, err.Error(), false)
+		return
+	}
+	reqTime, err := time.Parse(time.RFC3339Nano, req.Timestamp)
+	if err != nil {
+		writeStructuredError(w, http.StatusBadRequest, protocol.ErrCodeInvalidRequest, "invalid timestamp", false)
+		return
+	}
+	now := time.Now()
+	skew := now.Sub(reqTime)
+	if skew < -hostProfileClockSkew || skew > hostProfileClockSkew {
+		writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "request timestamp out of window", false)
+		return
+	}
+	host, err := a.hosts.GetHost(r.Context(), req.HostID)
+	if err != nil {
+		if errors.Is(err, store.ErrHostNotFound) {
+			writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "unknown host", false)
+			return
+		}
+		accountFailure(w)
+		return
+	}
+	if host.RevokedAt != nil {
+		writeStructuredError(w, http.StatusForbidden, protocol.ErrCodeForbidden, "host is revoked", false)
+		return
+	}
+	if host.KeyID != req.KeyID {
+		writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "invalid host key", false)
+		return
+	}
+	canonical := protocol.BuildHostAccountSessionCanonicalPayload(req.HostID, req.KeyID, req.Timestamp, req.Nonce)
+	ok, verifyErr := protocol.VerifyHostAuthSignature(host.PublicKey, req.Proof, canonical)
+	if verifyErr != nil || !ok {
+		writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "invalid host proof", false)
+		return
+	}
+	if a.nonces != nil && !a.nonces.CheckAndRecord(req.HostID, req.Nonce, now) {
+		writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "replayed host proof", false)
+		return
+	}
+	ownerSubject := host.OwnerSubject
+	if ownerSubject == "" {
+		if a.cfg.DevAuthMode {
+			ownerSubject = auth.DevAdminSubject
+		} else {
+			ownerSubject = auth.ComputeAdminSubject(a.cfg.WeChatAppID, a.cfg.AdminOpenID)
+		}
+	}
+	if ownerSubject == "" || ownerSubject == auth.DevAdminSubject {
+		writeStructuredError(w, http.StatusUnauthorized, protocol.ErrCodeUnauthorized, "WeChat sign-in required", false)
+		return
+	}
+	if !auth.SessionMatchesCurrentAdmin(a.cfg, &store.AdminSession{AdminSubject: ownerSubject}) {
+		writeStructuredError(w, http.StatusForbidden, protocol.ErrCodeForbidden, "host owner is not permitted", false)
+		return
+	}
+	uid, err := a.profiles.AccountID(r.Context(), ownerSubject)
+	if err != nil {
+		accountFailure(w)
+		return
+	}
+	token, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		accountFailure(w)
+		return
+	}
+	if err := a.sessions.CreateConfirmed(r.Context(), auth.HashToken(token, a.cfg.TokenHashPepper),
+		ownerSubject, now, now.Add(30*24*time.Hour)); err != nil {
+		accountFailure(w)
+		return
+	}
+	rec, err := a.profiles.GetProfile(r.Context(), ownerSubject)
+	if err != nil && !errors.Is(err, store.ErrProfileNotFound) {
+		accountFailure(w)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSONAndFlush(w, http.StatusOK, map[string]any{
+		"token":   token,
+		"uid":     uid,
+		"profile": toOwnerProfileDTO(rec, false),
+	}, false)
 }

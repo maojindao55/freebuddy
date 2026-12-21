@@ -1365,6 +1365,7 @@ contextBridge.exposeInMainWorld("freebuddy", {
     poll: () => ipcRenderer.invoke("account:poll"),
     cancel: () => ipcRenderer.invoke("account:cancel"),
     logout: () => ipcRenderer.invoke("account:logout"),
+    signInFromPairedHost: () => ipcRenderer.invoke("account:signInFromPairedHost"),
     devConfirm: (persona?: "admin" | "member") => ipcRenderer.invoke("account:devConfirm", persona)
   },
   cloudRemote,

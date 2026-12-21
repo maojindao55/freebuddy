@@ -19,7 +19,13 @@ import (
 // Only a confirmed desktop session can act for the current UID. A phone pairing
 // signature, an admin session or a caller-supplied UID cannot establish identity.
 func (s *Server) RegisterIM(social *im.Service) {
-	a := desktopAccounts{s.cfg, s.sessionStore, s.profileStore, store.DesktopSessions{DB: s.db.DB}}
+	a := desktopAccounts{
+		cfg:      s.cfg,
+		admins:   s.sessionStore,
+		hosts:    s.pairingStore,
+		profiles: s.profileStore,
+		sessions: store.DesktopSessions{DB: s.db.DB},
+	}
 	writes := NewIPRateLimiter(40)
 	s.mux.HandleFunc("GET /v1/im/media/{kind}/{id}", func(w http.ResponseWriter, r *http.Request) {
 		fail := func(status int, code string) {

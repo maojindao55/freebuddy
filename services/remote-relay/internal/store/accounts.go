@@ -33,6 +33,15 @@ func (s DesktopSessions) Start(ctx context.Context, tokenHash, scanHash string, 
 	return err
 }
 
+func (s DesktopSessions) CreateConfirmed(ctx context.Context, tokenHash, subject string, now, deadline time.Time) error {
+	if _, err := s.DB.ExecContext(ctx, "DELETE FROM desktop_sessions WHERE expires_at <= ?", now.Unix()); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, "INSERT INTO desktop_sessions(token_hash,owner_subject,expires_at) VALUES (?,?,?)",
+		tokenHash, subject, deadline.Unix())
+	return err
+}
+
 func (s DesktopSessions) Confirm(ctx context.Context, scanHash, subject string, now, deadline time.Time) (bool, error) {
 	result, err := s.DB.ExecContext(ctx, `UPDATE desktop_sessions SET owner_subject = ?, scan_hash = NULL, expires_at = ?
         WHERE scan_hash = ? AND expires_at > ?`, subject, deadline.Unix(), scanHash, now.Unix())

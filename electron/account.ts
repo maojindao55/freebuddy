@@ -3,9 +3,10 @@ import type { SafeStoragePort } from "./remote/credentials.js";
 
 export const ACCOUNT_SESSION_KEY = "account.session.v1";
 export const ACCOUNT_DEV_SESSION_KEY = "account.dev.session.v1";
+export const ACCOUNT_HOST_SIGNIN_OPTOUT_KEY = "account.hostSignInOptOut.v1";
 
 export function isPrivateAccountSettingKey(key: string): boolean {
-  return key === ACCOUNT_SESSION_KEY || key === ACCOUNT_DEV_SESSION_KEY;
+  return key === ACCOUNT_SESSION_KEY || key === ACCOUNT_DEV_SESSION_KEY || key === ACCOUNT_HOST_SIGNIN_OPTOUT_KEY;
 }
 
 export type DevAccountPersonaId = "admin" | "member";
@@ -74,11 +75,19 @@ const UID = /^[A-F0-9]{12}$/;
 const MAX_IMAGE_CACHE_ENTRIES = 64;
 const MAX_IMAGE_CACHE_BYTES = 16 * 1024 * 1024;
 const MAX_IMAGE_RESPONSE_BYTES = 1024 * 1024;
+const HOST_AUTO_SIGNIN_COOLDOWN_MS = 30_000;
 
 interface CachedImage {
   etag: string;
   dataUrl: string;
   bytes: number;
+}
+
+export interface HostAccountBridge {
+  pairedHostId(): string | null;
+  signHostSessionRequest(): unknown | null;
+  readOptOutHostId(): string | null;
+  writeOptOutHostId(hostId: string): void;
 }
 
 interface AccountPorts {
@@ -87,6 +96,7 @@ interface AccountPorts {
   write(value: string): void;
   fetch: typeof fetch;
   dev?: DevAccountConfiguration;
+  hostBridge?: HostAccountBridge;
 }
 
 interface Account {
@@ -116,6 +126,8 @@ export class DesktopAccount {
   private readonly dev?: DevAccountConfiguration;
   private pending?: PendingLogin;
   private generation = 0;
+  private hostSessionInFlight?: Promise<Account | null>;
+  private hostAutoCooldown?: { hostId: string; until: number };
   private readonly imageCache = new Map<string, CachedImage>();
   private imageCacheBytes = 0;
 
@@ -258,14 +270,149 @@ export class DesktopAccount {
     }
   }
 
+  private async exchangeHostSession(force: boolean): Promise<Account | null> {
+    const bridge = this.ports.hostBridge;
+    if (this.dev || !bridge) {
+      if (force) throw new Error("Sign-in unavailable");
+      return null;
+    }
+    const hostId = bridge.pairedHostId();
+    if (!hostId) {
+      if (force) throw new Error("Sign-in unavailable");
+      return null;
+    }
+    if (!force) {
+      if (this.pending) return null;
+      if (bridge.readOptOutHostId() === hostId) return null;
+      if (this.hostAutoCooldown?.hostId === hostId && this.hostAutoCooldown.until > Date.now()) {
+        return null;
+      }
+      if (this.hostSessionInFlight) return this.hostSessionInFlight;
+    } else {
+      this.hostAutoCooldown = undefined;
+      bridge.writeOptOutHostId("");
+    }
+    const run = (async (): Promise<Account | null> => {
+      const generation = this.generation;
+      if (!this.ports.storage.isEncryptionAvailable()) {
+        if (force) throw new Error("OS credential encryption is unavailable");
+        return null;
+      }
+      let signed: unknown = null;
+      try {
+        signed = bridge.signHostSessionRequest();
+      } catch {
+        this.hostAutoCooldown = { hostId, until: Date.now() + HOST_AUTO_SIGNIN_COOLDOWN_MS };
+        if (force) throw new Error("Sign-in unavailable");
+        return null;
+      }
+      if (!signed) {
+        this.hostAutoCooldown = { hostId, until: Date.now() + HOST_AUTO_SIGNIN_COOLDOWN_MS };
+        if (force) throw new Error("Sign-in unavailable");
+        return null;
+      }
+      let response: Response;
+      try {
+        response = await this.ports.fetch(this.origin + "/v1/account/host-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          redirect: "error",
+          signal: AbortSignal.timeout(8000),
+          body: JSON.stringify(signed)
+        });
+      } catch {
+        this.hostAutoCooldown = { hostId, until: Date.now() + HOST_AUTO_SIGNIN_COOLDOWN_MS };
+        if (force) throw new Error("Sign-in unavailable");
+        return null;
+      }
+      if (generation !== this.generation) {
+        if (response.status === 200) {
+          const late = await response.json().catch(() => null);
+          const lateToken = late && typeof late === "object" ? (late as Record<string, unknown>).token : undefined;
+          if (typeof lateToken === "string" && TOKEN.test(lateToken)) {
+            void this.revoke(lateToken);
+          }
+        }
+        return null;
+      }
+      if (response.status !== 200) {
+        this.hostAutoCooldown = { hostId, until: Date.now() + HOST_AUTO_SIGNIN_COOLDOWN_MS };
+        if (force) {
+          throw new Error(response.status === 404 ? "Host sign-in unsupported" : "Sign-in unavailable");
+        }
+        return null;
+      }
+      const payload = await response.json().catch(() => null);
+      const record = payload && typeof payload === "object" ? payload as Record<string, unknown> : null;
+      const token = record?.token;
+      if (typeof token !== "string" || !TOKEN.test(token)) {
+        this.hostAutoCooldown = { hostId, until: Date.now() + HOST_AUTO_SIGNIN_COOLDOWN_MS };
+        if (force) throw new Error("Invalid sign-in response");
+        return null;
+      }
+      let account: Account;
+      try {
+        account = parseAccount({ uid: record?.uid, profile: record?.profile });
+      } catch {
+        void this.revoke(token);
+        this.hostAutoCooldown = { hostId, until: Date.now() + HOST_AUTO_SIGNIN_COOLDOWN_MS };
+        if (force) throw new Error("Invalid account response");
+        return null;
+      }
+      if (generation !== this.generation) {
+        void this.revoke(token);
+        return null;
+      }
+      if (!this.ports.storage.isEncryptionAvailable()) {
+        void this.revoke(token);
+        if (force) throw new Error("OS credential encryption is unavailable");
+        return null;
+      }
+      const encrypted = this.ports.storage.encryptString(token);
+      this.ports.write(encrypted.toString("base64"));
+      bridge.writeOptOutHostId("");
+      this.hostAutoCooldown = undefined;
+      this.generation++;
+      this.clearImageCache();
+      return account;
+    })();
+    this.hostSessionInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.hostSessionInFlight === run) {
+        this.hostSessionInFlight = undefined;
+      }
+    }
+  }
+
+  async signInFromPairedHost(): Promise<Account> {
+    this.cancel();
+    if (this.ports.read()) {
+      const existing = await this.current();
+      if (existing) return existing;
+    }
+    const account = await this.exchangeHostSession(true);
+    if (!account) throw new Error("Sign-in unavailable");
+    return account;
+  }
+
   async current(): Promise<Account | null> {
     const token = this.readToken();
-    if (!token) return null;
+    if (!token) {
+      if (!this.pending && !this.dev && this.ports.hostBridge) {
+        return this.exchangeHostSession(false);
+      }
+      return null;
+    }
     const generation = this.generation;
     const response = await this.request("me", token);
     if (generation !== this.generation) return null;
     if (response.status === 401) {
       this.ports.write("");
+      if (!this.pending && !this.dev && this.ports.hostBridge) {
+        return this.exchangeHostSession(false);
+      }
       return null;
     }
     if (response.status !== 200) throw new Error("Account unavailable");
@@ -340,6 +487,8 @@ export class DesktopAccount {
     if (!this.ports.storage.isEncryptionAvailable()) throw new Error("OS credential encryption is unavailable");
     const encrypted = this.ports.storage.encryptString(pending.token);
     this.ports.write(encrypted.toString("base64"));
+    this.ports.hostBridge?.writeOptOutHostId("");
+    this.hostAutoCooldown = undefined;
     this.pending = undefined;
     this.generation++;
     this.clearImageCache();
@@ -364,6 +513,10 @@ export class DesktopAccount {
 
   async logout() {
     this.cancel();
+    if (!this.dev && this.ports.hostBridge) {
+      const pairedHostId = this.ports.hostBridge.pairedHostId();
+      if (pairedHostId) this.ports.hostBridge.writeOptOutHostId(pairedHostId);
+    }
     let token: string | null = null;
     try {
       token = this.readToken();

@@ -94,13 +94,16 @@ import {
   startReadOnlyRemoteDevelopment,
   shouldMergeLoginShellVariable
 } from "./remote/localDevelopment.js";
+import { isOfficialCloudRelayEndpoint } from "@freebuddy/protocol/remote";
 import {
   ACCOUNT_DEV_SESSION_KEY,
+  ACCOUNT_HOST_SIGNIN_OPTOUT_KEY,
   ACCOUNT_SESSION_KEY,
   captureDevAccountConfiguration,
   DesktopAccount,
   type DevAccountConfiguration
 } from "./account.js";
+import { SettingsCredentialStore, signHostAccountSessionRequest } from "./remote/credentials.js";
 import { CloudRemoteControl, type CloudRemoteStatus } from "./remote/cloudControl.js";
 import { createMainProcessScheduledSendFallbackDispatcher } from "./remote/scheduledSendService.js";
 import { remoteTurnCoordinator } from "./remote/turnCoordinator.js";
@@ -1892,12 +1895,38 @@ function registerCloudRemoteIpc(): void {
     }
   };
   const accountSessionKey = devAccountConfiguration ? ACCOUNT_DEV_SESSION_KEY : ACCOUNT_SESSION_KEY;
+  const hostCredentialStore = new SettingsCredentialStore();
   const account = new DesktopAccount({
     storage: safeStorage,
     read: () => getSetting(accountSessionKey),
     write: value => setSetting(accountSessionKey, value),
     fetch,
-    ...(devAccountConfiguration ? { dev: devAccountConfiguration } : {})
+    ...(devAccountConfiguration
+      ? { dev: devAccountConfiguration }
+      : {
+          hostBridge: {
+            pairedHostId: () => {
+              if (appShutdownStarted || !isCloudRemoteSettingsAvailable(devDesktopRemoteEnabled)) return null;
+              const status = cloudRemoteControl.status();
+              if (
+                !status.hostId ||
+                !isOfficialCloudRelayEndpoint(status.endpoint) ||
+                ["unpaired", "pairing", "revoked", "auth_failed", "protocol_incompatible"].includes(status.state)
+              ) {
+                return null;
+              }
+              return status.state === "online" || Boolean(status.ownerUid) || Boolean(status.ownerProfile)
+                ? status.hostId
+                : null;
+            },
+            signHostSessionRequest: () => {
+              const record = hostCredentialStore.load();
+              return record ? signHostAccountSessionRequest(safeStorage, record) : null;
+            },
+            readOptOutHostId: () => getSetting(ACCOUNT_HOST_SIGNIN_OPTOUT_KEY) || null,
+            writeOptOutHostId: hostId => setSetting(ACCOUNT_HOST_SIGNIN_OPTOUT_KEY, hostId)
+          }
+        })
   });
   registerHandler("account:im", (event, action: unknown, payload: unknown) => {
     requireDesktopWindow(event);
@@ -1910,7 +1939,7 @@ function registerCloudRemoteIpc(): void {
     if (app.isPackaged || !devAccountConfiguration) throw new Error("Local dev sign-in is unavailable");
     return account.devConfirm(persona);
   });
-  for (const action of ["current", "start", "poll", "cancel", "logout"] as const) {
+  for (const action of ["current", "start", "poll", "cancel", "logout", "signInFromPairedHost"] as const) {
     registerHandler(`account:${action}`, event => {
       requireDesktopWindow(event);
       if (appShutdownStarted) throw new Error("Account unavailable during shutdown");

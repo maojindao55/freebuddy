@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, ChevronRight, ChevronsUpDown, Copy, Dog, LogOut, QrCode, Settings, Smartphone, UserRound } from "lucide-react";
+import { isOfficialCloudRelayEndpoint } from "@freebuddy/protocol/remote";
 import { pairedIdentity, useAccountStore } from "@/store/accountStore";
 import { useConversationStore } from "@/store/conversationStore";
 import { useSettingsStore } from "@/store/settingsStore";
@@ -20,9 +21,17 @@ export function SidebarUserMenu({
   const canTogglePet = Boolean(window.freebuddy?.butlerBuddy?.updatePreferences);
   const canUseAccount = me?.isOwner !== false && Boolean(window.freebuddy?.account);
   const canUsePhone = me?.isOwner !== false && Boolean(window.freebuddy?.cloudRemote);
-  const { session, phone, unavailable, refresh, setPhone, logout } = useAccountStore();
+  const { session, phone, unavailable, refresh, setPhone, signInFromPairedHost, logout } = useAccountStore();
   const paired = canUsePhone ? pairedIdentity(phone) : null;
   const account = canUseAccount ? session : null;
+  const canPairedSignIn = Boolean(
+    canUseAccount &&
+    !account &&
+    paired &&
+    phone?.endpoint &&
+    isOfficialCloudRelayEndpoint(phone.endpoint) &&
+    window.freebuddy?.account?.signInFromPairedHost
+  );
   const identity = account ?? paired;
   const username = identity
     ? identity.profile?.nickname?.trim() || t("account.wechatUser")
@@ -30,6 +39,7 @@ export function SidebarUserMenu({
   const uid = identity?.uid;
   const [open, setOpen] = useState(false);
   const [login, setLogin] = useState(false);
+  const [pairedSigningIn, setPairedSigningIn] = useState(false);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState("");
   const ref = useRef<HTMLDivElement>(null);
@@ -136,9 +146,30 @@ export function SidebarUserMenu({
                   ? t("remote.cloudOwnerAvatarPending") : t("account.editHint")}</p>
               )}
               {canUseAccount && !account && !unavailable && (
-                <button type="button" className="sidebar-user-item account-sign-in" onClick={() => setLogin(true)}>
-                  <QrCode size={16} />{t("account.wechatLogin")}<ChevronRight size={14} />
-                </button>
+                <>
+                  {canPairedSignIn && (
+                    <button
+                      type="button"
+                      className="sidebar-user-item account-sign-in"
+                      disabled={pairedSigningIn}
+                      onClick={async () => {
+                        setPairedSigningIn(true);
+                        setNotice("");
+                        try {
+                          const ok = await signInFromPairedHost();
+                          if (!ok) setNotice(t("account.pairedLoginFailed"));
+                        } finally {
+                          setPairedSigningIn(false);
+                        }
+                      }}
+                    >
+                      <Smartphone size={16} />{t("account.pairedLogin")}<ChevronRight size={14} />
+                    </button>
+                  )}
+                  <button type="button" className="sidebar-user-item account-sign-in" onClick={() => setLogin(true)}>
+                    <QrCode size={16} />{t("account.wechatLogin")}<ChevronRight size={14} />
+                  </button>
+                </>
               )}
               {(notice || unavailable) && (
                 <p className="account-note" role="status">{notice || t("account.unavailable")}</p>

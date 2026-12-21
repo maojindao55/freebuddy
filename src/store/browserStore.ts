@@ -32,6 +32,7 @@ interface BrowserState {
   byConv: Record<string, BrowserSession>;
   ensureFor(convId: string, cwd: string | undefined): Promise<void>;
   newTab(convId: string, target?: string, activate?: boolean): string;
+  openFile(convId: string, target: string): void;
   selectTab(convId: string, tabId: string): void;
   closeTab(convId: string, tabId: string): void;
   removeSession(convId: string): void;
@@ -168,15 +169,22 @@ function joinWorkspacePath(cwd: string, rel: string): string {
   return `${root}/${cleaned}`;
 }
 
+function localFilePath(target: string, cwd = ""): string {
+  const trimmed = target.trim();
+  if (/^file:\/\//i.test(trimmed)) return pathFromFileUrl(trimmed) ?? "";
+  if (/^freebuddy-file:\/\//i.test(trimmed)) return pathFromFreebuddyFileUrl(trimmed) ?? "";
+  if (/^[a-z][\w+.-]*:\/\//i.test(trimmed)) return "";
+  const normalized = stripLocalPathAnchor(trimmed).replace(/\\/g, "/");
+  return isAbsoluteLocalPath(normalized) ? normalized : joinWorkspacePath(cwd, normalized);
+}
+
+function fileTabKey(path: string): string {
+  return /^[A-Za-z]:\//.test(path) ? path.toLowerCase() : path;
+}
+
 /** Split an absolute file path into parent directory + basename for browser reads. */
 export function splitAbsoluteLocalFile(target: string): { root: string; rel: string } | null {
-  const trimmed = target.trim();
-  const resolved = /^file:\/\//i.test(trimmed)
-    ? pathFromFileUrl(trimmed) ?? ""
-    : /^freebuddy-file:\/\//i.test(trimmed)
-      ? pathFromFreebuddyFileUrl(trimmed) ?? ""
-      : trimmed;
-  const normalized = stripLocalPathAnchor(resolved).replace(/\\/g, "/");
+  const normalized = localFilePath(target);
   if (!isAbsoluteLocalPath(normalized)) return null;
   const lastSlash = normalized.lastIndexOf("/");
   if (lastSlash < 0) return null;
@@ -447,6 +455,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     set(state => ({ byConv: { ...state.byConv, [convId]: session } }));
   }
 
+  function navigationSession(convId: string) {
+    if (!get().byConv[convId]) commit(convId, restoreSession(convId, ""), false);
+    return get().byConv[convId];
+  }
+
   function update(convId: string, tab: BrowserEntry, persist = true) {
     const session = get().byConv[convId];
     if (!session) return;
@@ -491,6 +504,20 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       return tab.tabId;
     },
 
+    openFile(convId, target) {
+      const session = navigationSession(convId);
+      const path = localFilePath(target, session.cwd);
+      if (!path) return;
+      const active = browserTab(session);
+      const key = fileTabKey(path);
+      const matches = (tab: BrowserEntry) => fileTabKey(localFilePath(tab.manualEntry ?? "", session.cwd)) === key;
+      if (active && matches(active)) return;
+      const existing = session.tabs.find(matches);
+      if (existing) get().selectTab(convId, existing.tabId);
+      else if (active && !active.manualEntry) get().navigate(convId, path, active.tabId);
+      else get().newTab(convId, path);
+    },
+
     selectTab(convId, tabId) {
       const session = get().byConv[convId];
       if (!browserTab(session, tabId) || session.activeTabId === tabId) return;
@@ -521,8 +548,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
     navigate(convId, target, tabId) {
       const normalized = normalizeBrowserTarget(target);
       if (!normalized) return;
-      if (!get().byConv[convId]) commit(convId, restoreSession(convId, ""), false);
-      const session = get().byConv[convId];
+      const session = navigationSession(convId);
       const tab = browserTab(session, tabId);
       if (!tab) return;
       cancelReload(tab);

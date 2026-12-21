@@ -141,8 +141,8 @@ export function resolveLocalBrowserTarget(raw: string, cwd = ""): string {
 }
 
 export function openTargetInBuiltinBrowser(target: string, cwd = ""): boolean {
-  const resolved = resolveLocalBrowserTarget(target, cwd) || target.trim();
-  if (!resolved) return false;
+  const file = resolveLocalBrowserTarget(target, cwd);
+  if (!file && !target.trim()) return false;
   const convState = useConversationStore.getState();
   const activeId = convState.activeId;
   if (!activeId) return false;
@@ -152,7 +152,9 @@ export function openTargetInBuiltinBrowser(target: string, cwd = ""): boolean {
     .getState()
     .ensureFor(activeId, effectiveCwd)
     .then(() => {
-      useBrowserStore.getState().navigate(activeId, resolved);
+      const browser = useBrowserStore.getState();
+      if (file) browser.openFile(activeId, file);
+      else browser.navigate(activeId, target);
       const layout = useDetailLayoutStore.getState();
       layout.setActiveTab("preview");
       layout.setDetailCollapsed(false);

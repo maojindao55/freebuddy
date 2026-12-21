@@ -7,7 +7,13 @@
  * binding is regenerated and this file keeps the checks that guard the contract.
  */
 
-import { FORBIDDEN_REMOTE_METHODS, REMOTE_PROTOCOL_VERSION, isForbiddenMethod } from "./remote.generated";
+import {
+  FORBIDDEN_REMOTE_METHODS,
+  REMOTE_PROTOCOL_VERSION,
+  isForbiddenMethod,
+  isRemoteId,
+  isRemoteMethod
+} from "./remote.generated";
 
 export * from "./remote.generated";
 
@@ -23,6 +29,9 @@ export function assertProtocolBinding(): void {
     throw new Error(
       `protocol binding is v${REMOTE_PROTOCOL_VERSION}, expected v${EXPECTED_REMOTE_PROTOCOL_VERSION}; run npm run sync:protocol`
     );
+  }
+  if (typeof isRemoteId !== "function" || !isRemoteMethod("scheduledSend.list")) {
+    throw new Error("protocol binding is stale (missing expected exports or methods); run npm run sync:protocol");
   }
   for (const method of FORBIDDEN_REMOTE_METHODS) {
     if (!isForbiddenMethod(method)) {

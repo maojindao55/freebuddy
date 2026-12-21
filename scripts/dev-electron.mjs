@@ -229,6 +229,12 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 try {
   const buildPackages = run("npm", ["run", "build:packages"]);
   await waitForExit(buildPackages, "build:packages");
+  if (miniProgramEnabled) {
+    const syncMiniProtocol = run(process.execPath, [
+      path.join(rootDir, "apps", "wechat-miniprogram", "scripts", "sync-protocol.mjs")
+    ]);
+    await waitForExit(syncMiniProtocol, "sync miniprogram protocol");
+  }
   const buildElectron = run("npm", ["run", "build:electron"]);
   const vite = run(process.execPath, [path.join(rootDir, "node_modules/vite/bin/vite.js"), "--host", "127.0.0.1", "--port", "5173", "--strictPort"]);
 

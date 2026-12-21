@@ -2,6 +2,22 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.19] - 2026-12-21
+
+### 新功能
+
+- upgrade developer moments, inline live building tab and notification badges
+- support single-conversation scheduled send
+- add a paginated activity board and compact lobby summary
+- add opt-in developer activity to the lobby and member cards
+- unify FreeBuddy accounts and add community messaging with AI conversation forks
+
+### 问题修复
+
+- unify general, remote, and about tab layouts
+- allow leading dash/underscore RemoteIds and generate alphanumeric desktop IDs
+- offer the demo first and confirm before signing in to connect
+
 ## [0.11.18] - 2026-12-20
 
 ### 其他更新

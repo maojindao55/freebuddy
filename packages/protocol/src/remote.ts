@@ -88,6 +88,7 @@ export const READ_REMOTE_METHODS = [
   "butler.dispatch.list",
   "butler.worktree.inspect",
   "butler.memory.list",
+  "scheduledSend.list",
   "attachment.transfer"
 ] as const;
 
@@ -119,7 +120,10 @@ export const WRITE_REMOTE_METHODS = [
   "butler.worktree.cleanup",
   "butler.memory.upsert",
   "butler.memory.delete",
-  "butler.settings.set"
+  "butler.settings.set",
+  "scheduledSend.set",
+  "scheduledSend.cancel",
+  "scheduledSend.sendNow"
 ] as const;
 
 export const REMOTE_METHODS = [...READ_REMOTE_METHODS, ...WRITE_REMOTE_METHODS] as const;
@@ -151,7 +155,8 @@ export const REMOTE_EVENT_NAMES = [
   "terminal.opened",
   "terminal.output",
   "terminal.closed",
-  "butler.updated"
+  "butler.updated",
+  "scheduledSend.updated"
 ] as const;
 
 export type RemoteEventName = (typeof REMOTE_EVENT_NAMES)[number];
@@ -471,6 +476,28 @@ export interface RemoteButlerUpdatedEvent {
   updatedAt: RemoteTimestamp;
 }
 
+export type RemoteScheduledSendStatus = "pending" | "waiting" | "sending" | "failed" | "missed";
+export type RemoteScheduledSendTriggerKind = "schedule" | "delay" | "quota_reset";
+
+export interface RemoteScheduledSendItem {
+  taskId: RemoteId;
+  conversationId: RemoteId;
+  content: string;
+  attachments?: MessageAttachment[];
+  triggerKind: RemoteScheduledSendTriggerKind;
+  fireAt: RemoteTimestamp;
+  status: RemoteScheduledSendStatus;
+  error?: string;
+  createdAt: RemoteTimestamp;
+  updatedAt: RemoteTimestamp;
+}
+
+export interface RemoteScheduledSendUpdatedEvent {
+  conversationId: RemoteId;
+  item?: RemoteScheduledSendItem;
+  updatedAt: RemoteTimestamp;
+}
+
 export interface AgentPresentation {
   agentId?: RemoteId;
   name: string;
@@ -694,6 +721,7 @@ export interface RemoteMethodParamsMap {
   "butler.dispatch.list": { status?: RemoteButlerDispatchStatusFilter; limit?: number };
   "butler.worktree.inspect": { dispatchId: RemoteId };
   "butler.memory.list": { category?: RemoteButlerMemoryCategory; limit?: number };
+  "scheduledSend.list": { conversationId?: RemoteId };
   "attachment.transfer": AttachmentTransferParams;
   "conversation.create": { projectId: RemoteId; title?: string; agentId?: RemoteId };
   "conversation.setModel": { conversationId: RemoteId; modelId: RemoteId };
@@ -740,6 +768,22 @@ export interface RemoteMethodParamsMap {
     quietHoursStart?: string;
     quietHoursEnd?: string;
   };
+  "scheduledSend.set": {
+    conversationId: RemoteId;
+    content: string;
+    attachmentIds?: RemoteId[];
+    triggerKind: RemoteScheduledSendTriggerKind;
+    fireAt?: RemoteTimestamp;
+    delayMs?: number;
+  };
+  "scheduledSend.cancel": {
+    conversationId: RemoteId;
+    taskId?: RemoteId;
+  };
+  "scheduledSend.sendNow": {
+    conversationId: RemoteId;
+    taskId?: RemoteId;
+  };
 }
 
 export interface RemoteMethodResultMap {
@@ -766,6 +810,7 @@ export interface RemoteMethodResultMap {
   "butler.dispatch.list": { items: RemoteButlerDispatchedTask[] };
   "butler.worktree.inspect": RemoteButlerWorktreeInspectResult;
   "butler.memory.list": { items: RemoteButlerMemoryItem[] };
+  "scheduledSend.list": { items: RemoteScheduledSendItem[]; serverTime: RemoteTimestamp };
   "attachment.transfer": AttachmentTransferResult;
   "conversation.create": {
     conversationId: RemoteId;
@@ -849,6 +894,9 @@ export interface RemoteMethodResultMap {
   "butler.memory.upsert": { item: RemoteButlerMemoryItem };
   "butler.memory.delete": { id: RemoteId; deleted: boolean };
   "butler.settings.set": { settings: RemoteButlerProactiveSettings };
+  "scheduledSend.set": { item: RemoteScheduledSendItem; serverTime: RemoteTimestamp };
+  "scheduledSend.cancel": { conversationId: RemoteId; cancelled: boolean; taskId?: RemoteId };
+  "scheduledSend.sendNow": { item: RemoteScheduledSendItem | null; triggered: boolean };
 }
 
 export interface RemoteMethodSpec<M extends RemoteMethod = RemoteMethod> {
@@ -885,6 +933,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "butler.dispatch.list": [],
   "butler.worktree.inspect": [],
   "butler.memory.list": [],
+  "scheduledSend.list": [],
   "attachment.transfer": [],
   "conversation.create": ["conversation.created"],
   "conversation.setModel": ["conversation.updated"],
@@ -919,7 +968,10 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "butler.worktree.cleanup": ["butler.updated"],
   "butler.memory.upsert": ["butler.updated"],
   "butler.memory.delete": ["butler.updated"],
-  "butler.settings.set": ["butler.updated"]
+  "butler.settings.set": ["butler.updated"],
+  "scheduledSend.set": ["scheduledSend.updated"],
+  "scheduledSend.cancel": ["scheduledSend.updated"],
+  "scheduledSend.sendNow": ["scheduledSend.updated"]
 };
 
 export const REMOTE_METHOD_SPECS: { [K in RemoteMethod]: RemoteMethodSpec<K> } =
@@ -1067,6 +1119,7 @@ export type RemoteEventDataMap = {
   };
   "terminal.closed": { terminalId: RemoteId };
   "butler.updated": RemoteButlerUpdatedEvent;
+  "scheduledSend.updated": RemoteScheduledSendUpdatedEvent;
 };
 
 export interface EventFrame<N extends RemoteEventName = RemoteEventName> extends EnvelopeBase {
@@ -1129,7 +1182,7 @@ export interface ParseFailure {
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: ParseFailure };
 
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REMOTE_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}$/;
 const TIMESTAMP_RE =
   /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/;
 const IDEMPOTENCY_RE = /^[A-Za-z0-9_-]{22,128}$/;
@@ -1151,8 +1204,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isRemoteId(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 128 && ID_RE.test(value);
+export function isRemoteId(value: unknown): value is RemoteId {
+  return typeof value === "string" && value.length <= 128 && REMOTE_ID_RE.test(value);
 }
 
 function isTimestamp(value: unknown): value is string {
@@ -1635,9 +1688,9 @@ const OPAQUE_TOKEN_RE = /^[A-Za-z0-9._~-]{32,512}$/;
 const DISPLAY_NAME_RE = /^.{1,120}$/;
 const OFFICIAL_RELAY_WS_RE = /^wss:\/\/fb\.okrd\.cn(?::443)?\/v1\/ws\/host$/;
 const PAIRING_QR_RE =
-  /^freebuddy-remote:\/\/pair\/v1\?pairingId=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
+  /^freebuddy-remote:\/\/pair\/v1\?pairingId=([A-Za-z0-9_-][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
 const WECHAT_PAIRING_QR_RE =
-  /^https:\/\/fb\.okrd\.cn\/pair\/v1\?pairingId=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
+  /^https:\/\/fb\.okrd\.cn\/pair\/v1\?pairingId=([A-Za-z0-9_-][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
 const PROFILE_AVATAR_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const REQUEST_NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;

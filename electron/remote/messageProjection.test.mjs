@@ -244,24 +244,36 @@ test("message.list carries the current Agent and honors the historical author's 
   assert.equal(snapshots.messagePage("conv_projection").messageAgents.m_cursor.iconKey, undefined);
 }));
 
-test("message.list omits invalid legacy task IDs without dropping message content", () => withStore(() => {
+test("message.list preserves leading dash/underscore task IDs and omits invalid task IDs without dropping content", () => withStore(() => {
   const content = JSON.stringify([{ kind: "text", role: "assistant", content: "legacy message content" }]);
-  const fixtures = [
+  const validLegacyFixtures = [
     ["r_message_old_dash", "-legacy-run"],
-    ["r_message_old_underscore", "_legacy-run"],
+    ["r_message_old_underscore", "_legacy-run"]
+  ];
+  const invalidFixtures = [
+    ["r_message_leading_dot", ".legacy-run"],
     ["r_message_too_long", `r${"x".repeat(128)}`],
     ["r_message_bad_format", "legacy run id"]
   ];
-  for (const [messageId, taskId] of fixtures) addTaskMessage(messageId, taskId, content);
+  for (const [messageId, taskId] of [...validLegacyFixtures, ...invalidFixtures]) {
+    addTaskMessage(messageId, taskId, content);
+  }
   addMessage("r_message_without_task", "assistant", content);
 
   const summaries = new SnapshotService(status, () => 0).messages("conv_projection");
-  assert.equal(summaries.length, fixtures.length + 1);
+  assert.equal(summaries.length, validLegacyFixtures.length + invalidFixtures.length + 1);
+  const byId = new Map(summaries.map(summary => [summary.messageId, summary]));
   for (const summary of summaries) {
     assert.equal(validateMessageSummary(summary), true, JSON.stringify(validateMessageSummary.errors));
     assert.equal(summary.content, "legacy message content");
-    assert.equal(Object.hasOwn(summary, "runId"), false);
   }
+  for (const [messageId, taskId] of validLegacyFixtures) {
+    assert.equal(byId.get(messageId)?.runId, taskId);
+  }
+  for (const [messageId] of invalidFixtures) {
+    assert.equal(Object.hasOwn(byId.get(messageId), "runId"), false);
+  }
+  assert.equal(Object.hasOwn(byId.get("r_message_without_task"), "runId"), false);
 }));
 
 test("SnapshotService resolves cwd-matched projectId, respects projectDetached, and AdminDispatcher pages older project conversations", async () => {
@@ -514,7 +526,7 @@ test("conversation.markRead clears desktop presence, notifies desktop listeners,
   }
 });
 
-test("SnapshotService enforces UTF-8 byte limits and excludes legacy leading-underscore/dash IDs from snapshots and events", () => withStore(({ owner }) => {
+test("SnapshotService enforces UTF-8 byte limits, projects leading-dash/underscore IDs, and excludes invalid leading-dot/whitespace IDs", () => withStore(({ owner }) => {
   const longProject = createProject({
     name: "超长中文项目名称".repeat(30),
     folders: [process.cwd()],
@@ -547,6 +559,24 @@ test("SnapshotService enforces UTF-8 byte limits and excludes legacy leading-und
     projectId: longProject.id,
     ownerId: owner.id
   });
+  createConversation({
+    id: ".dot_conv",
+    title: "Invalid dot conversation",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    projectId: longProject.id,
+    ownerId: owner.id
+  });
+  createConversation({
+    id: "bad id conv",
+    title: "Invalid whitespace conversation",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    projectId: longProject.id,
+    ownerId: owner.id
+  });
   insertTask({
     sessionId: "task_long_utf8_title",
     conversationId: longConv.id,
@@ -562,6 +592,13 @@ test("SnapshotService enforces UTF-8 byte limits and excludes legacy leading-und
     adapter: "codex-acp",
     prompt: "Legacy dash task"
   }, "");
+  insertTask({
+    sessionId: "..traversal_task",
+    agentId: "agent_projection",
+    agentName: "Agent",
+    adapter: "codex-acp",
+    prompt: "Invalid traversal task"
+  }, "");
 
   const snapshots = new SnapshotService(status, () => 0);
   const snap = snapshots.snapshot();
@@ -573,14 +610,24 @@ test("SnapshotService enforces UTF-8 byte limits and excludes legacy leading-und
   const projectedConv = snap.conversations.find(item => item.conversationId === longConv.id);
   assert.ok(projectedConv);
   assert.ok(Buffer.byteLength(projectedConv.title, "utf8") <= 200);
-  assert.equal(snap.conversations.some(item => item.conversationId.startsWith("-") || item.conversationId.startsWith("_")), false);
+  assert.equal(snap.conversations.some(item => item.conversationId === "-legacy_dash_conv"), true);
+  assert.equal(snap.conversations.some(item => item.conversationId === "_legacy_underscore_conv"), true);
+  assert.equal(snap.conversations.some(item => item.conversationId === ".dot_conv"), false);
+  assert.equal(snap.conversations.some(item => item.conversationId === "bad id conv"), false);
+
+  const convPage = snapshots.conversationPage(longProject.id);
+  assert.equal(convPage.items.some(item => item.conversationId === "-legacy_dash_conv"), true);
+  assert.equal(convPage.items.some(item => item.conversationId === "_legacy_underscore_conv"), true);
+  assert.equal(convPage.items.some(item => item.conversationId === ".dot_conv"), false);
+  assert.equal(convPage.items.some(item => item.conversationId === "bad id conv"), false);
 
   const projectedTask = snap.activeTasks.find(item => item.taskId === "task_long_utf8_title");
   assert.ok(projectedTask);
   assert.ok(Buffer.byteLength(projectedTask.title, "utf8") <= 200);
-  assert.equal(snap.activeTasks.some(item => item.taskId.startsWith("-") || item.taskId.startsWith("_")), false);
+  assert.equal(snap.activeTasks.some(item => item.taskId === "-legacy_dash_task"), true);
+  assert.equal(snap.activeTasks.some(item => item.taskId === "..traversal_task"), false);
 
-  // Legacy leading-underscore message ID stays readable in message.list, but must not emit invalid message.updated events.
+  // Leading-underscore message ID is readable in message.list and emits message.updated.
   appendMessage({
     id: "_legacy_underscore_msg",
     conversationId: longConv.id,
@@ -599,7 +646,17 @@ test("SnapshotService enforces UTF-8 byte limits and excludes legacy leading-und
     broadcastEvent("messages://changed", { conversationId: longConv.id });
     broadcastEvent("conversations://changed", { conversationId: "-legacy_dash_conv" });
     broadcastEvent("tasks://changed", { taskId: "-legacy_dash_task" });
-    assert.equal(sent.length, 0);
+    broadcastEvent("conversations://changed", { conversationId: ".dot_conv" });
+    broadcastEvent("conversations://changed", { conversationId: "bad id conv" });
+    broadcastEvent("tasks://changed", { taskId: "..traversal_task" });
+    assert.deepEqual(
+      sent.map(frame => [frame.payload?.name, frame.payload?.data?.conversationId ?? frame.payload?.data?.taskId]),
+      [
+        ["message.updated", longConv.id],
+        ["conversation.updated", "-legacy_dash_conv"],
+        ["task.updated", "-legacy_dash_task"]
+      ]
+    );
   } finally {
     detach();
   }

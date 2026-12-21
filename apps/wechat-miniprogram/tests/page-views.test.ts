@@ -993,4 +993,61 @@ describe("routes", () => {
   test("the read-only notice is not empty", () => {
     assert.ok(READ_ONLY_NOTICE.length > 0);
   });
+
+  test("renders leading-dash conversation in activeRuns, projectGroups, and activeTasks as clickable", () => {
+    const dashConvId = "-Qn4-xb6KuiQ4-_PdGucd";
+    const runId = "DzIZS0HWM33JQixyBH_YH";
+    const taskId = "task_standalone_dash_link";
+    const projectId = "proj_freebuddy";
+    const host = createHostStore();
+    const payload = pickSnapshotPayload(
+      snapshotPayload("host-1", 4, {
+        projects: [{ projectId, name: "freebuddy", updatedAt: ISOTIME }],
+        agents: [{ agentId: "cli-agy-acp", name: "Antigravity", available: true }],
+        conversations: [
+          {
+            conversationId: dashConvId,
+            projectId,
+            title: "FreeBuddy Context Reference Analysis",
+            archived: false,
+            updatedAt: ISOTIME,
+            lastMessageAt: ISOTIME
+          }
+        ],
+        activeRuns: [{ runId, conversationId: dashConvId, agentId: "cli-agy-acp", status: "running", startedAt: ISOTIME }],
+        activeTasks: [{ taskId, title: "Follow-up check", status: "running", conversationId: dashConvId, updatedAt: ISOTIME }]
+      })
+    );
+    assert.ok(payload !== null);
+    host.replaceFromSnapshot(payload, 1_000);
+
+    const conversations = createConversationStore();
+    conversations.replaceFromSnapshot(payload.conversations ?? []);
+
+    const homeView = buildHomeView({
+      connection: connectionState("online"),
+      host: host.getState(),
+      conversations: conversations.getState(),
+      environmentName: "prod",
+      credentialSource: "wechat_code",
+      selectedHostId: "host-1"
+    });
+    assert.equal(homeView.activeRuns.length, 1);
+    assert.equal(homeView.activeRuns[0]?.conversationId, dashConvId);
+    assert.equal(homeView.activeRuns[0]?.route, chatRoute(dashConvId));
+    assert.equal(homeView.activeTasks.length, 1);
+    assert.equal(homeView.activeTasks[0]?.canOpen, true);
+    assert.equal(homeView.activeTasks[0]?.conversationId, dashConvId);
+    assert.equal(homeView.activeTasks[0]?.route, chatRoute(dashConvId));
+
+    const listView = buildConversationListView(
+      conversations.getState(),
+      connectionState("online"),
+      undefined,
+      { projects: host.getState().projects, agents: host.getState().agents }
+    );
+    const freebuddyGroup = listView.projectGroups.find((group) => group.projectId === projectId);
+    assert.ok(freebuddyGroup);
+    assert.equal(freebuddyGroup.visibleItems.some((item) => item.id === dashConvId), true);
+  });
 });

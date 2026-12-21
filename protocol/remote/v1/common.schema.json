@@ -12,7 +12,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}$"
     },
     "Timestamp": {
       "type": "string",
@@ -170,6 +170,7 @@
         "butler.dispatch.list",
         "butler.worktree.inspect",
         "butler.memory.list",
+        "scheduledSend.list",
         "attachment.transfer"
       ]
     },
@@ -203,7 +204,10 @@
         "butler.worktree.cleanup",
         "butler.memory.upsert",
         "butler.memory.delete",
-        "butler.settings.set"
+        "butler.settings.set",
+        "scheduledSend.set",
+        "scheduledSend.cancel",
+        "scheduledSend.sendNow"
       ]
     },
     "MethodName": {
@@ -237,7 +241,8 @@
         "terminal.opened",
         "terminal.output",
         "terminal.closed",
-        "butler.updated"
+        "butler.updated",
+        "scheduledSend.updated"
       ]
     },
     "Role": {

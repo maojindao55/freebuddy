@@ -1,4 +1,5 @@
-import { ipcMain, type IpcMainInvokeEvent } from "electron";
+import type { IpcMainInvokeEvent } from "electron";
+import { electronModule } from "./shared/electronModule.js";
 import { runAsCaller } from "./cli/callerContext.js";
 import { getOwnerUser } from "./cli/users.js";
 
@@ -22,6 +23,8 @@ export function registerHandler(channel: string, handler: InvokeHandler): void {
     if (owner) return runAsCaller(owner, () => handler(event, ...args), true);
     return handler(event, ...args);
   };
+  const ipcMain = electronModule()?.ipcMain;
+  if (!ipcMain) throw new Error("Electron ipcMain is unavailable");
   ipcMain.handle(channel, wrapped);
 }
 

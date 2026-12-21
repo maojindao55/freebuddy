@@ -19,6 +19,7 @@ import { scheduleAgentUsageReconciliation } from "./usageReconciler.js";
 import { linkAgentUsageSessionForTask } from "./usageStore.js";
 import { redactsecrets } from "../shared/logSanitize.js";
 import { formatLocalTimestamp } from "../shared/debugLogCore.js";
+import { stripAgentLanguagePreference } from "./agentLanguage.js";
 import { authenticationTerminalPendingCount, authenticationTerminalPendingSessionIds } from "./authenticationTerminalPending.js";
 export { setAuthenticationTerminalPending } from "./authenticationTerminalPending.js";
 
@@ -226,7 +227,7 @@ export function insertTask(
   toolSessionId?: string
 ) {
   const now = new Date().toISOString();
-  const summary = (args.prompt || "")
+  const summary = stripAgentLanguagePreference(args.prompt || "")
     .replace(/[\r\n]+/g, " ")
     .trim()
     .slice(0, 60);

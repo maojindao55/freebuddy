@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { nanoid } from "nanoid";
+import { createSafeId } from "../shared/safeId.js";
 import { getDb } from "./db.js";
 import {
   createConversation,
@@ -479,7 +479,7 @@ export function importCodexSession(
   const lastIso =
     nonEmptyTurns[nonEmptyTurns.length - 1]?.assistantIso ?? firstIso;
 
-  const conversationId = nanoid();
+  const conversationId = createSafeId();
   let warning: string | undefined;
 
   const result = getDb().transaction(() => {
@@ -501,7 +501,7 @@ export function importCodexSession(
     nonEmptyTurns.forEach((turn, index) => {
       if (turn.userText.trim()) {
         insertMessageRow({
-          id: nanoid(),
+          id: createSafeId(),
           conversationId,
           role: "user",
           status: "sent",
@@ -529,7 +529,7 @@ export function importCodexSession(
       if (items.length === 0) return;
 
       insertMessageRow({
-        id: nanoid(),
+        id: createSafeId(),
         conversationId,
         role: "assistant",
         status: "done",

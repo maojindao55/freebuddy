@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { discardBrowserSession } from "./browserStore";
 import { isConversationReadingVisible } from "./conversationReading";
-import { nanoid } from "nanoid";
+import { createSafeId } from "../../electron/shared/safeId";
 
 import type { CLIMember } from "@/config/aiMembers";
 import { builtinCliMembers } from "@/config/aiMembers";
@@ -1046,7 +1046,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     configOptionOverrides,
     skillIds
   }) {
-    const id = nanoid();
+    const id = createSafeId();
     const resolvedExecutor = resolveMemberExecutor(member);
     const defaultCodexByokModel =
       member.cli.adapter === "codex-acp" && resolvedExecutor?.codexByok?.enabled
@@ -1112,7 +1112,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     }
     transferInFlight = true;
     try {
-      const targetConversationId = nanoid();
+      const targetConversationId = createSafeId();
       const result = await cliClient.transferConversation({
         sourceConversationId,
         targetConversationId,
@@ -1165,7 +1165,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const result = await cliClient.forkConversation({
       sourceConversationId: conversationId,
       throughMessageId,
-      targetConversationId: nanoid(),
+      targetConversationId: createSafeId(),
       ...(source
         ? {
             title: titleSuffix?.trim()
@@ -1491,10 +1491,10 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     if (!trimmed && attachments.length === 0) return false;
     if (get().isRunning(conversationId)) return false;
 
-    const userMsgId = userMessageId ?? nanoid();
-    const assistantMsgId = assistantMessageId ?? nanoid();
+    const userMsgId = userMessageId ?? createSafeId();
+    const assistantMsgId = assistantMessageId ?? createSafeId();
     const now = new Date().toISOString();
-    const taskSessionId = nanoid();
+    const taskSessionId = createSafeId();
 
     // Claim the live stream synchronously before any async await points.
     set((s) => ({

@@ -3,6 +3,7 @@ import WebSocket from "ws";
 import {
   MAX_FRAME_BYTES,
   REMOTE_PROTOCOL_VERSION,
+  REMOTE_ID_RE as ID_RE,
   isRemoteErrorCode,
   parseRemoteFrame,
   type ChallengeFrame,
@@ -60,7 +61,6 @@ const MAX_QUEUE = 64;
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
 const DEFAULT_AUTH_TIMEOUT_MS = 60_000;
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const TIMESTAMP_RE = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

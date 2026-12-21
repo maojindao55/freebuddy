@@ -1762,3 +1762,32 @@ func TestButlerProtocolSupport(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduledSendProtocolSupport(t *testing.T) {
+	validFrames := []string{
+		`{"v":1,"type":"rpc.request","id":"msg_ss_list","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","payload":{"method":"scheduledSend.list","params":{}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_ss_set_delay","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"scheduledSend.set","params":{"conversationId":"c_1","content":"ping","triggerKind":"delay","delayMs":900000}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_ss_set_at","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_bbbbbbbbbbbbbbbb","payload":{"method":"scheduledSend.set","params":{"conversationId":"c_1","content":"","attachmentIds":["att_1"],"triggerKind":"schedule","fireAt":"2026-09-01T11:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_ss_1","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"scheduledSend.updated","data":{"conversationId":"c_1","updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_ss_2","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":2,"payload":{"name":"scheduledSend.updated","data":{"conversationId":"c_1","item":{"taskId":"task_1","conversationId":"c_1","content":"ping","triggerKind":"delay","fireAt":"2026-09-01T10:15:00.000Z","status":"pending","createdAt":"2026-09-01T10:00:00.000Z","updatedAt":"2026-09-01T10:00:00.000Z"},"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+	}
+	for _, raw := range validFrames {
+		if _, err := DecodeEnvelope([]byte(raw)); err != nil {
+			t.Fatalf("expected valid scheduledSend frame, got error: %v\nframe: %s", err, raw)
+		}
+	}
+
+	invalidFrames := []string{
+		`{"v":1,"type":"rpc.request","id":"msg_ss_both","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"scheduledSend.set","params":{"conversationId":"c_1","content":"ping","triggerKind":"delay","delayMs":900000,"fireAt":"2026-09-01T11:00:00.000Z"}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_ss_neither","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"scheduledSend.set","params":{"conversationId":"c_1","content":"ping","triggerKind":"delay"}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_ss_empty","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"scheduledSend.set","params":{"conversationId":"c_1","content":"","triggerKind":"delay","delayMs":900000}}}`,
+		`{"v":1,"type":"rpc.request","id":"msg_ss_short","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","expiresAt":"2026-09-01T10:00:30.000Z","idempotencyKey":"idem_fixture_aaaaaaaaaaaaaaaa","payload":{"method":"scheduledSend.set","params":{"conversationId":"c_1","content":"ping","triggerKind":"delay","delayMs":59999}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_ss_null","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"name":"scheduledSend.updated","data":{"conversationId":"c_1","item":null,"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_ss_bad_status","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":2,"payload":{"name":"scheduledSend.updated","data":{"conversationId":"c_1","item":{"taskId":"task_1","conversationId":"c_1","content":"ping","triggerKind":"delay","fireAt":"2026-09-01T10:15:00.000Z","status":"bogus","createdAt":"2026-09-01T10:00:00.000Z","updatedAt":"2026-09-01T10:00:00.000Z"},"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+	}
+	for _, raw := range invalidFrames {
+		if _, err := DecodeEnvelope([]byte(raw)); err == nil {
+			t.Fatalf("expected invalid scheduledSend frame to fail: %s", raw)
+		}
+	}
+}

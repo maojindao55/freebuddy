@@ -29,6 +29,17 @@ import {
   type ChatButlerCompanionView
 } from "../../services/butlerView";
 import {
+  buildScheduledSendView,
+  EMPTY_CHAT_SCHEDULED_SEND,
+  formatLocalDateInput,
+  formatLocalTimeInput,
+  parseLocalDateTimeMs,
+  pickQuotaResetTargetMs,
+  SCHEDULED_SEND_PRESET_MINUTES,
+  type ArmedScheduleDraft,
+  type ChatScheduledSendView
+} from "../../services/scheduledSendView";
+import {
   buildDigestView,
   EMPTY_DIGEST_RAIL,
   EMPTY_DIGEST_SHEET,
@@ -37,7 +48,7 @@ import {
 } from "../../services/digestView";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
-export { EMPTY_DIGEST_RAIL, EMPTY_DIGEST_SHEET, EMPTY_CHAT_BUTLER_COMPANION };
+export { EMPTY_DIGEST_RAIL, EMPTY_DIGEST_SHEET, EMPTY_CHAT_BUTLER_COMPANION, EMPTY_CHAT_SCHEDULED_SEND };
 
 export interface ChatModelPicker {
   readonly open: boolean;
@@ -62,6 +73,7 @@ export interface ChatPageData extends ChatView {
   readonly digestRail: DigestRailView;
   readonly digestSheet: DigestSheetView;
   readonly butlerCompanion: ChatButlerCompanionView;
+  readonly scheduledSend: ChatScheduledSendView;
   readonly highlightedMessageId: string;
 }
 
@@ -125,6 +137,18 @@ export interface ChatController {
   onInspectButlerWorktree(dispatchId: unknown): void;
   onCancelButlerDispatch(dispatchId: unknown): void;
   onApplyButlerWorktree(dispatchId: unknown): void;
+  onTapSchedulePill(): void;
+  onClearArmedSchedule(): void;
+  onCloseSchedulePicker(): void;
+  onSelectSchedulePreset(minutes: unknown): void;
+  onSelectScheduleQuotaReset(): void;
+  onScheduleDateChange(event: InputEventLike): void;
+  onScheduleTimeChange(event: InputEventLike): void;
+  onConfirmCustomSchedule(): void;
+  onCloseScheduleDetail(): void;
+  onSendScheduledNow(): void;
+  onEditScheduledSend(): void;
+  onCancelScheduledSend(): void;
 }
 
 import type { MessageSummary } from "../../protocol/remote.generated";
@@ -178,10 +202,19 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let unsubscribeDigest: (() => void) | null = null;
   let unsubscribeAttachments: (() => void) | null = null;
   let unsubscribeButler: (() => void) | null = null;
+  let unsubscribeScheduledSend: (() => void) | null = null;
   let usageSheetOpen = false;
   let digestSheetOpen = false;
   let attachmentPickerOpen = false;
   let attachmentActionInFlight = false;
+  let schedulePickerOpen = false;
+  let scheduleDetailOpen = false;
+  let armedSchedule: ArmedScheduleDraft | null = null;
+  let scheduleCustomDate = "";
+  let scheduleCustomTime = "";
+  let scheduleCustomError = "";
+  let scheduleTickTimer: ReturnType<typeof setTimeout> | null = null;
+  let scheduleHostId = connection.getHostId();
   let activeTopicIndex: number | null = null;
   let scrubTopicIndex: number | null = null;
   let jumpingTopicId = "";
@@ -210,6 +243,118 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       clearTimer(postRunDigestTimer);
       postRunDigestTimer = null;
     }
+  }
+
+  function clearScheduleTickTimer(): void {
+    if (scheduleTickTimer !== null) {
+      clearTimer(scheduleTickTimer);
+      scheduleTickTimer = null;
+    }
+  }
+
+  function syncScheduleTickTimer(): void {
+    const entry = connection.scheduledSend?.entry(conversationId) ?? null;
+    const needsTick =
+      started &&
+      ((entry !== null && entry.status === "pending") ||
+        schedulePickerOpen ||
+        scheduleDetailOpen ||
+        armedSchedule !== null);
+    if (!needsTick) {
+      clearScheduleTickTimer();
+      return;
+    }
+    if (scheduleTickTimer !== null) return;
+    scheduleTickTimer = scheduleTimer(() => {
+      scheduleTickTimer = null;
+      if (!started) return;
+      render();
+      syncScheduleTickTimer();
+    }, 1_000);
+  }
+
+  function resetScheduleLocalUi(): void {
+    schedulePickerOpen = false;
+    scheduleDetailOpen = false;
+    armedSchedule = null;
+    scheduleCustomError = "";
+    clearScheduleTickTimer();
+  }
+
+  function initScheduleCustomInputs(nowMs: number): void {
+    const target = nowMs + 60 * 60_000;
+    scheduleCustomDate = formatLocalDateInput(target);
+    scheduleCustomTime = formatLocalTimeInput(target);
+    scheduleCustomError = "";
+  }
+
+  function readyScheduleDraft(): { content: string; attachmentIds: RemoteId[]; hasDraft: boolean; uploading: boolean; failed: boolean } {
+    const content = connection.sends.draft(conversationId);
+    const attachments = connection.sends.attachments(conversationId);
+    const uploading = attachments.some((item) => item.status === "uploading");
+    const failed = attachments.some((item) => item.status === "error");
+    const attachmentIds = attachments
+      .map((item) => item.attachment?.attachmentId)
+      .filter((id): id is RemoteId => typeof id === "string" && id.length > 0);
+    return {
+      content,
+      attachmentIds,
+      hasDraft: content.trim().length > 0 || attachmentIds.length > 0,
+      uploading,
+      failed
+    };
+  }
+
+  function submitScheduledSend(params: {
+    triggerKind: ArmedScheduleDraft["triggerKind"];
+    delayMs?: number;
+    fireAtMs: number;
+  }): void {
+    if (!started || !connection.canWrite()) return;
+    const draftInfo = readyScheduleDraft();
+    if (draftInfo.uploading) {
+      runtime.showToast({ title: "附件正在上传，请稍候", icon: "none" });
+      return;
+    }
+    if (draftInfo.failed) {
+      runtime.showToast({ title: "有附件上传失败，请重试或移除", icon: "none" });
+      return;
+    }
+    if (!draftInfo.hasDraft) {
+      armedSchedule = {
+        triggerKind: params.triggerKind,
+        ...(params.delayMs !== undefined ? { delayMs: params.delayMs } : {}),
+        fireAtMs: params.fireAtMs
+      };
+      schedulePickerOpen = false;
+      scheduleCustomError = "";
+      render();
+      syncScheduleTickTimer();
+      return;
+    }
+    const payload = {
+      conversationId,
+      content: draftInfo.content,
+      ...(draftInfo.attachmentIds.length > 0 ? { attachmentIds: draftInfo.attachmentIds } : {}),
+      triggerKind: params.triggerKind,
+      ...(params.delayMs !== undefined
+        ? { delayMs: params.delayMs }
+        : { fireAt: new Date(params.fireAtMs).toISOString() })
+    };
+    void connection.scheduledSend.set(payload).then((outcome) => {
+      if (!started) return;
+      if (outcome.ok) {
+        connection.sends.clearDraft(conversationId);
+        armedSchedule = null;
+        schedulePickerOpen = false;
+        scheduleCustomError = "";
+        runtime.showToast({ title: outcome.message ?? "已设置定时发送", icon: "success" });
+      } else {
+        runtime.showToast({ title: outcome.message, icon: "none" });
+      }
+      render();
+      syncScheduleTickTimer();
+    });
   }
 
   function triggerHighlight(messageId: string): void {
@@ -320,10 +465,43 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       isOnline,
       canWrite: connection.canWrite()
     });
+    if (scheduleHostId !== hostId) {
+      scheduleHostId = hostId;
+      resetScheduleLocalUi();
+    }
+    const scheduledState = connection.scheduledSend?.getState();
+    const scheduledEntry = scheduledState?.entries[conversationId] ?? null;
+    if (scheduledEntry !== null) {
+      schedulePickerOpen = false;
+      armedSchedule = null;
+    } else if (scheduleDetailOpen) {
+      scheduleDetailOpen = false;
+    }
+    const scheduledNowMs = connection.scheduledSend?.nowHostMs() ?? Date.now();
+    const draftInfo = readyScheduleDraft();
+    const scheduledSend = scheduledState
+      ? buildScheduledSendView({
+          canSend: view.canSend,
+          unsupported: scheduledState.unsupported,
+          entry: scheduledEntry,
+          busy: scheduledState.busyByConversation[conversationId] === true,
+          armed: armedSchedule,
+          pickerOpen: schedulePickerOpen,
+          detailOpen: scheduleDetailOpen,
+          customDate: scheduleCustomDate,
+          customTime: scheduleCustomTime,
+          customError: scheduleCustomError,
+          hasDraft: draftInfo.hasDraft,
+          nowMs: scheduledNowMs,
+          usageState: connection.usage.getState(),
+          agentId,
+          modelName: picker.current?.name
+        })
+      : EMPTY_CHAT_SCHEDULED_SEND;
     return {
       ...view,
       modelPicker: picker,
-      canSubmit: view.canSubmit && !picker.saving,
+      canSubmit: view.canSubmit && !picker.saving && !(scheduledState?.busyByConversation[conversationId] === true),
       canPickModel: view.canSend && !view.activeRun?.isRunning &&
         view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving,
       attachmentPickerOpen: attachmentPickerOpen && view.canAttach,
@@ -332,6 +510,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       digestRail,
       digestSheet,
       butlerCompanion,
+      scheduledSend,
       highlightedMessageId
     };
   }
@@ -464,6 +643,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       void connection.usage.refresh();
       void connection.digest.refresh(conversationId);
       void connection.butler.refreshOverview();
+      void connection.scheduledSend?.refresh(conversationId);
     }
     render();
   }
@@ -557,6 +737,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       void connection.usage.refresh({ force: true });
       void connection.digest.refresh(conversationId, { force: true });
       void connection.butler.refreshOverview({ force: true });
+      void connection.scheduledSend?.refresh(conversationId);
       clearPostRunDigestTimer();
       postRunDigestTimer = scheduleTimer(() => {
         postRunDigestTimer = null;
@@ -739,12 +920,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeDigest = connection.digest.subscribe(render);
       unsubscribeAttachments = connection.attachments.subscribe(render);
       unsubscribeButler = connection.butler.subscribe(render);
+      unsubscribeScheduledSend = connection.scheduledSend?.subscribe(() => {
+        render();
+        syncScheduleTickTimer();
+      }) ?? null;
       refreshModels();
       render();
+      syncScheduleTickTimer();
       void load(true).then(() => consumeInitialMessageJump());
       void connection.usage.refresh();
       void connection.digest.refresh(conversationId);
       void connection.butler.refreshOverview();
+      void connection.scheduledSend?.refresh(conversationId);
     },
 
     stop() {
@@ -752,6 +939,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       jumpToken += 1;
       clearHighlightTimer();
       clearPostRunDigestTimer();
+      clearScheduleTickTimer();
       connection.stores.conversations.setViewingConversation(conversationId, false);
       lastRunStatus = null;
       lastThreadRef = undefined;
@@ -804,7 +992,12 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeAttachments = null;
       unsubscribeButler?.();
       unsubscribeButler = null;
+      unsubscribeScheduledSend?.();
+      unsubscribeScheduledSend = null;
       usageSheetOpen = false;
+      schedulePickerOpen = false;
+      scheduleDetailOpen = false;
+      scheduleCustomError = "";
       attachmentPickerOpen = false;
       attachmentActionInFlight = false;
     },
@@ -815,6 +1008,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       void connection.usage.refresh({ force: true });
       void connection.digest.refresh(conversationId, { force: true });
       void connection.butler.refreshOverview({ force: true });
+      void connection.scheduledSend?.refresh(conversationId);
       // Refresh is the operator's explicit confirmation step after an unknown outcome; it reads
       // the existing message list and keeps the idempotency key instead of resending.
       void connection.sends
@@ -859,6 +1053,29 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         return;
       }
       attachmentPickerOpen = false;
+      if (armedSchedule !== null && connection.scheduledSend) {
+        const currentEntry = connection.scheduledSend.entry(conversationId);
+        if (currentEntry === null) {
+          const nowMs = connection.scheduledSend.nowHostMs();
+          const targetMs = armedSchedule.delayMs !== undefined
+            ? nowMs + armedSchedule.delayMs
+            : armedSchedule.fireAtMs;
+          if (armedSchedule.delayMs === undefined && targetMs <= nowMs) {
+            runtime.showToast({ title: "预设时间已过，请重新选择定时时间", icon: "none" });
+            armedSchedule = null;
+            render();
+            syncScheduleTickTimer();
+            return;
+          }
+          submitScheduledSend({
+            triggerKind: armedSchedule.triggerKind,
+            ...(armedSchedule.delayMs !== undefined ? { delayMs: armedSchedule.delayMs } : {}),
+            fireAtMs: targetMs
+          });
+          return;
+        }
+        armedSchedule = null;
+      }
       void connection.sends.send(conversationId).then((outcome) => {
         if (!outcome.started && outcome.reason !== undefined) {
           runtime.showToast({ title: outcome.reason, icon: "none" });
@@ -1291,6 +1508,156 @@ export function createChatController(options: ChatControllerOptions): ChatContro
             runtime.showToast({ title: outcome.message, icon: outcome.ok ? "success" : "none" });
           });
         });
+    },
+
+    onTapSchedulePill() {
+      if (!started || !connection.scheduledSend) return;
+      const state = connection.scheduledSend.getState();
+      if (state.unsupported) return;
+      const entry = state.entries[conversationId] ?? null;
+      usageSheetOpen = false;
+      digestSheetOpen = false;
+      attachmentPickerOpen = false;
+      if (entry !== null) {
+        schedulePickerOpen = false;
+        scheduleDetailOpen = true;
+        render();
+        syncScheduleTickTimer();
+        return;
+      }
+      if (!connection.canWrite()) return;
+      initScheduleCustomInputs(connection.scheduledSend.nowHostMs());
+      scheduleDetailOpen = false;
+      schedulePickerOpen = true;
+      render();
+      syncScheduleTickTimer();
+    },
+
+    onClearArmedSchedule() {
+      if (!started || armedSchedule === null) return;
+      armedSchedule = null;
+      render();
+      syncScheduleTickTimer();
+    },
+
+    onCloseSchedulePicker() {
+      if (!schedulePickerOpen) return;
+      schedulePickerOpen = false;
+      scheduleCustomError = "";
+      render();
+      syncScheduleTickTimer();
+    },
+
+    onSelectSchedulePreset(minutes) {
+      if (!started || !connection.canWrite() || !connection.scheduledSend) return;
+      const parsed = typeof minutes === "number" ? minutes : Number(minutes);
+      if (!(SCHEDULED_SEND_PRESET_MINUTES as readonly number[]).includes(parsed)) return;
+      const delayMs = parsed * 60_000;
+      const fireAtMs = connection.scheduledSend.nowHostMs() + delayMs;
+      submitScheduledSend({ triggerKind: "delay", delayMs, fireAtMs });
+    },
+
+    onSelectScheduleQuotaReset() {
+      if (!started || !connection.canWrite() || !connection.scheduledSend) return;
+      const thread = connection.stores.messages.thread(conversationId);
+      const agentId = thread.conversationAgent?.agentId ??
+        connection.stores.conversations.getState().conversationAgents?.[conversationId]?.agentId;
+      const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;
+      const nowMs = connection.scheduledSend.nowHostMs();
+      const targetMs = pickQuotaResetTargetMs(connection.usage.getState(), agentId, picker.current?.name, nowMs);
+      if (targetMs === null || targetMs <= nowMs) {
+        runtime.showToast({ title: "当前暂无可用的额度重置时间", icon: "none" });
+        return;
+      }
+      submitScheduledSend({ triggerKind: "quota_reset", fireAtMs: targetMs });
+    },
+
+    onScheduleDateChange(event) {
+      const value = event?.detail?.value;
+      if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        scheduleCustomDate = value;
+        scheduleCustomError = "";
+        render();
+      }
+    },
+
+    onScheduleTimeChange(event) {
+      const value = event?.detail?.value;
+      if (typeof value === "string" && /^\d{2}:\d{2}$/.test(value)) {
+        scheduleCustomTime = value;
+        scheduleCustomError = "";
+        render();
+      }
+    },
+
+    onConfirmCustomSchedule() {
+      if (!started || !connection.canWrite() || !connection.scheduledSend) return;
+      const nowMs = connection.scheduledSend.nowHostMs();
+      const targetMs = parseLocalDateTimeMs(scheduleCustomDate, scheduleCustomTime);
+      if (targetMs === null || targetMs <= nowMs) {
+        scheduleCustomError = "请选择晚于当前时间的日期和时刻";
+        render();
+        return;
+      }
+      submitScheduledSend({ triggerKind: "schedule", fireAtMs: targetMs });
+    },
+
+    onCloseScheduleDetail() {
+      if (!scheduleDetailOpen) return;
+      scheduleDetailOpen = false;
+      render();
+      syncScheduleTickTimer();
+    },
+
+    onSendScheduledNow() {
+      if (!started || !connection.canWrite() || !connection.scheduledSend) return;
+      const entry = connection.scheduledSend.entry(conversationId);
+      if (!entry || entry.status === "sending") return;
+      void connection.scheduledSend.sendNow(conversationId).then((outcome) => {
+        if (!started) return;
+        if (outcome.ok) {
+          scheduleDetailOpen = false;
+        }
+        runtime.showToast({ title: outcome.message ?? "已触发发送", icon: outcome.ok ? "success" : "none" });
+        render();
+        syncScheduleTickTimer();
+      });
+    },
+
+    onEditScheduledSend() {
+      if (!started || !connection.canWrite() || !connection.scheduledSend) return;
+      const entry = connection.scheduledSend.entry(conversationId);
+      if (!entry || entry.status === "sending") return;
+      const contentToRestore = entry.content;
+      void connection.scheduledSend.cancel(conversationId).then((outcome) => {
+        if (!started) return;
+        if (outcome.ok) {
+          scheduleDetailOpen = false;
+          if (contentToRestore) {
+            connection.sends.setDraft(conversationId, contentToRestore);
+          }
+          runtime.showToast({ title: "已取消原定时并回填草稿", icon: "none" });
+        } else {
+          runtime.showToast({ title: outcome.message, icon: "none" });
+        }
+        render();
+        syncScheduleTickTimer();
+      });
+    },
+
+    onCancelScheduledSend() {
+      if (!started || !connection.canWrite() || !connection.scheduledSend) return;
+      const entry = connection.scheduledSend.entry(conversationId);
+      if (!entry || entry.status === "sending") return;
+      void connection.scheduledSend.cancel(conversationId).then((outcome) => {
+        if (!started) return;
+        if (outcome.ok) {
+          scheduleDetailOpen = false;
+        }
+        runtime.showToast({ title: outcome.message ?? "已取消定时发送", icon: outcome.ok ? "success" : "none" });
+        render();
+        syncScheduleTickTimer();
+      });
     }
   };
 }

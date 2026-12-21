@@ -167,11 +167,15 @@
     "sent": "已发送"
   },
   "general": {
+    "preferencesTitle": "界面与偏好",
+    "preferencesDescription": "调整界面语言、主题外观与匿名使用数据偏好。",
     "languageLabel": "语言",
+    "languageDescription": "选择 FreeBuddy 的界面显示语言。",
     "languageSystem": "跟随系统",
     "languageEn": "English",
     "languageZhCN": "简体中文",
     "themeLabel": "外观",
+    "themeDescription": "切换浅色、深色或自动跟随系统外观。",
     "themeSystem": "跟随系统",
     "themeLight": "浅色",
     "themeDark": "深色",

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 
 import type { Database as DB } from "better-sqlite3";
-import { nanoid } from "nanoid";
+import { createSafeId } from "../shared/safeId.js";
 
 import { applyAgentLanguagePreference } from "./agentLanguage.js";
 import { getDb } from "./db.js";
@@ -134,7 +134,7 @@ export function insertConversationContextReference(input: {
        VALUES (?, ?, ?, ?, ?)`
     )
     .run(
-      input.id ?? nanoid(),
+      input.id ?? createSafeId(),
       input.targetConversationId,
       input.snapshotId,
       input.referenceType,

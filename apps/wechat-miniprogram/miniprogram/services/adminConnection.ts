@@ -56,6 +56,10 @@ import {
   type ButlerFlow
 } from "./butlerFlow";
 import {
+  createScheduledSendFlow,
+  type ScheduledSendFlow
+} from "./scheduledSendFlow";
+import {
   CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
   isValidRemoteId,
@@ -193,6 +197,7 @@ export interface AdminConnection {
   /** App-owned daily work brief cache shared by Home and Brief. */
   readonly brief: BriefFlow;
   readonly butler: ButlerFlow;
+  readonly scheduledSend: ScheduledSendFlow;
   readonly attachments: AttachmentClient;
   /** Full write gate, including online + selected host. */
   canWrite(): boolean;
@@ -407,6 +412,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
   }
 
   let butlerFlow: ButlerFlow | null = null;
+  let scheduledSendFlow: ScheduledSendFlow | null = null;
   const state: AdminState = createAdminState({
     stores,
     resume,
@@ -434,6 +440,9 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     },
     onButlerUpdated: (event) => {
       butlerFlow?.onButlerUpdated(event);
+    },
+    onScheduledSendUpdated: (event) => {
+      scheduledSendFlow?.onUpdated(event);
     },
     shouldSuppressRunUnread: (runId) =>
       butlerFlow
@@ -489,6 +498,14 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     cache: options.butlerCache
   });
   butlerFlow = butler;
+  const scheduledSend = createScheduledSendFlow({
+    reads,
+    writes,
+    getHostId: () => hostTarget.getHostId(),
+    hostStore: stores.host,
+    isOnline: () => socket.getSnapshot().status === "online"
+  });
+  scheduledSendFlow = scheduledSend;
   const queuedRemoteReadIds = new Set<RemoteId>();
   const pendingRemoteReadIds = new Set<RemoteId>();
   const inFlightRemoteReadIds = new Set<RemoteId>();
@@ -675,6 +692,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       if (previous !== target.hostId) {
         brief.onHostChanged(target.hostId);
         butler.onHostChanged(target.hostId);
+        scheduledSend.onHostChanged(target.hostId);
       }
       attachments.clear();
       clearRemoteReadSyncState();
@@ -730,6 +748,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       digest.reset();
       brief.clearAll();
       butler.clearAll();
+      scheduledSend.clearAll();
       attachments.clear();
       clearRemoteReadSyncState();
       // Sign-out is isolation: no cache, no cursor and no credential may survive it.
@@ -813,6 +832,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       digest.reset();
       brief.dispose();
       butler.dispose();
+      scheduledSend.clearAll();
       attachments.clear();
       clearRemoteReadSyncState();
       eventListeners.clear();
@@ -844,6 +864,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     digest,
     brief,
     butler,
+    scheduledSend,
     attachments,
     canWrite: canWriteNow,
     markConversationRead(conversationId, readOptions) {

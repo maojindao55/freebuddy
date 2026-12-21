@@ -17,7 +17,10 @@ export const TURN_WRITE_METHODS = [
   "butler.worktree.cleanup",
   "butler.memory.upsert",
   "butler.memory.delete",
-  "butler.settings.set"
+  "butler.settings.set",
+  "scheduledSend.set",
+  "scheduledSend.cancel",
+  "scheduledSend.sendNow"
 ] as const;
 
 export type TurnWriteMethod = (typeof TURN_WRITE_METHODS)[number];
@@ -46,6 +49,7 @@ function loadValidators() {
   const decisionSchema = addSchema("methods/decision.schema.json");
   const briefSchema = addSchema("methods/brief.schema.json");
   const butlerSchema = addSchema("methods/butler.schema.json");
+  const scheduledSendSchema = addSchema("methods/scheduledSend.schema.json");
   return {
     "conversation.create": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.create.params` }),
     "conversation.setModel": ajv.compile({ $ref: `${conversationSchema}#/$defs/conversation.setModel.params` }),
@@ -62,7 +66,10 @@ function loadValidators() {
     "butler.worktree.cleanup": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.worktree.cleanup.params` }),
     "butler.memory.upsert": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.memory.upsert.params` }),
     "butler.memory.delete": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.memory.delete.params` }),
-    "butler.settings.set": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.settings.set.params` })
+    "butler.settings.set": ajv.compile({ $ref: `${butlerSchema}#/$defs/butler.settings.set.params` }),
+    "scheduledSend.set": ajv.compile({ $ref: `${scheduledSendSchema}#/$defs/scheduledSend.set.params` }),
+    "scheduledSend.cancel": ajv.compile({ $ref: `${scheduledSendSchema}#/$defs/scheduledSend.cancel.params` }),
+    "scheduledSend.sendNow": ajv.compile({ $ref: `${scheduledSendSchema}#/$defs/scheduledSend.sendNow.params` })
   };
 }
 

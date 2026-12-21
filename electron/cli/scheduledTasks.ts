@@ -1,10 +1,12 @@
-import { BrowserWindow, type WebContents } from "electron";
+import type { WebContents } from "electron";
+import { electronModule } from "../shared/electronModule.js";
 import { registerHandler } from "../invokeRegistry.js";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import path from "node:path";
 
 import { getDb } from "./db.js";
+import { broadcastEvent } from "../eventBus.js";
 import { safeSendToWebContents } from "./ipcSend.js";
 import {
   appendMessage,
@@ -215,10 +217,31 @@ const DISPATCH_LEASE_MS = 45_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const runningTaskIds = new Set<string>();
 const dispatchClaims = new Map<string, { token: string; expires: number }>();
+const fallbackDispatchInFlight = new Set<string>();
+let conversationMessageFallbackDispatcher: ((task: ScheduledTask) => Promise<void>) | null = null;
 let schedulerTimer: ReturnType<typeof setInterval> | undefined;
 let precisionTimer: ReturnType<typeof setTimeout> | undefined;
 let schedulerWebContents: (() => WebContents | undefined) | undefined;
 let lastKnownTimeZone: string | undefined;
+
+export function registerConversationMessageFallbackDispatcher(
+  dispatcher: ((task: ScheduledTask) => Promise<void>) | null
+): void {
+  conversationMessageFallbackDispatcher = dispatcher;
+}
+
+function hasLiveSchedulerWindow(webContents: WebContents | undefined): webContents is WebContents {
+  return Boolean(webContents && !webContents.isDestroyed() && !webContents.isLoadingMainFrame());
+}
+
+function invokeFallbackDispatcher(task: ScheduledTask): void {
+  const dispatcher = conversationMessageFallbackDispatcher;
+  if (!dispatcher || fallbackDispatchInFlight.has(task.id) || dispatchClaims.has(task.id)) return;
+  fallbackDispatchInFlight.add(task.id);
+  void dispatcher(task).finally(() => {
+    fallbackDispatchInFlight.delete(task.id);
+  });
+}
 
 function parseWeekdays(value: string | null): number[] | undefined {
   if (!value) return undefined;
@@ -836,7 +859,10 @@ export function deleteScheduledTask(
       cleanupManagedAttachmentsIfUnreferenced(oldManagedPaths);
     }
     reschedulePrecisionTimer();
-    notifyChanged();
+    notifyChanged(
+      undefined,
+      existing?.targetKind === "conversation_message" ? existing.targetConversationId : undefined
+    );
   }
   return changed;
 }
@@ -948,7 +974,7 @@ export function completeScheduledTaskDispatch(args: {
       cleanupManagedAttachmentsIfUnreferenced(managedPaths);
     }
     reschedulePrecisionTimer();
-    notifyChanged();
+    notifyChanged(undefined, owned.targetConversationId);
     return true;
   }
 
@@ -979,7 +1005,7 @@ export function completeScheduledTaskDispatch(args: {
       cleanupManagedAttachmentsIfUnreferenced(managedPaths);
     }
     reschedulePrecisionTimer();
-    notifyChanged();
+    notifyChanged(undefined, owned.targetConversationId);
     return true;
   }
 
@@ -1091,7 +1117,13 @@ export async function runScheduledTask(
       lastError: null
     });
     reschedulePrecisionTimer();
-    if (updated) notifyChanged(updated);
+    if (updated) {
+      notifyChanged(updated);
+      const liveRenderer = hasLiveSchedulerWindow(webContents ?? schedulerWebContents?.());
+      if (!liveRenderer && conversationMessageFallbackDispatcher) {
+        invokeFallbackDispatcher(updated);
+      }
+    }
     return Boolean(updated);
   }
   // The scheduler has no caller context of its own, so conversations and
@@ -1335,10 +1367,25 @@ async function executeScheduledTask(
   }
 }
 
-function notifyChanged(task?: ScheduledTask): void {
-  for (const win of BrowserWindow.getAllWindows()) {
+function notifyChanged(task?: ScheduledTask, conversationIdHint?: string): void {
+  const windows = electronModule()?.BrowserWindow?.getAllWindows() ?? [];
+  for (const win of windows) {
     if (win.isDestroyed()) continue;
     safeSendToWebContents(win.webContents, "scheduledTasks://changed", task);
+  }
+  const conversationId =
+    task?.targetKind === "conversation_message"
+      ? task.targetConversationId
+      : conversationIdHint;
+  if (conversationId) {
+    try {
+      broadcastEvent("scheduledTasks://changed", {
+        conversationId,
+        ...(task ? { taskId: task.id } : {})
+      });
+    } catch {
+      // Event fan-out must never disrupt scheduler writes.
+    }
   }
 }
 
@@ -1377,12 +1424,10 @@ function reschedulePrecisionTimer(): void {
 async function runDueTasks(): Promise<void> {
   pruneExpiredDispatchClaims();
   const webContents = schedulerWebContents?.();
-  if (!webContents || webContents.isDestroyed() || webContents.isLoadingMainFrame()) {
-    reschedulePrecisionTimer();
-    return;
-  }
+  const hasLiveRenderer = hasLiveSchedulerWindow(webContents);
   if (systemTimeZone() !== lastKnownTimeZone) refreshSchedulesForSystemTimeZone();
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   const due = listScheduledTasks().filter(
     (task) => task.enabled && task.nextRunAt && task.nextRunAt <= now
   );
@@ -1391,13 +1436,37 @@ async function runDueTasks(): Promise<void> {
     (task) =>
       task.targetKind === "conversation_message" &&
       !dispatchClaims.has(task.id) &&
-      (task.lastStatus ?? "idle") === "idle"
+      ((task.lastStatus ?? "idle") === "idle" || task.lastStatus === "waiting")
   );
+  let hasWaitingFallback = false;
   for (const task of messageDue) {
-    notifyChanged(task);
+    const dueAtMs =
+      task.fireAtMs ?? (task.nextRunAt ? Date.parse(task.nextRunAt) : Number.NaN);
+    const overdueMs = Number.isFinite(dueAtMs) ? nowMs - dueAtMs : 0;
+    if (hasLiveRenderer && (task.lastStatus ?? "idle") === "idle") {
+      notifyChanged(task);
+    }
+    const shouldFallback =
+      conversationMessageFallbackDispatcher !== null &&
+      (!hasLiveRenderer || overdueMs >= 5_000 || task.lastStatus === "waiting");
+    if (shouldFallback) {
+      invokeFallbackDispatcher(task);
+      if (task.lastStatus === "waiting") {
+        hasWaitingFallback = true;
+      }
+    }
   }
-  await Promise.all(standardDue.map((task) => runScheduledTask(task.id, webContents)));
+  if (hasLiveRenderer) {
+    await Promise.all(standardDue.map((task) => runScheduledTask(task.id, webContents)));
+  }
   reschedulePrecisionTimer();
+  if (hasWaitingFallback && schedulerTimer && !precisionTimer) {
+    precisionTimer = setTimeout(() => {
+      precisionTimer = undefined;
+      void runDueTasks();
+    }, 3_000);
+    precisionTimer.unref?.();
+  }
 }
 
 function refreshSchedulesForSystemTimeZone(): void {

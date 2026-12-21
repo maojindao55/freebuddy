@@ -27,6 +27,7 @@ import type { RpcClient, RpcResult } from "../miniprogram/services/rpcClient";
 import {
   CONVERSATION_WRITE_ALLOWLIST,
   createWriteRpcApi,
+  isValidRemoteId,
   type DecisionRespondAck,
   type RunStopAck,
   type SecureEntropy,
@@ -148,7 +149,10 @@ describe("W5 typed write seam", () => {
       "conversation.send",
       "conversation.setModel",
       "permission.respond",
-      "run.stop"
+      "run.stop",
+      "scheduledSend.cancel",
+      "scheduledSend.sendNow",
+      "scheduledSend.set"
     ]);
   });
 
@@ -170,7 +174,10 @@ describe("W5 typed write seam", () => {
       await writes.cleanupButlerWorktree({ dispatchId: "disp_1" }),
       await writes.upsertButlerMemory({ title: "Rule", content: "Details" }),
       await writes.deleteButlerMemory({ id: "mem_1" }),
-      await writes.setButlerSettings({ replyMode: "attention_only" })
+      await writes.setButlerSettings({ replyMode: "attention_only" }),
+      await writes.setScheduledSend({ conversationId: CONVERSATION, content: "later", triggerKind: "delay", delayMs: 900_000 }),
+      await writes.cancelScheduledSend({ conversationId: CONVERSATION }),
+      await writes.sendScheduledNow({ conversationId: CONVERSATION })
     ];
     for (const outcome of outcomes) {
       assert.equal(outcome.ok, false);
@@ -179,6 +186,32 @@ describe("W5 typed write seam", () => {
     }
     assert.equal(client.calls.length, 0);
     assert.equal(entropy.calls(), 0);
+  });
+
+  test("accepts leading dash/underscore RemoteIds while rejecting leading dot/colon/whitespace IDs", async () => {
+    const dashId = "-Qn4-xb6KuiQ4-_PdGucd";
+    const underscoreId = "_iJg-n6c_QrfEH6P2Zouy";
+    assert.equal(isValidRemoteId(dashId), true);
+    assert.equal(isValidRemoteId(underscoreId), true);
+    for (const bad of [".hidden", "..", ":colon", "bad id", ""]) {
+      assert.equal(isValidRemoteId(bad), false, `expected ${bad} to be rejected`);
+    }
+
+    const { client, writes } = writesWith((method) => {
+      if (method === "conversation.send") {
+        return { ok: true, value: { conversationId: dashId, messageId: "_msg_1", runId: "-run_1" } };
+      }
+      return { ok: true, value: { conversationId: dashId, readAt: ISOTIME } };
+    });
+
+    const sent = await writes.sendText({ conversationId: dashId, content: "ping" });
+    assert.equal(sent.ok, true);
+    const marked = await writes.markConversationRead({ conversationId: dashId });
+    assert.equal(marked.ok, true);
+    assert.deepEqual(
+      client.calls.map((call) => call.method),
+      ["conversation.send", "conversation.markRead"]
+    );
   });
 
   test("a timed-out create is confirmed with the original request and key", async () => {
@@ -372,6 +405,9 @@ function actionFixture() {
     upsertButlerMemory: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     deleteButlerMemory: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     setButlerSettings: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    setScheduledSend: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    cancelScheduledSend: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
+    sendScheduledNow: async () => ({ ok: false, error: { code: "method_not_allowed", message: "", retryable: false }, receipt: null }),
     stopRun(request) {
       stopCalls.push(request);
       return pendingStop.promise;

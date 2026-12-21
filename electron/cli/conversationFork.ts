@@ -1,4 +1,4 @@
-import { nanoid } from "nanoid";
+import { createSafeId } from "../shared/safeId.js";
 import { getDb } from "./db.js";
 import {
   createConversation,
@@ -100,7 +100,7 @@ export function forkConversation(input: ForkConversationInput): ForkConversation
     throw new Error("Fork message not found in the source conversation.");
   }
   const sourceSlice = sourceMessages.slice(0, throughIndex + 1);
-  const targetConversationId = input.targetConversationId?.trim() || nanoid();
+  const targetConversationId = input.targetConversationId?.trim() || createSafeId();
   // A caller-supplied target id must be free; otherwise the insert would die
   // with a raw SQLite primary-key error deep inside the transaction.
   if (input.targetConversationId && getConversation(targetConversationId)) {
@@ -161,7 +161,7 @@ export function forkConversation(input: ForkConversationInput): ForkConversation
     );
     for (const message of sourceSlice) {
       insertMessage.run(
-        nanoid(),
+        createSafeId(),
         targetConversationId,
         message.role,
         message.status,

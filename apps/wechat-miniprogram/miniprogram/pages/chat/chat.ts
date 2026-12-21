@@ -19,6 +19,7 @@ import { createChatDataFlusher, type ChatDataFlusher } from "./chatPatch";
 import {
   createChatController,
   EMPTY_CHAT_BUTLER_COMPANION,
+  EMPTY_CHAT_SCHEDULED_SEND,
   EMPTY_DIGEST_RAIL,
   EMPTY_DIGEST_SHEET,
   EMPTY_MODEL_PICKER,
@@ -109,6 +110,7 @@ Page({
     digestRail: EMPTY_DIGEST_RAIL,
     digestSheet: EMPTY_DIGEST_SHEET,
     butlerCompanion: EMPTY_CHAT_BUTLER_COMPANION,
+    scheduledSend: EMPTY_CHAT_SCHEDULED_SEND,
     highlightedMessageId: "",
     composerFocused: false,
     composerMultiline: false,
@@ -727,5 +729,53 @@ Page({
 
   onApplyButlerWorktree(event: DatasetEventLike) {
     this.controller?.onApplyButlerWorktree(event?.currentTarget?.dataset?.id);
+  },
+
+  onTapSchedulePill() {
+    this.controller?.onTapSchedulePill();
+  },
+
+  onClearArmedSchedule() {
+    this.controller?.onClearArmedSchedule();
+  },
+
+  onCloseSchedulePicker() {
+    this.controller?.onCloseSchedulePicker();
+  },
+
+  onSelectSchedulePreset(event: DatasetEventLike) {
+    this.controller?.onSelectSchedulePreset(event?.currentTarget?.dataset?.id);
+  },
+
+  onSelectScheduleQuotaReset() {
+    this.controller?.onSelectScheduleQuotaReset();
+  },
+
+  onScheduleDateChange(event: InputEventLike) {
+    this.controller?.onScheduleDateChange(event);
+  },
+
+  onScheduleTimeChange(event: InputEventLike) {
+    this.controller?.onScheduleTimeChange(event);
+  },
+
+  onConfirmCustomSchedule() {
+    this.controller?.onConfirmCustomSchedule();
+  },
+
+  onCloseScheduleDetail() {
+    this.controller?.onCloseScheduleDetail();
+  },
+
+  onSendScheduledNow() {
+    this.controller?.onSendScheduledNow();
+  },
+
+  onEditScheduledSend() {
+    this.controller?.onEditScheduledSend();
+  },
+
+  onCancelScheduledSend() {
+    this.controller?.onCancelScheduledSend();
   }
 });

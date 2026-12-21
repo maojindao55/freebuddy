@@ -242,6 +242,7 @@ describe("refusals and preserved send flow", () => {
       [
         "applyButlerWorktree",
         "cancelButlerDispatch",
+        "cancelScheduledSend",
         "cleanupButlerWorktree",
         "createConversation",
         "deleteButlerMemory",
@@ -251,9 +252,11 @@ describe("refusals and preserved send flow", () => {
         "resolveButlerInbox",
         "respondAuthentication",
         "respondPermission",
+        "sendScheduledNow",
         "sendText",
         "setButlerSettings",
         "setConversationModel",
+        "setScheduledSend",
         "stopRun",
         "upsertButlerMemory"
       ],

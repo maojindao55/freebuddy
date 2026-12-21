@@ -27,6 +27,7 @@ var ReadMethods = map[string]struct{}{
 	"butler.dispatch.list":   {},
 	"butler.worktree.inspect": {},
 	"butler.memory.list":     {},
+	"scheduledSend.list":     {},
 	"attachment.transfer":    {},
 }
 
@@ -60,6 +61,9 @@ var WriteMethods = map[string]struct{}{
 	"butler.memory.upsert":   {},
 	"butler.memory.delete":   {},
 	"butler.settings.set":    {},
+	"scheduledSend.set":      {},
+	"scheduledSend.cancel":   {},
+	"scheduledSend.sendNow":  {},
 }
 
 // Events defines the frozen set of v1 domain events.
@@ -87,6 +91,7 @@ var Events = map[string]struct{}{
 	"terminal.output":          {},
 	"terminal.closed":          {},
 	"butler.updated":           {},
+	"scheduledSend.updated":    {},
 }
 
 // ValidFrameTypes defines all 13 valid v1 frame types.

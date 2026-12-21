@@ -52,6 +52,8 @@ import {
   type RemoteId,
   type RemoteMethod,
   type RemoteMethodResultMap,
+  type RemoteScheduledSendItem,
+  type RemoteScheduledSendTriggerKind,
   type RpcRequestFrame,
   type RpcResponseFrame,
   type RunSummary,
@@ -258,7 +260,10 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
   let msgCounter = 20;
   let convCounter = 5;
   let attCounter = 1;
+  let schedTaskCounter = 1;
   const stagedAttachments = new Map<RemoteId, { readonly attachment: MessageAttachment; readonly path: string }>();
+  const demoScheduledSends = new Map<RemoteId, RemoteScheduledSendItem>();
+  const demoScheduledTimers = new Map<RemoteId, unknown>();
 
   const projects: ProjectSummary[] = [
     { projectId: "proj-web", name: "freebuddy-web", updatedAt: isoOffset(baseMs, -2) },
@@ -1960,6 +1965,162 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
         return;
       }
 
+      case "scheduledSend.list": {
+        const p = (params ?? {}) as { conversationId?: RemoteId };
+        const items = p.conversationId
+          ? (demoScheduledSends.has(p.conversationId) ? [demoScheduledSends.get(p.conversationId)!] : [])
+          : [...demoScheduledSends.values()];
+        emitRpcOk(reqId, { items, serverTime: isoNow() });
+        return;
+      }
+
+      case "scheduledSend.set": {
+        const p = params as {
+          conversationId: RemoteId;
+          content: string;
+          attachmentIds?: RemoteId[];
+          triggerKind: RemoteScheduledSendTriggerKind;
+          fireAt?: string;
+          delayMs?: number;
+        };
+        if (!conversations.some((item) => item.conversationId === p.conversationId)) {
+          emitRpcError(reqId, "not_found", "演示会话不存在");
+          return;
+        }
+        const resolvedAttachments: MessageAttachment[] = [];
+        for (const attId of p.attachmentIds ?? []) {
+          const entry = stagedAttachments.get(attId);
+          if (!entry) {
+            emitRpcError(reqId, "not_found", "演示附件不存在或已过期");
+            return;
+          }
+          resolvedAttachments.push(entry.attachment);
+        }
+        const nowMs = now();
+        const fireAtMs = typeof p.delayMs === "number" ? nowMs + p.delayMs : Date.parse(p.fireAt ?? "");
+        if (!Number.isFinite(fireAtMs) || fireAtMs <= nowMs) {
+          emitRpcError(reqId, "invalid_request", "定时时间必须晚于当前时间");
+          return;
+        }
+        const existingTimer = demoScheduledTimers.get(p.conversationId);
+        if (existingTimer !== undefined) {
+          scheduler.clearTimeout(existingTimer);
+          demoScheduledTimers.delete(p.conversationId);
+        }
+        const stamp = new Date(nowMs).toISOString();
+        const item: RemoteScheduledSendItem = {
+          taskId: `sched-demo-${schedTaskCounter++}`,
+          conversationId: p.conversationId,
+          content: p.content,
+          ...(resolvedAttachments.length > 0 ? { attachments: resolvedAttachments } : {}),
+          triggerKind: p.triggerKind,
+          fireAt: new Date(fireAtMs).toISOString(),
+          status: "pending",
+          createdAt: stamp,
+          updatedAt: stamp
+        };
+        demoScheduledSends.set(p.conversationId, item);
+        const delayMs = Math.max(200, Math.min(fireAtMs - nowMs, 2_147_000_000));
+        const timerHandle = schedule(() => {
+          demoScheduledTimers.delete(p.conversationId);
+          const current = demoScheduledSends.get(p.conversationId);
+          if (!current || current.taskId !== item.taskId) return;
+          demoScheduledSends.delete(p.conversationId);
+          const sentAt = isoNow();
+          const messageId: RemoteId = `msg-demo-${msgCounter++}`;
+          const runId: RemoteId = `run-demo-${runCounter++}`;
+          const userMessage: MessageSummary = {
+            messageId,
+            conversationId: p.conversationId,
+            role: "user",
+            content: current.content,
+            ...(current.attachments?.length ? { attachments: current.attachments } : {}),
+            createdAt: sentAt
+          };
+          const list = messagesByConversation[p.conversationId] ?? [];
+          list.push(userMessage);
+          messagesByConversation[p.conversationId] = list;
+          const updated = touchConversation(p.conversationId, sentAt);
+          emitEvent("scheduledSend.updated", { conversationId: p.conversationId, updatedAt: sentAt });
+          emitEvent("message.created", userMessage);
+          if (updated) emitEvent("conversation.updated", updated);
+          startStreamReply(p.conversationId, runId, buildDemoReplyChunks(current.content, current.attachments ?? []));
+        }, delayMs);
+        demoScheduledTimers.set(p.conversationId, timerHandle);
+        const result: RemoteMethodResultMap["scheduledSend.set"] = { item, serverTime: stamp };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitEvent("scheduledSend.updated", { conversationId: p.conversationId, item, updatedAt: stamp });
+        return;
+      }
+
+      case "scheduledSend.cancel": {
+        const p = params as { conversationId: RemoteId; taskId?: RemoteId };
+        const existing = demoScheduledSends.get(p.conversationId);
+        if (!existing || (p.taskId && existing.taskId !== p.taskId)) {
+          const result: RemoteMethodResultMap["scheduledSend.cancel"] = {
+            conversationId: p.conversationId,
+            cancelled: false
+          };
+          if (idemKey !== null) idempotencyResults.set(idemKey, result);
+          emitRpcOk(reqId, result);
+          return;
+        }
+        const timer = demoScheduledTimers.get(p.conversationId);
+        if (timer !== undefined) {
+          scheduler.clearTimeout(timer);
+          demoScheduledTimers.delete(p.conversationId);
+        }
+        demoScheduledSends.delete(p.conversationId);
+        const result: RemoteMethodResultMap["scheduledSend.cancel"] = {
+          conversationId: p.conversationId,
+          cancelled: true,
+          taskId: existing.taskId
+        };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitEvent("scheduledSend.updated", { conversationId: p.conversationId, updatedAt: isoNow() });
+        return;
+      }
+
+      case "scheduledSend.sendNow": {
+        const p = params as { conversationId: RemoteId; taskId?: RemoteId };
+        const existing = demoScheduledSends.get(p.conversationId);
+        if (!existing || (p.taskId && existing.taskId !== p.taskId)) {
+          emitRpcError(reqId, "not_found", "未找到对应的定时消息");
+          return;
+        }
+        const timer = demoScheduledTimers.get(p.conversationId);
+        if (timer !== undefined) {
+          scheduler.clearTimeout(timer);
+          demoScheduledTimers.delete(p.conversationId);
+        }
+        demoScheduledSends.delete(p.conversationId);
+        const sentAt = isoNow();
+        const messageId: RemoteId = `msg-demo-${msgCounter++}`;
+        const runId: RemoteId = `run-demo-${runCounter++}`;
+        const userMessage: MessageSummary = {
+          messageId,
+          conversationId: p.conversationId,
+          role: "user",
+          content: existing.content,
+          ...(existing.attachments?.length ? { attachments: existing.attachments } : {}),
+          createdAt: sentAt
+        };
+        const list = messagesByConversation[p.conversationId] ?? [];
+        list.push(userMessage);
+        messagesByConversation[p.conversationId] = list;
+        const updated = touchConversation(p.conversationId, sentAt);
+        const result: RemoteMethodResultMap["scheduledSend.sendNow"] = { item: null, triggered: true };
+        if (idemKey !== null) idempotencyResults.set(idemKey, result);
+        emitRpcOk(reqId, result);
+        emitEvent("scheduledSend.updated", { conversationId: p.conversationId, updatedAt: sentAt });
+        emitEvent("message.created", userMessage);
+        if (updated) emitEvent("conversation.updated", updated);
+        startStreamReply(p.conversationId, runId, buildDemoReplyChunks(existing.content, existing.attachments ?? []));
+        return;
+      }
+
       default: {
         emitRpcError(reqId, "method_not_allowed", `演示模式暂不支持方法 ${method}`);
       }
@@ -2105,6 +2266,11 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
       }
       activeTimers.clear();
       pendingStreams.clear();
+      for (const handle of demoScheduledTimers.values()) {
+        scheduler.clearTimeout(handle);
+      }
+      demoScheduledTimers.clear();
+      demoScheduledSends.clear();
       stagedAttachments.clear();
     }
   };

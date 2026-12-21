@@ -232,6 +232,16 @@
       "events": []
     },
     {
+      "method": "scheduledSend.list",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/scheduledSend.schema.json",
+      "events": []
+    },
+    {
       "method": "attachment.transfer",
       "kind": "read",
       "timeoutMs": 60000,
@@ -520,6 +530,36 @@
       "expiresAtRequired": true,
       "schema": "methods/butler.schema.json",
       "events": ["butler.updated"]
+    },
+    {
+      "method": "scheduledSend.set",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/scheduledSend.schema.json",
+      "events": ["scheduledSend.updated"]
+    },
+    {
+      "method": "scheduledSend.cancel",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/scheduledSend.schema.json",
+      "events": ["scheduledSend.updated"]
+    },
+    {
+      "method": "scheduledSend.sendNow",
+      "kind": "write",
+      "timeoutMs": 30000,
+      "autoRetry": false,
+      "idempotencyRequired": true,
+      "expiresAtRequired": true,
+      "schema": "methods/scheduledSend.schema.json",
+      "events": ["scheduledSend.updated"]
     }
   ]
 }

@@ -8,11 +8,15 @@ import {
   ChevronUp,
   Crosshair,
   Gift,
+  Globe,
   Keyboard,
   ListTodo,
+  Palette,
   PanelLeft,
   PawPrint,
   RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   UsersRound
 } from "lucide-react";
@@ -259,7 +263,7 @@ export function GeneralTab({
   const isDefaultPinned = isDefaultPinnedSidebarItems(sidebarPinnedItems);
 
   return (
-    <div className="settings-tab-scroll">
+    <div className="general-tab">
       <section
         id="sidebar-shortcuts-settings"
         className="settings-section butler-settings-section sidebar-shortcuts-section"
@@ -703,47 +707,85 @@ export function GeneralTab({
         </div>
       </section>
 
-      <section className="settings-section">
-        <h3>{t("general.languageLabel")}</h3>
-        <select
-          value={language}
-          onChange={(e) => void setLanguage(e.target.value as LanguagePreference)}
-        >
-          {SUPPORTED_LANGUAGE_PREFERENCES.map((lng) => (
-            <option key={lng} value={lng}>
-              {t(LANGUAGE_LABEL_KEY[lng])}
-            </option>
-          ))}
-        </select>
-      </section>
-
-      <section className="settings-section">
-        <h3>{t("general.themeLabel")}</h3>
-        <select
-          value={theme}
-          onChange={(e) => void setTheme(e.target.value as ThemePreference)}
-        >
-          {SUPPORTED_THEME_PREFERENCES.map((value) => (
-            <option key={value} value={value}>
-              {t(THEME_LABEL_KEY[value])}
-            </option>
-          ))}
-        </select>
-      </section>
-
-      <section className="settings-section">
-        <h3>{t("general.telemetryLabel")}</h3>
-        <label className="telemetry-setting-toggle">
-          <input
-            type="checkbox"
-            checked={telemetryEnabled}
-            onChange={(event) => void setTelemetryEnabled(event.target.checked)}
-          />
-          <span>
-            <strong>{t("general.telemetryEnabled")}</strong>
-            <small>{t("general.telemetryDescription")}</small>
+      <section className="settings-section butler-settings-section general-preferences-section">
+        <div className="butler-settings-heading">
+          <span className="butler-settings-heading-icon" aria-hidden="true">
+            <SlidersHorizontal size={17} strokeWidth={1.9} />
           </span>
-        </label>
+          <div>
+            <h3>{t("general.preferencesTitle")}</h3>
+            <p>{t("general.preferencesDescription")}</p>
+          </div>
+        </div>
+
+        <div className="butler-settings-card">
+          <div className="butler-settings-row general-preferences-row">
+            <span className="butler-settings-row-icon" aria-hidden="true">
+              <Globe size={18} strokeWidth={1.8} />
+            </span>
+            <div className="butler-settings-copy">
+              <strong>{t("general.languageLabel")}</strong>
+              <small>{t("general.languageDescription")}</small>
+            </div>
+            <select
+              className="general-settings-select"
+              aria-label={t("general.languageLabel")}
+              value={language}
+              onChange={(e) => void setLanguage(e.target.value as LanguagePreference)}
+            >
+              {SUPPORTED_LANGUAGE_PREFERENCES.map((lng) => (
+                <option key={lng} value={lng}>
+                  {t(LANGUAGE_LABEL_KEY[lng])}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="butler-settings-divider" />
+
+          <div className="butler-settings-row general-preferences-row">
+            <span className="butler-settings-row-icon" aria-hidden="true">
+              <Palette size={18} strokeWidth={1.8} />
+            </span>
+            <div className="butler-settings-copy">
+              <strong>{t("general.themeLabel")}</strong>
+              <small>{t("general.themeDescription")}</small>
+            </div>
+            <select
+              className="general-settings-select"
+              aria-label={t("general.themeLabel")}
+              value={theme}
+              onChange={(e) => void setTheme(e.target.value as ThemePreference)}
+            >
+              {SUPPORTED_THEME_PREFERENCES.map((value) => (
+                <option key={value} value={value}>
+                  {t(THEME_LABEL_KEY[value])}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="butler-settings-divider" />
+
+          <div className="butler-settings-row">
+            <span className="butler-settings-row-icon" aria-hidden="true">
+              <ShieldCheck size={18} strokeWidth={1.8} />
+            </span>
+            <div className="butler-settings-copy">
+              <strong>{t("general.telemetryLabel")}</strong>
+              <small>{t("general.telemetryDescription")}</small>
+            </div>
+            <label className="butler-settings-switch">
+              <input
+                type="checkbox"
+                checked={telemetryEnabled}
+                onChange={(event) => void setTelemetryEnabled(event.target.checked)}
+                aria-label={t("general.telemetryEnabled")}
+              />
+              <span aria-hidden="true" />
+            </label>
+          </div>
+        </div>
       </section>
     </div>
   );

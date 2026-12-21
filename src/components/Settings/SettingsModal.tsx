@@ -358,7 +358,13 @@ function SettingsContent({
         </SettingsTabErrorBoundary>
       )}
       {activeTab === "general" && (
-        <GeneralTab focusSection={activeGeneralSection} />
+        <SettingsTabErrorBoundary>
+          <div className="settings-tab-scroll">
+            <div className="settings-tab-scroll-inner">
+              <GeneralTab focusSection={activeGeneralSection} />
+            </div>
+          </div>
+        </SettingsTabErrorBoundary>
       )}
       {activeTab === "cli" && (
         <SettingsTabErrorBoundary>
@@ -400,8 +406,24 @@ function SettingsContent({
           <ArchivedConversationsTab />
         </SettingsTabErrorBoundary>
       )}
-      {activeTab === "remote" && <RemoteTab />}
-      {activeTab === "about" && <AboutTab />}
+      {activeTab === "remote" && (
+        <SettingsTabErrorBoundary>
+          <div className="settings-tab-scroll">
+            <div className="settings-tab-scroll-inner">
+              <RemoteTab />
+            </div>
+          </div>
+        </SettingsTabErrorBoundary>
+      )}
+      {activeTab === "about" && (
+        <SettingsTabErrorBoundary>
+          <div className="settings-tab-scroll">
+            <div className="settings-tab-scroll-inner">
+              <AboutTab />
+            </div>
+          </div>
+        </SettingsTabErrorBoundary>
+      )}
     </>
   );
 

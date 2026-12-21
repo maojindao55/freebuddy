@@ -273,7 +273,7 @@ import {
   type CreateTaskBranchInput,
   type PrepareTaskWorkspaceInput
 } from "./taskWorkspace.js";
-import { nanoid } from "nanoid";
+import { createSafeId } from "../shared/safeId.js";
 import { extractHandoffBrief } from "./handoffBriefExtractor.js";
 import { getHandoffBriefByTarget } from "./handoffBriefs.js";
 import type {
@@ -1706,7 +1706,7 @@ export function registerCliIpc() {
 
       let briefId: string | null = null;
       if (brief) {
-        briefId = nanoid();
+        briefId = createSafeId();
       }
       let transcript: HandoffTranscriptRef | undefined;
       if (briefId) {
@@ -1826,7 +1826,7 @@ export function registerCliIpc() {
       if (!source) throw new Error("Source conversation not found");
       const messages = listMessages(source.id);
       const brief = extractHandoffBrief({ conversation: source, messages });
-      const snapshotId = nanoid();
+      const snapshotId = createSafeId();
       let transcript: HandoffTranscriptRef | undefined;
       try {
         transcript = createHandoffTranscriptSnapshot(

@@ -49,6 +49,7 @@ import type {
   RemoteButlerUpdatedEvent,
   RemoteErrorCode,
   RemoteId,
+  RemoteScheduledSendUpdatedEvent,
   SnapshotFrame,
   SnapshotPayload
 } from "../protocol/remote.generated";
@@ -85,6 +86,7 @@ export interface AdminStateOptions {
   readonly onSnapshotError?: (code: RemoteErrorCode) => void;
   readonly onSnapshotAccepted?: (hostId: string) => void;
   readonly onButlerUpdated?: (event: RemoteButlerUpdatedEvent) => void;
+  readonly onScheduledSendUpdated?: (event: RemoteScheduledSendUpdatedEvent) => void;
   readonly shouldSuppressRunUnread?: (runId: RemoteId, conversationId: RemoteId) => boolean;
 }
 
@@ -124,6 +126,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     stores,
     nowMs: options.nowMs,
     onButlerUpdated: options.onButlerUpdated,
+    onScheduledSendUpdated: options.onScheduledSendUpdated,
     shouldSuppressRunUnread: options.shouldSuppressRunUnread
   });
 

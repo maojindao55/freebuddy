@@ -33,6 +33,7 @@ const v1 = (rel) =>
 const ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
 ajv.addSchema(v1("common.schema.json"));
 ajv.addSchema(v1("stream-items.schema.json"));
+ajv.addSchema(v1("methods/scheduledSend.schema.json"));
 const butlerSchema = v1("methods/butler.schema.json");
 ajv.addSchema(butlerSchema);
 const eventsSchema = v1("events.schema.json");

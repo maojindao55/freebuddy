@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 
 import { MAX_ATTACHMENT_BYTES, type MessageAttachment, type MessageSummary } from "../miniprogram/protocol/remote.generated";
-import { createChatController, EMPTY_CHAT_BUTLER_COMPANION, EMPTY_DIGEST_RAIL, EMPTY_DIGEST_SHEET, type ChatPageData } from "../miniprogram/pages/chat/controller";
+import { createChatController, EMPTY_CHAT_BUTLER_COMPANION, EMPTY_CHAT_SCHEDULED_SEND, EMPTY_DIGEST_RAIL, EMPTY_DIGEST_SHEET, type ChatPageData } from "../miniprogram/pages/chat/controller";
 import { diffChatPageData } from "../miniprogram/pages/chat/chatPatch";
 import { createAdminConnection, type AdminCredential } from "../miniprogram/services/adminConnection";
 import { createAttachmentClient } from "../miniprogram/services/attachmentClient";
@@ -553,6 +553,7 @@ describe("sendFlow, view models, controller & demo sandbox attachments", () => {
       digestRail: EMPTY_DIGEST_RAIL,
       digestSheet: EMPTY_DIGEST_SHEET,
       butlerCompanion: EMPTY_CHAT_BUTLER_COMPANION,
+      scheduledSend: EMPTY_CHAT_SCHEDULED_SEND,
       highlightedMessageId: ""
     });
     const patch = diffChatPageData(toPage(before), toPage(afterView));

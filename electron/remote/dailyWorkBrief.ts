@@ -1,5 +1,6 @@
 import {
   MAX_FRAME_BYTES,
+  REMOTE_ID_RE as ID_RE,
   type DailyBriefAgentStat,
   type DailyBriefDetail,
   type DailyBriefItem,
@@ -25,7 +26,6 @@ import {
 import type { DailyWorkBrief } from "../shared/dailyWorkBriefTypes.js";
 import { sanitizeRemoteText } from "./snapshotService.js";
 
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const LOCAL_DATE_RE = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 const MAX_LIST_ITEMS = 30;

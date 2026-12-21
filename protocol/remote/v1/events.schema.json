@@ -226,6 +226,14 @@
               "data": { "$ref": "#/$defs/ButlerUpdatedData" }
             }
           }
+        },
+        {
+          "if": { "properties": { "name": { "const": "scheduledSend.updated" } } },
+          "then": {
+            "properties": {
+              "data": { "$ref": "#/$defs/ScheduledSendUpdatedData" }
+            }
+          }
         }
       ]
     },
@@ -286,6 +294,16 @@
       "properties": {
         "scope": { "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/ButlerUpdateScope" },
         "inboxSummary": { "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/butler.schema.json#/$defs/ButlerInboxSummary" },
+        "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
+      }
+    },
+    "ScheduledSendUpdatedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conversationId", "updatedAt"],
+      "properties": {
+        "conversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "item": { "$ref": "https://freebuddy.dev/protocol/remote/v1/methods/scheduledSend.schema.json#/$defs/ScheduledSendItem" },
         "updatedAt": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" }
       }
     },

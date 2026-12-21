@@ -167,11 +167,15 @@
     "cloudQrStepsWeChatDirect": "Scan this QR code directly with WeChat to open the FreeBuddy mini program and link this computer."
   },
   "general": {
+    "preferencesTitle": "Preferences",
+    "preferencesDescription": "Configure interface language, appearance theme, and privacy preferences.",
     "languageLabel": "Language",
+    "languageDescription": "Choose the display language for FreeBuddy.",
     "languageSystem": "Follow system",
     "languageEn": "English",
     "languageZhCN": "简体中文",
     "themeLabel": "Appearance",
+    "themeDescription": "Switch between light, dark, or follow your system theme.",
     "themeSystem": "Follow system",
     "themeLight": "Light",
     "themeDark": "Dark",

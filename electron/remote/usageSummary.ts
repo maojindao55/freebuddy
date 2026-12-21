@@ -1,5 +1,6 @@
-import type {
-  RemoteMethodResultMap,
+import {
+  REMOTE_ID_RE,
+  type RemoteMethodResultMap,
   UsageProvider,
   UsageProviderId,
   UsageProviderStatus,
@@ -60,7 +61,6 @@ const DEFAULT_UPSTREAM_TIMEOUT_MS = 20_000;
 const DEFAULT_MAX_EXPIRED_CACHE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_WINDOWS = 32;
 const MAX_AGENT_IDS = 100;
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const PLAN_TYPE_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/;
 const SETTINGS_CACHE_KEY = "remote.usageSummary.lastOk.v1";
 

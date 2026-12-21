@@ -672,10 +672,13 @@
   pointer-events: auto;
 }
 
-.chat-dock__usage {
+.chat-dock__usage,
+.chat-dock__pills {
   display: flex;
   align-items: center;
+  gap: 12rpx;
   padding: 0 4rpx 12rpx;
+  overflow: hidden;
 }
 
 .usage-pill {
@@ -713,6 +716,419 @@
   width: 9rpx;
   height: 9rpx;
   opacity: 0.7;
+}
+
+.usage-pill {
+  flex-shrink: 0;
+}
+
+.sched-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  height: 48rpx;
+  padding: 0 18rpx;
+  border-radius: 999rpx;
+  font-size: 21rpx;
+  font-weight: 500;
+  background: var(--bg-composer-shell);
+  border: 1rpx solid var(--border);
+  box-shadow: 0 2rpx 10rpx rgba(15, 23, 42, 0.05);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.sched-pill--brand {
+  background: var(--brand-bg);
+  border-color: var(--brand-border);
+  color: var(--brand-text);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.sched-pill--warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.sched-pill--danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.sched-pill--neutral {
+  background: var(--neutral-bg);
+  border-color: var(--neutral-border);
+  color: var(--text-secondary);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.sched-pill__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sched-pill__arrow {
+  width: 9rpx;
+  height: 9rpx;
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.sched-pill__spinner {
+  flex-shrink: 0;
+}
+
+.sched-pill__clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28rpx;
+  height: 28rpx;
+  margin-left: 2rpx;
+  margin-right: -6rpx;
+  border-radius: 999rpx;
+  flex-shrink: 0;
+}
+
+.sched-pill__clear-icon {
+  width: 14rpx;
+  height: 14rpx;
+}
+
+.sched-pill__clear-icon::before,
+.sched-pill__clear-icon::after {
+  width: 14rpx;
+  height: 2.2rpx;
+}
+
+/* CSS clock glyph so no extra image asset is required */
+.sched-clock {
+  position: relative;
+  width: 22rpx;
+  height: 22rpx;
+  border-radius: 50%;
+  border: 2.4rpx solid currentColor;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.sched-clock::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 4rpx;
+  width: 2.2rpx;
+  height: 6rpx;
+  background: currentColor;
+  border-radius: 999rpx;
+  transform: translateX(-50%);
+}
+
+.sched-clock::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 5.5rpx;
+  height: 2.2rpx;
+  background: currentColor;
+  border-radius: 999rpx;
+  transform-origin: 0 50%;
+  transform: translateY(-50%) rotate(28deg);
+}
+
+.sched-clock--lg {
+  width: 30rpx;
+  height: 30rpx;
+  border-width: 2.8rpx;
+}
+
+.sched-clock--lg::before {
+  top: 6rpx;
+  height: 8rpx;
+}
+
+.sched-clock--lg::after {
+  width: 7rpx;
+}
+
+.sched-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16rpx;
+  margin-bottom: 18rpx;
+}
+
+.sched-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 22rpx;
+  background: var(--bg-card-subtle);
+  border: 1rpx solid var(--border);
+}
+
+.sched-chip--selected {
+  background: var(--brand-bg);
+  border-color: var(--brand-border);
+}
+
+.sched-chip__label {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sched-chip--selected .sched-chip__label {
+  color: var(--brand-text);
+}
+
+.sched-chip__time {
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.sched-chip--selected .sched-chip__time {
+  color: var(--brand-text);
+  opacity: 0.88;
+}
+
+.sched-row {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+  padding: 20rpx 22rpx;
+  border-radius: 24rpx;
+  background: var(--bg-card-subtle);
+  border: 1rpx solid var(--border);
+  margin-bottom: 18rpx;
+}
+
+.sched-row--quota {
+  background: var(--brand-bg-subtle);
+  border-color: var(--brand-border);
+}
+
+.sched-row__icon {
+  width: 66rpx;
+  height: 66rpx;
+  border-radius: 20rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sched-row__icon--brand {
+  background: var(--brand-bg);
+  border: 1rpx solid var(--brand-border);
+  color: var(--brand-text);
+}
+
+.sched-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+  flex: 1;
+  min-width: 0;
+}
+
+.sched-row__title {
+  font-size: 27rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sched-row--quota .sched-row__title {
+  color: var(--brand-text);
+}
+
+.sched-row__desc {
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.sched-custom {
+  padding: 20rpx 22rpx;
+  border-radius: 24rpx;
+  background: var(--bg-card-subtle);
+  border: 1rpx solid var(--border);
+}
+
+.sched-custom__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+  margin-bottom: 16rpx;
+}
+
+.sched-custom__preview {
+  font-size: 22rpx;
+  color: var(--brand-text);
+  font-weight: 600;
+}
+
+.sched-custom__pickers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14rpx;
+}
+
+.sched-picker-wrap {
+  display: block;
+}
+
+.sched-picker-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8rpx;
+  padding: 16rpx 18rpx;
+  border-radius: 16rpx;
+  background: var(--bg-card);
+  border: 1rpx solid var(--border-strong);
+}
+
+.sched-picker-field__label {
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.sched-picker-field__val {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.sched-custom__error {
+  display: block;
+  margin-top: 12rpx;
+  font-size: 22rpx;
+  color: var(--danger-text);
+}
+
+.sched-custom__submit {
+  width: 100%;
+  margin-top: 18rpx;
+}
+
+.sched-detail__meta {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  flex-wrap: wrap;
+  margin-bottom: 18rpx;
+}
+
+.sched-badge--brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  background: var(--brand-bg);
+  border: 1rpx solid var(--brand-border);
+  color: var(--brand-text);
+}
+
+.sched-badge--warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  background: var(--warn-bg);
+  border: 1rpx solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.sched-badge--danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  background: var(--danger-bg);
+  border: 1rpx solid var(--danger-border);
+  color: var(--danger-text);
+}
+
+.sched-badge--neutral {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  background: var(--neutral-bg);
+  border: 1rpx solid var(--neutral-border);
+  color: var(--text-secondary);
+}
+
+.sched-detail__preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  padding: 20rpx 24rpx;
+  border-radius: 22rpx;
+  background: var(--bg-card-subtle);
+  border: 1rpx solid var(--border);
+  margin-bottom: 18rpx;
+}
+
+.sched-detail__label {
+  font-size: 21rpx;
+  font-weight: 600;
+  color: var(--text-subtle);
+}
+
+.sched-detail__content {
+  font-size: 27rpx;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.sched-detail__attachments {
+  font-size: 22rpx;
+  color: var(--text-muted);
+}
+
+.sched-detail__error {
+  margin-bottom: 16rpx;
+}
+
+.sched-detail__note {
+  display: block;
+  margin-bottom: 22rpx;
+  font-size: 22rpx;
+  line-height: 1.45;
+  color: var(--warn-text);
+}
+
+.sched-detail__actions {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 14rpx;
+  margin-bottom: 14rpx;
+}
+
+.sched-detail__btn {
+  width: 100%;
+  margin: 0;
+}
+
+.sched-detail__cancel {
+  width: 100%;
+  margin: 0;
 }
 
 .composer-bar {

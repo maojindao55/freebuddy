@@ -64,6 +64,10 @@ import {
   type RemoteButlerWorktreeInspectResult,
   type RemoteButlerWorktreeStatus,
   type RemoteId,
+  type RemoteScheduledSendItem,
+  type RemoteScheduledSendStatus,
+  type RemoteScheduledSendTriggerKind,
+  type RemoteScheduledSendUpdatedEvent,
   type RemoteStreamItem,
   type RemoteTimestamp,
   type RunSummary,
@@ -1223,4 +1227,66 @@ export function pickButlerUpdatedEvent(value: unknown): RemoteButlerUpdatedEvent
     return null;
   }
   return { scope, inboxSummary, updatedAt };
+}
+
+export function pickScheduledSendItem(value: unknown): RemoteScheduledSendItem | null {
+  if (!isRecord(value)) return null;
+  const taskId = id(value.taskId);
+  const conversationId = id(value.conversationId);
+  const content = text(value.content);
+  const triggerKind = oneOf(
+    value.triggerKind,
+    ["schedule", "delay", "quota_reset"] as readonly RemoteScheduledSendTriggerKind[]
+  );
+  const fireAt = timestamp(value.fireAt);
+  const status = oneOf(
+    value.status,
+    ["pending", "waiting", "sending", "failed", "missed"] as readonly RemoteScheduledSendStatus[]
+  );
+  const createdAt = timestamp(value.createdAt);
+  const updatedAt = timestamp(value.updatedAt);
+  if (
+    taskId === null ||
+    conversationId === null ||
+    content === null ||
+    content.length > 32_768 ||
+    triggerKind === null ||
+    fireAt === null ||
+    status === null ||
+    createdAt === null ||
+    updatedAt === null
+  ) {
+    return null;
+  }
+  const attachments = value.attachments === undefined
+    ? []
+    : pickArray(value.attachments, pickMessageAttachment).slice(0, MAX_MESSAGE_ATTACHMENTS);
+  const error = cleanSingleLine(value.error, 512);
+  return {
+    taskId,
+    conversationId,
+    content,
+    ...(attachments.length > 0 ? { attachments: [...attachments] } : {}),
+    triggerKind,
+    fireAt,
+    status,
+    ...(error ? { error } : {}),
+    createdAt,
+    updatedAt
+  };
+}
+
+export function pickScheduledSendUpdatedEvent(value: unknown): RemoteScheduledSendUpdatedEvent | null {
+  if (!isRecord(value)) return null;
+  const conversationId = id(value.conversationId);
+  const updatedAt = timestamp(value.updatedAt);
+  if (conversationId === null || updatedAt === null) {
+    return null;
+  }
+  if (value.item !== undefined) {
+    const item = pickScheduledSendItem(value.item);
+    if (item === null) return null;
+    return { conversationId, item, updatedAt };
+  }
+  return { conversationId, updatedAt };
 }

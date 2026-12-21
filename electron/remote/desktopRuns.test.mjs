@@ -13,6 +13,7 @@ import {
   resetDesktopRunsForTests,
   startDesktopRun
 } from "../../dist-electron/remote/desktopRuns.js";
+import { applyAgentLanguagePreference } from "../../dist-electron/cli/agentLanguage.js";
 import { appendMessage, createConversation, updateMessage } from "../../dist-electron/cli/conversations.js";
 import { insertTask, updateTaskStatus } from "../../dist-electron/cli/runtimeShared.js";
 import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
@@ -438,4 +439,138 @@ test("projectRemoteStreamItems and sanitizeRemoteSummaryText enforce UTF-8 byte 
   const summary = sanitizeRemoteSummaryText("需要审批执行包含中文的长摘要内容".repeat(60), 512);
   assert.ok(summary.length > 0);
   assert.ok(Buffer.byteLength(summary, "utf8") <= 512);
+});
+
+test("leading-dash conversations track in activeRuns, appear in project lists, and strip language headers from task summaries", async () => {
+  await withEnv(async ({ owner }) => {
+    const project = createProject({ name: "freebuddy", folders: ["/tmp/freebuddy-proj"], primaryPath: "/tmp/freebuddy-proj" });
+    const dashConvId = "-Qn4-xb6KuiQ4-_PdGucd";
+    const runId = "DzIZS0HWM33JQixyBH_YH";
+    const standaloneTaskId = "task_standalone_lang_1";
+    createConversation({
+      id: dashConvId,
+      title: "FreeBuddy Context Reference Analysis",
+      agentId: "cli-agy-acp",
+      agentName: "Antigravity",
+      adapter: "agy-acp",
+      projectId: project.id,
+      ownerId: owner.id
+    });
+
+    const coordinator = createRemoteTurnCoordinator({
+      getOwner: () => owner,
+      runAsOwner: (_ownerId, cb) => cb(),
+      requireOwnedConversation: () => undefined,
+      getProject: () => undefined,
+      getMembers: () => [],
+      listMessages: () => [],
+      appendTurnMessages: () => { throw new Error("unused"); },
+      updateMessage: () => {},
+      claimConversationSend: () => true,
+      acceptConversationSend: () => {},
+      releaseConversationSend: () => {},
+      conversationSendEvent: () => {},
+      acknowledgeConversationSend: () => {},
+      getToolSession: () => undefined,
+      getActiveAccountId: () => undefined,
+      getMemberDefaultModel: () => undefined,
+      run: async () => {},
+      loadStop: () => () => true,
+      resolvePermission: () => false,
+      resolveAuthentication: () => false,
+      resolveWorkspaceRoots: () => [],
+      getContextReferences: () => [],
+      getContextPrompt: () => "",
+      getAdapterDefinition: () => undefined,
+      listDesktopRuns: ownerId => {
+        // imported dynamically via startDesktopRun / listActiveDesktopRuns below
+        return ownerId === owner.id ? activeRunsSnapshot() : [];
+      }
+    });
+    const { listActiveDesktopRuns } = await import("../../dist-electron/remote/desktopRuns.js");
+    const activeRunsSnapshot = () => listActiveDesktopRuns(owner.id);
+
+    const sent = [];
+    const relay = { send: frame => { sent.push(frame); return true; } };
+    const host = createReadonlyRemoteHost({
+      hostId: HOST_ID,
+      status: () => ({
+        hostId: HOST_ID,
+        online: true,
+        appVersion: "test",
+        protocolVersion: 1,
+        remoteEnabled: true,
+        activeRunCount: coordinator.activeRuns().length,
+        pendingDecisionCount: 0,
+        activeTerminalCount: 0
+      }),
+      runtimeState: {
+        activeRuns: () => coordinator.activeRuns(),
+        pendingDecisions: () => []
+      }
+    });
+    const detach = host.attachEvents(relay);
+    try {
+      const prefixedPrompt = applyAgentLanguagePreference("排查小程序会话点击无响应问题", "zh-CN");
+      appendMessage({
+        id: "msg_dash_run_1",
+        conversationId: dashConvId,
+        role: "assistant",
+        status: "running",
+        content: "[]",
+        taskId: runId
+      });
+      insertTask({
+        sessionId: runId,
+        conversationId: dashConvId,
+        agentId: "cli-agy-acp",
+        agentName: "Antigravity",
+        adapter: "agy-acp",
+        prompt: prefixedPrompt
+      }, "");
+      startDesktopRun({
+        runId,
+        conversationId: dashConvId,
+        ownerId: owner.id,
+        agentId: "cli-agy-acp"
+      });
+
+      appendMessage({
+        id: "msg_dash_standalone_1",
+        conversationId: dashConvId,
+        role: "assistant",
+        status: "running",
+        content: "[]",
+        taskId: standaloneTaskId
+      });
+      insertTask({
+        sessionId: standaloneTaskId,
+        conversationId: dashConvId,
+        agentId: "cli-agy-acp",
+        agentName: "Antigravity",
+        adapter: "agy-acp",
+        prompt: prefixedPrompt
+      }, "");
+
+      const runStarted = sent.find(frame => frame.type === "event" && frame.payload?.name === "run.started");
+      assert.equal(runStarted?.payload?.data?.conversationId, dashConvId);
+      assert.equal(runStarted?.payload?.data?.runId, runId);
+
+      const snapshot = host.dispatcher.runAsLocalOwner(() => host.snapshots.snapshot());
+      assert.ok(snapshot.activeRuns.some(r => r.runId === runId && r.conversationId === dashConvId && r.status === "running"));
+      assert.ok(snapshot.conversations.some(c => c.conversationId === dashConvId && c.projectId === project.id));
+      assert.equal(snapshot.activeTasks.some(t => t.taskId === runId), false, "active run must be deduplicated from activeTasks");
+
+      const page = host.dispatcher.runAsLocalOwner(() => host.snapshots.conversationPage(project.id));
+      assert.ok(page.items.some(c => c.conversationId === dashConvId));
+
+      const standalone = snapshot.activeTasks.find(t => t.taskId === standaloneTaskId);
+      assert.ok(standalone);
+      assert.equal(standalone.conversationId, dashConvId);
+      assert.equal(standalone.title.startsWith("FreeBuddy response language:"), false);
+      assert.equal(standalone.title, "排查小程序会话点击无响应问题");
+    } finally {
+      detach();
+    }
+  });
 });

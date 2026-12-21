@@ -1,5 +1,5 @@
 import type { CliStreamItem } from "@freebuddy/protocol/cli";
-import type { RemoteStreamItem, RunSummary } from "@freebuddy/protocol/remote";
+import { REMOTE_ID_RE, type RemoteStreamItem, type RunSummary } from "@freebuddy/protocol/remote";
 import { getDb } from "../cli/db.js";
 import { cancelConversationSend } from "../cli/messageQueue.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
@@ -7,7 +7,6 @@ import { broadcastEvent } from "../eventBus.js";
 import { projectRemoteStreamItems } from "./streamProjection.js";
 import { invalidateUsageSummaryCache } from "./usageSummary.js";
 
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_RECENT_ENTRIES = 64;
 const FINALIZE_FALLBACK_MS = 5_000;
 

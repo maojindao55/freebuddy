@@ -315,6 +315,12 @@ describe("declared pages are complete", () => {
     const chatWxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
     assert.equal(chatWxml.includes("onNewButlerChat"), false, "对话页内不得再放触发无限套娃的新对话按钮");
     assert.ok(chatWxml.includes("butlerCompanion.visible"));
+    assert.ok(chatWxml.includes("sched-pill"), "对话页应在输入框上方胶囊栏包含定时发送小胶囊");
+    assert.ok(chatWxml.includes('bindtap="onTapSchedulePill"'));
+    assert.ok(chatWxml.includes('catchtap="onClearArmedSchedule"'));
+    for (const arrow of ["›", "▸", "▾", "▴"]) {
+      assert.ok(!chatWxml.includes(arrow), `chat.wxml 不得使用粗糙文本箭头字符 ${arrow}`);
+    }
   });
 });
 
@@ -440,10 +446,21 @@ describe("no fake login, socket or HTTP from the page surface", () => {
       "services/readRpc",
       "ipc"
     ];
+    const forbiddenRpcLiterals = [
+      "scheduledSend.list",
+      "scheduledSend.set",
+      "scheduledSend.cancel",
+      "scheduledSend.sendNow"
+    ];
     for (const file of PAGE_SURFACE_TS) {
       const source = read(file);
       for (const token of forbidden) {
         assert.ok(!source.includes(token), `${file} 不得包含 ${token}`);
+      }
+      for (const literal of forbiddenRpcLiterals) {
+        for (const quote of ['"', "'", "`"]) {
+          assert.ok(!source.includes(`${quote}${literal}${quote}`), `${file} 不得包含原始 RPC 方法名 ${literal}`);
+        }
       }
     }
   });

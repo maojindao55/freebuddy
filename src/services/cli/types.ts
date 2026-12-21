@@ -1056,7 +1056,10 @@ export type {
   DailyWorkBriefScope,
   DailyWorkBriefSource,
   DailyWorkBriefStatus,
-  DailyWorkBriefWarning
+  DailyWorkBriefWarning,
+  ConversationShareSummary,
+  ConversationShareTopic,
+  ConversationShareTopicStatus
 } from "../../../electron/shared/dailyWorkBriefTypes";
 
 export type {

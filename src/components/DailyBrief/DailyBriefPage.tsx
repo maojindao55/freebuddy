@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Compass,
   FileCode2,
   FileText,
   ListTodo,
@@ -60,11 +61,13 @@ function parseDateKey(key: string): Date {
 export function DailyBriefPage({
   request,
   onOpenConversation,
-  onOpenDigestSettings
+  onOpenDigestSettings,
+  onShareBrief
 }: {
   request?: DailyBriefRequest;
   onOpenConversation: OpenBriefConversation;
   onOpenDigestSettings?: () => void;
+  onShareBrief?: (date: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const conversations = useConversationStore((state) => state.conversations);
@@ -970,6 +973,16 @@ export function DailyBriefPage({
               </button>
             </div>
           </div>
+          {brief?.status === "ready" && onShareBrief ? (
+            <button
+              type="button"
+              className="daily-brief-btn"
+              onClick={() => onShareBrief(activeDate)}
+            >
+              <Compass size={14} aria-hidden="true" />
+              {t("dailyBrief.shareToMoments")}
+            </button>
+          ) : null}
           {showRegenerate ? (
             <button
               type="button"

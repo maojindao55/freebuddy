@@ -23,13 +23,13 @@ func TestActivityVisibilityAndExpiry(t *testing.T) {
 		return v
 	}
 	view := func(id string) *Snapshot {
-		return call(id, "sync", Request{Room: "lobby"}, nil).(*Snapshot)
+		return call(id, "sync", Request{Active: true}, nil).(*Snapshot)
 	}
 	on, off := true, false
 	manual := Request{Enable: &on, Agent: "Codex", Text: "Working on an app", Minutes: 60, Nonce: "manual-1234567890"}
 	call(alice, "activity", manual, NotJoined)
 	for _, id := range []string{alice, bob, eve} {
-		call(id, "join", Request{Room: "lobby"}, nil)
+		call(id, "join", Request{Active: true}, nil)
 	}
 	if len(view(alice).Activities) != 0 {
 		t.Fatal("unexpected auto-publish")
@@ -47,9 +47,8 @@ func TestActivityVisibilityAndExpiry(t *testing.T) {
 	call(alice, "activity", manual, nil)
 	first := view(bob)
 	if len(first.Activities) != 1 || first.Activities[0].UID != alice || first.Activities[0].Text != manual.Text ||
-		first.Activities[0].Linked || first.Activities[0].Expires-first.Activities[0].Updated != 3600000 ||
-		len(first.Messages) != 0 || first.Rooms[0].Unread != 0 {
-		t.Fatal("unexpected activity or chat side effect")
+		first.Activities[0].Linked || first.Activities[0].Expires-first.Activities[0].Updated != 3600000 {
+		t.Fatal("unexpected activity side effect")
 	}
 	if len(call(bob, "sync", Request{}, nil).(*Snapshot).Activities) != 0 {
 		t.Fatal("background activity leaked")
@@ -100,6 +99,14 @@ func TestActivityVisibilityAndExpiry(t *testing.T) {
 	call(alice, "activity", Request{Enable: &off, Nonce: manual.Nonce}, nil)
 	if len(view(bob).Activities) != 0 {
 		t.Fatal("manual stop failed")
+	}
+	// Expired automatic rows cannot be revived by an in-place title update.
+	auto := Request{Enable: &on, Agent: "Codex", Text: "Draft title", Nonce: "auto-expiry-12345", Automatic: true}
+	call(alice, "activity", auto, nil)
+	setExpiry(1)
+	call(alice, "activity", Request{Enable: &on, Nonce: auto.Nonce, Automatic: true, Update: true, Text: "Late title"}, nil)
+	if len(view(bob).Activities) != 0 {
+		t.Fatal("automatic update revived expired activity")
 	}
 	call(alice, "activity", manual, nil)
 	call(eve, "mute", Request{Target: alice, Enable: &on}, nil)

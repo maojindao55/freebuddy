@@ -140,6 +140,8 @@ test("DEV desktop token is stripped before login-shell env merging", () => {
   assert.equal(configuration?.hostToken, "temporary-host-token");
   assert.equal(environment.FB_REMOTE_DEV_HOST_TOKEN, undefined);
   assert.equal(shouldMergeLoginShellVariable("FB_REMOTE_DEV_HOST_TOKEN"), false);
+  assert.equal(shouldMergeLoginShellVariable("FB_ACCOUNT_DEV_ORIGIN"), false);
+  assert.equal(shouldMergeLoginShellVariable("FB_ACCOUNT_DEV_CONFIRM_SECRET"), false);
   assert.equal(shouldMergeLoginShellVariable("PATH"), true);
 
   const conflicting = {

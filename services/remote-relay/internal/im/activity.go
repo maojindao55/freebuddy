@@ -27,6 +27,9 @@ func updateActivity(ctx context.Context, tx *sql.Tx, uid string, q Request, now,
 		return Invalid
 	}
 	if !*q.Enable {
+		if q.Update {
+			return Invalid
+		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM activities WHERE uid=? AND nonce=?", uid, q.Nonce)
 		return err
 	}
@@ -35,13 +38,34 @@ func updateActivity(ctx context.Context, tx *sql.Tx, uid string, q Request, now,
 	}
 	agent, text := strings.TrimSpace(q.Agent), strings.TrimSpace(q.Text)
 	if (agent != "" && !valid(agent, 40)) || (text != "" && !valid(text, 80)) ||
-		strings.ContainsAny(agent+text, "\r\n\t") || (agent == "" && text == "") {
+		strings.ContainsAny(agent+text, "\r\n\t") || (!q.Automatic && agent == "" && text == "") {
+		return Invalid
+	}
+	if q.Automatic {
+		if q.Minutes != 0 {
+			return Invalid
+		}
+		if q.Update {
+			_, err := tx.ExecContext(ctx, `UPDATE activities SET description=?
+				WHERE uid=? AND nonce=? AND linked=1 AND expires>?`,
+				text, uid, q.Nonce, now)
+			return err
+		}
+		// Never override an explicit update or a live status from another computer.
+		busy, err := has(ctx, tx, "SELECT 1 FROM activities WHERE uid=? AND expires>? AND nonce<>?", uid, now, q.Nonce)
+		if err != nil {
+			return err
+		}
+		if busy {
+			return Denied
+		}
+	} else if q.Update {
 		return Invalid
 	}
 	var duration int64
 	switch q.Minutes {
 	case 0: // Task-linked. The desktop renews the lease only for the selected run.
-		if agent == "" {
+		if agent == "" && !q.Automatic {
 			return Invalid
 		}
 		duration = activityLease
@@ -101,26 +125,21 @@ func readActivities(ctx context.Context, tx *sql.Tx, uid string, now int64, filt
 	return list, rows.Err()
 }
 
-// Only the lobby needs a global count. Background sync only renews the owner's
-// status. A drawer can watch the rows currently in view, even deep in the list.
+// Only an open community view needs a global count and recent sample.
+// Background sync only renews the owner's status. A drawer can watch the rows
+// currently in view, even deep in the list.
 func (s *Snapshot) loadActivities(ctx context.Context, tx *sql.Tx, uid string, q Request, wanted map[string]bool, now int64) error {
 	if len(q.ActivityWatch) > 64 {
 		return Invalid
 	}
 	ids := []string{uid}
-	if q.Room != "" {
+	if q.Active {
 		for _, id := range q.ActivityWatch {
 			if !uidRE.MatchString(id) {
 				return Invalid
 			}
 			ids = append(ids, id)
 		}
-		ids = append(ids, s.Directory...)
-		if q.Room != "lobby" {
-			ids = append(ids, q.Room)
-		}
-	}
-	if q.Room == "lobby" {
 		var count int
 		if q.ActivityStats {
 			var err error
@@ -131,7 +150,7 @@ func (s *Snapshot) loadActivities(ctx context.Context, tx *sql.Tx, uid string, q
 		} else {
 			// pulseActivity has already removed expired rows in this transaction.
 			// Count the table and subtract only the caller's exclusions, without
-			// scanning every publication on each three-second lobby refresh.
+			// scanning every publication on each three-second refresh.
 			err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM activities) -
 				(SELECT count(*) FROM activities WHERE uid IN (`+excludedMembers+`))`, uid, uid, now).Scan(&count)
 			if err != nil {

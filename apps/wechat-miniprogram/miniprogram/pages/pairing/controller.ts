@@ -139,6 +139,8 @@ export interface PairingController {
   setProfileDraft(draft: PairingProfileDraft): void;
   /** Saves profile onboarding changes (if valid) and enters the claimed host. */
   saveProfileAndEnter(submittedNickname?: string): Promise<void>;
+  /** Dismisses optional profile onboarding without saving changes. */
+  skipProfileOnboarding(): void;
   claim(): Promise<void>;
   retry(): Promise<void>;
   enterHost(): void;
@@ -305,7 +307,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
       profileAvatarStatus,
       profileSaving,
       profileError,
-      showProfileOnboarding: stage === "claimed" && claimedHost !== null && profileOnboardingActive
+      showProfileOnboarding: ((stage === "claimed" && claimedHost !== null) || desktopLoginDone) && profileOnboardingActive
     };
   }
 
@@ -505,6 +507,9 @@ export function createPairingController(options: PairingControllerOptions): Pair
         clearAll();
         desktopScan = raw.slice(prefix.length);
         runtime.setNavigationBarTitle?.("登录 FreeBuddy");
+        if (hasCredential() && options.profileClient) {
+          void loadProfile();
+        }
         render();
         return true;
       }
@@ -570,6 +575,20 @@ export function createPairingController(options: PairingControllerOptions): Pair
         if (result.statusCode === 204) {
           desktopLoginDone = true;
           desktopScan = "";
+          if (options.profileClient) {
+            if (profileLoadPromise) {
+              await profileLoadPromise;
+            } else if (!profileLoaded) {
+              await loadProfile();
+            }
+            if (disposed) return;
+            if (profileLoadOk && !hasSavedProfile()) {
+              profileOnboardingActive = true;
+              profileError = "";
+            } else {
+              profileOnboardingActive = false;
+            }
+          }
         } else if (result.statusCode === 401) {
           await auth.handleAuthRejected?.("unauthorized");
           loginError = "登录状态已变化，请重新确认。";
@@ -610,6 +629,8 @@ export function createPairingController(options: PairingControllerOptions): Pair
           if (options.profileClient) {
             void loadProfile();
           }
+        } else if (desktopScan !== "" && hasCredential() && options.profileClient) {
+          void loadProfile();
         }
       } finally {
         loginInFlight = false;
@@ -618,7 +639,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
     },
 
     setProfileDraft(draft) {
-      if (disposed || claimInFlight || profileSaving) {
+      if (disposed || claimInFlight || profileSaving || loginInFlight) {
         return;
       }
       profileError = draft.error ?? "";
@@ -640,7 +661,8 @@ export function createPairingController(options: PairingControllerOptions): Pair
     },
 
     async saveProfileAndEnter(submittedNickname) {
-      if (disposed || profileSaving || stage !== "claimed" || claimedHost === null) {
+      const isClaimedHost = stage === "claimed" && claimedHost !== null;
+      if (disposed || profileSaving || (!isClaimedHost && !desktopLoginDone)) {
         return;
       }
       if (typeof submittedNickname === "string") {
@@ -654,14 +676,16 @@ export function createPairingController(options: PairingControllerOptions): Pair
       }
       if (!options.profileClient) {
         profileOnboardingActive = false;
-        this.enterHost();
+        if (isClaimedHost) this.enterHost();
+        else render();
         return;
       }
       const nickChanged = trimmedDraftNick !== savedNickname;
       const avatarChanged = profileAvatarUrl !== savedAvatarUrl;
       if (!nickChanged && !avatarChanged) {
         profileOnboardingActive = false;
-        this.enterHost();
+        if (isClaimedHost) this.enterHost();
+        else render();
         return;
       }
       profileSaving = true;
@@ -681,7 +705,7 @@ export function createPairingController(options: PairingControllerOptions): Pair
               : {})
           }
         );
-        if (disposed || stage !== "claimed" || claimedHost === null) {
+        if (disposed || (!isClaimedHost && !desktopLoginDone)) {
           return;
         }
         if (!saveOutcome.ok) {
@@ -699,9 +723,22 @@ export function createPairingController(options: PairingControllerOptions): Pair
         profileSaving = false;
         render();
       }
-      if (!disposed && !profileOnboardingActive) {
+      if (!disposed && !profileOnboardingActive && isClaimedHost) {
         this.enterHost();
       }
+    },
+
+    skipProfileOnboarding() {
+      if (disposed || profileSaving || !profileOnboardingActive) {
+        return;
+      }
+      profileOnboardingActive = false;
+      profileError = "";
+      if (stage === "claimed" && claimedHost !== null) {
+        this.enterHost();
+        return;
+      }
+      render();
     },
 
     async claim() {

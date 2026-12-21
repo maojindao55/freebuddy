@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Drawer } from "antd";
-import { ArrowUp, ChevronRight, MessagesSquare, Radio, Search, X } from "lucide-react";
+import { ArrowUp, Bot, ChevronRight, PencilLine, Plus, Radio, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { errorKey, imCall, openRoom, useIM, type Activity, type Person } from "@/store/imStore";
+import { errorKey, imCall, useIM, type Activity, type Person } from "@/store/imStore";
+import { AgentAvatar } from "../CLI/AgentAvatar";
 import { Avatar } from "./Avatar";
+import { AgentIdentityChip, inferAgentAdapter } from "./agentMeta";
 
 type Cursor = { updated: number; uid: string };
 type AgentCount = { agent: string; count: number };
@@ -15,28 +16,6 @@ interface Page {
   latest: string;
   total: number;
   agents?: AgentCount[];
-}
-
-function AgentStats({ counts, total, agent, choose }: {
-  counts: AgentCount[]; total: number; agent?: string; choose(agent?: string): void;
-}) {
-  const { t } = useTranslation();
-  const top = counts.slice(0, 3);
-  const rest = total - top.reduce((sum, stat) => sum + stat.count, 0);
-  return <section className="im-agent-stats" aria-label={t("im.activity.distribution")}>
-    <div><strong>{t("im.activity.distribution")}</strong><small>{t("im.activity.visibleOnly")}</small></div>
-    {top.map(stat => <button key={stat.agent} aria-pressed={agent === stat.agent}
-      onClick={() => choose(agent === stat.agent ? undefined : stat.agent)}>
-      <bdi>{stat.agent || t("im.activity.undisclosed")}</bdi>
-      <span><i style={{ width: (100 * stat.count / total) + "%" }} /></span>
-      <strong>{stat.count}</strong>
-    </button>)}
-    {rest > 0 && <div className="im-other-agents">
-      <span>{t("im.activity.other")}</span>
-      <span><i style={{ width: (100 * rest / total) + "%" }} /></span>
-      <strong>{rest}</strong>
-    </div>}
-  </section>;
 }
 
 // Keep polling bounded by the viewport. Scrolling through many pages must not
@@ -62,7 +41,7 @@ function useVisibleActivities(root: React.RefObject<HTMLDivElement | null>, rows
   }, [root, rows]);
 }
 
-export function ActivityList({ close, onCard }: { close(): void; onCard(id: string): void }) {
+export function ActivityList({ onEdit, onCard }: { onEdit(): void; onCard(id: string): void }) {
   const { t, i18n } = useTranslation();
   const { uid, people, activities, activityTotal, activityAgents, activityChecked, blocked, serverTime } = useIM();
   const [query, setQuery] = useState("");
@@ -136,7 +115,7 @@ export function ActivityList({ close, onCard }: { close(): void; onCard(id: stri
         const current = live.get(a.uid);
         if (blocked.includes(a.uid) || (checked.has(a.uid) && current?.nonce !== a.nonce)) {
           changed = true;
-        } else if (current?.nonce === a.nonce && current.expires > a.expires + 1000) {
+        } else if (current?.nonce === a.nonce && (current.expires > a.expires + 1000 || current.text !== a.text)) {
           changed = true;
           result.push(current);
         } else result.push(a);
@@ -153,10 +132,18 @@ export function ActivityList({ close, onCard }: { close(): void; onCard(id: stri
     }));
     onCard(a.uid);
   };
+
   const now = Date.now();
   const list = (paged ? rows : activities).filter(a => a.expires > now && !blocked.includes(a.uid));
+  const liveCount = activityTotal ?? activities.length;
+  const mine = activities.some(a => a.uid === uid);
   const liveStats = summary && serverTime >= summary.serverTime && (activityAgents || activityTotal === 0);
   const stats = liveStats ? activityAgents ?? [] : summary?.agents ?? [];
+  const statsTotal = liveStats ? activityTotal ?? 0 : summary?.total ?? liveCount;
+  const pills: AgentCount[] = [...stats];
+  if (agent !== undefined && !pills.some(s => s.agent === agent)) {
+    pills.push({ agent, count: 0 });
+  }
   const relative = new Intl.RelativeTimeFormat(i18n.language, { numeric: "always" });
   const elapsed = (stamp: number) => {
     const mins = Math.floor((now - stamp) / 60000);
@@ -164,58 +151,153 @@ export function ActivityList({ close, onCard }: { close(): void; onCard(id: stri
     return mins < 60 ? relative.format(-mins, "minute") : relative.format(-Math.floor(mins / 60), "hour");
   };
 
-  return <Drawer open placement="right" size="min(448px, 100vw)" onClose={close} rootClassName="im-board"
-    closable={false} styles={{ body: { padding: 0, display: "flex" }, header: { padding: "15px 20px" } }}
-    title={<div className="im-board-title"><Radio size={18} />{t("im.activity.board")}
-      <span>{t("im.activity.sharing", { count: activityTotal ?? activities.length })}</span>
-      <button aria-label={t("im.activity.close")} onClick={close}><X size={17} /></button>
-    </div>}>
-    <div className="im-dialog im-board-body">
-      {paged && <>
-        {summary && !!stats.length && <AgentStats counts={stats} total={liveStats ? activityTotal ?? 0 : summary.total} agent={agent} choose={setAgent} />}
-        <div className="im-board-tools">
-          <label><Search size={15} />
-            <input type="search" value={query} maxLength={24} placeholder={t("im.activity.search")}
-              aria-label={t("im.activity.search")} onChange={e => setQuery(e.target.value)} />
-          </label>
-          <select value={agent === undefined ? "*" : "=" + agent} aria-label={t("im.activity.agent")}
-            onChange={e => setAgent(e.target.value === "*" ? undefined : e.target.value.slice(1))}>
-            <option value="*">{t("im.activity.all")}</option>
-            {[...new Set([...stats.map(stat => stat.agent), ...(agent === undefined ? [] : [agent])])].map(name =>
-              <option key={name} value={"=" + name}>{name || t("im.activity.undisclosed")}</option>)}
-          </select>
-        </div>
-      </>}
-      <div className="im-board-window">
-        {updated && <button className="im-board-refresh" disabled={busy} onClick={() => load()}>
-          <ArrowUp size={13} />{t("im.activity.refresh")}
-        </button>}
-        <div className="im-board-results" ref={scroll} aria-busy={paged && busy}>
-          {list.map(a => {
-            const person = activityChecked.includes(a.uid) ? people[a.uid] : profiles.current[a.uid] ?? people[a.uid];
-            if (!person) return null;
-            const name = person.name || a.uid;
-            return <div className="im-activity-member" key={a.uid} data-member={a.uid}>
-              <button className="im-row" onClick={() => showCard(a, person)}>
-                <Avatar person={person} />
-                <span className="im-expand">
-                  <span className="im-activity-person"><strong>{name}</strong>
-                    {a.agent && <bdi>{a.agent}</bdi>}
-                  </span>
-                  <span className="im-text">{a.text || t("im.activity.using", { agent: a.agent })}</span>
-                  <small>{elapsed(a.updated)}</small>
-                </span>
+  return (
+    <div className="im-moment-scroll" ref={scroll}>
+      <div className="im-moment-column im-live-page">
+        <header className="im-live-header">
+          <div className="im-live-header-title">
+            <span className={"im-peek-dot" + (liveCount > 0 ? "" : " is-idle")} aria-hidden="true" />
+            <h2>{t("im.peek.title")}</h2>
+            <span className="im-live-header-sub">{t("im.activity.sharing", { count: liveCount })}</span>
+          </div>
+          <button type="button" className="im-primary im-feed-cta" onClick={onEdit}>
+            {mine ? <PencilLine size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
+            {t(mine ? "im.activity.edit" : "im.activity.publish")}
+          </button>
+        </header>
+
+        {paged && (liveCount > 0 || query || agent !== undefined) && (
+          <div className="im-live-toolbar">
+            <div className="im-live-agent-pills" role="group" aria-label={t("im.activity.distribution")}>
+              <button
+                type="button"
+                className="im-live-agent-pill"
+                aria-pressed={agent === undefined}
+                onClick={() => setAgent(undefined)}
+              >
+                <span>{t("im.feed.filterAll")}</span>
+                <span className="im-live-pill-count">{statsTotal}</span>
               </button>
-              {a.uid !== uid && <button className="im-board-dm" title={t("im.dm")} aria-label={t("im.dm") + " · " + name}
-                onClick={() => { close(); openRoom(a.uid); }}><MessagesSquare size={16} /></button>}
-            </div>;
-          })}
-          {paged && busy ? <small role="status">{t("account.loading")}</small>
-            : error ? <button onClick={() => load(next)}>{t(error)} · {t("account.retry")}</button>
-            : next ? <button className="im-board-more" onClick={() => load(next)}>{t("im.activity.more")}<ChevronRight size={14} /></button>
-            : !list.length && <small role="status">{t(query || agent !== undefined ? "im.activity.noMatches" : "im.activity.empty")}</small>}
-        </div>
+              {pills.map(stat => (
+                <button
+                  key={stat.agent || "__undisclosed"}
+                  type="button"
+                  className="im-live-agent-pill"
+                  aria-pressed={agent === stat.agent}
+                  onClick={() => setAgent(agent === stat.agent ? undefined : stat.agent)}
+                >
+                  {stat.agent && (
+                    <AgentAvatar
+                      adapter={inferAgentAdapter(stat.agent)}
+                      className="im-live-pill-icon"
+                      fallback={<Bot size={11} aria-hidden="true" />}
+                    />
+                  )}
+                  <bdi>{stat.agent || t("im.activity.undisclosed")}</bdi>
+                  <span className="im-live-pill-count">{stat.count}</span>
+                </button>
+              ))}
+            </div>
+            <div className="im-live-search">
+              <label>
+                <Search size={14} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={query}
+                  maxLength={24}
+                  placeholder={t("im.activity.search")}
+                  aria-label={t("im.activity.search")}
+                  onChange={e => setQuery(e.target.value)}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    className="im-live-search-clear"
+                    aria-label={t("im.activity.clearSearch")}
+                    onClick={() => setQuery("")}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                )}
+              </label>
+            </div>
+          </div>
+        )}
+
+        {updated && (
+          <div className="im-live-refresh-wrap">
+            <button type="button" className="im-live-refresh" disabled={busy} onClick={() => void load()}>
+              <ArrowUp size={13} aria-hidden="true" />
+              {t("im.activity.refresh")}
+            </button>
+          </div>
+        )}
+
+        {list.length > 0 && (
+          <div className="im-live-grid" aria-busy={paged && busy}>
+            {list.map(a => {
+              const person = activityChecked.includes(a.uid) ? people[a.uid] : profiles.current[a.uid] ?? people[a.uid];
+              if (!person) return null;
+              const name = person.name || a.uid;
+              const isMine = a.uid === uid;
+              return (
+                <div className="im-live-card-wrap" key={a.uid} data-member={a.uid}>
+                  <button
+                    type="button"
+                    className={"im-live-card" + (isMine ? " is-mine" : "")}
+                    onClick={() => showCard(a, person)}
+                  >
+                    <span className="im-live-card-head">
+                      <Avatar person={person} />
+                      <span className="im-live-card-meta">
+                        <span className="im-live-card-name-row">
+                          <strong>{name}</strong>
+                          {isMine && <span className="im-live-you-tag">{t("im.activity.you")}</span>}
+                        </span>
+                        <time>{elapsed(a.updated)}</time>
+                      </span>
+                      {a.agent && <AgentIdentityChip agent={a.agent} compact />}
+                    </span>
+                    <span className="im-live-card-text">
+                      {a.text || t(a.agent ? "im.activity.using" : "im.social.working", { agent: a.agent })}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {paged && busy && !list.length ? (
+          <div className="im-moment-empty">
+            <span className="im-empty-icon"><Radio size={20} aria-hidden="true" /></span>
+            <p role="status">{t("account.loading")}</p>
+          </div>
+        ) : error ? (
+          <div className="im-moment-empty">
+            <p role="alert">{t(error)}</p>
+            <button type="button" className="im-secondary" onClick={() => void load(next)}>
+              {t("account.retry")}
+            </button>
+          </div>
+        ) : next ? (
+          <button type="button" className="im-moment-more" disabled={busy} onClick={() => void load(next)}>
+            {t("im.activity.more")}
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        ) : !list.length && (
+          <div className="im-moment-empty">
+            <span className="im-empty-icon"><Radio size={20} aria-hidden="true" /></span>
+            <p role="status">{t(query || agent !== undefined ? "im.activity.noMatches" : "im.activity.empty")}</p>
+            {!query && agent === undefined && (
+              <button type="button" className="im-primary im-feed-cta" onClick={onEdit}>
+                <Plus size={13} aria-hidden="true" />
+                {t("im.activity.publish")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
-  </Drawer>;
+  );
 }

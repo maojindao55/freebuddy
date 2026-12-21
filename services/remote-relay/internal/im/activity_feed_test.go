@@ -27,7 +27,7 @@ func TestActivityFeed(t *testing.T) {
 	if _, err := s.Do(ctx, me, "activityFeed", Request{UID: alice}); err != NotJoined {
 		t.Fatal("missing opt-in")
 	}
-	call("join", Request{Room: "lobby"})
+	call("join", Request{Active: true})
 	now := time.Now().UnixMilli()
 	user := func(i int) string { return fmt.Sprintf("%012X", i) }
 	exec := func(sql string, params ...any) {
@@ -46,14 +46,14 @@ func TestActivityFeed(t *testing.T) {
 	exec("INSERT INTO blocks VALUES (?,?),(?,?)", alice, user(1), user(2), alice)
 	exec("UPDATE activities SET expires=1 WHERE uid=?", user(3))
 	exec("UPDATE members SET muted_until=? WHERE uid=?", now+100000, user(4))
-	snap := call("sync", Request{Room: "lobby"}).(*Snapshot)
+	snap := call("sync", Request{Active: true}).(*Snapshot)
 	if snap.ActivityTotal == nil || *snap.ActivityTotal != 125 || len(snap.Activities) > 30 || snap.Activities[0].UID != user(5) {
 		t.Fatal("summary is capped or includes hidden activity")
 	}
 	if len(snap.ActivityAgents) != 0 {
-		t.Fatal("unexpected distribution in collapsed lobby")
+		t.Fatal("unexpected distribution in collapsed strip")
 	}
-	live := call("sync", Request{Room: "lobby", ActivityStats: true}).(*Snapshot)
+	live := call("sync", Request{Active: true, ActivityStats: true}).(*Snapshot)
 	if *live.ActivityTotal != 125 || len(live.ActivityAgents) != 3 {
 		t.Fatal("drawer and summary counts differ")
 	}
@@ -101,7 +101,7 @@ func TestActivityFeed(t *testing.T) {
 	if len(page.Activities) > 0 {
 		t.Fatal("hidden names leaked")
 	}
-	snap = call("sync", Request{Room: "lobby", Search: "invalid", ActivityWatch: []string{user(129), user(2)}}).(*Snapshot)
+	snap = call("sync", Request{Active: true, Search: "invalid", ActivityWatch: []string{user(129), user(2)}}).(*Snapshot)
 	if len(snap.Activities) != 6 || snap.Activities[5].UID != user(129) {
 		t.Fatal("watch must only include visible activities")
 	}

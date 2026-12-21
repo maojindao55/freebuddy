@@ -76,7 +76,8 @@ import type {
   DailyWorkBrief,
   DailyWorkBriefChangedEvent,
   DailyWorkBriefConfig,
-  DailyWorkBriefConfigState
+  DailyWorkBriefConfigState,
+  ConversationShareSummary
 } from "@/services/cli/types";
 import type { CliStreamItem } from "@/services/cli/parsers";
 import type {
@@ -342,6 +343,7 @@ declare global {
       patch: Partial<ConversationDigestConfig>
     ): Promise<ConversationDigestConfigState>;
     getDailyWorkBrief?(localDate?: string): Promise<DailyWorkBrief | null>;
+    getConversationShareSummary?(conversationId: string): Promise<ConversationShareSummary | null>;
     listDailyWorkBriefs?(limit?: number): Promise<DailyWorkBrief[]>;
     generateDailyWorkBrief?(args?: {
       localDate?: string;
@@ -1153,10 +1155,17 @@ declare global {
     profile: CloudRemoteOwnerProfile | null;
   }
 
+  interface DesktopDevPersona {
+    id: "admin" | "member";
+    name: string;
+    role: "admin" | "member";
+  }
+
   interface DesktopLogin {
     qrPayload: string;
     check: string;
     expiresAt: number;
+    devPersonas?: DesktopDevPersona[];
   }
 
   interface FreebuddyAccount {
@@ -1166,6 +1175,7 @@ declare global {
     poll(): Promise<DesktopAccountInfo | "pending" | "expired">;
     cancel(): Promise<void>;
     logout(): Promise<boolean>;
+    devConfirm?(persona?: "admin" | "member"): Promise<boolean>;
   }
 
   interface CloudRemoteStatus {

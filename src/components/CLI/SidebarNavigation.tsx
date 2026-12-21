@@ -6,7 +6,6 @@ import {
   Gift,
   ListTodo,
   MessageSquarePlus,
-  MessagesSquare,
   PinOff,
   SlidersHorizontal,
   UsersRound
@@ -25,8 +24,6 @@ export function SidebarNavigation({
   todoCount = 0,
   pinnedItems = DEFAULT_PINNED_SIDEBAR_ITEMS,
   onNewTask,
-  onOpenMessages,
-  unread = 0,
   onOpenTodos,
   onOpenScheduledTasks,
   onOpenTeams,
@@ -40,8 +37,6 @@ export function SidebarNavigation({
   todoCount?: number;
   pinnedItems?: readonly PinnableSidebarNavId[];
   onNewTask: () => void;
-  onOpenMessages?: () => void;
-  unread?: number;
   onOpenTodos?: () => void;
   onOpenScheduledTasks: () => void;
   onOpenTeams: () => void;
@@ -210,15 +205,6 @@ export function SidebarNavigation({
           </span>
           <span>{t("sidebar.newConversation")}</span>
         </button>
-        {onOpenMessages && (
-          <button type="button" onClick={onOpenMessages}
-            className={"sidebar-primary-item" + (workspaceView === "im" ? " active" : "")}
-            aria-current={workspaceView === "im" ? "page" : undefined}>
-            <span className="sidebar-primary-icon" aria-hidden="true"><MessagesSquare /></span>
-            <span>{t("im.title")}</span>
-            {unread > 0 && <span className="im-badge">{unread > 99 ? "99+" : unread}</span>}
-          </button>
-        )}
         {pinnedItems.map((id) => renderPinnedItem(id))}
       </nav>
     </>

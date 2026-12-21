@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeft, ArrowLeftRight, Link2, MessagesSquare, Share2 } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, Compass, Link2, Share2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { CLIMember } from "@/config/aiMembers";
@@ -12,15 +12,15 @@ type ContextDialogMode = "choose" | "share" | "transfer";
 interface ConversationContextDialogProps {
   source: Conversation;
   members: CLIMember[];
-  onShareIM?(): void;
   onClose(): void;
+  onShareToMoments?: () => void;
 }
 
 export function ConversationContextDialog({
   source,
   members,
-  onShareIM,
-  onClose
+  onClose,
+  onShareToMoments
 }: ConversationContextDialogProps) {
   const { t } = useTranslation();
   const titleId = useId();
@@ -96,15 +96,6 @@ export function ConversationContextDialog({
             </div>
 
             <div className="conversation-context-options" role="group">
-              {onShareIM && (
-                <button type="button" className="conversation-context-option" onClick={onShareIM}>
-                  <span className="conversation-context-option-icon" aria-hidden="true"><MessagesSquare size={18} /></span>
-                  <span className="conversation-context-option-copy">
-                    <strong>{t("im.share")}</strong>
-                    <span>{t("im.shareHint")}</span>
-                  </span>
-                </button>
-              )}
               <button
                 type="button"
                 className="conversation-context-option"
@@ -131,6 +122,21 @@ export function ConversationContextDialog({
                   <span>{t("conversationContext.transferOptionDescription")}</span>
                 </span>
               </button>
+              {onShareToMoments && (
+                <button
+                  type="button"
+                  className="conversation-context-option"
+                  onClick={onShareToMoments}
+                >
+                  <span className="conversation-context-option-icon" aria-hidden="true">
+                    <Compass size={18} strokeWidth={1.8} />
+                  </span>
+                  <span className="conversation-context-option-copy">
+                    <strong>{t("conversationContext.momentsOptionTitle")}</strong>
+                    <span>{t("conversationContext.momentsOptionDescription")}</span>
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="transfer-dialog-actions">

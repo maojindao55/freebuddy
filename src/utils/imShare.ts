@@ -1,10 +1,9 @@
 import type { ConversationMessage } from "@/services/cli/types";
-import type { Excerpt } from "@/store/imStore";
 
 const privateLinks = /(?:freebuddy|file):\/\/[^\s<>"']+|data:[\w.+/-]+;base64,[a-zA-Z0-9+/=]+/gi;
 
-// Local, best-effort redaction before selection. Never serialize the source
-// record, tool output, reasoning, attachments, project, or provider metadata.
+// Local, best-effort redaction before previewing a post draft. Never serialize
+// tool output, reasoning, attachments, project, or provider metadata.
 export function redactIM(text: string): string {
   return text
     .replace(/(?:\x60{3,}|~{3,})[\s\S]*?(?:\x60{3,}|~{3,}|$)/g, "[code]")
@@ -21,7 +20,47 @@ export function redactIM(text: string): string {
     .trim();
 }
 
-export function shareableTurn(message: ConversationMessage): Excerpt["turns"][number] | null {
+export interface ActivityTitleSource {
+  title?: string;
+  agentName?: string;
+  cwd?: string;
+  titleSource?: "default" | "prompt" | "agent" | "user";
+}
+
+export function sanitizeActivityText(raw: string | undefined): string {
+  const normalized = (raw ?? "").replace(/\0/g, "").replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  const redacted = redactIM(normalized).replace(/\0/g, "").replace(/\s+/g, " ").trim();
+  const meaningful = redacted.replace(/\[(?:code|secret|link|path|credentials)\]@?/g, "");
+  if (!/[\p{L}\p{N}]/u.test(meaningful)) return "";
+  return Array.from(redacted).slice(0, 80).join("").trim();
+}
+
+export function shareableActivityTitle(conversation?: ActivityTitleSource | null): string {
+  if (!conversation) return "";
+  const raw = (conversation.title ?? "").replace(/\0/g, "").replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  if (conversation.titleSource === "default") return "";
+  if (!conversation.titleSource && conversation.agentName) {
+    const tail = conversation.cwd
+      ? conversation.cwd.split(/[/\\]/).filter(Boolean).slice(-1)[0]
+      : undefined;
+    const defaultTitle = tail ? `${conversation.agentName} · ${tail}` : conversation.agentName;
+    if (raw === defaultTitle) return "";
+  }
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes("[freebuddy active skills]") ||
+    lower.includes("freebuddy-skills mcp") ||
+    lower.includes("self-organizing delegation") ||
+    /^[-\s]*delegation\s+\([^)]+\):/i.test(raw)
+  ) {
+    return "";
+  }
+  return sanitizeActivityText(raw);
+}
+
+export function shareableTurn(message: ConversationMessage): { role: "user" | "assistant"; text: string } | null {
   if (message.role === "system" || message.status === "running") return null;
   let content = message.content;
   if (message.role === "assistant") {
@@ -37,13 +76,4 @@ export function shareableTurn(message: ConversationMessage): Excerpt["turns"][nu
   }
   const text = redactIM(content);
   return text ? { role: message.role, text } : null;
-}
-
-export function excerptText(share: Excerpt) {
-  return [share.title + " \xb7 " + share.agent, ...share.turns.map(t => "[" + t.role + "]\n" + t.text)].join("\n\n");
-}
-
-export function forkDraft(share: Excerpt, notice: string) {
-  const quoted = excerptText(share).replace(privateLinks, "[link]").replace(/[\u202a-\u202e\u2066-\u2069]/g, "");
-  return notice + "\n\n" + quoted.split(/\r\n?|\n/).map(line => "> " + line).join("\n") + "\n\n";
 }

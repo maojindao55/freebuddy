@@ -1,8 +1,15 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/jpeg"
+	"io"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,7 +89,7 @@ func TestDesktopAccountLogin(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	body := map[string]string{"uid": uid, "room": "lobby"}
+	body := map[string]any{"uid": uid, "active": true}
 	request("POST", "/v1/im/join", mobile.AccessToken, body, 401)
 	request("POST", "/v1/im/join", scan, body, 401)
 	request("POST", "/v1/im/join", token, map[string]string{"uid": "AAAAAAAAAAAA"}, 400)
@@ -146,7 +153,7 @@ func TestPublicDesktopIM(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	req := im.Request{UID: uid, Room: "lobby"}
+	req := im.Request{UID: uid, Active: true}
 	request := func(action string, want int) []byte {
 		t.Helper()
 		status, raw := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/im/"+action, token, req)
@@ -175,5 +182,109 @@ func TestPublicDesktopIM(t *testing.T) {
 	if json.Unmarshal(raw, &page) != nil || len(page.Activities) != 1 || page.People[uid] == nil || page.People[uid].Name != "Member" ||
 		page.Total != 1 || strings.Contains(string(raw), subject) {
 		t.Fatal("expected public activity by nickname")
+	}
+	req = im.Request{UID: uid, Text: "Latest release", Nonce: "moment-public-1234"}
+	request("momentPublish", 200)
+	req = im.Request{UID: uid}
+	var feed im.MomentPage
+	raw = request("momentFeed", 200)
+	if json.Unmarshal(raw, &feed) != nil || len(feed.Items) != 1 || feed.People[uid] == nil || feed.People[uid].Name != "Member" || strings.Contains(string(raw), subject) {
+		t.Fatal("expected a public post with member profile")
+	}
+}
+
+func TestDesktopIMMediaEndpoint(t *testing.T) {
+	ts, srv, cfg := setupAuthTLSServer(t, setupFakeWeChatServer(t).URL, false)
+	srv.cfg.WeChatPublicSignIn = true
+	social, err := im.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer social.Close()
+	srv.RegisterIM(social)
+
+	ctx := context.Background()
+	subject := "wechat:" + auth.ComputeAdminSubject(cfg.WeChatAppID, "public-signin") + ":" + auth.ComputeAdminSubject(cfg.WeChatAppID, "media-account")
+	uid, err := srv.profileStore.AccountID(ctx, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.Repeat("M", 43)
+	if _, err := srv.db.Exec("INSERT INTO desktop_sessions(token_hash,owner_subject,expires_at) VALUES(?,?,?)",
+		auth.HashToken(token, cfg.TokenHashPepper), subject, time.Now().Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/im/join", token, im.Request{UID: uid, Active: true})
+	if status != 200 {
+		t.Fatalf("join: got %d", status)
+	}
+	var imgBuf bytes.Buffer
+	if err := jpeg.Encode(&imgBuf, image.NewRGBA(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	imgURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(imgBuf.Bytes())
+	status, raw := doJSONReq(t, ts.Client(), "POST", ts.URL+"/v1/im/momentPublish", token, im.Request{
+		UID: uid, Text: "binary media", Image: imgURL, Nonce: "media-http-00001",
+	})
+	if status != 200 {
+		t.Fatalf("momentPublish: got %d %s", status, raw)
+	}
+	var published struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &published); err != nil || published.ID <= 0 {
+		t.Fatalf("unexpected publish response: %s", raw)
+	}
+
+	doGet := func(path, bearer, ifNoneMatch string) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		if ifNoneMatch != "" {
+			req.Header.Set("If-None-Match", ifNoneMatch)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp, body
+	}
+
+	mediaPath := "/v1/im/media/moment/" + strconv.FormatInt(published.ID, 10)
+	resp, body := doGet(mediaPath, token, "")
+	etag := resp.Header.Get("ETag")
+	if resp.StatusCode != http.StatusOK ||
+		!strings.HasPrefix(resp.Header.Get("Content-Type"), "image/jpeg") ||
+		resp.Header.Get("Cache-Control") != "private, max-age=86400" ||
+		etag == "" || len(body) == 0 {
+		t.Fatalf("unexpected media GET response: status=%d ct=%q cc=%q etag=%q len=%d",
+			resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"), etag, len(body))
+	}
+
+	resp304, body304 := doGet(mediaPath, token, etag)
+	if resp304.StatusCode != http.StatusNotModified || len(body304) != 0 {
+		t.Fatalf("expected 304 empty body, got %d len=%d", resp304.StatusCode, len(body304))
+	}
+
+	resp404, body404 := doGet("/v1/im/media/moment/999999", token, "")
+	if resp404.StatusCode != http.StatusNotFound || !strings.Contains(resp404.Header.Get("Content-Type"), "application/json") || !strings.Contains(string(body404), `"missing"`) {
+		t.Fatalf("expected 404 json missing, got %d ct=%q body=%s", resp404.StatusCode, resp404.Header.Get("Content-Type"), body404)
+	}
+
+	resp403, body403 := doGet("/v1/im/media/evidence/1", token, "")
+	if resp403.StatusCode != http.StatusForbidden || !strings.Contains(resp403.Header.Get("Content-Type"), "application/json") || !strings.Contains(string(body403), `"denied"`) {
+		t.Fatalf("expected 403 json denied, got %d ct=%q body=%s", resp403.StatusCode, resp403.Header.Get("Content-Type"), body403)
+	}
+
+	resp401, body401 := doGet(mediaPath, "", "")
+	if resp401.StatusCode != http.StatusUnauthorized || !strings.Contains(resp401.Header.Get("Content-Type"), "application/json") || !strings.Contains(string(body401), `"unauthorized"`) {
+		t.Fatalf("expected 401 json unauthorized, got %d ct=%q body=%s", resp401.StatusCode, resp401.Header.Get("Content-Type"), body401)
 	}
 }

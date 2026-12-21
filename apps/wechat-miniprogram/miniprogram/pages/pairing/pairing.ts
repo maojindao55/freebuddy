@@ -169,6 +169,10 @@ Page({
     }
   },
 
+  onSkipDesktopProfile() {
+    this.controller?.skipProfileOnboarding();
+  },
+
   onLogin() {
     void this.controller?.loginAndContinue();
   },

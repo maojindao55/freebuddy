@@ -94,3 +94,30 @@ export interface DailyWorkBriefChangedEvent {
   source: DailyWorkBriefSource;
   updatedAt: string;
 }
+
+export type ConversationShareTopicStatus =
+  | "done"
+  | "open"
+  | "blocked"
+  | "abandoned";
+
+export interface ConversationShareTopic {
+  id: string;
+  title: string;
+  status: ConversationShareTopicStatus;
+  turns: number;
+}
+
+export interface ConversationShareSummary {
+  conversationId: string;
+  title: string;
+  agentName: string;
+  adapter: string;
+  model?: string;
+  seconds: number;
+  tokens: number;
+  turns: number;
+  files: number;
+  source: "llm" | "rule";
+  topics: ConversationShareTopic[];
+}

@@ -185,7 +185,9 @@ export function captureRemoteDevelopmentStartupConfiguration(input: {
 }
 
 export function shouldMergeLoginShellVariable(name: string): boolean {
-  return name !== "FB_REMOTE_DEV_HOST_TOKEN";
+  return name !== "FB_REMOTE_DEV_HOST_TOKEN" &&
+    name !== "FB_ACCOUNT_DEV_ORIGIN" &&
+    name !== "FB_ACCOUNT_DEV_CONFIRM_SECRET";
 }
 
 function captureReadOnlyRemoteConfiguration(input: {

@@ -506,3 +506,126 @@ test("config round-trips scope, time and flags", async (t) => {
   assert.equal(ignored.config.scope, "today");
   assert.equal(ignored.config.timeLocal, "20:30");
 });
+
+test("getConversationShareSummary extracts outline, metrics, fallback duration and handles missing", async (t) => {
+  const f = await fixture(t);
+  if (!f) return;
+
+  assert.equal(f.getConversationShareSummary("missing-conv"), null);
+
+  // Conversation with LLM digest + trailing rule turn + runMetrics snapshots.
+  f.insertConv("c-share", { title: "Offline cycling map", agentName: "Claude Code" });
+  f.db.prepare(`UPDATE conversations SET adapter = 'claude-agent-acp' WHERE id = 'c-share'`).run();
+  f.insertMsg("u1", "c-share", "user", f.at(DAY, 1), "Parse GPX tracks");
+  f.db.prepare(
+    `INSERT INTO conversation_messages
+       (id, conversation_id, role, status, content, created_at, updated_at)
+     VALUES (?, ?, 'assistant', 'done', ?, ?, ?)`
+  ).run(
+    "a1",
+    "c-share",
+    JSON.stringify([
+      {
+        kind: "config-options",
+        options: [
+          {
+            id: "model",
+            category: "model",
+            currentValue: "claude-sonnet-4-5",
+            values: [
+              { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+              { id: "claude-opus-4-1", name: "Claude Opus 4.1" }
+            ]
+          }
+        ]
+      },
+      { kind: "file-edit", path: "/repo/gpx.ts", action: "create" },
+      { kind: "file-edit", path: "/repo/gpx.ts", action: "update" },
+      { kind: "usage", runMetrics: { runId: "r1", inputTokens: 1000, outputTokens: 200, elapsedMs: 12000 } },
+      { kind: "usage", runMetrics: { runId: "r1", inputTokens: 2500, outputTokens: 500, elapsedMs: 30000 } }
+    ]),
+    f.at(DAY, 1.01),
+    f.at(DAY, 1.02)
+  );
+  f.insertMsg("u2", "c-share", "user", f.at(DAY, 2), "Add elevation chart");
+  f.db.prepare(
+    `INSERT INTO conversation_messages
+       (id, conversation_id, role, status, content, created_at, updated_at)
+     VALUES (?, ?, 'assistant', 'done', ?, ?, ?)`
+  ).run(
+    "a2",
+    "c-share",
+    JSON.stringify([
+      { kind: "file-edit", path: "/repo/chart.ts", action: "create" },
+      { kind: "usage", runMetrics: { runId: "r2", inputTokens: 1500, outputTokens: 500, elapsedMs: 45000 } }
+    ]),
+    f.at(DAY, 2.01),
+    f.at(DAY, 2.02)
+  );
+  f.db.prepare(
+    `INSERT INTO conversation_messages
+       (id, conversation_id, role, status, content, created_at, updated_at)
+     VALUES (?, ?, 'user', 'done', ?, ?, ?)`
+  ).run("u3", "c-share", "Tune hairpin threshold", f.at(DAY, 3), f.at(DAY, 3));
+  f.db.prepare(
+    `INSERT INTO conversation_messages
+       (id, conversation_id, role, status, content, created_at, updated_at)
+     VALUES (?, ?, 'assistant', 'done', ?, ?, ?)`
+  ).run(
+    "a3",
+    "c-share",
+    JSON.stringify([{ kind: "text", role: "assistant", content: "Done tuning" }]),
+    f.at(DAY, 3.01),
+    f.at(DAY, 3.02)
+  );
+
+  const a2Seq = f.db.prepare(`SELECT rowid AS seq FROM conversation_messages WHERE id = 'a2'`).get().seq;
+
+  f.insertTopic("t1", "c-share", "GPX parser", { status: "done", start: "u1", end: "a1" });
+  f.insertTopic("t2", "c-share", "Elevation chart", { status: "open", start: "u2", end: "a2" });
+  f.db.prepare(`UPDATE conversation_topics SET sort_order = 1, source = 'llm', turn_count = 2 WHERE id = 't2'`).run();
+  f.db.prepare(`UPDATE conversation_topics SET source = 'llm', turn_count = 1 WHERE id = 't1'`).run();
+  f.db.prepare(
+    `INSERT INTO conversation_digest_state
+       (conversation_id, source, status, last_message_id, last_message_seq, updated_at)
+     VALUES (?, 'llm', 'ready', 'a2', ?, ?)`
+  ).run("c-share", a2Seq, f.at(DAY, 2.02));
+
+  const share = f.getConversationShareSummary("c-share");
+  assert.ok(share);
+  assert.equal(share.title, "Offline cycling map");
+  assert.equal(share.agentName, "Claude Code");
+  assert.equal(share.adapter, "claude-agent-acp");
+  assert.equal(share.model, "Claude Sonnet 4.5");
+  assert.equal(share.source, "llm");
+  assert.equal(share.tokens, 5000);
+  assert.equal(share.seconds, 75);
+  assert.equal(share.turns, 3);
+  assert.equal(share.files, 2);
+  assert.equal(share.topics.length, 3);
+  assert.equal(share.topics[0].title, "GPX parser");
+  assert.equal(share.topics[0].status, "done");
+  assert.equal(share.topics[1].title, "Elevation chart");
+  assert.equal(share.topics[1].status, "open");
+  assert.match(share.topics[2].title, /hairpin/i);
+
+  // Fallback duration when runMetrics.elapsedMs is absent + model from overrides.
+  f.insertConv("c-fallback", { title: "Fallback timer", agentName: "Codex" });
+  f.db.prepare(
+    `UPDATE conversations SET adapter = 'codex-acp', config_option_overrides = ? WHERE id = 'c-fallback'`
+  ).run(JSON.stringify({ model: "gpt-5.4" }));
+  f.insertMsg("uf1", "c-fallback", "user", "2026-04-08T01:00:00.000Z", "Quick fix");
+  f.db.prepare(
+    `INSERT INTO conversation_messages
+       (id, conversation_id, role, status, content, created_at, updated_at)
+     VALUES ('af1', 'c-fallback', 'assistant', 'done', '[]',
+             '2026-04-08T01:00:00.000Z', '2026-04-08T01:02:05.000Z')`
+  ).run();
+  const fallback = f.getConversationShareSummary("c-fallback");
+  assert.ok(fallback);
+  assert.equal(fallback.adapter, "codex-acp");
+  assert.equal(fallback.model, "gpt-5.4");
+  assert.equal(fallback.seconds, 125);
+  assert.equal(fallback.tokens, 0);
+  assert.equal(fallback.source, "rule");
+});

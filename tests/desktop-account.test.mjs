@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DesktopAccount } from "../dist-electron/account.js";
+import {
+  ACCOUNT_DEV_SESSION_KEY,
+  ACCOUNT_SESSION_KEY,
+  DEV_ACCOUNT_PERSONAS,
+  DesktopAccount,
+  captureDevAccountConfiguration,
+  isPrivateAccountSettingKey
+} from "../dist-electron/account.js";
 
 const token = "t".repeat(43);
 const scan = "s".repeat(43);
@@ -102,7 +109,10 @@ test("IM requires a desktop login, pins the service origin and discards response
   await client.start();
   await client.poll();
   assert.deepEqual(await client.im("../account/me", {}), { error: "invalid" });
-  assert.deepEqual(await client.im("send", { image: "a".repeat(1500001) }), { error: "invalid" });
+  for (const removed of ["send", "read", "image", "report"]) {
+    assert.deepEqual(await client.im(removed, {}), { error: "invalid" });
+  }
+  assert.deepEqual(await client.im("momentPublish", { image: "a".repeat(1500001) }), { error: "invalid" });
   let complete;
   const logout = ports.fetch;
   ports.fetch = async (url, options) => {
@@ -117,4 +127,198 @@ test("IM requires a desktop login, pins the service origin and discards response
   await client.logout();
   complete(Response.json({ joined: true, messages: ["private"] }));
   assert.deepEqual(await pending, { error: "unauthorized" });
+});
+
+test("captureDevAccountConfiguration validates loopback dev overrides and always strips env vars", () => {
+  const secret = "d".repeat(43);
+  const envPackaged = { FB_ACCOUNT_DEV_ORIGIN: "http://127.0.0.1:29083", FB_ACCOUNT_DEV_CONFIRM_SECRET: secret };
+  assert.equal(captureDevAccountConfiguration({ isPackaged: true, isDev: true, environment: envPackaged }), undefined);
+  assert.equal(envPackaged.FB_ACCOUNT_DEV_ORIGIN, undefined);
+  assert.equal(envPackaged.FB_ACCOUNT_DEV_CONFIRM_SECRET, undefined);
+
+  const envProd = { FB_ACCOUNT_DEV_ORIGIN: "http://127.0.0.1:29083", FB_ACCOUNT_DEV_CONFIRM_SECRET: secret };
+  assert.equal(captureDevAccountConfiguration({ isPackaged: false, isDev: false, environment: envProd }), undefined);
+  assert.equal(envProd.FB_ACCOUNT_DEV_ORIGIN, undefined);
+  assert.equal(envProd.FB_ACCOUNT_DEV_CONFIRM_SECRET, undefined);
+
+  for (const origin of [
+    "https://fb.okrd.cn",
+    "http://localhost:29083",
+    "http://0.0.0.0:29083",
+    "http://127.0.0.1:29083/extra",
+    "http://127.0.0.1:29083?a=1",
+    "http://127.0.0.1",
+    "https://127.0.0.1:29083"
+  ]) {
+    const env = { FB_ACCOUNT_DEV_ORIGIN: origin, FB_ACCOUNT_DEV_CONFIRM_SECRET: secret };
+    assert.equal(captureDevAccountConfiguration({ isPackaged: false, isDev: true, environment: env }), undefined, origin);
+    assert.equal(env.FB_ACCOUNT_DEV_ORIGIN, undefined);
+    assert.equal(env.FB_ACCOUNT_DEV_CONFIRM_SECRET, undefined);
+  }
+
+  for (const badSecret of ["", "short", "bad secret with spaces " + "x".repeat(20)]) {
+    const env = { FB_ACCOUNT_DEV_ORIGIN: "http://127.0.0.1:29083", FB_ACCOUNT_DEV_CONFIRM_SECRET: badSecret };
+    assert.equal(captureDevAccountConfiguration({ isPackaged: false, isDev: true, environment: env }), undefined);
+    assert.equal(env.FB_ACCOUNT_DEV_ORIGIN, undefined);
+    assert.equal(env.FB_ACCOUNT_DEV_CONFIRM_SECRET, undefined);
+  }
+
+  const validEnv = { FB_ACCOUNT_DEV_ORIGIN: "http://127.0.0.1:29083/", FB_ACCOUNT_DEV_CONFIRM_SECRET: secret };
+  const captured = captureDevAccountConfiguration({ isPackaged: false, isDev: true, environment: validEnv });
+  assert.deepEqual(captured, { origin: "http://127.0.0.1:29083", confirmSecret: secret });
+  assert.equal(validEnv.FB_ACCOUNT_DEV_ORIGIN, undefined);
+  assert.equal(validEnv.FB_ACCOUNT_DEV_CONFIRM_SECRET, undefined);
+});
+
+test("DesktopAccount supports captured dev override and ignores forged dev config objects", async () => {
+  const secret = "c".repeat(43);
+  const devOrigin = "http://127.0.0.1:29083";
+  const dev = captureDevAccountConfiguration({
+    isPackaged: false,
+    isDev: true,
+    environment: { FB_ACCOUNT_DEV_ORIGIN: devOrigin, FB_ACCOUNT_DEV_CONFIRM_SECRET: secret }
+  });
+  assert.ok(dev);
+
+  const calls = [];
+  let stored = "";
+  const client = new DesktopAccount({
+    dev,
+    storage: {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from("wrapped:" + s),
+      decryptString: (s) => s.toString().slice(8)
+    },
+    read: () => stored,
+    write: (next) => { stored = next; },
+    async fetch(url, init) {
+      calls.push({ url, method: init.method, headers: init.headers, body: init.body });
+      if (url === devOrigin + "/v1/account/start") {
+        return Response.json({ token, scan, expiresAt: new Date(Date.now() + 100000).toISOString() });
+      }
+      if (url === devOrigin + "/__dev/account/confirm") {
+        assert.equal(init.headers["X-Dev-Confirm-Secret"], secret);
+        assert.deepEqual(JSON.parse(init.body), { scan, persona: "admin" });
+        return new Response(null, { status: 204 });
+      }
+      if (url === devOrigin + "/v1/account/me") {
+        return Response.json(account);
+      }
+      if (url === devOrigin + "/v1/im/sync") {
+        return Response.json({ joined: false });
+      }
+      if (url === devOrigin + "/v1/im/momentPeek") {
+        return Response.json({ peeks: 3 });
+      }
+      throw new Error("Unexpected URL: " + url);
+    }
+  });
+
+  const qr = await client.start();
+  assert.equal(qr.qrPayload, devOrigin + "/pair/v1?login=" + scan);
+  assert.deepEqual(qr.devPersonas, DEV_ACCOUNT_PERSONAS);
+  assert.ok(!JSON.stringify(qr).includes(token));
+  assert.ok(!JSON.stringify(qr).includes(secret));
+  assert.equal(await client.devConfirm("admin"), true);
+  assert.deepEqual(await client.poll(), account);
+  assert.deepEqual(await client.im("sync", { uid: account.uid }), { joined: false });
+  assert.deepEqual(await client.im("momentPeek", { uid: account.uid, id: 1 }), { peeks: 3 });
+  assert.deepEqual(calls.map((c) => c.url), [
+    devOrigin + "/v1/account/start",
+    devOrigin + "/__dev/account/confirm",
+    devOrigin + "/v1/account/me",
+    devOrigin + "/v1/im/sync",
+    devOrigin + "/v1/im/momentPeek"
+  ]);
+
+  // Forged plain object must be ignored completely.
+  const forgedCalls = [];
+  const forged = new DesktopAccount({
+    dev: { origin: devOrigin, confirmSecret: secret },
+    storage: {
+      isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from(s),
+      decryptString: (s) => s.toString()
+    },
+    read: () => "",
+    write: () => {},
+    async fetch(url) {
+      forgedCalls.push(url);
+      return Response.json({ token, scan, expiresAt: new Date(Date.now() + 100000).toISOString() });
+    }
+  });
+  const forgedQr = await forged.start();
+  assert.equal(forgedQr.qrPayload, "https://fb.okrd.cn/pair/v1?login=" + scan);
+  assert.equal(forgedQr.devPersonas, undefined);
+  assert.deepEqual(forgedCalls, ["https://fb.okrd.cn/v1/account/start"]);
+  await assert.rejects(forged.devConfirm("admin"), /unavailable/);
+});
+
+test("isPrivateAccountSettingKey protects both production and dev session keys", () => {
+  assert.equal(isPrivateAccountSettingKey(ACCOUNT_SESSION_KEY), true);
+  assert.equal(isPrivateAccountSettingKey(ACCOUNT_DEV_SESSION_KEY), true);
+  assert.equal(isPrivateAccountSettingKey("theme"), false);
+});
+
+test("DesktopAccount fetches IM images via binary GET with ETag caching, fallback, and logout cleanup", async () => {
+  const { client, ports } = fixture();
+  await client.start();
+  await client.poll();
+
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+  const expectedDataUrl = "data:image/jpeg;base64," + jpegBytes.toString("base64");
+  const seen = [];
+  let mode = "ok";
+  const accountFetch = ports.fetch;
+  ports.fetch = async (url, init) => {
+    if (url.includes("/v1/account/")) return accountFetch(url, init);
+    seen.push({ url, method: init.method, headers: init.headers });
+    if (url.endsWith("/v1/im/media/moment/7")) {
+      if (mode === "ok") {
+        return new Response(jpegBytes, { status: 200, headers: { "Content-Type": "image/jpeg", ETag: '"etag-7"' } });
+      }
+      if (mode === "304") {
+        assert.equal(init.headers["If-None-Match"], '"etag-7"');
+        return new Response(null, { status: 304, headers: { ETag: '"etag-7"' } });
+      }
+      if (mode === "missing-json") {
+        return Response.json({ error: "missing" }, { status: 404 });
+      }
+      if (mode === "legacy-404") {
+        return new Response("Not Found", { status: 404, headers: { "Content-Type": "text/plain" } });
+      }
+    }
+    if (url.endsWith("/v1/im/momentImage") && init.method === "POST") {
+      return Response.json({ image: expectedDataUrl });
+    }
+    if (url.endsWith("/v1/im/media/evidence/3")) {
+      return new Response(jpegBytes, { status: 200, headers: { "Content-Type": "image/jpeg", ETag: '"ev-3"' } });
+    }
+    throw new Error("Unexpected call: " + init.method + " " + url);
+  };
+
+  assert.deepEqual(await client.im("momentImage", { uid: account.uid, id: 7 }), { image: expectedDataUrl });
+  mode = "304";
+  assert.deepEqual(await client.im("momentImage", { uid: account.uid, id: 7 }), { image: expectedDataUrl });
+  mode = "missing-json";
+  assert.deepEqual(await client.im("momentImage", { uid: account.uid, id: 7 }), { error: "missing" });
+  mode = "legacy-404";
+  assert.deepEqual(await client.im("momentImage", { uid: account.uid, id: 7 }), { image: expectedDataUrl });
+  assert.deepEqual(await client.im("evidence", { uid: account.uid, id: 3 }), { image: expectedDataUrl });
+
+  await client.logout();
+  await client.start();
+  await client.poll();
+  mode = "ok";
+  await client.im("momentImage", { uid: account.uid, id: 7 });
+  assert.equal(seen.at(-1).headers["If-None-Match"], undefined);
+  assert.deepEqual(seen.map((s) => `${s.method} ${new URL(s.url).pathname}`), [
+    "GET /v1/im/media/moment/7",
+    "GET /v1/im/media/moment/7",
+    "GET /v1/im/media/moment/7",
+    "GET /v1/im/media/moment/7",
+    "POST /v1/im/momentImage",
+    "GET /v1/im/media/evidence/3",
+    "GET /v1/im/media/moment/7"
+  ]);
 });

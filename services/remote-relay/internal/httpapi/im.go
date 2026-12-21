@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,57 @@ import (
 func (s *Server) RegisterIM(social *im.Service) {
 	a := desktopAccounts{s.cfg, s.sessionStore, s.profileStore, store.DesktopSessions{DB: s.db.DB}}
 	writes := NewIPRateLimiter(40)
+	s.mux.HandleFunc("GET /v1/im/media/{kind}/{id}", func(w http.ResponseWriter, r *http.Request) {
+		fail := func(status int, code string) {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSONAndFlush(w, status, map[string]string{"error": code}, false)
+		}
+		subject, uid, err := a.sessions.Lookup(r.Context(), a.desktopHash(r), time.Now())
+		if err != nil || uid == "" || !auth.SessionMatchesCurrentAdmin(s.cfg, &store.AdminSession{AdminSubject: subject}) {
+			fail(http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		kind := r.PathValue("kind")
+		if kind != "moment" && kind != "evidence" {
+			fail(http.StatusBadRequest, "invalid")
+			return
+		}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id <= 0 {
+			fail(http.StatusBadRequest, "invalid")
+			return
+		}
+		admin := auth.ComputeAdminSubject(s.cfg.WeChatAppID, s.cfg.AdminOpenID)
+		principal := im.Principal{UID: uid, Admin: admin != "" && subject == admin}
+		data, etag, notModified, err := social.ReadImage(r.Context(), principal, kind, id, r.Header.Get("If-None-Match"))
+		if err != nil {
+			var fault im.Fault
+			if errors.As(err, &fault) {
+				switch fault {
+				case im.Missing:
+					fail(http.StatusNotFound, string(fault))
+				case im.Denied:
+					fail(http.StatusForbidden, string(fault))
+				default:
+					fail(http.StatusBadRequest, string(fault))
+				}
+			} else {
+				fail(http.StatusInternalServerError, "unavailable")
+			}
+			return
+		}
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("Vary", "Authorization")
+		if notModified {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	})
 	s.mux.HandleFunc("POST /v1/im/{action}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		fail := func(status int, code string) { writeJSONAndFlush(w, status, map[string]string{"error": code}, false) }
@@ -29,14 +81,16 @@ func (s *Server) RegisterIM(social *im.Service) {
 			return
 		}
 		action := r.PathValue("action")
-		if action != "activityFeed" && action != "sync" && action != "read" && action != "image" {
+		switch action {
+		case "activityFeed", "sync", "momentFeed", "momentComments", "momentImage", "momentAlerts", "momentRead", "momentPeek":
+		default:
 			if ok, _ := writes.Allow(uid); !ok {
 				fail(429, "rate")
 				return
 			}
 		}
 		limit := int64(32768)
-		if action == "send" {
+		if action == "momentPublish" {
 			limit = 1500000
 		}
 		var req im.Request
@@ -70,6 +124,8 @@ func (s *Server) RegisterIM(social *im.Service) {
 		var people map[string]*im.Person
 		switch v := data.(type) {
 		case *im.Snapshot:
+			people = v.People
+		case *im.MomentPage:
 			people = v.People
 		case *im.ActivityPage:
 			people = v.People

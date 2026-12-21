@@ -2544,7 +2544,7 @@ html[data-surface="butler-screen-ball"] #root {
   position: fixed;
   inset: 0;
   display: grid;
-  grid-template-columns: 272px minmax(420px, 1fr) var(--fb-detail-width, 440px);
+  grid-template-columns: 272px minmax(0, 1fr) var(--fb-detail-width, 440px);
   width: auto;
   height: auto;
   min-height: 0;
@@ -3098,6 +3098,19 @@ html[data-surface="butler-screen-ball"] #root {
 .titlebar input,
 .titlebar select,
 .titlebar .titlebar-actions {
+  -webkit-app-region: no-drag;
+}
+
+.ant-drawer-mask,
+.ant-drawer-content-wrapper,
+.ant-drawer-section,
+.ant-drawer-header,
+.ant-drawer-close,
+.ant-modal-mask,
+.ant-modal-wrap,
+.ant-modal-container,
+.ant-modal-content,
+.ant-modal-close {
   -webkit-app-region: no-drag;
 }
 
@@ -10474,6 +10487,54 @@ button.new-task-context-control {
   opacity: 0.48;
 }
 
+.messages-button {
+  position: relative;
+  flex: 0 0 auto;
+  -webkit-app-region: no-drag;
+}
+
+.messages-button-badge {
+  position: absolute;
+  top: -3px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #e11d48;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 1.5px var(--fb-panel-bg);
+  pointer-events: none;
+}
+
+.messages-button-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e11d48;
+  box-shadow: 0 0 0 1.5px var(--fb-panel-bg);
+  pointer-events: none;
+}
+
+.new-task-mode .workspace > .messages-button {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 40;
+}
+
+.electron-shell:not(.platform-darwin).new-task-mode .workspace > .messages-button {
+  top: 16px;
+}
+
 .titlebar-icon-button.is-todo-active {
   border-color: color-mix(in srgb, var(--fb-warning) 42%, var(--fb-border));
   background: color-mix(in srgb, var(--fb-warning) 12%, var(--fb-panel-bg));
@@ -11690,7 +11751,7 @@ button.new-task-context-control {
 }
 
 @media (max-width: 1080px) {
-  .chat-composer {
+  .detail-collapsed .chat-composer {
     left: 248px;
     right: 0;
     width: min(820px, calc(100vw - 248px - 44px));
@@ -12982,6 +13043,50 @@ button.new-task-context-control {
 }
 .account-login .account-note {
   margin: 2px 12px 10px;
+  text-align: center;
+}
+.account-dev-confirm {
+  margin: 6px 12px 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--fb-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.account-dev-label {
+  font-size: 11px;
+  color: var(--fb-text-secondary);
+  text-align: center;
+}
+.account-dev-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.account-dev-actions .secondary-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  border: 1px solid var(--fb-border-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fb-text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.account-dev-actions .secondary-btn:hover:not(:disabled) {
+  background: var(--fb-hover);
+}
+.account-dev-actions .secondary-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.account-dev-error {
+  font-size: 11px;
+  color: var(--fb-danger);
   text-align: center;
 }
 .sidebar-user-item {
@@ -17167,10 +17272,32 @@ button.ghost:disabled {
   flex-direction: column;
 }
 
-.file-detail-tabs { align-items: center; gap: 0; flex: 0 0 auto; padding-bottom: 6px; }
-.file-detail-tabs .detail-tab { padding: 6px 9px; white-space: nowrap; }
-.file-detail-tabs .detail-panel-collapse-btn { margin-left: auto; }
-.file-detail-tabs .detail-tab-close + .detail-panel-collapse-btn { margin-left: 4px; }
+.file-detail-tabs {
+  container: detail-tabs / inline-size;
+  align-items: center;
+  gap: 0;
+  flex: 0 0 auto;
+  padding-bottom: 6px;
+}
+.file-detail-tabs .detail-tab {
+  min-width: 0;
+  padding: 6px 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.detail-tab-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+@container detail-tabs (max-width: 326px) {
+  .file-detail-tabs .detail-tab { padding-inline: 4px; font-size: 11px; }
+  .file-detail-tabs .detail-tab-badge { top: 1px; right: 1px; }
+  .detail-tab-actions { gap: 2px; }
+}
 .detail-browser-host { display: flex; flex: 1; min-height: 0; min-width: 0; }
 .detail-browser-host[hidden] { display: none; }
 .file-changes-card { width: 430px; max-width: 100%; margin: 14px 0 6px; border: 1px solid var(--fb-border); border-radius: 10px; background: transparent; overflow: hidden; color: var(--fb-text-primary); }
@@ -21297,7 +21424,7 @@ button.ghost:focus-visible,
 .image-lightbox-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 1300;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -21305,6 +21432,7 @@ button.ghost:focus-visible,
   background: rgba(0, 0, 0, 0.78);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  -webkit-app-region: no-drag;
   cursor: zoom-out;
   animation: image-lightbox-fade 140ms ease-out;
 }

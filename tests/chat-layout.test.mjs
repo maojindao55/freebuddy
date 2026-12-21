@@ -73,6 +73,16 @@ test("titlebar truncates long conversation titles to one line", () => {
   assert.match(appSource, /className="breadcrumb"[\s\S]*title=\{/m);
 });
 
+test("Messages stays at the top right when starting a task or toggling the detail panel", () => {
+  const detail = fs.readFileSync(new URL("../src/components/CLI/DetailColumn.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(sidebarNavigationSource, /onOpenMessages|im\.title|im-badge/);
+  assert.match(appSource, /titlebarHidden && messagesButton/);
+  assert.match(appSource, /detailCollapsed && messagesButton/);
+  assert.match(appSource, /<DetailColumn\s+[^>]*headerAction=\{messagesButton\}/);
+  assert.match(detail, /\{headerAction\}\s*<button[^>]*onClick=\{toggleDetailCollapsed\}/);
+  assert.match(stylesSource, /\.messages-button\s*\{[^}]*-webkit-app-region:\s*no-drag/);
+});
+
 test("chat titlebar rename pencil is hover-revealed while actions stay visible", () => {
   // The rename pencil must hug the title and the actions stay right-aligned.
   assert.match(appSource, /titlebar--chat/);
@@ -391,4 +401,54 @@ test("chat view provides Escape and Ctrl+C keyboard shortcuts to stop running co
   assert.match(freshChatViewSource, /const isCtrlC =/);
   assert.match(freshChatViewSource, /void stopActive\(conv\.id\);/);
   assert.match(freshChatViewSource, /\$\{t\("chat\.stop"\)\} \(Esc\)/);
+});
+
+test("drawers opt out of Electron drag regions and live activity renders inline as a top-level tab", () => {
+  const activityList = fs.readFileSync(new URL("../src/components/IM/ActivityList.tsx", import.meta.url), "utf8");
+  const imPage = fs.readFileSync(new URL("../src/components/IM/IMPage.tsx", import.meta.url), "utf8");
+
+  assert.match(stylesSource, /\.ant-drawer-mask,[\s\S]*?\.ant-drawer-section,[\s\S]*?-webkit-app-region:\s*no-drag;/);
+  assert.doesNotMatch(activityList, /<Drawer\b/);
+  assert.match(activityList, /im-live-grid/);
+  assert.match(activityList, /im-live-agent-pills/);
+  assert.match(imPage, /\["feed", "live", "mine"\]/);
+});
+
+test("community photos reuse centered ImageLightbox above modals without drag-region interference", () => {
+  const mediaSource = fs.readFileSync(new URL("../src/components/IM/Media.tsx", import.meta.url), "utf8");
+  const lightboxRule = stylesSource.match(/^\.image-lightbox-backdrop\s*\{([^}]+)\}/m)?.[1] ?? "";
+
+  assert.match(mediaSource, /useImageLightbox/);
+  assert.doesNotMatch(mediaSource, /<Modal\b/);
+  assert.match(lightboxRule, /z-index:\s*1300;/);
+  assert.match(lightboxRule, /align-items:\s*center;/);
+  assert.match(lightboxRule, /justify-content:\s*center;/);
+  assert.match(lightboxRule, /-webkit-app-region:\s*no-drag;/);
+});
+
+test("conversation-to-moments sharing stays consolidated in the titlebar share dialog and opens in-place", () => {
+  const digestSource = fs.readFileSync(new URL("../src/components/CLI/ConversationDigestCard.tsx", import.meta.url), "utf8");
+  const bubbleSource = fs.readFileSync(new URL("../src/components/CLI/MessageBubble.tsx", import.meta.url), "utf8");
+  const contextDialogSource = fs.readFileSync(new URL("../src/components/CLI/ConversationContextDialog.tsx", import.meta.url), "utf8");
+  const appSource = fs.readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+
+  assert.doesNotMatch(digestSource, /conversationDigest\.shareToMoments/);
+  assert.doesNotMatch(digestSource, /onShareToMoments/);
+  assert.doesNotMatch(bubbleSource, /ResultShare/);
+  assert.match(contextDialogSource, /conversationContext\.momentsOptionTitle/);
+  assert.match(contextDialogSource, /onShareToMoments/);
+  assert.match(appSource, /inlineMomentSessionId/);
+  assert.match(appSource, /<MomentEditor[\s\S]*?sessionConversationId=\{inlineMomentSessionId\}/);
+});
+
+test("community compass icon shows numeric badge for unread interactions and dot for new posts only", () => {
+  const appSource = fs.readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+
+  assert.match(appSource, /imMomentUnread/);
+  assert.match(appSource, /messages-button-badge/);
+  assert.match(appSource, /imHasNewMoments/);
+  assert.match(appSource, /messages-button-dot/);
+  assert.doesNotMatch(appSource, /imHasNewMoments[\s\S]{0,160}activit/i);
+  assert.match(stylesSource, /\.messages-button-badge\s*\{/);
+  assert.match(stylesSource, /\.messages-button-dot\s*\{/);
 });

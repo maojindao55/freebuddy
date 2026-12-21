@@ -37,6 +37,7 @@ export interface RequestOptions {
 }
 
 export interface RequestResult<T> {
+  readonly header?: Readonly<Record<string, string>>;
   readonly statusCode: number;
   readonly data: T;
 }
@@ -317,7 +318,7 @@ export interface WechatLike {
     header?: Record<string, string>;
     data?: unknown;
     timeout?: number;
-    success?: (result: { statusCode: number; data: unknown }) => void;
+    success?: (result: RequestResult<unknown>) => void;
     fail?: (error: { errMsg: string }) => void;
   }): void;
   connectSocket(option: { url: string; protocols?: readonly string[] }): WechatSocketTask;
@@ -714,7 +715,11 @@ export function createWechatApi(host: WechatLike): WechatApi {
           header: options.header ? { ...options.header } : undefined,
           data: options.data,
           timeout: options.timeout,
-          success: (result) => resolve({ statusCode: result.statusCode, data: result.data as T }),
+          success: (result) => resolve({
+            statusCode: result.statusCode,
+            data: result.data as T,
+            ...(result.header ? { header: result.header } : {})
+          }),
           fail: (error) => reject(toError(error))
         });
       });

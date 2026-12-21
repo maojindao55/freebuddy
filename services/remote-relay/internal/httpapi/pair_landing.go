@@ -9,7 +9,7 @@ const pairLandingHTML = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FreeBuddy 电脑配对</title>
+  <title>FreeBuddy 扫码确认</title>
   <style>
     :root { color-scheme: light dark; }
     body {
@@ -47,8 +47,8 @@ const pairLandingHTML = `<!doctype html>
 <body>
   <main class="card">
     <h1>请使用微信「扫一扫」</h1>
-    <p>打开微信，使用「扫一扫」扫描电脑端 FreeBuddy 设置页显示的二维码，即可直接进入微信小程序并绑定电脑。</p>
-    <p class="muted">也可以在微信中搜索打开「FreeBuddy」小程序后，点击「扫描电脑二维码」或手动输入连接信息完成配对。</p>
+    <p>打开微信，使用「扫一扫」扫描 FreeBuddy 桌面端显示的二维码。在小程序中核对操作，再确认登录账号或绑定电脑。</p>
+    <p class="muted">也可以在「FreeBuddy」小程序中点击「扫描电脑二维码」。仅登录账号不会开启远程控制。</p>
   </main>
 </body>
 </html>

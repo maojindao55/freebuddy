@@ -238,7 +238,9 @@ export function hostOwnerProfileUrl(relayEndpoint: string): URL {
 }
 
 export type PairingStartPoster = (url: URL, body: PairingStartRequest) => Promise<unknown>;
-export type HostOwnerProfilePoster = (url: URL, body: HostOwnerProfileRequest) => Promise<unknown>;
+export type HostOwnerProfilePoster = (
+  url: URL, body: HostOwnerProfileRequest, onUid?: (uid: string) => void
+) => Promise<unknown>;
 
 /** Posts only the v1 PairingStartRequest; callers must not add auth or secret fields. */
 export async function startPairing(
@@ -344,8 +346,8 @@ function createFetchPairingPoster<T extends PairingStartRequest | PairingCancelR
   fetchImpl: FetchLike,
   operation: "start" | "cancel" | "owner_profile",
   timeoutMs: number
-): (url: URL, body: T) => Promise<unknown> {
-  return async (url, body) => {
+): (url: URL, body: T, onUid?: (uid: string) => void) => Promise<unknown> {
+  return async (url, body, onUid) => {
     const encoded = JSON.stringify(body);
     if (Buffer.byteLength(encoded, "utf8") > MAX_FRAME_BYTES) {
       throw new RemotePairingError("Pairing request exceeds protocol size limit");
@@ -386,6 +388,10 @@ function createFetchPairingPoster<T extends PairingStartRequest | PairingCancelR
           response.status,
           operation
         );
+      }
+      if (operation === "owner_profile") {
+        const uid = response.headers.get("x-freebuddy-uid");
+        if (uid && /^[A-F0-9]{12}$/.test(uid)) onUid?.(uid);
       }
       return parsedBody;
     } catch (error) {

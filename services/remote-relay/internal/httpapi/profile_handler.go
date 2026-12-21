@@ -93,6 +93,14 @@ func isValidMediaToken(token string) bool {
 	return true
 }
 
+// Preserve the strict v1 profile body for older clients. The display ID is
+// returned only after verifying the mini program session or host signature.
+func setAccountHeader(w http.ResponseWriter, r *http.Request, profiles store.ProfileStore, subject string) {
+	if uid, err := profiles.AccountID(r.Context(), subject); err == nil {
+		w.Header().Set("X-FreeBuddy-UID", uid)
+	}
+}
+
 // ProfileHandler handles GET /v1/profile and POST /v1/profile for the authenticated WeChat/DEV admin.
 func ProfileHandler(
 	profileStore store.ProfileStore,
@@ -119,6 +127,9 @@ func ProfileHandler(
 		}
 
 		if r.Method == http.MethodGet {
+			if session.AdminSubject != auth.DevAdminSubject {
+				setAccountHeader(w, r, profileStore, session.AdminSubject)
+			}
 			rec, err := profileStore.GetProfile(r.Context(), session.AdminSubject)
 			if err != nil {
 				if errors.Is(err, store.ErrProfileNotFound) {
@@ -444,6 +455,9 @@ func HostOwnerProfileHandler(
 			}
 		}
 
+		if ownerSubject != auth.DevAdminSubject {
+			setAccountHeader(w, r, profileStore, ownerSubject)
+		}
 		rec, err := profileStore.GetProfile(r.Context(), ownerSubject)
 		if err != nil {
 			if errors.Is(err, store.ErrProfileNotFound) {

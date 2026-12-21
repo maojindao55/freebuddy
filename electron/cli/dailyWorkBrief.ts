@@ -5,10 +5,12 @@ import {
   clipLine,
   extractConversationTurns,
   firstMeaningfulLine,
+  getConversationDigest,
   getConversationDigestConfig,
   stripMarkdownForPreview,
   type ExtractedTurn
 } from "./conversationDigest.js";
+import { requireOwnedConversation } from "./conversations.js";
 import {
   callProviderJson,
   resolveDigestProvider,
@@ -27,6 +29,9 @@ import {
   systemTimeZone
 } from "./scheduledTaskUtils.js";
 import type {
+  ConversationShareSummary,
+  ConversationShareTopic,
+  ConversationShareTopicStatus,
   DailyWorkBrief,
   DailyWorkBriefChangedEvent,
   DailyWorkBriefConfig,
@@ -1198,5 +1203,212 @@ export function resolveDailyWorkBriefJump(input: {
   return {
     conversationId,
     ...(startMessageId ? { messageId: startMessageId } : {})
+  };
+}
+
+// ---- Conversation Share Summary ----
+
+function normalizeShareTopicStatus(status: string): ConversationShareTopicStatus {
+  return status === "done" || status === "blocked" || status === "abandoned"
+    ? status
+    : "open";
+}
+
+function collectConversationMetrics(conversationId: string): {
+  tokens: number;
+  seconds: number;
+} {
+  const db = getDb();
+  const usageRow = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(it), 0) AS inputTokens,
+         COALESCE(SUM(ot), 0) AS outputTokens,
+         COALESCE(SUM(em), 0) AS elapsedMs
+       FROM (
+         SELECT MAX(it) AS it, MAX(ot) AS ot, MAX(em) AS em FROM (
+           SELECT COALESCE(json_extract(j.value, '$.runMetrics.runId'), m.id) AS rid,
+                  COALESCE(json_extract(j.value, '$.runMetrics.inputTokens'), 0) AS it,
+                  COALESCE(json_extract(j.value, '$.runMetrics.outputTokens'), 0) AS ot,
+                  COALESCE(json_extract(j.value, '$.runMetrics.elapsedMs'), 0) AS em
+           FROM conversation_messages m, json_each(m.content) j
+           WHERE m.conversation_id = ?
+             AND m.role = 'assistant'
+             AND m.content LIKE '%"runMetrics"%'
+             AND json_valid(m.content)
+             AND json_extract(j.value, '$.kind') = 'usage'
+             AND json_type(j.value, '$.runMetrics') = 'object'
+         )
+         GROUP BY rid
+       )`
+    )
+    .get(conversationId) as
+    | { inputTokens: number; outputTokens: number; elapsedMs: number }
+    | undefined;
+
+  const inputTokens = Math.max(0, Math.floor(Number(usageRow?.inputTokens) || 0));
+  const outputTokens = Math.max(0, Math.floor(Number(usageRow?.outputTokens) || 0));
+  let totalMs = Math.max(0, Number(usageRow?.elapsedMs) || 0);
+
+  if (totalMs === 0) {
+    const msgRows = db
+      .prepare(
+        `SELECT created_at AS createdAt, updated_at AS updatedAt
+         FROM conversation_messages
+         WHERE conversation_id = ? AND role = 'assistant' AND status = 'done'`
+      )
+      .all(conversationId) as Array<{ createdAt: string; updatedAt: string }>;
+    for (const row of msgRows) {
+      const start = Date.parse(row.createdAt);
+      const end = Date.parse(row.updatedAt);
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+        totalMs += Math.min(4 * 3600 * 1000, end - start);
+      }
+    }
+  }
+
+  return {
+    tokens: inputTokens + outputTokens,
+    seconds: Math.min(31536000, Math.max(0, Math.round(totalMs / 1000)))
+  };
+}
+
+function sanitizeModelLabel(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/[\r\n\t]+/g, " ").trim();
+  if (!cleaned) return undefined;
+  return clip(cleaned, 80) || undefined;
+}
+
+function collectConversationModel(
+  conversationId: string,
+  overrides?: Record<string, string>
+): string | undefined {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT CASE WHEN octet_length(content) <= 131072 THEN content ELSE NULL END AS content
+       FROM conversation_messages
+       WHERE conversation_id = ?
+         AND role = 'assistant'
+         AND content LIKE '%"config-options"%'
+       ORDER BY created_at ASC, rowid ASC
+       LIMIT 30`
+    )
+    .all(conversationId) as Array<{ content: string | null }>;
+
+  interface MergedOption {
+    id: string;
+    category?: string;
+    currentValue?: string;
+    currentLabel?: string;
+    values?: Array<{ id: string; name?: string }>;
+  }
+  const byId = new Map<string, MergedOption>();
+  for (const row of rows) {
+    if (!row.content) continue;
+    const items = parseJson(row.content);
+    if (!Array.isArray(items)) continue;
+    for (const rawItem of items) {
+      if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+      const item = rawItem as Record<string, unknown>;
+      if (item.kind !== "config-options" || !Array.isArray(item.options)) continue;
+      for (const rawOpt of item.options) {
+        if (!rawOpt || typeof rawOpt !== "object" || Array.isArray(rawOpt)) continue;
+        const opt = rawOpt as Record<string, unknown>;
+        const id = typeof opt.id === "string" ? opt.id : "";
+        if (!id) continue;
+        const existing = byId.get(id);
+        const incomingValues = Array.isArray(opt.values)
+          ? opt.values
+              .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+              .map((v) => ({
+                id: typeof v.id === "string" ? v.id : "",
+                ...(typeof v.name === "string" ? { name: v.name } : {})
+              }))
+              .filter((v) => v.id.length > 0)
+          : undefined;
+        const mergedValues =
+          incomingValues && incomingValues.length > 0 ? incomingValues : existing?.values;
+        byId.set(id, {
+          id,
+          category: typeof opt.category === "string" ? opt.category : existing?.category,
+          currentValue:
+            typeof opt.currentValue === "string" ? opt.currentValue : existing?.currentValue,
+          currentLabel:
+            typeof opt.currentLabel === "string" ? opt.currentLabel : existing?.currentLabel,
+          ...(mergedValues && mergedValues.length > 0 ? { values: mergedValues } : {})
+        });
+      }
+    }
+  }
+
+  const options = Array.from(byId.values());
+  const modelOpt =
+    options.find((opt) => opt.id === "model") ??
+    options.find(
+      (opt) =>
+        (opt.category === "model" || opt.category === "model_config") &&
+        opt.id !== "provider"
+    );
+
+  if (modelOpt) {
+    const overrideValue = overrides?.[modelOpt.id]?.trim();
+    const chosenValue = overrideValue || modelOpt.currentValue?.trim();
+    if (chosenValue) {
+      const match = modelOpt.values?.find((v) => v.id === chosenValue);
+      const label =
+        sanitizeModelLabel(match?.name) ??
+        (chosenValue === modelOpt.currentValue
+          ? sanitizeModelLabel(modelOpt.currentLabel)
+          : undefined) ??
+        sanitizeModelLabel(chosenValue);
+      if (label) return label;
+    }
+    const fallbackLabel = sanitizeModelLabel(modelOpt.currentLabel);
+    if (fallbackLabel) return fallbackLabel;
+  }
+
+  return sanitizeModelLabel(overrides?.model);
+}
+
+export function getConversationShareSummary(
+  conversationId: string
+): ConversationShareSummary | null {
+  const id = String(conversationId ?? "").trim();
+  if (!id) return null;
+  const conv = requireOwnedConversation(id);
+  if (!conv) return null;
+
+  const digest = getConversationDigest(id);
+  const { turns } = extractConversationTurns(id);
+  const files = new Set<string>();
+  for (const turn of turns) {
+    for (const file of turn.files) files.add(file);
+  }
+  const metrics = collectConversationMetrics(id);
+  const model = collectConversationModel(id, conv.configOptionOverrides);
+  const topics: ConversationShareTopic[] = (digest?.topics ?? [])
+    .slice(0, 20)
+    .map((topic) => ({
+      id: topic.id,
+      title: clip(topic.title || "Untitled", 120).replace(/[\r\n\t]+/g, " "),
+      status: normalizeShareTopicStatus(topic.status),
+      turns: Math.min(1000, Math.max(0, Math.floor(topic.turnCount || 0)))
+    }))
+    .filter((topic) => topic.title.length > 0);
+
+  return {
+    conversationId: conv.id,
+    title: clip(conv.title || "Untitled", 120).replace(/[\r\n\t]+/g, " "),
+    agentName: clip(conv.agentName || "", 40).replace(/[\r\n\t]+/g, " "),
+    adapter: clip(conv.adapter || "", 40).replace(/[\r\n\t]+/g, " "),
+    ...(model ? { model } : {}),
+    seconds: metrics.seconds,
+    tokens: metrics.tokens,
+    turns: Math.min(10000, turns.length),
+    files: Math.min(10000, files.size),
+    source: digest?.source === "llm" ? "llm" : "rule",
+    topics
   };
 }

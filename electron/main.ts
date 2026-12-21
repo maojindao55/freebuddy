@@ -1,4 +1,4 @@
-import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, screen, session, shell, systemPreferences } from "electron";
+import { app, BrowserWindow, crashReporter, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, systemPreferences } from "electron";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
@@ -94,6 +94,13 @@ import {
   startReadOnlyRemoteDevelopment,
   shouldMergeLoginShellVariable
 } from "./remote/localDevelopment.js";
+import {
+  ACCOUNT_DEV_SESSION_KEY,
+  ACCOUNT_SESSION_KEY,
+  captureDevAccountConfiguration,
+  DesktopAccount,
+  type DevAccountConfiguration
+} from "./account.js";
 import { CloudRemoteControl, type CloudRemoteStatus } from "./remote/cloudControl.js";
 import { createMainProcessScheduledSendFallbackDispatcher } from "./remote/scheduledSendService.js";
 import { remoteTurnCoordinator } from "./remote/turnCoordinator.js";
@@ -150,6 +157,11 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 const remoteDevelopmentStartupConfiguration = captureRemoteDevelopmentStartupConfiguration({
+  isPackaged: app.isPackaged,
+  isDev,
+  environment: process.env
+});
+const devAccountConfiguration: DevAccountConfiguration | undefined = captureDevAccountConfiguration({
   isPackaged: app.isPackaged,
   isDev,
   environment: process.env
@@ -1879,6 +1891,33 @@ function registerCloudRemoteIpc(): void {
       throw new Error("Cloud remote settings require the desktop owner window");
     }
   };
+  const accountSessionKey = devAccountConfiguration ? ACCOUNT_DEV_SESSION_KEY : ACCOUNT_SESSION_KEY;
+  const account = new DesktopAccount({
+    storage: safeStorage,
+    read: () => getSetting(accountSessionKey),
+    write: value => setSetting(accountSessionKey, value),
+    fetch,
+    ...(devAccountConfiguration ? { dev: devAccountConfiguration } : {})
+  });
+  registerHandler("account:im", (event, action: unknown, payload: unknown) => {
+    requireDesktopWindow(event);
+    if (appShutdownStarted) throw new Error("Account unavailable during shutdown");
+    return account.im(action, payload);
+  });
+  registerHandler("account:devConfirm", (event, persona?: unknown) => {
+    requireDesktopWindow(event);
+    if (appShutdownStarted) throw new Error("Account unavailable during shutdown");
+    if (app.isPackaged || !devAccountConfiguration) throw new Error("Local dev sign-in is unavailable");
+    return account.devConfirm(persona);
+  });
+  for (const action of ["current", "start", "poll", "cancel", "logout"] as const) {
+    registerHandler(`account:${action}`, event => {
+      requireDesktopWindow(event);
+      if (appShutdownStarted) throw new Error("Account unavailable during shutdown");
+      return account[action]();
+    });
+  }
+
   registerHandler("cloudRemote:status", event => {
     requireDesktopWindow(event);
     if (appShutdownStarted || !isCloudRemoteSettingsAvailable(devDesktopRemoteEnabled)) {

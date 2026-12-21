@@ -50,6 +50,12 @@ func wechatPushSignature(token, timestamp, nonce string) string {
 
 func doJSONReq(t *testing.T, client *http.Client, method, targetURL, bearer string, body any) (int, []byte) {
 	t.Helper()
+	status, raw, _ := doJSONReqWithHeaders(t, client, method, targetURL, bearer, body)
+	return status, raw
+}
+
+func doJSONReqWithHeaders(t *testing.T, client *http.Client, method, targetURL, bearer string, body any) (int, []byte, http.Header) {
+	t.Helper()
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -77,7 +83,7 @@ func doJSONReq(t *testing.T, client *http.Client, method, targetURL, bearer stri
 	if err != nil {
 		t.Fatalf("ReadAll: %v", err)
 	}
-	return resp.StatusCode, rawResp
+	return resp.StatusCode, rawResp, resp.Header
 }
 
 func TestHTTP_OwnerProfileModerationAndHostFetch_ZeroOpenIDBoundary(t *testing.T) {
@@ -326,7 +332,11 @@ func TestHTTP_OwnerProfileModerationAndHostFetch_ZeroOpenIDBoundary(t *testing.T
 	}
 
 	// 6. Desktop host fetch while pending: MUST NOT receive unapproved avatarDataUrl
-	status, raw = doJSONReq(t, ts.Client(), http.MethodPost, ts.URL+"/v1/hosts/owner-profile", "", signHostProfileReq(time.Now(), ""))
+	_, _, selfHeaders := doJSONReqWithHeaders(t, ts.Client(), http.MethodGet, ts.URL+"/v1/profile", authResp.AccessToken, nil)
+	status, raw, hostHeaders := doJSONReqWithHeaders(t, ts.Client(), http.MethodPost, ts.URL+"/v1/hosts/owner-profile", "", signHostProfileReq(time.Now(), ""))
+	if uid := selfHeaders.Get("X-FreeBuddy-UID"); len(uid) != 12 || uid != hostHeaders.Get("X-FreeBuddy-UID") {
+		t.Fatal("the same account must have one display ID on phone and paired desktop")
+	}
 	if status != http.StatusOK {
 		t.Fatalf("host owner-profile while pending failed: status=%d body=%s", status, string(raw))
 	}

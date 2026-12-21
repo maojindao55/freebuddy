@@ -4,6 +4,10 @@ local-data/
 *.db
 *.db-shm
 *.db-wal
+*.im
+*.im-shm
+*.im-wal
+*.im-journal
 *.env.local
 *.log
 /relay

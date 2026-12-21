@@ -1,7 +1,68 @@
 <view class="theme-root theme--{{theme}}">
 <view class="page onboarding-page">
   <view class="card onboarding-card">
-    <block wx:if="{{!hasCredential}}">
+    <block wx:if="{{desktopLoginDone}}">
+      <block wx:if="{{showProfileOnboarding}}">
+        <view class="pairing-connected-badge">
+          <view class="dot dot--ok" />
+          <text>已确认登录桌面端</text>
+        </view>
+        <text class="title">设置头像和昵称</text>
+        <text class="muted onboarding-copy">选择微信头像和昵称后，电脑端和开发者动态会同步展示，也可以先跳过。</text>
+        <form class="pairing-profile-form" bindsubmit="onSaveProfileAndEnter">
+          <view class="pairing-profile-box">
+            <view class="pairing-profile-row">
+              <button
+                class="pairing-avatar-btn"
+                open-type="chooseAvatar"
+                bindchooseavatar="onChooseAvatar"
+              >
+                <image
+                  wx:if="{{profileAvatarUrl}}"
+                  class="pairing-avatar-img"
+                  mode="aspectFill"
+                  src="{{profileAvatarUrl}}"
+                />
+                <text wx:else class="pairing-avatar-placeholder">选头像</text>
+              </button>
+              <input
+                class="input pairing-nickname-input"
+                name="nickname"
+                type="nickname"
+                maxlength="64"
+                placeholder-class="input-placeholder"
+                placeholder-style="color: {{theme === 'dark' ? '#64748b' : '#94a3b8'}};"
+                placeholder="点击使用微信昵称或输入"
+                value="{{profileNickname}}"
+                bindinput="onNicknameInput"
+                bindblur="onNicknameBlur"
+              />
+            </view>
+            <view wx:if="{{profileError}}" class="callout callout--error pairing-callout pairing-profile-error">
+              <text>{{profileError}}</text>
+            </view>
+          </view>
+          <button class="btn btn--primary" form-type="submit" disabled="{{profileSaving}}">{{profileSaving ? '正在保存…' : '保存并同步到电脑'}}</button>
+        </form>
+        <button class="btn btn--ghost" disabled="{{profileSaving}}" bindtap="onSkipDesktopProfile">跳过</button>
+      </block>
+      <block wx:else>
+        <text class="title">已确认登录</text>
+        <text class="muted onboarding-copy">{{profileAvatarStatus === 'pending' ? '资料已提交，头像审核通过后会自动同步到电脑端。请回到电脑查看登录结果。' : (profileAvatarUrl || profileNickname) ? '已同步头像和昵称，请回到电脑查看登录结果。' : '请回到电脑查看登录结果。你可以在「我的」中设置头像和昵称。'}}</text>
+        <button class="btn btn--primary" bindtap="onLeaveDesktopLogin">查看个人资料</button>
+      </block>
+    </block>
+    <block wx:elif="{{desktopLoginCheck}}">
+      <text class="title">登录 FreeBuddy 桌面端</text>
+      <text class="muted onboarding-copy">请核对电脑上显示的校验码，只在自己的电脑上确认登录。</text>
+      <text class="pairing-computer mono">{{desktopLoginCheck}}</text>
+      <text class="muted onboarding-copy">本次仅同步账号、头像和昵称，不会绑定电脑或开启远程控制。</text>
+      <view wx:if="{{loginError}}" class="callout callout--error pairing-callout"><text>{{loginError}}</text></view>
+      <button wx:if="{{!hasCredential}}" class="btn btn--primary" disabled="{{loginInFlight}}" bindtap="onLogin">微信登录</button>
+      <button wx:else class="btn btn--primary" disabled="{{loginInFlight}}" bindtap="onConfirmDesktopLogin">{{loginInFlight ? '正在确认…' : '确认登录'}}</button>
+      <button class="btn btn--ghost" disabled="{{loginInFlight}}" bindtap="onLeaveDesktopLogin">取消</button>
+    </block>
+    <block wx:elif="{{!hasCredential}}">
       <text class="title">{{hasPendingScan ? '登录后确认连接' : '连接电脑'}}</text>
       <text class="muted onboarding-copy">{{credentialMessage}}</text>
       <view wx:if="{{loginError}}" class="callout callout--error pairing-callout">
@@ -23,7 +84,7 @@
           <text>已连接「{{hostDisplayName}}」</text>
         </view>
         <text class="title">完善电脑端展示资料</text>
-        <text class="muted onboarding-copy">设置头像和昵称后，电脑端「设置 → 手机」会显示当前授权的微信身份，也可以先跳过。</text>
+        <text class="muted onboarding-copy">设置头像和昵称后，电脑端左下角的个人中心会显示这些资料，也可以先跳过。</text>
         <form class="pairing-profile-form" bindsubmit="onSaveProfileAndEnter">
           <view class="pairing-profile-box">
             <view class="pairing-profile-row">
@@ -102,7 +163,7 @@
     </block>
   </view>
 
-  <view wx:if="{{hasCredential && !hasClaimedHost && !hasCandidate && !checkingComputer && stage !== 'claiming'}}">
+  <view wx:if="{{!desktopLoginCheck && !desktopLoginDone && hasCredential && !hasClaimedHost && !hasCandidate && !checkingComputer && stage !== 'claiming'}}">
     <button class="btn btn--ghost" bindtap="onToggleManual">{{manualExpanded ? '收起手动连接' : '无法扫码？手动连接'}}</button>
     <view wx:if="{{manualExpanded}}" class="card onboarding-card">
       <view class="field">

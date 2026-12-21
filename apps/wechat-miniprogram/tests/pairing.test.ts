@@ -18,6 +18,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
+import { redactText } from "../miniprogram/utils/redact";
 import { resolveEnvironment } from "../miniprogram/config/runtimeConfig";
 import type { RequestOptions, RequestResult } from "../miniprogram/platform/wechatApi";
 import { buildPairingQrPayload, buildWeChatPairingQrPayload } from "../miniprogram/protocol/index";
@@ -1264,5 +1265,171 @@ describe("WeChat ordinary-link QR and optional pairing profile", () => {
     assert.deepEqual(f.runtime.relaunches, [ROUTES.home]);
 
     f.controller.dispose();
+  });
+});
+
+describe("desktop account sign-in", () => {
+  const scan = "aB89cD" + "k".repeat(37);
+  const link = "https://fb.okrd.cn/pair/v1?login=" + scan;
+
+  test("requires explicit confirmation, never pairs or exposes the scan value", async () => {
+    const f = fixture({ token: null, responder: async () => ({ statusCode: 204, data: "" }) });
+    f.controller.start();
+    assert.equal(f.controller.submitPayload(link), true);
+    assert.equal(f.last().desktopLoginCheck, "aB89cD");
+    assert.ok(!redactText(link + " " + JSON.stringify({ scan })).includes(scan));
+    await f.controller.confirmDesktopLogin();
+    f.login(TOKEN);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.last().canClaim, false);
+    await Promise.all([f.controller.confirmDesktopLogin(), f.controller.confirmDesktopLogin()]);
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0]?.url, "http://127.0.0.1:8080/v1/account/confirm");
+    assert.deepEqual(f.requests[0]?.data, { scan });
+    assert.equal(f.last().desktopLoginDone, true);
+    assert.ok(!JSON.stringify(f.renders).includes(scan));
+    assert.deepEqual(f.selectedHosts, []);
+    assert.deepEqual(f.connects, []);
+  });
+
+  test("rejects modified links, clears on cancel and reports expiry", async () => {
+    const f = fixture({ responder: structuredError(409, "conflict") });
+    f.controller.start();
+    for (const bad of [link + "&relay=bad", link.replace("fb.okrd.cn", "example.com"), link.slice(0, -1)]) {
+      assert.equal(f.controller.submitPayload(bad), false);
+    }
+    f.controller.submitPayload(link);
+    f.controller.reset();
+    await f.controller.confirmDesktopLogin();
+    assert.equal(f.requests.length, 0);
+    f.controller.submitPayload(link);
+    await f.controller.confirmDesktopLogin();
+    assert.match(f.last().loginError, /已过期/);
+    assert.equal(f.last().desktopLoginDone, false);
+  });
+
+  function desktopProfileFixture(initialProfile: Record<string, unknown> | null) {
+    const requests: RequestOptions[] = [];
+    const renders: PairingPageData[] = [];
+    const runtime = createRecordingPageRuntime();
+    const selectedHosts: Array<string | null> = [];
+    const connects: string[] = [];
+    const environment = resolveEnvironment({ envVersion: "develop", override: "local" });
+    const api = {
+      async login() {
+        return { code: "fresh-wx-code-for-desktop-profile" };
+      },
+      request<T>(request: RequestOptions): Promise<RequestResult<T>> {
+        requests.push(request);
+        if (request.url.endsWith("/v1/account/confirm") && request.method === "POST") {
+          return Promise.resolve({ statusCode: 204, data: "" }) as Promise<RequestResult<T>>;
+        }
+        if (request.url.endsWith("/v1/profile") && request.method === "GET") {
+          return Promise.resolve({ statusCode: 200, data: { profile: initialProfile } }) as Promise<RequestResult<T>>;
+        }
+        if (request.url.endsWith("/v1/profile") && request.method === "POST") {
+          const body = (request.data ?? {}) as { nickname?: string; avatarDataUrl?: string };
+          return Promise.resolve({
+            statusCode: 200,
+            data: {
+              profile: {
+                nickname: body.nickname ?? "",
+                avatarDataUrl: body.avatarDataUrl,
+                avatarStatus: body.avatarDataUrl ? "approved" : "none",
+                updatedAt: "2026-12-21T00:00:00.000Z"
+              }
+            }
+          }) as Promise<RequestResult<T>>;
+        }
+        return Promise.resolve({ statusCode: 404, data: "" }) as Promise<RequestResult<T>>;
+      },
+      scanCode: () => Promise.resolve({ result: "" })
+    };
+    const controller = createPairingController({
+      api,
+      environment,
+      auth: {
+        getAccessToken: () => TOKEN,
+        subscribe: () => () => undefined
+      },
+      connection: {
+        setHostId: (hostId) => {
+          selectedHosts.push(hostId);
+          return { hostId };
+        },
+        getHostId: () => selectedHosts.at(-1) ?? null,
+        connect: (reason) => {
+          connects.push(reason);
+        }
+      },
+      runtime,
+      profileClient: createProfileClient({ api, environment }),
+      setData: (data) => renders.push(data)
+    });
+    return { controller, requests, renders, runtime, selectedHosts, connects };
+  }
+
+  test("first-time user gets avatar and nickname onboarding after desktop login confirmation without pairing a host", async () => {
+    const avatarDataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const f = desktopProfileFixture(null);
+    f.controller.start();
+    assert.equal(f.controller.submitPayload(link), true);
+    await flush();
+    await f.controller.confirmDesktopLogin();
+
+    const onboarding = f.renders.at(-1)!;
+    assert.equal(onboarding.desktopLoginDone, true);
+    assert.equal(onboarding.showProfileOnboarding, true);
+    assert.deepEqual(f.selectedHosts, []);
+    assert.deepEqual(f.connects, []);
+    assert.deepEqual(f.runtime.relaunches, []);
+
+    f.controller.setProfileDraft({ avatarDataUrl });
+    await f.controller.saveProfileAndEnter("新用户");
+
+    const profilePost = f.requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST");
+    assert.equal(profilePost.length, 1);
+    assert.deepEqual((profilePost[0].data as Record<string, unknown>).nickname, "新用户");
+    assert.deepEqual((profilePost[0].data as Record<string, unknown>).avatarDataUrl, avatarDataUrl);
+
+    const finished = f.renders.at(-1)!;
+    assert.equal(finished.desktopLoginDone, true);
+    assert.equal(finished.showProfileOnboarding, false);
+    assert.equal(finished.profileNickname, "新用户");
+    assert.equal(finished.profileAvatarUrl, avatarDataUrl);
+    assert.deepEqual(f.selectedHosts, []);
+    assert.deepEqual(f.connects, []);
+    assert.deepEqual(f.runtime.relaunches, []);
+    f.controller.dispose();
+  });
+
+  test("returning user skips onboarding after desktop login, and skipProfileOnboarding dismisses without posting", async () => {
+    const returning = desktopProfileFixture({
+      nickname: "老用户",
+      avatarStatus: "none",
+      updatedAt: "2026-12-20T00:00:00.000Z"
+    });
+    returning.controller.start();
+    assert.equal(returning.controller.submitPayload(link), true);
+    await flush();
+    await returning.controller.confirmDesktopLogin();
+    assert.equal(returning.renders.at(-1)!.desktopLoginDone, true);
+    assert.equal(returning.renders.at(-1)!.showProfileOnboarding, false);
+    returning.controller.dispose();
+
+    const firstTime = desktopProfileFixture(null);
+    firstTime.controller.start();
+    assert.equal(firstTime.controller.submitPayload(link), true);
+    await flush();
+    await firstTime.controller.confirmDesktopLogin();
+    assert.equal(firstTime.renders.at(-1)!.showProfileOnboarding, true);
+    firstTime.controller.skipProfileOnboarding();
+    assert.equal(firstTime.renders.at(-1)!.desktopLoginDone, true);
+    assert.equal(firstTime.renders.at(-1)!.showProfileOnboarding, false);
+    assert.equal(firstTime.requests.filter((r) => r.url.endsWith("/v1/profile") && r.method === "POST").length, 0);
+    assert.deepEqual(firstTime.selectedHosts, []);
+    assert.deepEqual(firstTime.connects, []);
+    assert.deepEqual(firstTime.runtime.relaunches, []);
+    firstTime.controller.dispose();
   });
 });

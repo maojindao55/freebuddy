@@ -62,12 +62,32 @@ For example, pair Codex for implementation, ClaudeCode for code review, and Kimi
 
 https://github.com/user-attachments/assets/9665bf24-9150-4ffa-b571-10eece2d2062
 
+### Account
+
+Choose **Sign in → Sign in with WeChat** in the lower left corner. Scan the QR code, match the codes on both screens, and confirm on your phone. You can copy your FreeBuddy ID from the account menu and edit your name and avatar under **Me** in the mini program. Local work remains available without signing in.
+
+Paired computers can display the authorized phone profile directly. Desktop sign-in leaves remote control off unless you enable it separately. Signing out keeps existing phone bindings. If two different people are signed in, the account menu displays the desktop account and **Settings → Phone** identifies the person with remote access.
+
+### Developer moments
+
+Open **Developer moments** in the upper-right corner, sign in and confirm membership. Click a member’s avatar to view their card or block them. Use **My card** to edit your bio, choose favorite agents and manage blocked users.
+
+**Sharing settings** controls automatic status for this account on this computer. It defaults to off. You can show that a regular task is running and optionally the name of its built-in agent. One status is visible at a time. It clears when the task finishes or about a minute after the last renewal if disconnected. Titles, paths and chats stay private unless you explicitly share them.
+
+Choose **Set status** to post an update for 30 minutes, one hour or four hours. A running task’s title bar lets you preview an available AI summary and link a status to just that run. Open the activity drawer for agent counts and filters by name, UID, text or agent. Each page shows up to 20 people.
+
+Use **Check in** at the top of the feed (or **Post check-in** from **Daily brief**) to publish a lightweight dev report card showing today’s run count, edited file count, optional token total, streak and agent breakdown—without exposing project names, paths, code or chats. Choose **New post** for text or a photo, or **Share result** after a task finishes to draft a post with the redacted summary, agent and elapsed time. All members can read the feed, newest first. Posts remain until the author or a moderator removes them. Find your history in **My posts**.
+
+Members can like, unlike, comment, reply and report posts or comments. Likes, replies and comments appear in **Notifications** inside the feed.
+
+Published posts, dev report cards, images and comments are stored on the server. Reporting an item shares it with moderators. This feature requires an updated server and mini program.
+
 ### 📱 Phone Remote Control (WeChat Mini Program)
 
 - **QR Code Pairing:** Open **Settings → Phone** to generate a one-time pairing QR code and scan it directly with WeChat (or inside the FreeBuddy mini program), or enter the connection ID and key manually.
 - **Live Session Control & Quotas:** Browse or create conversations, send follow-up prompts, watch streaming output, approve permission/auth prompts, stop runs, and view Codex / Antigravity usage quotas (with cached fallback when local OAuth tokens await refresh).
 - **Multi-Computer Management & Stay-Awake:** Switch between or revoke paired desktops from the **My Computers** page; optionally enable **Keep the computer awake while connected** with automatic reconnect after system wake.
-- **Privacy-First Cloud Relay:** Cloud remote starts off by default, stores host keys exclusively via OS keychain encryption (`safeStorage`), and routes traffic through a zero-retention Relay (no chat messages, code, or raw secrets stored or logged). See [WeChat Mini Program](apps/wechat-miniprogram/README.md) and [Remote Relay Service](services/remote-relay/README.md) for architecture and self-hosting details.
+- **Privacy-First Cloud Relay:** Cloud remote starts off by default, stores host keys exclusively via OS keychain encryption (`safeStorage`), and forwards remote-control traffic without storing or logging task contents, code or raw secrets. The separate Messages service stores the posts and images you choose to send. See [WeChat Mini Program](apps/wechat-miniprogram/README.md) and [Remote Relay Service](services/remote-relay/README.md) for architecture and self-hosting details.
 
 <p align="center">
   <img src="https://s3.bmp.ovh/2026/12/07/IZHynGxl.png" alt="Mini Program Overview & Usage" width="200" />

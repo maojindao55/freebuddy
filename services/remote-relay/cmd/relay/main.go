@@ -11,6 +11,7 @@ import (
 
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/config"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/httpapi"
+	"github.com/freebuddy/freebuddy/services/remote-relay/internal/im"
 	"github.com/freebuddy/freebuddy/services/remote-relay/internal/store"
 )
 
@@ -60,6 +61,16 @@ func run() error {
 
 	// 4. Initialize HTTP server
 	srv := httpapi.NewServer(cfg, db, logger)
+	imPath := cfg.SQLitePath
+	if imPath != ":memory:" {
+		imPath += ".im"
+	}
+	social, err := im.Open(imPath)
+	if err != nil {
+		return fmt.Errorf("IM database initialization failed: %w", err)
+	}
+	defer social.Close()
+	srv.RegisterIM(social)
 
 	// 5. Setup graceful shutdown listener
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGINT)

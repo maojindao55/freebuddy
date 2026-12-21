@@ -9,11 +9,11 @@
 const MAX_MESSAGE_CHARS = 500;
 
 const KEY_VALUE_PATTERN =
-  /("?(?:access_?token|refresh_?token|id_?token|token|secret|app_?secret|password|passwd|authorization|cookie|session_?key|code|openid)"?\s*[:=]\s*)("[^"]*"|'[^']*'|(?:Bearer\s+)?[^\s,;}&]+)/gi;
+  /("?(?:access_?token|refresh_?token|id_?token|token|secret|app_?secret|password|passwd|authorization|cookie|session_?key|code|openid|login|scan)"?\s*[:=]\s*)("[^"]*"|'[^']*'|(?:Bearer\s+)?[^\s,;}&]+)/gi;
 
 const BEARER_PATTERN = /(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
 
-const QUERY_PATTERN = /([?&](?:code|token|access_token|secret)=)[^&\s"']+/gi;
+const QUERY_PATTERN = /([?&](?:code|token|access_token|secret|login)=)[^&\s"']+/gi;
 
 /** Masks key/value pairs, bearer headers and query parameters that carry credentials. */
 export function redactText(text: string): string {

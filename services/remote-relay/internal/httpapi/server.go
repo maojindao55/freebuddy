@@ -79,6 +79,14 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	mux.HandleFunc("/v1/auth/refresh", RefreshAuthHandlerWithLifecycle(authService, reg, rtr, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/sessions/logout", LogoutHandlerWithRouter(authService, reg, rtr, cfg, logger, auditLogger))
 
+	if db != nil && db.DB != nil {
+		accounts := desktopAccounts{cfg, sessionStore, profileStore, store.DesktopSessions{DB: db.DB}}
+		mux.HandleFunc("POST /v1/account/start", accounts.start)
+		mux.HandleFunc("POST /v1/account/confirm", accounts.confirm)
+		mux.HandleFunc("GET /v1/account/me", accounts.me)
+		mux.HandleFunc("POST /v1/account/logout", accounts.logout)
+	}
+
 	// Register Pairing & Profile endpoints (protocol/remote/v1/http.schema.json)
 	mux.HandleFunc("/v1/pairings/start", PairingStartHandler(pairingStore, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/pairings/claim", PairingClaimHandlerWithRegistry(pairingStore, sessionStore, reg, cfg, logger, auditLogger))

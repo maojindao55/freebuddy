@@ -18,6 +18,7 @@ import {
 
 export interface SettingsPageData extends HostControlView {
   readonly identityLabel: string;
+  readonly accountUid: string;
   readonly identityDetail: string;
   readonly identityTone: "neutral" | "ok" | "warn";
   readonly environmentLabel: string;
@@ -97,6 +98,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   let started = false;
   let manageComputersMode = false;
 
+  let accountUid = "";
   let savedNickname = "";
   let savedAvatarUrl = "";
   let profileNickname = "";
@@ -121,6 +123,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
   }
 
   function resetProfileState(): void {
+    accountUid = "";
     savedNickname = "";
     savedAvatarUrl = "";
     profileNickname = "";
@@ -153,14 +156,15 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         : auth.mode === "wechat"
           ? (auth.hasCredential ? (savedNickname || "微信已登录") : "微信登录已过期")
           : "未登录";
+    const wechatDetail = !canManageComputers
+      ? "已登录 FreeBuddy · 尚未绑定电脑"
+      : savedNickname ? "微信已登录 · 已授权管理名下电脑" : "已授权管理名下电脑 · 仅本人可控制";
     const identityDetail = hostView.isDemoConnection
       ? "本地示例电脑数据 · 随时可退出并连接真实电脑"
       : hostView.isDevConnection
         ? "开发直连模式 · 仅用于本机联调"
         : auth.mode === "wechat"
-          ? (auth.hasCredential
-              ? (savedNickname ? "微信已登录 · 已授权管理名下电脑" : "已授权管理名下电脑 · 仅本人可控制")
-              : "登录凭证已过期，请前往重新登录")
+          ? (auth.hasCredential ? wechatDetail : "登录凭证已过期，请前往重新登录")
           : "登录后可扫码绑定并管理电脑";
     const needsRelogin = !hostView.isDemoConnection && !hostView.isDevConnection && (!auth.hasCredential || auth.accessExpired);
     const canOpenDevConnect =
@@ -169,6 +173,7 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     options.setData({
       ...hostView,
       identityLabel,
+      accountUid: canEditProfile ? accountUid : "",
       identityDetail,
       identityTone: hostView.isDemoConnection
         ? "ok"
@@ -203,7 +208,8 @@ export function createSettingsController(options: SettingsControllerOptions): Se
     const req = (async () => {
       const outcome = await fetchProfileWithAuth(options.auth, client);
       if (!started) return;
-      if (outcome.ok && !profileDirty) {
+      if (outcome.ok && !profileDirty && latestHostView && computeCanEditProfile(latestHostView)) {
+        accountUid = outcome.uid ?? "";
         savedNickname = outcome.value.profile?.nickname ?? "";
         savedAvatarUrl = outcome.value.profile?.avatarDataUrl ?? "";
         profileNickname = savedNickname;
@@ -375,7 +381,9 @@ export function createSettingsController(options: SettingsControllerOptions): Se
         profileAvatarStatus = outcome.value.profile?.avatarStatus ?? "";
         profileDirty = false;
         profileLoaded = true;
-        profileNotice = profileAvatarStatus === "pending" ? "资料已保存，头像正在等待微信审核" : "资料已保存，将同步展示到已配对电脑";
+        profileNotice = profileAvatarStatus === "pending"
+          ? "资料已保存，头像正在等待微信审核"
+          : "资料已保存，将同步到电脑端个人中心";
       } finally {
         profileSaving = false;
         emit();

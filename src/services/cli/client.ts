@@ -65,6 +65,7 @@ import type {
   DailyWorkBriefChangedEvent,
   DailyWorkBriefConfig,
   DailyWorkBriefConfigState,
+  ConversationShareSummary,
   ConversationDigestConfig,
   ConversationDigestConfigState,
   ConversationTopicSearchHit,
@@ -401,6 +402,11 @@ export const cliClient = {
     const fn = window.freebuddy?.cli?.getDailyWorkBrief;
     if (!fn) return Promise.resolve(null);
     return fn(localDate);
+  },
+  getConversationShareSummary(conversationId: string): Promise<ConversationShareSummary | null> {
+    const fn = window.freebuddy?.cli?.getConversationShareSummary;
+    if (!fn) return Promise.resolve(null);
+    return fn(conversationId);
   },
   listDailyWorkBriefs(limit?: number): Promise<DailyWorkBrief[]> {
     const fn = window.freebuddy?.cli?.listDailyWorkBriefs;

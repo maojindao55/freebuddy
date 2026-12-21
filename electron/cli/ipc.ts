@@ -38,6 +38,7 @@ import {
   generateDailyWorkBrief,
   getDailyWorkBrief,
   getDailyWorkBriefConfigState,
+  getConversationShareSummary,
   listDailyWorkBriefs,
   resolveDailyWorkBriefJump,
   setDailyWorkBriefConfig
@@ -139,6 +140,7 @@ import {
   updateProject,
   type ProjectInput
 } from "./projects.js";
+import { isPrivateAccountSettingKey } from "../account.js";
 import { getSetting, setSetting, getLanguage } from "./settings.js";
 import { getCallerUserId, isCallerAdmin } from "./callerContext.js";
 import {
@@ -1592,6 +1594,9 @@ export function registerCliIpc() {
   registerHandler("cli:getDailyWorkBrief", (_e, localDate?: string) =>
     getDailyWorkBrief(localDate)
   );
+  registerHandler("cli:getConversationShareSummary", (_e, conversationId?: unknown) =>
+    getConversationShareSummary(typeof conversationId === "string" ? conversationId : "")
+  );
   registerHandler("cli:listDailyWorkBriefs", (_e, limit?: number) =>
     listDailyWorkBriefs(limit)
   );
@@ -2145,8 +2150,9 @@ export function registerCliIpc() {
     }
   });
 
-  registerHandler("settings:get", (_e, key: string) => getSetting(key));
+  registerHandler("settings:get", (_e, key: string) => isPrivateAccountSettingKey(key) ? null : getSetting(key));
   registerHandler("settings:set", (_e, args: { key: string; value: string }) => {
+    if (isPrivateAccountSettingKey(args.key)) throw new Error("Account credential is private");
     if (args.key === "telemetry.enabled") {
       setTelemetryEnabled(args.value === "true");
       return;

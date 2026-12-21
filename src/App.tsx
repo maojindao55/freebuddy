@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { ConfigProvider, theme as antdTheme } from "antd";
-import { ArrowLeft, LayoutGrid, ListTodo, Menu, Monitor, Moon, PanelLeft, PanelRight, Pin, Search, Share2, Stethoscope, Sun } from "lucide-react";
+import { ConfigProvider, message as toast, theme as antdTheme } from "antd";
+import { ArrowLeft, Compass, LayoutGrid, ListTodo, Menu, Monitor, Moon, PanelLeft, PanelRight, Pin, Search, Share2, Stethoscope, Sun } from "lucide-react";
 
 import sidebarLogoUrl from "../assets/sidebar-logo.png";
 import { SpeechSettingsDialog } from "./components/Settings/SpeechTab";
 import { useSpeechStore } from "./store/speechStore";
 import { SpeechPlaybackBar } from "@/components/CLI/SpeechPlaybackBar";
+import { ActivityAction, useActivityTracking } from "./components/IM/Activity";
+import { IMPage } from "./components/IM/IMPage";
+import { MomentEditor } from "./components/IM/MomentEditor";
+import { useAccountStore } from "./store/accountStore";
+import { useIM, useIMSync } from "./store/imStore";
 import { ChatView } from "./components/CLI/ChatView";
 import { ConversationList } from "./components/CLI/ConversationList";
 import { ConversationTaskPanel } from "./components/CLI/ConversationTaskPanel";
@@ -120,12 +125,40 @@ function SidebarToggleIcon({ collapsed }: { collapsed: boolean }) {
 
 function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [imBriefDraftDate, setIMBriefDraftDate] = useState<string>();
+  const [imSessionDraft, setIMSessionDraft] = useState<string>();
+  const [inlineMomentSessionId, setInlineMomentSessionId] = useState<string>();
+  const imJoined = useIM((s) => s.joined);
   const [speechDialog, setSpeechDialog] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>("cli");
   const [chromeVisible, setChromeVisible] = useState(true);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() =>
     useConversationPanelUiStore.getState().preferredView === "panel" ? "conversationBoard" : "chat"
   );
+  const isOwner = useConversationStore((s) => s.currentUser?.isOwner !== false);
+  const canMessage = isOwner && Boolean(window.freebuddy?.account?.im);
+  useIMSync(canMessage, !settingsOpen && workspaceView === "im");
+  useActivityTracking();
+  const openMessages = () => {
+    setIMBriefDraftDate(undefined);
+    setIMSessionDraft(undefined);
+    setInlineMomentSessionId(undefined);
+    setSettingsOpen(false);
+    setWorkspaceView("im");
+  };
+  const shareConversationToMoments = (conversationId: string) => {
+    setContextSourceId(undefined);
+    const im = useIM.getState();
+    const accountUid = useAccountStore.getState().session?.uid;
+    if (im.joined && accountUid && im.uid === accountUid) {
+      setInlineMomentSessionId(conversationId);
+      return;
+    }
+    setIMBriefDraftDate(undefined);
+    setIMSessionDraft(conversationId);
+    setSettingsOpen(false);
+    setWorkspaceView("im");
+  };
   useEffect(() => window.freebuddy?.speech?.onConfigChanged?.(() => {
     void useSpeechStore.getState().refresh();
   }), []);
@@ -968,7 +1001,7 @@ function App() {
   const setNewTaskMode = useNewTaskUiStore((s) => s.setTaskMode);
   const setRequestedTeamId = useNewTaskUiStore((s) => s.setRequestedTeamId);
   const requestNewTask = useNewTaskUiStore((s) => s.requestNewTask);
-  const startNewTask = async (options?: { cwd?: string; projectId?: string; agentId?: string }) => {
+  const startNewTask = async (options?: { draft?: string; cwd?: string; projectId?: string; agentId?: string }) => {
     setRequestedTeamId(undefined);
     setNewTaskMode("normal");
     setSettingsOpen(false);
@@ -986,6 +1019,7 @@ function App() {
       }
     }
     requestNewTask({
+      draft: options?.draft,
       cwd: options?.cwd,
       projectId: options?.projectId,
       agentId: options?.agentId
@@ -1280,6 +1314,8 @@ function App() {
 
   const workspaceTitle = settingsOpen
     ? t("common.settings")
+    : workspaceView === "im"
+      ? t("im.social.title")
     : workspaceView === "conversationBoard"
       ? t("conversationPanel.title")
     : workspaceView === "todos"
@@ -1300,6 +1336,31 @@ function App() {
         : t("app.chat");
   const titlebarHidden = !settingsOpen && workspaceView === "chat" && isNewTask;
   const showSidebarRestore = sidebarCollapsed && !settingsOpen && !panelFullscreen;
+  const imMomentUnread = useIM((s) => (s.joined ? s.momentUnread ?? 0 : 0));
+  const imHasNewMoments = useIM((s) => s.joined && (s.momentLatest ?? 0) > s.momentSeen);
+  const messagesLabel = imMomentUnread > 0
+    ? t("im.social.unreadBadge", { count: imMomentUnread })
+    : imHasNewMoments
+      ? t("im.social.newMomentsBadge")
+      : t("im.social.title");
+  const messagesButton = canMessage && !settingsOpen && workspaceView !== "im" && (
+    <button
+      type="button"
+      className="titlebar-icon-button messages-button"
+      title={messagesLabel}
+      aria-label={messagesLabel}
+      onClick={() => openMessages()}
+    >
+      <Compass size={16} strokeWidth={1.8} aria-hidden="true" />
+      {imMomentUnread > 0 ? (
+        <span className="messages-button-badge" aria-hidden="true">
+          {imMomentUnread > 99 ? "99+" : imMomentUnread}
+        </span>
+      ) : imHasNewMoments ? (
+        <span className="messages-button-dot" aria-hidden="true" />
+      ) : null}
+    </button>
+  );
   const renderToggleButton = (extraClass = "") => (
     <button
       type="button"
@@ -1417,6 +1478,7 @@ function App() {
 
             <div className="sidebar-footer">
               <SidebarUserMenu
+                onOpenPhone={() => openSettings("remote")}
                 onOpenSettings={() => openSettings("cli")}
               />
               {appVersion && (
@@ -1457,6 +1519,7 @@ function App() {
 
       <main className={`workspace${settingsOpen ? " settings-workspace" : ""}`}>
         {showSidebarRestore && titlebarHidden && renderToggleButton("floating")}
+        {titlebarHidden && messagesButton}
         <header
           className={`titlebar${
             workspaceView === "chat" && activeConversation && !settingsOpen
@@ -1510,7 +1573,7 @@ function App() {
                 {t("common.close")}
               </button>
             </div>
-          ) : workspaceView === "chat" && activeConversation && (
+          ) : workspaceView === "chat" && activeConversation ? (
             <div className="titlebar-actions titlebar-actions-plain">
               {briefReturn?.conversationId === activeConversation.id && (
                 <button
@@ -1550,6 +1613,9 @@ function App() {
               >
                 <ListTodo size={14} aria-hidden="true" />
               </button>
+              {canMessage && activeConversationRunning && (
+                <ActivityAction key={activeConversation.id} conversationId={activeConversation.id} />
+              )}
               {activeConversationHasContent && (
                 <button
                   type="button"
@@ -1583,6 +1649,7 @@ function App() {
               >
                 <Stethoscope size={14} aria-hidden="true" />
               </button>
+              {detailCollapsed && messagesButton}
               {detailCollapsed && (
                 <button
                   type="button"
@@ -1596,8 +1663,7 @@ function App() {
                 </button>
               )}
             </div>
-          )}
-
+          ) : !titlebarHidden && messagesButton}
         </header>
 
         <section
@@ -1658,6 +1724,13 @@ function App() {
                 />
               </div>
             </section>
+          ) : canMessage && workspaceView === "im" ? (
+            <IMPage
+              briefDraftDate={imBriefDraftDate}
+              onClearBriefDraft={() => setIMBriefDraftDate(undefined)}
+              sessionDraftId={imSessionDraft}
+              onClearSessionDraft={() => setIMSessionDraft(undefined)}
+            />
           ) : workspaceView === "freebie" ? (
             <section className="workspace-tool-page freebie-workspace-page">
               <FreebiePage
@@ -1672,6 +1745,12 @@ function App() {
                   request={dailyBriefRequest}
                   onOpenConversation={openConversationAtMessage}
                   onOpenDigestSettings={openDigestSettings}
+                  onShareBrief={canMessage ? (date) => {
+                    setIMSessionDraft(undefined);
+                    setIMBriefDraftDate(date);
+                    setSettingsOpen(false);
+                    setWorkspaceView("im");
+                  } : undefined}
                 />
               </div>
             </section>
@@ -1690,6 +1769,7 @@ function App() {
       {activeConversation && !settingsOpen && workspaceView === "chat" && !detailCollapsed && (
         <DetailColumn
           runningCount={runningCount}
+          headerAction={messagesButton}
           onJumpToMessage={(conversationId, messageId) => {
             void openConversationAtMessage(conversationId, messageId);
           }}
@@ -1727,6 +1807,19 @@ function App() {
           source={contextSource}
           members={members}
           onClose={() => setContextSourceId(undefined)}
+          onShareToMoments={canMessage ? () => shareConversationToMoments(contextSource.id) : undefined}
+        />
+      )}
+      {canMessage && imJoined && inlineMomentSessionId && (
+        <MomentEditor
+          key={"inline-session-" + inlineMomentSessionId}
+          sessionConversationId={inlineMomentSessionId}
+          initialMode="session"
+          close={() => setInlineMomentSessionId(undefined)}
+          posted={() => {
+            setInlineMomentSessionId(undefined);
+            void toast.success(t("im.social.posted"));
+          }}
         />
       )}
       {codexImportOpen && (

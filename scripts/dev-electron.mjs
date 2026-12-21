@@ -8,13 +8,17 @@ import { fileURLToPath } from "node:url";
 
 import { resolveElectronCommand } from "./electron-shell.mjs";
 import { createDevMiniClipboard } from "./dev-mini-clipboard.mjs";
+import { DEV_COMMUNITY_RELAY_PORT, parseCommunityFlags, resolveCommunityDataDir } from "./dev-community.mjs";
 import { DEV_MINI_RELAY_PORT, buildDevLanQrPayload, listPrivateLanIpv4Addresses, parseMiniProgramFlags, renderTerminalQr } from "./dev-mini-lan.mjs";
 import { childExited, stopChild, waitForHttpOk } from "../electron/remote/electron-harness-lifecycle.mjs";
 
 const viteUrl = "http://127.0.0.1:5173";
-const miniFlags = parseMiniProgramFlags(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const miniFlags = parseMiniProgramFlags(argv);
+const communityFlags = parseCommunityFlags(argv);
 const miniProgramEnabled = miniFlags.miniProgramEnabled;
 const miniRelayLoopbackAddress = `127.0.0.1:${DEV_MINI_RELAY_PORT}`;
+const communityRelayLoopbackAddress = `127.0.0.1:${DEV_COMMUNITY_RELAY_PORT}`;
 const miniRelayListenAddress = miniFlags.lanEnabled
   ? `0.0.0.0:${DEV_MINI_RELAY_PORT}`
   : miniRelayLoopbackAddress;
@@ -23,6 +27,8 @@ const children = new Set();
 const rootDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 let relay;
 let relayDirectory;
+let communityRelay;
+let communityBinaryDir;
 let desktop;
 let shutdownInFlight;
 const miniClipboard = process.platform === "darwin" ? createDevMiniClipboard() : undefined;
@@ -112,6 +118,51 @@ async function startMiniRelay() {
   return { hostToken, adminToken, adminTokenPath };
 }
 
+async function startCommunityRelay() {
+  const origin = `http://${communityRelayLoopbackAddress}`;
+  const healthUrl = `${origin}/readyz`;
+  const existing = await fetch(healthUrl, { signal: AbortSignal.timeout(500) }).catch(() => null);
+  if (existing) {
+    await existing.body?.cancel();
+    throw new Error(`Local community Relay port ${communityRelayLoopbackAddress} is already in use`);
+  }
+  const dataDir = resolveCommunityDataDir(rootDir);
+  if (communityFlags.communityReset) {
+    await fs.rm(dataDir, { recursive: true, force: true });
+  }
+  await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
+  communityBinaryDir = await fs.mkdtemp(path.join(os.tmpdir(), "freebuddy-dev-community-"));
+  const confirmSecret = randomBytes(32).toString("base64url");
+  const relayBinary = path.join(communityBinaryDir, process.platform === "win32" ? "dev-community.exe" : "dev-community");
+  const buildRelay = run("go", ["build", "-o", relayBinary, "./cmd/dev-community"], {
+    cwd: path.join(rootDir, "services", "remote-relay")
+  });
+  await waitForExit(buildRelay, "build local community Relay");
+  communityRelay = run(relayBinary, [], {
+    env: {
+      PATH: process.env.PATH,
+      SYSTEMROOT: process.env.SYSTEMROOT,
+      LISTEN_ADDR: communityRelayLoopbackAddress,
+      SQLITE_PATH: path.join(dataDir, "relay.sqlite"),
+      DEV_CONFIRM_SECRET: confirmSecret,
+      LOG_LEVEL: "warn"
+    }
+  });
+  await once(communityRelay, "spawn");
+  await waitForHttpOk(healthUrl, communityRelay);
+  const health = await fetch(healthUrl, { signal: AbortSignal.timeout(1_000) }).then(response => response.json());
+  if (childExited(communityRelay) || health.service !== "freebuddy-remote-relay" || health.database !== "ok") {
+    throw new Error(`Local community Relay is unavailable at ${communityRelayLoopbackAddress}`);
+  }
+  return { origin, confirmSecret, dataDir };
+}
+
+function showCommunityConnection(community) {
+  console.log(`[FreeBuddy dev] 本地社区 Relay 已启动：${community.origin}`);
+  console.log(`[FreeBuddy dev] 本地社区数据目录：${community.dataDir}（可用 npm run dev -- --community-reset 重置）`);
+  console.log("[FreeBuddy dev] 登录方式：点击登录 → 二维码下方点击「林溪 · 管理员」或「阿远 · 成员」模拟确认。");
+}
+
 async function showMiniProgramConnection({ adminToken, adminTokenPath }) {
   const copied = miniClipboard?.copyToken(adminToken) === true;
   if (!copied) await fs.writeFile(adminTokenPath, adminToken, { mode: 0o600 });
@@ -147,15 +198,17 @@ function shutdown() {
     shutdownInFlight = (async () => {
       miniClipboard?.clearToken();
       for (const child of children) {
-        if (child !== desktop && child !== relay) child.kill();
+        if (child !== desktop && child !== relay && child !== communityRelay) child.kill();
       }
       const stopped = await Promise.allSettled([
         desktop?.pid ? stopChild(desktop, { gracefulMs: 0 }) : undefined,
-        relay?.pid ? stopChild(relay, { gracefulMs: 0 }) : undefined
+        relay?.pid ? stopChild(relay, { gracefulMs: 0 }) : undefined,
+        communityRelay?.pid ? stopChild(communityRelay, { gracefulMs: 0 }) : undefined
       ]);
       const failures = stopped.filter(result => result.status === "rejected");
       if (failures.length) throw new AggregateError(failures.map(result => result.reason), "Could not stop the desktop or local Relay");
       if (relayDirectory) await fs.rm(relayDirectory, { recursive: true, force: true });
+      if (communityBinaryDir) await fs.rm(communityBinaryDir, { recursive: true, force: true });
     })();
   }
   return shutdownInFlight;
@@ -187,13 +240,16 @@ try {
   if (vite.exitCode !== null) throw new Error("Vite exited before startup; check whether port 5173 is already in use.");
 
   const mini = miniProgramEnabled ? await startMiniRelay() : null;
+  const community = communityFlags.communityEnabled ? await startCommunityRelay() : null;
   const entryPoint = path.join(rootDir, "dist-electron/main.js");
   // Follow the actual Electron process on Windows so SIGTERM does not merely exit npm.cmd.
-  const electronCommand = mini && process.platform === "win32"
+  const electronCommand = (mini || community) && process.platform === "win32"
     ? { command: (await import("electron")).default, args: [entryPoint] }
     : resolveElectronCommand(rootDir, entryPoint);
   const env = { ...process.env, VITE_DEV_SERVER_URL: viteUrl };
   delete env.FB_REMOTE_DEV_DESKTOP;
+  delete env.FB_ACCOUNT_DEV_ORIGIN;
+  delete env.FB_ACCOUNT_DEV_CONFIRM_SECRET;
   if (mini) {
     delete env.FB_REMOTE_READONLY_DEV;
     env.FB_REMOTE_DEV_DESKTOP = "1";
@@ -201,12 +257,19 @@ try {
     env.FB_REMOTE_DEV_ENDPOINT = `ws://${miniRelayLoopbackAddress}/v1/ws/host`;
     env.FB_REMOTE_DEV_HOST_TOKEN = mini.hostToken;
   }
+  if (community) {
+    env.FB_ACCOUNT_DEV_ORIGIN = community.origin;
+    env.FB_ACCOUNT_DEV_CONFIRM_SECRET = community.confirmSecret;
+  }
   desktop = run(electronCommand.command, electronCommand.args, { env });
 
   const exit = once(desktop, "exit");
-  if (mini) {
+  if (mini || community) {
     await Promise.race([once(desktop, "spawn"), exit]);
-    if (!childExited(desktop)) await showMiniProgramConnection(mini);
+    if (!childExited(desktop)) {
+      if (mini) await showMiniProgramConnection(mini);
+      if (community) showCommunityConnection(community);
+    }
   }
   const [exitCode] = await exit;
   await shutdown();

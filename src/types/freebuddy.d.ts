@@ -76,7 +76,8 @@ import type {
   DailyWorkBrief,
   DailyWorkBriefChangedEvent,
   DailyWorkBriefConfig,
-  DailyWorkBriefConfigState
+  DailyWorkBriefConfigState,
+  ConversationShareSummary
 } from "@/services/cli/types";
 import type { CliStreamItem } from "@/services/cli/parsers";
 import type {
@@ -342,6 +343,7 @@ declare global {
       patch: Partial<ConversationDigestConfig>
     ): Promise<ConversationDigestConfigState>;
     getDailyWorkBrief?(localDate?: string): Promise<DailyWorkBrief | null>;
+    getConversationShareSummary?(conversationId: string): Promise<ConversationShareSummary | null>;
     listDailyWorkBriefs?(limit?: number): Promise<DailyWorkBrief[]>;
     generateDailyWorkBrief?(args?: {
       localDate?: string;
@@ -570,7 +572,7 @@ declare global {
     >;
     onAppearanceChanged(cb: (theme: string) => void): () => void;
     setUiPresence(snapshot: {
-      workspaceView: "chat" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie" | "dailyBrief";
+      workspaceView: "chat" | "im" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "usage" | "freebie" | "dailyBrief";
       settingsOpen: boolean;
       settingsTab:
         | "todos"
@@ -1148,6 +1150,34 @@ declare global {
     ) => Promise<{ path?: string; canceled?: boolean }>;
   }
 
+  interface DesktopAccountInfo {
+    uid: string;
+    profile: CloudRemoteOwnerProfile | null;
+  }
+
+  interface DesktopDevPersona {
+    id: "admin" | "member";
+    name: string;
+    role: "admin" | "member";
+  }
+
+  interface DesktopLogin {
+    qrPayload: string;
+    check: string;
+    expiresAt: number;
+    devPersonas?: DesktopDevPersona[];
+  }
+
+  interface FreebuddyAccount {
+    im(action: string, payload: unknown): Promise<unknown>;
+    current(): Promise<DesktopAccountInfo | null>;
+    start(): Promise<DesktopLogin | null>;
+    poll(): Promise<DesktopAccountInfo | "pending" | "expired">;
+    cancel(): Promise<void>;
+    logout(): Promise<boolean>;
+    devConfirm?(persona?: "admin" | "member"): Promise<boolean>;
+  }
+
   interface CloudRemoteStatus {
     enabled: boolean;
     endpoint: string;
@@ -1166,6 +1196,7 @@ declare global {
      * this as "requested", not as a guarantee.
      */
     sleepBlockerActive: boolean;
+    ownerUid?: string;
     ownerProfile: CloudRemoteOwnerProfile | null;
   }
 
@@ -1244,6 +1275,7 @@ declare global {
     runtimePack?: FreebuddyRuntimePack;
     debugLogs: FreebuddyDebugLogs;
     shell: FreebuddyShell;
+    account: FreebuddyAccount;
     cloudRemote: FreebuddyCloudRemote;
     butlerBuddy: FreebuddyButlerBuddy;
     docStudio: FreebuddyDocStudio;

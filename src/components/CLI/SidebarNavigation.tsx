@@ -16,7 +16,7 @@ import {
   type PinnableSidebarNavId
 } from "@/config/sidebarNavigation";
 
-export type WorkspaceView = "chat" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "freebie" | "dailyBrief";
+export type WorkspaceView = "chat" | "im" | "conversationBoard" | "todos" | "scheduledTasks" | "workflowTeams" | "freebie" | "dailyBrief";
 
 export function SidebarNavigation({
   workspaceView,

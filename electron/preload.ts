@@ -237,6 +237,8 @@ const cli = {
   }) => ipcRenderer.invoke("cli:setConversationDigestConfig", patch),
   getDailyWorkBrief: (localDate?: string) =>
     ipcRenderer.invoke("cli:getDailyWorkBrief", localDate),
+  getConversationShareSummary: (conversationId: string) =>
+    ipcRenderer.invoke("cli:getConversationShareSummary", conversationId),
   listDailyWorkBriefs: (limit?: number) =>
     ipcRenderer.invoke("cli:listDailyWorkBriefs", limit),
   generateDailyWorkBrief: (args?: { localDate?: string; force?: boolean }) =>
@@ -1356,6 +1358,15 @@ contextBridge.exposeInMainWorld("freebuddy", {
   runtimePack,
   debugLogs,
   shell: shellApi,
+  account: {
+    im: (action: string, payload: unknown) => ipcRenderer.invoke("account:im", action, payload),
+    current: () => ipcRenderer.invoke("account:current"),
+    start: () => ipcRenderer.invoke("account:start"),
+    poll: () => ipcRenderer.invoke("account:poll"),
+    cancel: () => ipcRenderer.invoke("account:cancel"),
+    logout: () => ipcRenderer.invoke("account:logout"),
+    devConfirm: (persona?: "admin" | "member") => ipcRenderer.invoke("account:devConfirm", persona)
+  },
   cloudRemote,
   butlerBuddy,
   docStudio

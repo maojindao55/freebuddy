@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 
 import { useTranslation } from "react-i18next";
 import { PanelRight, X } from "lucide-react";
@@ -15,9 +15,11 @@ import type { DetailTab } from "@/store/detailLayoutStore";
 
 export function DetailColumn({
   runningCount,
+  headerAction,
   onJumpToMessage
 }: {
   runningCount: number;
+  headerAction?: ReactNode;
   onJumpToMessage?: (conversationId: string, messageId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -114,6 +116,7 @@ export function DetailColumn({
             key={tab}
             type="button"
             className={`detail-tab${activeTab === tab ? " active" : ""}`}
+            title={label}
             aria-pressed={activeTab === tab}
             onClick={() => setActiveTab(tab)}
           >
@@ -123,8 +126,29 @@ export function DetailColumn({
             )}
           </button>
         ))}
-        {activeTab !== "overview" && <button type="button" className="detail-panel-collapse-btn detail-tab-close" onClick={() => setActiveTab("overview")} title={t(activeTab === "diff" ? "fileDiff.close" : "browser.close")} aria-label={t(activeTab === "diff" ? "fileDiff.close" : "browser.close")}><X size={16} /></button>}
-        <button type="button" className="detail-panel-collapse-btn" onClick={toggleDetailCollapsed} title={t("detail.collapse")} aria-label={t("detail.collapse")}><PanelRight size={16} /></button>
+        <div className="detail-tab-actions">
+          {activeTab !== "overview" && (
+            <button
+              type="button"
+              className="detail-panel-collapse-btn detail-tab-close"
+              onClick={() => setActiveTab("overview")}
+              title={t(activeTab === "diff" ? "fileDiff.close" : "browser.close")}
+              aria-label={t(activeTab === "diff" ? "fileDiff.close" : "browser.close")}
+            >
+              <X size={16} />
+            </button>
+          )}
+          {headerAction}
+          <button
+            type="button"
+            className="detail-panel-collapse-btn"
+            onClick={toggleDetailCollapsed}
+            title={t("detail.collapse")}
+            aria-label={t("detail.collapse")}
+          >
+            <PanelRight size={16} />
+          </button>
+        </div>
       </nav>
       <div className="detail-tab-body">
         {activeTab === "overview" && (

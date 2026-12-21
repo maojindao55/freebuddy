@@ -2,6 +2,14 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.20] - 2026-12-21
+
+### 问题修复
+
+- auto-sync miniprogram protocol binding and validate exports at boot
+- verify expected forward migrations and back up IM database on deploy
+- repair RemoteId, createSafeId, and scheduled-send clock tests
+
 ## [0.11.19] - 2026-12-21
 
 ### 新功能

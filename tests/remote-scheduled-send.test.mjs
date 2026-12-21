@@ -125,7 +125,7 @@ test("remote scheduledSend RPCs validate schemas, enforce idempotency, persist t
     startedTurns
   );
   const hostId = "host_sched_e2e";
-  let nowMs = Date.parse("2026-12-21T07:00:00.000Z");
+  let nowMs = Date.now();
 
   const snapshots = new SnapshotService(
     () => ({

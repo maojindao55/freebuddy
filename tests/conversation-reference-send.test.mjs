@@ -45,7 +45,7 @@ function harness({ team = false, gate = false, delegation = false, refreshFails 
     teamMode: team, selectedTeamId: "team", allTeams: [{ id: "team", name: "Team" }], selectedMemberId: member.id,
     newTaskProjectId: undefined, newTaskConfigOptionOverrides: {}, newTaskMcpServerIds: [], permissionMode: "ask",
     pendingWorkflowAction: gate ? { runId: "run", phaseId: "phase" } : null,
-    getPromptContext: undefined, buildReferencedPrompt, nanoid: () => `message-${++sequence}`,
+    getPromptContext: undefined, buildReferencedPrompt, createSafeId: () => `message-${++sequence}`,
     prepareWorkspaceForNewTask: async () => null, buildNewTaskMetadata: () => ({}),
     buildConversationTitle: () => "title", preflightMember: async () => true,
     resolveWorkflowFollowupMember: async () => member, isDelegationTeam: () => false,

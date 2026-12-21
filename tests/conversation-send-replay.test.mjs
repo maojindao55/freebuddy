@@ -56,7 +56,7 @@ async function loadConversationStoreHarness() {
       return store;
     }
 
-    export function nanoid() {
+    export function createSafeId() {
       nextId += 1;
       return \`generated-\${nextId}\`;
     }

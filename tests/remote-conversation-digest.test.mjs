@@ -77,7 +77,7 @@ test("conversation.digest projects schema-valid topics and redacts local paths &
         ]
       }),
       makeTopic(2, {
-        id: "-bad-id",
+        id: ".bad-id",
         title: "should be skipped because topic id is invalid remote id"
       })
     ],

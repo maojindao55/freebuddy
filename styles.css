@@ -12106,6 +12106,12 @@ button.new-task-context-control {
   opacity: 0.5;
 }
 
+@media (max-width: 720px) {
+  .cloud-remote-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 640px) {
   .transfer-dialog-backdrop {
     align-items: flex-end;
@@ -21585,6 +21591,18 @@ button.ghost:focus-visible,
   font-family: var(--fb-mono);
 }
 
+.general-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+}
+
+.general-tab .settings-section {
+  padding: 0;
+  border-bottom: 0;
+}
+
 .settings-section { padding: 12px 0; border-bottom: 1px solid var(--border, #e5e7eb); }
 .butler-settings-section {
   padding-top: 2px;
@@ -21592,7 +21610,6 @@ button.ghost:focus-visible,
 
 .butler-settings-heading {
   display: flex;
-  max-width: 620px;
   align-items: flex-start;
   gap: 10px;
   margin-bottom: 12px;
@@ -21623,12 +21640,35 @@ button.ghost:focus-visible,
 }
 
 .butler-settings-card {
-  max-width: 620px;
   overflow: hidden;
   border: 1px solid var(--fb-border-strong);
   border-radius: 14px;
   background: var(--fb-panel-bg);
   box-shadow: var(--fb-shadow-sm);
+}
+
+.general-preferences-row {
+  flex-wrap: wrap;
+}
+
+.settings-surface select.general-settings-select {
+  flex: 0 0 auto;
+  min-width: 168px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--fb-border-strong);
+  border-radius: 9px;
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-primary);
+  font-family: var(--fb-font);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.settings-surface select.general-settings-select:focus {
+  border-color: var(--fb-brand);
+  background: var(--fb-panel-bg);
+  box-shadow: 0 0 0 3px var(--fb-brand-glow);
 }
 
 .butler-settings-row {
@@ -22253,9 +22293,12 @@ button.ghost:focus-visible,
   }
 }
 
+.settings-surface label.butler-settings-switch,
 .butler-settings-switch {
   position: relative;
   display: inline-flex;
+  flex-direction: row;
+  gap: 0;
   width: 38px;
   height: 22px;
   flex: 0 0 38px;
@@ -22429,25 +22472,19 @@ button.ghost:focus-visible,
   .butler-shortcut-recorder-label {
     display: none;
   }
+
+  .butler-shortcut-editor,
+  .butler-shortcut-status {
+    margin-left: 16px;
+  }
+
+  .butler-digest-controls {
+    grid-template-columns: minmax(0, 1fr);
+    padding-left: 16px;
+  }
 }
 .settings-section h3 { margin: 0 0 8px; font-size: 13px; }
 .settings-section select { padding: 6px 8px; border-radius: 6px; }
-.telemetry-setting-toggle {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  max-width: 620px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-.telemetry-setting-toggle input { margin-top: 3px; }
-.telemetry-setting-toggle span { display: grid; gap: 4px; }
-.telemetry-setting-toggle strong { font-size: 13px; font-weight: 600; }
-.telemetry-setting-toggle small {
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
 
 /* Sidebar version + update capsule */
 .sidebar-footer .footer-action { position: relative; }
@@ -26982,8 +27019,6 @@ button.ghost:focus-visible,
   gap: var(--fb-spacing-lg);
   position: relative;
   width: 100%;
-  max-width: 680px;
-  padding: 6px 4px 32px;
 }
 
 .cloud-remote-page {
@@ -27624,12 +27659,13 @@ button.ghost:focus-visible,
 }
 
 .cloud-remote-form {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
   padding: 14px 18px 18px;
 }
 
+.settings-surface label.cloud-remote-field,
 .cloud-remote-field {
   display: flex;
   flex-direction: column;
@@ -27649,6 +27685,7 @@ button.ghost:focus-visible,
   color: var(--fb-text-tertiary);
 }
 
+.settings-surface input.cloud-remote-input,
 .cloud-remote-input {
   width: 100%;
   height: 36px;
@@ -27657,21 +27694,26 @@ button.ghost:focus-visible,
   border: 1px solid var(--fb-border-strong);
   background: var(--fb-panel-bg);
   color: var(--fb-text-primary);
+  font-family: var(--fb-font);
   font-size: 13px;
   outline: none;
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
 }
 
+.settings-surface input.cloud-remote-input.is-mono,
 .cloud-remote-input.is-mono {
   font-family: var(--fb-mono);
   font-size: 12.5px;
 }
 
+.settings-surface input.cloud-remote-input:focus,
 .cloud-remote-input:focus {
   border-color: var(--fb-brand);
+  background: var(--fb-panel-bg);
   box-shadow: 0 0 0 3px var(--fb-brand-glow);
 }
 
+.settings-surface input.cloud-remote-input:disabled,
 .cloud-remote-input:disabled {
   background: var(--fb-panel-soft);
   color: var(--fb-text-secondary);
@@ -27724,9 +27766,12 @@ button.ghost:focus-visible,
   border: 1px solid transparent;
 }
 
+.settings-surface label.cloud-remote-switch,
 .cloud-remote-switch {
   position: relative;
   display: inline-flex;
+  flex-direction: row;
+  gap: 0;
   width: 38px;
   height: 22px;
   flex: 0 0 38px;
@@ -27878,6 +27923,12 @@ button.ghost:focus-visible,
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .cloud-remote-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 640px) {
@@ -32704,7 +32755,7 @@ button.ghost:focus-visible,
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 12px;
-  padding: 0 16px 14px 46px;
+  padding: 0 16px 14px 64px;
 }
 
 .butler-digest-field {
@@ -32720,8 +32771,8 @@ button.ghost:focus-visible,
   color: var(--fb-text-secondary);
 }
 
-.butler-digest-field select,
-.butler-digest-field input {
+.settings-surface .butler-digest-field select,
+.settings-surface .butler-digest-field input {
   width: 100%;
   min-width: 0;
   height: 32px;
@@ -32730,6 +32781,7 @@ button.ghost:focus-visible,
   border-radius: 8px;
   background: var(--fb-panel-soft);
   color: var(--fb-text-primary);
+  font-family: var(--fb-font);
   font-size: 12.5px;
 }
 

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   MAX_FRAME_BYTES,
+  REMOTE_ID_RE as ID_RE,
   type ConversationSummary,
   type RemoteButlerDispatchStatusFilter,
   type RemoteButlerDispatchedTask,
@@ -61,7 +62,6 @@ import type {
 import { projectRemoteConversation, sanitizeRemoteText } from "./snapshotService.js";
 import { truncateUtf8Bytes } from "./streamProjection.js";
 
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CONTROL_CHARS_ALL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 const CONTROL_CHARS_INLINE_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 const PET_CONVERSATION_SETTING = "butlerbuddy.petConversationId";

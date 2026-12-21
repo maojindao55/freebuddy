@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { REMOTE_PROTOCOL_VERSION, type AttachmentTransferParams, type AttachmentTransferResult, type RemoteErrorCode, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame } from "@freebuddy/protocol/remote";
+import { REMOTE_ID_RE, REMOTE_PROTOCOL_VERSION, type AttachmentTransferParams, type AttachmentTransferResult, type RemoteErrorCode, type RemoteFrame, type RpcRequestFrame, type RpcResponseFrame } from "@freebuddy/protocol/remote";
 import { getCallerUserId } from "../cli/callerContext.js";
 import { subscribeEventBroadcaster } from "../eventBus.js";
 import type { RelayClient } from "./relayClient.js";
@@ -14,7 +14,6 @@ import { isTurnWriteMethod } from "./turnWriteParams.js";
 import { projectRemoteButlerUpdatedEvent } from "./butlerService.js";
 import { projectRemoteScheduledSendUpdatedEvent } from "./scheduledSendService.js";
 
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const eventNames: Record<string, RemoteEventInput["name"]> = {
   "conversations://changed": "conversation.updated", "messages://changed": "message.updated",
   "tasks://changed": "task.updated", "workflows://changed": "workflow.updated",

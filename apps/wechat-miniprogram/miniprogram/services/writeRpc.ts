@@ -12,6 +12,7 @@
 
 import {
   getMethodSpec,
+  isRemoteId,
   MAX_MESSAGE_ATTACHMENTS,
   type RemoteButlerInboxResolveAction,
   type RemoteButlerMemoryCategory,
@@ -145,11 +146,10 @@ export async function nextIdempotencyKey(entropy: SecureEntropy): Promise<string
   return encodeIdempotencyKey(await entropy.randomBytes(IDEMPOTENCY_KEY_BYTES));
 }
 
-const REMOTE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const LOCAL_DATE_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
 const RETRY_KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 export function isValidRemoteId(value: unknown): value is RemoteId {
-  return typeof value === "string" && REMOTE_ID_PATTERN.test(value);
+  return isRemoteId(value);
 }
 
 export interface ConversationSendRequest {

@@ -12,7 +12,7 @@ import {
   type FormEvent,
   type ReactNode
 } from "react";
-import { nanoid } from "nanoid";
+import { createSafeId } from "../../../electron/shared/safeId";
 import { parseStoredStreamItems } from "@freebuddy/cli-stream";
 import {
   Check,
@@ -2388,7 +2388,7 @@ export function ChatView({
       cwd,
       mode: newTaskWorkspaceMode,
       branch: newTaskBranch || undefined,
-      taskKey: nanoid()
+      taskKey: createSafeId()
     });
   };
 
@@ -2478,7 +2478,7 @@ export function ChatView({
           approvalMode: permissionMode,
           skillIds: teamMember.cli.skillIds
         });
-        const userMsgId = nanoid();
+        const userMsgId = createSafeId();
         const attached = await cliClient.attachConversationShares({
           targetConversationId: newConv.id,
           targetMessageId: userMsgId,
@@ -2557,7 +2557,7 @@ export function ChatView({
         configOptionOverrides: newTaskConfigOptionOverrides
       });
       setPreferredAgentId(selectedMember.id);
-      const userMessageId = nanoid();
+      const userMessageId = createSafeId();
       const attached = await cliClient.attachConversationShares({
         targetConversationId: newConv.id,
         targetMessageId: userMessageId,
@@ -2671,7 +2671,7 @@ export function ChatView({
       };
       const fingerprint = JSON.stringify({ conversationId, ...entry });
       if (queueSubmissionRef.current.get(conversationId)?.fingerprint !== fingerprint) {
-        queueSubmissionRef.current.set(conversationId, { fingerprint, id: nanoid() });
+        queueSubmissionRef.current.set(conversationId, { fingerprint, id: createSafeId() });
       }
       const submission = queueSubmissionRef.current.get(conversationId)!;
       sendInFlightRef.current = true;
@@ -2728,7 +2728,7 @@ export function ChatView({
     try {
       if (pendingWorkflowAction) {
         const outgoingPrompt = await buildReferencedPrompt(prompt, selectedReferences, cliClient.createConversationShare, conv!.id);
-        const userMessageId = nanoid();
+        const userMessageId = createSafeId();
         const attached = await cliClient.attachConversationShares({
           targetConversationId: conv!.id,
           targetMessageId: userMessageId,
@@ -2802,8 +2802,8 @@ export function ChatView({
 
       setPreflightMsg(null);
       isNearBottomRef.current = true;
-      const userMessageId = nanoid();
-      const assistantMessageId = nanoid();
+      const userMessageId = createSafeId();
+      const assistantMessageId = createSafeId();
       const preview = {
         conversationId: conv.id,
         prompt,

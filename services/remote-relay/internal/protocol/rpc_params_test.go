@@ -118,6 +118,9 @@ func TestValidateRPCRequestParams_RejectsSchemaViolations(t *testing.T) {
 		{"optional null", "project.list", `{"cursor":null}`},
 		{"wrong string type", "conversation.get", `{"conversationId":1}`},
 		{"remote id pattern", "conversation.get", `{"conversationId":"bad id"}`},
+		{"remote id leading dot", "conversation.get", `{"conversationId":".hidden"}`},
+		{"remote id dotdot", "conversation.get", `{"conversationId":".."}`},
+		{"remote id leading colon", "conversation.get", `{"conversationId":":colon"}`},
 		{"remote id too long", "conversation.get", fmt.Sprintf(`{"conversationId":%q}`, tooLongID)},
 		{"cursor empty", "project.list", `{"cursor":""}`},
 		{"cursor too long", "project.list", fmt.Sprintf(`{"cursor":%q}`, tooLongCursor)},
@@ -176,6 +179,67 @@ func TestValidateRPCRequestParams_RejectsSchemaViolations(t *testing.T) {
 				t.Fatal("DecodeEnvelope accepted invalid params")
 			}
 		})
+	}
+}
+
+func TestValidateRemoteID_AllowsLeadingDashAndUnderscore(t *testing.T) {
+	validIDs := []string{
+		"-Qn4-xb6KuiQ4-_PdGucd",
+		"_iJg-n6c_QrfEH6P2Zouy",
+		"-",
+		"_",
+		"conv_1",
+	}
+	for _, candidate := range validIDs {
+		if err := ValidateRemoteID(candidate); err != nil {
+			t.Fatalf("ValidateRemoteID rejected %q: %v", candidate, err)
+		}
+	}
+
+	invalidIDs := []string{
+		".",
+		"..",
+		".dot",
+		":colon",
+		"bad id",
+		"",
+		strings.Repeat("a", 129),
+	}
+	for _, candidate := range invalidIDs {
+		if err := ValidateRemoteID(candidate); err == nil {
+			t.Fatalf("ValidateRemoteID accepted %q", candidate)
+		}
+	}
+
+	// Verify leading -/_ IDs work in snapshot, events, and RPC requests.
+	rawFrames := []string{
+		`{"v":1,"type":"snapshot","id":"msg_snap_dash","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":1,"payload":{"baseSeq":1,"host":{"hostId":"host_01","online":true,"appVersion":"0.11.18","protocolVersion":1,"remoteEnabled":true,"activeRunCount":1,"pendingDecisionCount":0,"activeTerminalCount":0,"serverTime":"2026-09-01T10:00:00.000Z"},"conversations":[{"conversationId":"-Qn4-xb6KuiQ4-_PdGucd","title":"Chat","archived":false,"updatedAt":"2026-09-01T10:00:00.000Z"}],"activeRuns":[{"runId":"DzIZS0HWM33JQixyBH_YH","conversationId":"-Qn4-xb6KuiQ4-_PdGucd","status":"running"}],"activeTasks":[{"taskId":"_iJg-n6c_QrfEH6P2Zouy","title":"Task","status":"running","conversationId":"-Qn4-xb6KuiQ4-_PdGucd","updatedAt":"2026-09-01T10:00:00.000Z"}]}}`,
+		`{"v":1,"type":"event","id":"msg_ev_conv","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":2,"payload":{"name":"conversation.updated","data":{"conversationId":"-Qn4-xb6KuiQ4-_PdGucd","title":"Chat","archived":false,"updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_run","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":3,"payload":{"name":"run.started","data":{"runId":"DzIZS0HWM33JQixyBH_YH","conversationId":"-Qn4-xb6KuiQ4-_PdGucd"}}}`,
+		`{"v":1,"type":"event","id":"msg_ev_task","hostId":"host_01","sentAt":"2026-09-01T10:00:00.000Z","seq":4,"payload":{"name":"task.updated","data":{"taskId":"_iJg-n6c_QrfEH6P2Zouy","title":"Task","status":"running","conversationId":"-Qn4-xb6KuiQ4-_PdGucd","updatedAt":"2026-09-01T10:00:00.000Z"}}}`,
+	}
+	for _, raw := range rawFrames {
+		if _, err := DecodeEnvelope([]byte(raw)); err != nil {
+			t.Fatalf("DecodeEnvelope rejected frame with leading -/_ ID: %v\nframe=%s", err, raw)
+		}
+	}
+
+	for _, tc := range []struct {
+		method string
+		params string
+	}{
+		{"conversation.get", `{"conversationId":"-Qn4-xb6KuiQ4-_PdGucd"}`},
+		{"conversation.get", `{"conversationId":"_iJg-n6c_QrfEH6P2Zouy"}`},
+		{"conversation.send", `{"conversationId":"-Qn4-xb6KuiQ4-_PdGucd","content":"hello"}`},
+	} {
+		env := rpcRequestEnvelopeForTest(t, tc.method, tc.params)
+		encoded, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeEnvelope(encoded); err != nil {
+			t.Fatalf("DecodeEnvelope rejected %s with %s: %v", tc.method, tc.params, err)
+		}
 	}
 }
 

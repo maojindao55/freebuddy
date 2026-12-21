@@ -91,3 +91,34 @@ test("cli run and workflow runtime apply agent language for context refs", () =>
   assert.match(context, /正在继续从/);
   assert.match(context, /当前会话附带了一个或多个 FreeBuddy 对话引用/);
 });
+
+test("stripAgentLanguagePreference removes injected language headers only", async () => {
+  const {
+    applyAgentLanguagePreference,
+    stripAgentLanguagePreference
+  } = await import("../dist-electron/cli/agentLanguage.js");
+
+  const zh = applyAgentLanguagePreference("排查小程序会话问题", "zh-CN");
+  assert.equal(stripAgentLanguagePreference(zh), "排查小程序会话问题");
+
+  const workflow = [
+    "FreeBuddy workflow response language: Write all user-facing prose in English.",
+    "Keep code as written.",
+    "",
+    "Run verification checks"
+  ].join("\n");
+  assert.equal(stripAgentLanguagePreference(workflow), "Run verification checks");
+
+  assert.equal(stripAgentLanguagePreference("Plain prompt"), "Plain prompt");
+  const headerOnly = "FreeBuddy response language: Write all user-facing prose in English.";
+  assert.equal(stripAgentLanguagePreference(headerOnly), headerOnly);
+});
+
+test("createSafeId always produces alphanumeric IDs without leading dash or underscore", async () => {
+  const { createSafeId } = await import("../dist-electron/shared/safeId.js");
+
+  for (let i = 0; i < 1000; i += 1) {
+    assert.match(createSafeId(), /^[A-Za-z0-9]{21}$/);
+  }
+  assert.match(createSafeId(8), /^[A-Za-z0-9]{8}$/);
+});

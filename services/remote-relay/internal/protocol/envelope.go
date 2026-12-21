@@ -17,7 +17,7 @@ import (
 var ErrUnsupportedVersion = errors.New("unsupported protocol version")
 
 var (
-	remoteIDRegex         = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	remoteIDRegex         = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}$`)
 	idempotencyKeyRegex   = regexp.MustCompile(`^[A-Za-z0-9_-]{22,128}$`)
 	timestampRegex        = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$`)
 	challengeRegex        = regexp.MustCompile(`^[A-Za-z0-9_-]{43,86}$`)

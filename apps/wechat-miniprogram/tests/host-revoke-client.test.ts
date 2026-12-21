@@ -76,7 +76,7 @@ describe("host revoke request shape", () => {
     assert.equal(empty.ok, false);
     assert.equal(empty.ok === false && empty.failure.kind, "invalid_request");
 
-    const malformed = await client.revoke(TOKEN, "-not-a-remote-id");
+    const malformed = await client.revoke(TOKEN, ".not-a-remote-id");
     assert.equal(malformed.ok, false);
     assert.equal(malformed.ok === false && malformed.failure.kind, "invalid_request");
     assert.equal(calls.length, 0, "an invalid body must never reach the Relay");

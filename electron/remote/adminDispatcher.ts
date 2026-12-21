@@ -5,6 +5,7 @@ import {
   MAX_ATTACHMENT_BYTES,
   REMOTE_PROTOCOL_VERSION,
   READ_REMOTE_METHODS,
+  isRemoteId,
   isRemoteMethod,
   type AttachmentTransferParams,
   type AttachmentTransferResult,
@@ -43,7 +44,7 @@ const BUTLER_MEMORY_CATEGORY = new Set(["preference", "project", "workflow", "fa
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
 const only = (value: Record<string, unknown>, keys: readonly string[]) => Object.keys(value).every(key => keys.includes(key));
 const page = (value: unknown) => object(value) && (value.cursor === undefined || typeof value.cursor === "string") && (value.limit === undefined || typeof value.limit === "number" && Number.isInteger(value.limit) && value.limit >= 1 && value.limit <= 100);
-const id = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+const id = isRemoteId;
 const localDate = (value: unknown): value is string => typeof value === "string" && /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/.test(value);
 const opaqueToken = (value: unknown): value is string => typeof value === "string" && value.length >= 32 && value.length <= 512 && /^[A-Za-z0-9._~-]+$/.test(value);
 const mimeType = (value: unknown): value is string => typeof value === "string" && value.length >= 3 && value.length <= 128 && /^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/.test(value);

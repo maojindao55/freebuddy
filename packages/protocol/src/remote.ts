@@ -1182,7 +1182,7 @@ export interface ParseFailure {
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: ParseFailure };
 
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export const REMOTE_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,127}$/;
 const TIMESTAMP_RE =
   /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/;
 const IDEMPOTENCY_RE = /^[A-Za-z0-9_-]{22,128}$/;
@@ -1204,8 +1204,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isRemoteId(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 128 && ID_RE.test(value);
+export function isRemoteId(value: unknown): value is RemoteId {
+  return typeof value === "string" && value.length <= 128 && REMOTE_ID_RE.test(value);
 }
 
 function isTimestamp(value: unknown): value is string {
@@ -1688,9 +1688,9 @@ const OPAQUE_TOKEN_RE = /^[A-Za-z0-9._~-]{32,512}$/;
 const DISPLAY_NAME_RE = /^.{1,120}$/;
 const OFFICIAL_RELAY_WS_RE = /^wss:\/\/fb\.okrd\.cn(?::443)?\/v1\/ws\/host$/;
 const PAIRING_QR_RE =
-  /^freebuddy-remote:\/\/pair\/v1\?pairingId=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
+  /^freebuddy-remote:\/\/pair\/v1\?pairingId=([A-Za-z0-9_-][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
 const WECHAT_PAIRING_QR_RE =
-  /^https:\/\/fb\.okrd\.cn\/pair\/v1\?pairingId=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
+  /^https:\/\/fb\.okrd\.cn\/pair\/v1\?pairingId=([A-Za-z0-9_-][A-Za-z0-9._:-]{0,127})&secret=([A-Za-z0-9_-]{43,86})$/;
 const PROFILE_AVATAR_DATA_URL_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const REQUEST_NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;

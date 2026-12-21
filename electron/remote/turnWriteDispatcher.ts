@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Database } from "better-sqlite3";
-import type { ConversationSummary, RemoteErrorCode, RemoteMethodParamsMap, RpcRequestFrame } from "@freebuddy/protocol/remote";
+import { REMOTE_ID_RE, type ConversationSummary, type RemoteErrorCode, type RemoteMethodParamsMap, type RpcRequestFrame } from "@freebuddy/protocol/remote";
 import { getAdapterDefinition } from "../cli/adapters.js";
 import { runAsCaller } from "../cli/callerContext.js";
 import { createConversation, getConversation, setConversationConfigOptionOverrides, notifyConversationsChanged as notifyDesktopConversationsChanged, notifyConversationRead as notifyDesktopConversationRead } from "../cli/conversations.js";
@@ -36,7 +36,6 @@ import {
 } from "./scheduledSendService.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
 
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_TRACKED_KEYS = 64;
 const REPLY_CHECKPOINT_INTERVAL_MS = 1_000;
 

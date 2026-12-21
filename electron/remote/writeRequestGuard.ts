@@ -6,6 +6,7 @@ import {
 } from "@freebuddy/storage-sqlite";
 import {
   parseRemoteFrame,
+  REMOTE_ID_RE as ID_RE,
   type RemoteErrorCode,
   type RpcRequestFrame
 } from "@freebuddy/protocol/remote";
@@ -14,7 +15,6 @@ import { isTurnWriteMethod, validateTurnWriteParams } from "./turnWriteParams.js
 const RESERVE_SQL = `INSERT INTO host_idempotency_keys (key, result_json, created_at)
   VALUES (?, 'null', ?) ON CONFLICT(key) DO NOTHING`;
 const REMOTE_KEY_NAMESPACE = "remote-write:v1:";
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const lastPrunedAt = new WeakMap<SqliteDatabase, number>();
 
 export interface RemoteWriteGuardOptions {

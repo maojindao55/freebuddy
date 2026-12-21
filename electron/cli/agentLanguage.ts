@@ -25,3 +25,15 @@ export function applyAgentLanguagePreference(
     prompt
   ].join("\n");
 }
+
+/** Strip an injected FreeBuddy response-language header before displaying a summary. */
+export function stripAgentLanguagePreference(prompt: string): string {
+  if (
+    !prompt.startsWith(AGENT_LANGUAGE_HEADER) &&
+    !prompt.startsWith("FreeBuddy workflow response language:")
+  ) {
+    return prompt;
+  }
+  const separatorIndex = prompt.indexOf("\n\n");
+  return separatorIndex === -1 ? prompt : prompt.slice(separatorIndex + 2);
+}

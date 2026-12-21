@@ -1,4 +1,5 @@
 import {
+  REMOTE_ID_RE,
   type MessageAttachment,
   type RemoteErrorCode,
   type RemoteMethodParamsMap,
@@ -34,7 +35,6 @@ import { projectRemoteStreamItems, truncateUtf8Bytes } from "./streamProjection.
 import type { RemoteTurnCoordinator, RemoteTurnEventMeta } from "./turnCoordinator.js";
 import type { CliEvent } from "../cli/runtimeShared.js";
 
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CONTROL_CHARS_ALL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 const MAX_SCHEDULE_HORIZON_MS = 365 * 24 * 60 * 60 * 1000;
 const MIN_DELAY_MS = 60_000;

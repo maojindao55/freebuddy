@@ -43,9 +43,11 @@ import {
   parseHostOwnerProfileRequest,
   getMethodSpec,
   isForbiddenMethod,
+  isRemoteId,
   isRemoteMethod,
   isWriteMethod,
   parseRemoteFrame,
+  REMOTE_ID_RE,
   encodeUtf8,
   exceedsChunkLimit,
   exceedsFrameLimit,
@@ -1085,4 +1087,37 @@ test("MessageSummary.attachments, conversation.send attachmentIds, and attachmen
   };
   assert.equal(validateEnvelope(messageEventWithAttachments), true, JSON.stringify(validateEnvelope.errors));
   assert.equal(parseRemoteFrame(messageEventWithAttachments).ok, true);
+});
+
+test("RemoteId accepts leading dash/underscore IDs and rejects leading dot/colon/whitespace/oversized IDs", () => {
+  const validateRemoteId = ajv.compile({
+    $ref: "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId"
+  });
+  const validIds = [
+    "-Qn4-xb6KuiQ4-_PdGucd",
+    "_iJg-n6c_QrfEH6P2Zouy",
+    "-",
+    "_",
+    "conv_1",
+    "r_abc-123:456.789"
+  ];
+  for (const candidate of validIds) {
+    assert.equal(REMOTE_ID_RE.test(candidate), true, `REMOTE_ID_RE rejected ${candidate}`);
+    assert.equal(isRemoteId(candidate), true, `isRemoteId rejected ${candidate}`);
+    assert.equal(validateRemoteId(candidate), true, `schema rejected ${candidate}`);
+  }
+  const invalidIds = [
+    ".",
+    "..",
+    ".hidden",
+    ":colon",
+    "bad id",
+    "",
+    "a".repeat(129)
+  ];
+  for (const candidate of invalidIds) {
+    assert.equal(REMOTE_ID_RE.test(candidate), false, `REMOTE_ID_RE accepted ${candidate}`);
+    assert.equal(isRemoteId(candidate), false, `isRemoteId accepted ${candidate}`);
+    assert.equal(validateRemoteId(candidate), false, `schema accepted ${candidate}`);
+  }
 });

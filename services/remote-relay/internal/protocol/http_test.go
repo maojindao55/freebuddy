@@ -223,7 +223,7 @@ func TestPairingStartRequest_Validation(t *testing.T) {
 		{
 			name: "invalid keyId",
 			modify: func(r *PairingStartRequest) {
-				r.KeyID = "-bad-start"
+				r.KeyID = ".bad-start"
 			},
 			wantErr: true,
 		},

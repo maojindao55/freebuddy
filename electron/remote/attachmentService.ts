@@ -9,6 +9,7 @@ import {
   DEFAULT_TRANSFER_TIMEOUT_MS,
   MAX_ATTACHMENT_BYTES,
   MAX_MESSAGE_ATTACHMENTS,
+  REMOTE_ID_RE,
   type AttachmentKind,
   type AttachmentTransferParams,
   type AttachmentTransferResult,
@@ -28,7 +29,6 @@ import { isPathWithinRoots } from "../shared/workspaceRoots.js";
 import { validateRelayEndpoint } from "./relayClient.js";
 
 const ATTACHMENT_SECRET_SETTING = "cloudRemote.attachmentSecret.v1";
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MIME_TYPE_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$/;
 const STAGED_TTL_MS = 30 * 60_000;
 const MAX_PERSISTED_STREAM_BYTES = 4 * 1024 * 1024;

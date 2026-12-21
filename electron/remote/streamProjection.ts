@@ -1,8 +1,7 @@
 import path from "node:path";
 import type { CliStreamItem } from "@freebuddy/protocol/cli";
-import type { RemoteId, RemoteStreamItem } from "@freebuddy/protocol/remote";
+import { REMOTE_ID_RE, type RemoteId, type RemoteStreamItem } from "@freebuddy/protocol/remote";
 
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const DEFAULT_MAX_CHUNK_BYTES = 28_000;
 
 const TOOL_CALL_STATUSES = new Set(["pending", "running", "completed", "failed"]);

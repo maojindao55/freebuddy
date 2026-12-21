@@ -32,7 +32,7 @@ import { getProject, resolveWorkspaceRootsForConversation } from "../cli/project
 import { getToolSession } from "../cli/store.js";
 import { getActiveAccountContext } from "../cli/accounts/accountContext.js";
 import { getAdapterDefinition, type CLIAdapterId } from "../cli/adapters.js";
-import { MAX_MESSAGE_ATTACHMENTS, type DecisionSummary, type RunSummary } from "@freebuddy/protocol/remote";
+import { MAX_MESSAGE_ATTACHMENTS, REMOTE_ID_RE, type DecisionSummary, type RunSummary } from "@freebuddy/protocol/remote";
 import { composeRemotePromptWithAttachments, remoteAttachmentService } from "./attachmentService.js";
 import { sanitizeRemoteSummaryText } from "./streamProjection.js";
 import { getMemberDefaultModel } from "./conversationModels.js";
@@ -170,7 +170,6 @@ interface ActiveTurn {
   onEvent?: RemoteTurnEventSink;
 }
 
-const REMOTE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_RECENT_RUN_METADATA = 64;
 
 type TerminalStatus = "done" | "failed" | "killed";

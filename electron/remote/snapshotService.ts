@@ -14,7 +14,7 @@ import { listProjects, projectKeyFromCwd, resolveWorkspaceRootsForConversation, 
 import { getTask, listTaskConversationIds, listTasks, readTaskLog, type CliTaskRow } from "../cli/tasks.js";
 import { listActiveWorkflowRuns } from "../cli/workflows.js";
 import { listDelegationTeams, getDelegationTeam } from "../cli/delegationTeams.js";
-import { MAX_CHUNK_BYTES, MAX_FRAME_BYTES, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary, type TaskSummary } from "@freebuddy/protocol/remote";
+import { MAX_CHUNK_BYTES, MAX_FRAME_BYTES, REMOTE_ID_RE as ID, type AgentPresentation, type ConversationSummary, type ConversationUnreadInfo, type DecisionSummary, type HostStatus, type MessageSummary, type RemoteMethodResultMap, type RunSummary, type TaskSummary } from "@freebuddy/protocol/remote";
 import { getAgentIconId, resolveAgentDisplayName } from "../shared/agentPresentation.js";
 import { getMainWindowPresence } from "../uiPresence.js";
 import { validateHostStatus, type HostStatusInput } from "./hostStatusPublisher.js";
@@ -23,7 +23,6 @@ import { remoteAttachmentService, type AttachmentProjectionContext, type RemoteA
 
 const PAGE_MAX = 100;
 const MAX_MESSAGE_PAGE_BYTES = MAX_FRAME_BYTES - 8_192;
-const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // Projection is deliberately a small lexical policy rather than a collection
 // of punctuation-specific boundaries.  First consume ordinary http(s) URLs so
 // their path components are left intact.  The remaining alternatives cover

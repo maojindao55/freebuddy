@@ -1,5 +1,6 @@
 import {
   MAX_FRAME_BYTES,
+  REMOTE_ID_RE as ID_RE,
   type ConversationDigestSource,
   type ConversationDigestStatus,
   type ConversationDigestTopic,
@@ -10,7 +11,6 @@ import { getConversationDigest } from "../cli/conversationDigest.js";
 import type { ConversationDigest } from "../shared/conversationDigestTypes.js";
 import { sanitizeRemoteText } from "./snapshotService.js";
 
-const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 const MAX_DIGEST_TOPICS = 50;
 const MAX_FILES_PER_TOPIC = 8;

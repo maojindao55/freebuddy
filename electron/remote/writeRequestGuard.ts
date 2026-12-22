@@ -110,7 +110,8 @@ export function createRemoteWriteGuard({
         if (!validateTurnWriteParams(method, request.payload.params)) {
           return fail("invalid_request", "Parameters do not match protocol/remote/v1");
         }
-      } catch {
+      } catch (error) {
+        console.error(`[remote] write request validation unavailable for ${method}:`, error);
         return fail("internal_error", "Write request validation is unavailable");
       }
 

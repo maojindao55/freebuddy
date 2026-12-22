@@ -44,6 +44,7 @@ import { useConversationStore } from "@/store/conversationStore";
 import { useMessageQueueStore } from "@/store/messageQueueStore";
 import { MessageQueueControl } from "./MessageQueueControl";
 import { VoiceInputButton } from "./VoiceInputButton";
+import { useAutoResizeTextarea } from "./useAutoResizeTextarea";
 import { supportsMessageQueue } from "../../../electron/shared/messageQueueTypes";
 import { startMessageQueueRunner } from "@/services/messageQueue/runner";
 import { useCliExecutorStore } from "@/store/cliExecutorStore";
@@ -1174,6 +1175,7 @@ export function ChatView({
     el.scrollTop = el.scrollHeight;
   }, []);
   const conv = conversations.find((c) => c.id === activeId);
+  useAutoResizeTextarea(chatTextareaRef, draft, `${conv?.id ?? ""}:${variant}`);
 
   const conversationMcpServerIds = useMemo(() => {
     const metadata = conv?.metadata;
@@ -1995,15 +1997,30 @@ export function ChatView({
     if (!el) return;
     const seen = new WeakSet<Element>();
     const preview = voicePreviewRef.current;
+    const textarea = chatTextareaRef.current;
+    const syncComposerExtraHeight = () => {
+      if (!textarea || variant === "mini") {
+        el.style.setProperty("--composer-extra-height", "0px");
+        return;
+      }
+      const minHeight = Number.parseFloat(window.getComputedStyle(textarea).minHeight) || 0;
+      const extra = Math.max(0, Math.ceil(textarea.offsetHeight - minHeight));
+      el.style.setProperty("--composer-extra-height", `${extra}px`);
+    };
     const resizeObserver = new ResizeObserver(entries => {
       // The desktop composer floats over the thread. Leave room for its
       // preview without moving users who are reading older messages.
       if (preview && entries.some(entry => entry.target === preview)) {
         el.style.setProperty("--voice-preview-height", `${preview.offsetHeight}px`);
       }
+      if (textarea && entries.some(entry => entry.target === textarea)) {
+        syncComposerExtraHeight();
+      }
       if (isNearBottomRef.current) pinToBottom(el);
     });
+    syncComposerExtraHeight();
     if (preview) resizeObserver.observe(preview);
+    if (textarea) resizeObserver.observe(textarea);
     const observeChildren = () => {
       for (const child of el.children) {
         if (!seen.has(child)) {
@@ -2022,7 +2039,7 @@ export function ChatView({
       mutationObserver.disconnect();
       resizeObserver.disconnect();
     };
-  }, [activeId, pinToBottom]);
+  }, [activeId, conv?.id, variant, pinToBottom]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -4056,6 +4073,7 @@ function NewTaskHome({
   const currentUser = useConversationStore((s) => s.currentUser);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const voicePreviewRef = useRef<HTMLDivElement>(null);
+  useAutoResizeTextarea(textareaRef, draft, variant);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       textareaRef.current?.focus();

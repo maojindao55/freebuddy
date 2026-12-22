@@ -2439,7 +2439,8 @@ html[data-surface="butler-screen-ball"] #root {
 .chat-composer-mini textarea,
 .chat-composer.chat-composer-mini textarea {
   min-height: 42px;
-  max-height: 120px;
+  max-height: min(32vh, 180px);
+  overflow-y: auto;
   padding: 8px 10px;
   font-size: 12.5px;
   line-height: 1.45;
@@ -2536,6 +2537,10 @@ html[data-surface="butler-screen-ball"] #root {
   max-width: 100%;
   margin: 0;
   gap: 10px;
+}
+
+.new-task-view-mini .new-task-composer textarea {
+  max-height: min(36vh, 220px);
 }
 
 
@@ -8875,7 +8880,9 @@ html[data-surface="butler-screen-ball"] #root {
   display: block;
   width: 100%;
   min-height: 120px;
-  resize: vertical;
+  max-height: min(45vh, 420px);
+  overflow-y: auto;
+  resize: none;
   padding: 20px;
   border: 0;
   outline: none;
@@ -10393,8 +10400,8 @@ button.new-task-context-control {
   min-height: 0;
   overflow-y: auto;
   gap: 14px;
-  padding: 24px 24px calc(var(--chat-composer-reserve) + var(--voice-preview-height, 0px) + 18px);
-  scroll-padding-bottom: calc(var(--chat-composer-reserve) + var(--voice-preview-height, 0px));
+  padding: 24px 24px calc(var(--chat-composer-reserve) + var(--voice-preview-height, 0px) + var(--composer-extra-height, 0px) + 18px);
+  scroll-padding-bottom: calc(var(--chat-composer-reserve) + var(--voice-preview-height, 0px) + var(--composer-extra-height, 0px));
 }
 
 .chat-load-earlier {
@@ -12402,8 +12409,9 @@ button.new-task-context-control {
   display: block;
   width: 100%;
   min-height: 80px;
-  max-height: 220px;
-  resize: vertical;
+  max-height: min(42vh, 360px);
+  overflow-y: auto;
+  resize: none;
   padding: 12px 14px;
   border: 0;
   outline: none;

@@ -54,6 +54,8 @@ export interface BriefState {
   readonly details: Readonly<Record<string, DailyBriefDetail>>;
   readonly loadingList: boolean;
   readonly loadingDate: string | null;
+  /** A successful null response for the selected date is also a renderable result. */
+  readonly emptyDate?: string | null;
   readonly generatingDate: string | null;
   readonly unsupported: boolean;
   readonly listFailed: boolean;
@@ -533,6 +535,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
               ...baseState,
               list: baseState.list.filter((item) => item.localDate !== localDate),
               details,
+              emptyDate: localDate && localDate === selectedDate ? localDate : baseState.emptyDate,
               loadingDate,
               detailError
             };
@@ -556,6 +559,7 @@ export function createBriefFlow(options: BriefFlowOptions): BriefFlow {
             hostId,
             list: mergedList,
             details: mergedDetails,
+            emptyDate: baseState.emptyDate === detail.localDate ? null : baseState.emptyDate,
             loadingDate,
             generatingDate: settledGen,
             detailError,

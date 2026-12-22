@@ -289,7 +289,7 @@ describe("home view", () => {
     const status = host.getState().host;
     assert.ok(status);
     for (const patch of [
-      { loaded: false }, { loading: true }, { refreshing: true }, { error: "读取失败" },
+      { loaded: false }, { loaded: false, loading: true, refreshing: true }, { error: "读取失败" },
       { hasMore: true }, { truncated: true }
     ]) {
       assert.equal(view({ conversations: { ...conversations.getState(), ...patch } }).showConversationGuide, false, JSON.stringify(patch));
@@ -306,9 +306,33 @@ describe("home view", () => {
     assert.equal(view({ conversations: undefined }).showConversationGuide, false);
   });
 
+  test("home and conversations retain a confirmed empty state until the refresh returns", () => {
+    const { conversations, view } = recentFixture();
+    const list = () => buildConversationListView(conversations.getState(), connectionState("online"));
+    const seq = conversations.beginFetch(true);
+    assert.equal(view().conversationsLoading, false);
+    assert.equal(view().showConversationGuide, true);
+    assert.equal(list().loading, false);
+    assert.equal(list().empty, true);
+    assert.equal(list().refreshEnabled, false);
+    conversations.applyPage(seq, {
+      items: [{ conversationId: "new", title: "New", archived: false, updatedAt: ISOTIME }],
+      nextCursor: null
+    }, true);
+    assert.equal(view().showConversationGuide, false);
+    assert.equal(view().recentConversations.length, 1);
+    assert.equal(list().empty, false);
+    assert.equal(list().items.length, 1);
+    conversations.reset();
+    conversations.beginFetch(true);
+    assert.equal(list().loading, true);
+    assert.equal(list().empty, false);
+    assert.equal(view().conversationsLoading, true);
+  });
+
   test("initial conversation loading requires an online empty list without an error, or an active fetch with a host", () => {
     const { conversations, view } = recentFixture();
-    for (const patch of [{ loaded: false }, { loading: true }, { refreshing: true }]) {
+    for (const patch of [{ loaded: false }, { loaded: false, loading: true, refreshing: true }]) {
       const result = view({ conversations: { ...conversations.getState(), ...patch } });
       assert.equal(result.conversationsLoading, true, JSON.stringify(patch));
       assert.equal(result.showConversationGuide, false);

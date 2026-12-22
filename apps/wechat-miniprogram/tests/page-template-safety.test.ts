@@ -276,9 +276,10 @@ describe("declared pages are complete", () => {
     }
     const generateBtnMatch = briefWxml.match(/<button\b[^>]*bindtap="onGenerateBrief"[^>]*>/);
     assert.ok(generateBtnMatch, "简报页应提供生成简报按钮");
-    assert.match(generateBtnMatch[0], /wx:if="\{\{canGenerate\}\}"/, "生成简报按钮必须受 canGenerate 门控");
+    assert.match(generateBtnMatch[0], /wx:if="{{showGenerate}}"/);
+    assert.match(generateBtnMatch[0], /disabled="{{!canGenerate \|\| isGenerating}}"/, "简报刷新或生成期间不得发起生成");
     assert.match(briefWxml, /<button\b[^>]*wx:elif="{{canReload}}"[^>]*bindtap="onReloadBrief"/);
-    assert.match(briefWxml, /wx:if="{{canGenerate}}">点击右上角/);
+    assert.match(briefWxml, /wx:if="{{showGenerate}}">点击右上角/);
     assert.ok(briefWxml.includes("当前为只读模式"));
     const masthead = briefWxml.slice(0, briefWxml.indexOf('class="brief-state-body"'));
     assert.ok(masthead.includes('bindtap="onCopyPlainText"'));
@@ -311,6 +312,7 @@ describe("declared pages are complete", () => {
     assert.ok(butlerWxml.includes('bindtap="onApproveInbox"'));
     assert.ok(butlerWxml.includes('bindtap="onApplyWorktree"'));
     assert.ok(butlerWxml.includes('bindtap="onSaveMemory"'));
+    assert.match(butlerWxml, /<textarea\b[^>]*fixed="{{true}}"[^>]*value="{{memoryDraft.content}}"/);
 
     const chatWxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));
     assert.equal(chatWxml.includes("onNewButlerChat"), false, "对话页内不得再放触发无限套娃的新对话按钮");
@@ -350,12 +352,15 @@ describe("templates have no HTML or scheme execution surface", () => {
     for (const token of ["终端", "terminal", "<web-view", "<rich-text"]) {
       assert.ok(!wxml.includes(token), `chat.wxml 不得包含 ${token}`);
     }
-    const composer = wxml.match(/<view class="composer" wx:if="\{\{canSend\}\}">([\s\S]*?)<\/view>/)?.[1];
+    assert.match(wxml, /class="chat-dock" wx:if="\{\{showComposer \|\|/);
+    assert.match(wxml, /class="composer-bar" wx:if="\{\{showComposer\}\}"/);
+    const composer = wxml.match(/<view class="composer">([\s\S]*?)<\/view>/)?.[1];
     assert.ok(composer);
     assert.match(composer, /<textarea\s[^>]*auto-height="\{\{!composerScrollable\}\}"[^>]*confirm-type="send"[^>]*bindconfirm="onSend"/);
     assert.doesNotMatch(composer, /onOpenModelPicker/);
-    assert.match(composer, /<button\s[^>]*wx:if="\{\{activeRun.isRunning\}\}"[^>]*disabled="\{\{!activeRun.canStop\}\}"[^>]*bindtap="onStopRun"/);
-    assert.match(composer, /<button\s[^>]*wx:elif="\{\{draftAttachments\.length\}\}"[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
+    assert.match(composer, /<textarea\s[^>]*disabled="\{\{!canSend \|\|/);
+    assert.match(composer, /<button\s[^>]*wx:if="\{\{canSend && activeRun.isRunning\}\}"[^>]*disabled="\{\{!activeRun.canStop\}\}"[^>]*bindtap="onStopRun"/);
+    assert.match(composer, /<button\s[^>]*wx:elif="\{\{canSend && draftAttachments\.length\}\}"[^>]*disabled="\{\{!canSubmit\}\}"[^>]*bindtap="onSend"/);
     assert.equal((wxml.match(/<textarea\b/g) ?? []).length, 1);
     assert.equal((wxml.match(/<input\b/g) ?? []).length, 0);
     assert.equal((wxml.match(/bindtap="onSend"/g) ?? []).length, 1);

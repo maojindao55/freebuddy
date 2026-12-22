@@ -1,5 +1,6 @@
 import { getPageRuntime, type DatasetEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { setChangedPageData } from "../../services/pagePatch";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createHomeController, pickHomeRenderData, type HomeController, type HomeRenderData } from "./controller";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
@@ -98,13 +99,13 @@ Page({
       loadUsage: true,
       loadBrief: true,
       loadButler: true,
-      setData: (data) => this.setData(pickHomeRenderData(data))
+      setData: (data) => setChangedPageData(this, pickHomeRenderData(data))
     });
   },
 
   onShow() {
     this.unsubscribeTheme?.();
-    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
+    this.unsubscribeTheme = attachPageTheme((patch) => setChangedPageData(this, patch));
     this.controller?.start();
   },
 

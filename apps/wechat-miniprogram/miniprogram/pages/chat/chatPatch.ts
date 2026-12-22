@@ -48,6 +48,7 @@ const SCALAR_KEYS = [
   "loadOlderEnabled",
   "readonlyNotice",
   "canSend",
+  "showComposer",
   "canAttach",
   "attachmentPickerOpen",
   "draft",
@@ -751,6 +752,7 @@ export interface ChatScrollRequest {
 
 export interface ChatDataFlusherOptions {
   readonly applyPatch: (patch: Record<string, unknown>, onCommitted?: () => void) => void;
+  readonly onPatchCommitted?: () => void;
   readonly onScrollRequested?: (request: ChatScrollRequest) => void;
   readonly streamIntervalMs?: number;
   readonly now?: () => number;
@@ -763,7 +765,7 @@ export interface ChatDataFlusher {
   push(data: ChatPageData): void;
   requestScroll(request: ChatScrollRequest): void;
   flushNow(): void;
-  reset(): void;
+  pause(): void;
   dispose(): void;
 }
 
@@ -779,6 +781,7 @@ export function createChatDataFlusher(options: ChatDataFlusherOptions): ChatData
     });
 
   let disposed = false;
+  let generation = 0;
   let lastCommitted: ChatPageData | null = null;
   let pending: ChatPageData | null = null;
   let pendingScroll: ChatScrollRequest | null = null;
@@ -831,8 +834,11 @@ export function createChatDataFlusher(options: ChatDataFlusherOptions): ChatData
     lastFlushAt = now();
     if (patch !== null) {
       inFlightCommit = true;
+      const current = generation;
       options.applyPatch(patch, () => {
+        if (disposed || current !== generation) return;
         inFlightCommit = false;
+        options.onPatchCommitted?.();
         drainScroll(scroll);
         if (!disposed && pendingScroll !== null && pending === null && timerId === null && !microtaskScheduled) {
           const deferred = pendingScroll;
@@ -848,10 +854,23 @@ export function createChatDataFlusher(options: ChatDataFlusherOptions): ChatData
   function scheduleSoon(): void {
     if (microtaskScheduled) return;
     microtaskScheduled = true;
+    const current = generation;
     scheduleMicrotask(() => {
-      if (!microtaskScheduled) return;
+      if (current !== generation || !microtaskScheduled) return;
       commit();
     });
+  }
+
+  function pause(): void {
+    // A hidden page keeps its rendered data. Cancel queued work, but diff the next
+    // view against the last setData payload so the native input stays untouched.
+    generation += 1;
+    clearPendingTimer();
+    microtaskScheduled = false;
+    inFlightCommit = false;
+    pending = null;
+    pendingScroll = null;
+    lastFlushAt = 0;
   }
 
   return {
@@ -899,23 +918,12 @@ export function createChatDataFlusher(options: ChatDataFlusherOptions): ChatData
       commit();
     },
 
-    reset() {
-      clearPendingTimer();
-      microtaskScheduled = false;
-      inFlightCommit = false;
-      lastCommitted = null;
-      pending = null;
-      pendingScroll = null;
-      lastFlushAt = 0;
-    },
+    pause,
 
     dispose() {
       disposed = true;
-      clearPendingTimer();
-      microtaskScheduled = false;
-      inFlightCommit = false;
-      pending = null;
-      pendingScroll = null;
+      pause();
+      lastCommitted = null;
     }
   };
 }

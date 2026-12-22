@@ -12,7 +12,7 @@ export function subscribeConnectionStatus(store: ConnectionStore, onChange: () =
   });
 }
 
-/** Home and Conversations use run metadata and decisions, never the streamed output. */
+/** Home, Conversations and Butler use run metadata and decisions, never the streamed output. */
 function sameRunSummaries(prev: RunStoreState, next: RunStoreState): boolean {
   if (prev.decisionsById !== next.decisionsById || prev.runOrder.length !== next.runOrder.length) {
     return false;

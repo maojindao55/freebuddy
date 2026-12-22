@@ -209,8 +209,9 @@ export function createConversationsController(
       (view.butlerItems.length > 0 || (butlerSupported && host?.online === true));
     const createForm = form && form.hostId === hostId ? {
       mode: form.mode,
-      projects: form.projects,
-      agents: form.agents,
+      // Pagination mutates these lists in place. Keep the rendered snapshot independent.
+      projects: { ...form.projects, items: [...form.projects.items] },
+      agents: { ...form.agents, items: [...form.agents.items] },
       projectNames: ["选择项目", ...form.projects.items.map(item => item.name)],
       agentNames: ["选择 Agent", ...form.agents.items.map(item => item.name)],
       projectIndex: form.projectIndex,

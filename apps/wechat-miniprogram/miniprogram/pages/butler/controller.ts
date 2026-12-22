@@ -18,6 +18,7 @@ import {
   type ButlerWorkbenchView
 } from "../../services/butlerView";
 import { buildConnectionBanner, chatRoute, type ConnectionBanner } from "../../services/pageViews";
+import { subscribeConnectionStatus, subscribeRunSummaries } from "../../services/pageSubscriptions";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
 export interface ButlerMemoryDraft {
@@ -209,10 +210,10 @@ export function createButlerController(options: ButlerControllerOptions): Butler
       started = true;
       lastStatus = connection.stores.connection.getState().status;
       unsubscribeButler = butler.subscribe(render);
-      unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
+      unsubscribeConnection = subscribeConnectionStatus(connection.stores.connection, handleConnectionChange);
       unsubscribeHost = connection.stores.host.subscribe(render);
       unsubscribeConversations = connection.stores.conversations.subscribe(render);
-      unsubscribeRuns = connection.stores.runs.subscribe(render);
+      unsubscribeRuns = subscribeRunSummaries(connection.stores.runs, render);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
       render();
       if (connection.stores.connection.getState().status === "online") {

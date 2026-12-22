@@ -583,6 +583,7 @@
           <text class="butler-settings__label">内容</text>
           <textarea
             class="butler-textarea"
+            fixed="{{true}}"
             value="{{memoryDraft.content}}"
             maxlength="2000"
             placeholder="描述需要 ButlerBuddy 长期记住的规则、项目路径习惯或输出偏好…"

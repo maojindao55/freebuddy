@@ -1,8 +1,8 @@
 /**
  * Chat page (route `pages/chat/chat?conversationId=...`).
  *
- * Plain-text transcript. The composer, the stop control and the decision buttons are rendered only
- * when `canSend` is true (App write gate). There is no terminal affordance; every string is rendered
+ * Plain-text transcript. Writes require `canSend` even when the disabled input is retained across
+ * a reconnect. There is no terminal affordance; every string is rendered
  * through `renderMessageText` as plain text.
  */
 
@@ -13,6 +13,7 @@ import {
   type ScrollToBottomOptions
 } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { setChangedPageData } from "../../services/pagePatch";
 import { readConversationId, readMessageId, ROUTES } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import { createChatDataFlusher, type ChatDataFlusher } from "./chatPatch";
@@ -93,6 +94,7 @@ Page({
     loadOlderEnabled: false,
     readonlyNotice: "",
     canSend: false,
+    showComposer: false,
     canAttach: false,
     draftAttachments: [],
     attachmentPickerOpen: false,
@@ -325,13 +327,13 @@ Page({
             ? { ...patch, composerMultiline: false, composerScrollable: false }
             : patch;
         this.jumpPatchPending = true;
-        this.setData(nextPatch, () => {
-          this.jumpPatchPending = false;
-          this.restoreOlderAnchorIfNeeded();
-          this.scrollToPendingJumpAnchorIfNeeded();
-          this.scheduleTopicAnchorMeasure();
-          onCommitted?.();
-        });
+        this.setData(nextPatch, onCommitted);
+      },
+      onPatchCommitted: () => {
+        this.jumpPatchPending = false;
+        this.restoreOlderAnchorIfNeeded();
+        this.scrollToPendingJumpAnchorIfNeeded();
+        this.scheduleTopicAnchorMeasure();
       },
       onScrollRequested: (request) => {
         if (!request.force && !this.autoFollow) {
@@ -369,7 +371,7 @@ Page({
 
   onShow() {
     this.unsubscribeTheme?.();
-    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
+    this.unsubscribeTheme = attachPageTheme((patch) => setChangedPageData(this, patch));
     this.controller?.start();
   },
 
@@ -426,12 +428,10 @@ Page({
     this.pendingOlderAnchor = null;
     this.pendingJumpAnchorId = null;
     this.jumpPatchPending = false;
-    this.lastAnchorMeasureKey = "";
-    this.topicAnchors = [];
     this.unsubscribeTheme?.();
     this.unsubscribeTheme = null;
     this.controller?.stop();
-    this.flusher?.reset();
+    this.flusher?.pause();
   },
 
   onUnload() {

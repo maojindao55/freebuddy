@@ -494,6 +494,19 @@ describe("Home, Butler Workbench, and Chat Companion controllers", () => {
     assert.equal(renders.at(-1)!.worktreeInspector.open, true);
     assert.equal(renders.at(-1)!.worktreeInspector.canApply, true);
 
+    const recheck = butler.reloadWorktreeInspector();
+    await settle();
+    const preview = renders.at(-1)!.worktreeInspector;
+    assert.equal(preview.loading, false);
+    assert.equal(preview.diffPreview, makeWorktreeInspect().diffPreview);
+    assert.equal(preview.canApply, false);
+    assert.equal(preview.canCleanup, false);
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, h.requests("butler.worktree.inspect").at(-1)!.id as string, makeWorktreeInspect())
+    );
+    await recheck;
+    assert.equal(renders.at(-1)!.worktreeInspector.canApply, true);
+
     const applyPromise = butler.applyWorktree("disp_1");
     await settle();
     h.hub.deliver(

@@ -554,7 +554,8 @@ function buildWorktreeInspectorView(
     title: dispatch?.title ?? "后台任务工作区",
     branch: dispatch?.branch ?? "",
     projectName: dispatch?.projectName ?? "",
-    loading,
+    // Keep the current preview mounted during a recheck. Actions below still wait for it.
+    loading: loading && !detail,
     error,
     exists,
     worktreeStatus: status,

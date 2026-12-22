@@ -8,6 +8,7 @@ import {
   type InputEventLike
 } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { setChangedPageData } from "../../services/pagePatch";
 import { readBriefDate } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import {
@@ -45,6 +46,7 @@ Page({
     canReload: false,
     isGenerating: false,
     isRegenerating: false,
+    showGenerate: false,
     canGenerate: false,
     generateLabel: "生成简报",
     canCopy: false,
@@ -78,13 +80,13 @@ Page({
       connection: session.connection,
       runtime: getPageRuntime(),
       initialDate: readBriefDate(query),
-      setData: (data) => this.setData(data)
+      setData: (data) => setChangedPageData(this, data)
     });
   },
 
   onShow() {
     this.unsubscribeTheme?.();
-    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
+    this.unsubscribeTheme = attachPageTheme((patch) => setChangedPageData(this, patch));
     this.controller?.start();
   },
 

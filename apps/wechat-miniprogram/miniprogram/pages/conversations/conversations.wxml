@@ -73,10 +73,10 @@
       <view class="dot {{hostOnline ? 'dot--ok' : 'dot--neutral'}}" />
       <text class="conv-toolbar__host">{{hostName}}</text>
       <text class="conv-toolbar__sep">·</text>
-      <text class="conv-toolbar__summary">{{totalProjectCount ? totalProjectCount + ' 个项目' : (items.length ? items.length + ' 条会话' : '会话列表')}}</text>
+      <text class="conv-toolbar__summary">{{totalProjectCount ? totalProjectCount + ' 个项目' : (totalConversationCount ? totalConversationCount + ' 条会话' : '会话列表')}}</text>
     </view>
     <view class="conv-toolbar__context" wx:else>
-      <text class="conv-toolbar__summary">{{totalProjectCount ? totalProjectCount + ' 个项目' : (items.length ? items.length + ' 条会话' : '会话列表')}}</text>
+      <text class="conv-toolbar__summary">{{totalProjectCount ? totalProjectCount + ' 个项目' : (totalConversationCount ? totalConversationCount + ' 条会话' : '会话列表')}}</text>
     </view>
     <button wx:if="{{canOpenCreate}}" class="btn btn--primary btn--sm conv-new-btn" bindtap="onOpenCreate">
       <view class="icon-plus icon-plus--sm" />
@@ -230,7 +230,7 @@
           class="dot conv-row__dot dot--unread"
           wx:elif="{{!butlerExpanded && butlerHasUnread}}"
         />
-        <text class="project-head__count">{{butlerItems.length}}</text>
+        <text class="project-head__count">{{totalButlerCount}}</text>
         <view class="icon-chevron project-head__chevron {{butlerExpanded ? 'project-head__chevron--open' : ''}}" />
       </view>
       <view
@@ -258,7 +258,7 @@
       <view
         class="sheet-more"
         hover-class="row--hover"
-        wx:if="{{hiddenButlerCount > 0 || (showAllButler && butlerItems.length > 5)}}"
+        wx:if="{{hiddenButlerCount > 0 || (showAllButler && totalButlerCount > 5)}}"
         bindtap="onToggleShowAllButler"
       >
         <text>{{hiddenButlerCount > 0 ? '展开其余 ' + hiddenButlerCount + ' 条对话' : '收起部分对话'}}</text>
@@ -363,7 +363,7 @@
   <block wx:if="{{visibleRecentItems.length}}">
     <view class="group-label list-subhead" wx:if="{{visibleProjectGroups.length}}">
       <text>其他会话</text>
-      <text class="mono">{{recentItems.length}}</text>
+      <text class="mono">{{totalRecentCount}}</text>
     </view>
     <view class="project-sheet recent-sheet">
       <view class="conv-list">
@@ -377,7 +377,7 @@
       <view
         class="sheet-more"
         hover-class="row--hover"
-        wx:if="{{hiddenRecentCount > 0 || (showAllRecent && recentItems.length > 8)}}"
+        wx:if="{{hiddenRecentCount > 0 || (showAllRecent && totalRecentCount > 8)}}"
         bindtap="onToggleShowAllRecent"
       >
         <text>{{hiddenRecentCount > 0 ? '展开其余 ' + hiddenRecentCount + ' 条会话' : '收起部分会话'}}</text>
@@ -393,7 +393,7 @@
     >加载更多会话</button>
   </view>
 
-  <view class="list-end" wx:if="{{!hasMore && items.length}}">
+  <view class="list-end" wx:if="{{!hasMore && totalConversationCount}}">
     <text class="muted">已加载全部</text>
   </view>
 </view>

@@ -8,6 +8,7 @@
 
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { setChangedPageData } from "../../services/pagePatch";
 import { createPairingClient, listWeChatComputers } from "../../services/pairingClient";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
 import {
@@ -16,7 +17,21 @@ import {
   type ConversationsPageData
 } from "./controller";
 
-type PageData = ConversationsPageData & ThemePageData & { openingConversationId: string };
+// Only the visible rows need to cross the bridge. The toolbar and footers use counts.
+function pickConversationsRenderData(data: ConversationsPageData) {
+  const {
+    items, butlerItems, recentItems, projectGroups: _groups, refreshing: _refreshing,
+    refreshEnabled: _refreshEnabled, cursor: _cursor, ...view
+  } = data;
+  return {
+    ...view,
+    totalConversationCount: items.length,
+    totalButlerCount: butlerItems.length,
+    totalRecentCount: recentItems.length
+  };
+}
+
+type PageData = ReturnType<typeof pickConversationsRenderData> & ThemePageData & { openingConversationId: string };
 
 Page({
   data: {
@@ -39,8 +54,8 @@ Page({
     canCreateButler: false,
     creatingButlerChat: false,
     openingConversationId: "",
-    items: [],
-    butlerItems: [],
+    totalConversationCount: 0,
+    totalButlerCount: 0,
     visibleButlerItems: [],
     hiddenButlerCount: 0,
     butlerExpanded: false,
@@ -49,26 +64,22 @@ Page({
     butlerHasUnread: false,
     butlerHasPendingDecision: false,
     butlerIconSrc: "/assets/agents/bilibili.png",
-    projectGroups: [],
     visibleProjectGroups: [],
     hiddenProjectCount: 0,
     showAllProjects: false,
-    recentItems: [],
+    totalRecentCount: 0,
     visibleRecentItems: [],
     hiddenRecentCount: 0,
     showAllRecent: false,
     totalProjectCount: 0,
     hasContent: false,
     loading: false,
-    refreshing: false,
     hasMore: false,
-    cursor: null,
     truncated: false,
     error: null,
     empty: false,
     emptyMessage: "",
     loadMoreEnabled: false,
-    refreshEnabled: false,
     canOpenCreate: false,
     createForm: null,
     canSubmitCreate: false,
@@ -89,14 +100,14 @@ Page({
       runtime: getPageRuntime(),
       listComputers: () => listWeChatComputers(session.auth, pairingClient),
       setOpeningConversation: (openingConversationId) => this.setData({ openingConversationId }),
-      setData: (data) => this.setData(data)
+      setData: (data) => setChangedPageData(this, pickConversationsRenderData(data))
     });
   },
 
   onShow() {
     if (this.data.openingConversationId) this.setData({ openingConversationId: "" });
     this.unsubscribeTheme?.();
-    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
+    this.unsubscribeTheme = attachPageTheme((patch) => setChangedPageData(this, patch));
     this.controller?.start();
   },
 

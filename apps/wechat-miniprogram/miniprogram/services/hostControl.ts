@@ -78,6 +78,7 @@ export interface HostControl {
   isStarted(): boolean;
   credentialSource(): CredentialSource;
   buildView(): HostControlView;
+  hasLoadedComputers(): boolean;
   loadStatus(confirmation?: boolean): Promise<void>;
   loadComputers(): Promise<void>;
   reloadStatus(): void;
@@ -107,6 +108,7 @@ export function createHostControl(options: HostControlOptions): HostControl {
 
   let started = false;
   let computers: readonly OwnedHost[] = [];
+  let computersLoaded = false;
   let computersLoading = false;
   let computersError = "";
   let computerListEpoch = 0;
@@ -218,8 +220,10 @@ export function createHostControl(options: HostControlOptions): HostControl {
     computersLoading = false;
     if (result.ok) {
       computers = result.value.hosts;
+      computersLoaded = true;
       computersError = "";
     } else {
+      computersLoaded = false;
       computersError = result.failure.message || LIST_COMPUTERS_ERROR_FALLBACK;
     }
     onChange();
@@ -364,6 +368,7 @@ export function createHostControl(options: HostControlOptions): HostControl {
     if (credentialSource() !== "wechat_code") {
       computerListEpoch += 1;
       computers = [];
+      computersLoaded = false;
       computersLoading = false;
       computersError = "";
       computersRefreshedForOnlineHostId = null;
@@ -457,9 +462,10 @@ export function createHostControl(options: HostControlOptions): HostControl {
       unsubscribeConnection = subscribeConnectionStatus(connection.stores.connection, handleConnectionChange);
       unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
       unsubscribeAuth = auth.subscribe(handleAuthChange);
-      onChange();
-      void loadStatus();
+      // The list read emits synchronously. Don't show an unconfirmed empty list first.
+      if (credentialSource() !== "wechat_code" || !options.listComputers) onChange();
       void loadComputers();
+      void loadStatus();
     },
 
     stop() {
@@ -477,6 +483,7 @@ export function createHostControl(options: HostControlOptions): HostControl {
     },
 
     isStarted: () => started,
+    hasLoadedComputers: () => computersLoaded,
     credentialSource,
     buildView,
     loadStatus,

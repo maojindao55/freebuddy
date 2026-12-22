@@ -2,6 +2,17 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.22] - 2026-12-22
+
+### 新功能
+
+- auto-resize composer textareas as input grows
+
+### 问题修复
+
+- package all v1 method schemas and load write validators lazily
+- fix BriefCard headline gap and render item agent icons
+
 ## [0.11.21] - 2026-12-21
 
 ### 新功能

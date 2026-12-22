@@ -4,7 +4,9 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { BriefItemKind, BriefShare } from "@/store/imStore";
-import { AgentIdentityChip, formatCompactTokens, formatShortDate } from "./agentMeta";
+import {
+  AgentIdentityChip, AgentIdentityIcon, formatCompactTokens, formatShortDate
+} from "./agentMeta";
 
 function BriefStatusIcon({ kind }: { kind?: BriefItemKind }) {
   switch (kind) {
@@ -32,6 +34,13 @@ export function BriefCard({
   const [expanded, setExpanded] = useState(false);
   const items = brief.items ?? [];
   const agents = (brief.agents ?? []).slice(0, 3);
+  const agentAdapters = new Map<string, string>();
+  for (const agent of brief.agents ?? []) {
+    const key = agent.name?.trim().toLowerCase();
+    if (key && agent.adapter) {
+      agentAdapters.set(key, agent.adapter);
+    }
+  }
   const hasMore = !preview && items.length > 2;
   const visibleItems = preview || expanded ? items : items.slice(0, 2);
   const hiddenCount = Math.max(0, items.length - 2);
@@ -117,9 +126,10 @@ export function BriefCard({
             <BriefStatusIcon kind={item.kind} />
             <span className="im-session-topic-title">{item.title}</span>
             {item.agent && (
-              <span className="im-session-topic-turns">
-                <bdi>{item.agent}</bdi>
-              </span>
+              <AgentIdentityIcon
+                agent={item.agent}
+                adapter={agentAdapters.get(item.agent.trim().toLowerCase())}
+              />
             )}
           </li>
         ))}

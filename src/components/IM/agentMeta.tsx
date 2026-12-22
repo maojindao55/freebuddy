@@ -79,3 +79,36 @@ export function AgentIdentityChip({
     </span>
   );
 }
+
+export function AgentIdentityIcon({
+  agent,
+  adapter,
+  agentId,
+  className
+}: {
+  agent?: string;
+  adapter?: string;
+  agentId?: string;
+  className?: string;
+}) {
+  const cleanAgent = agent?.trim();
+  const resolvedAdapter = inferAgentAdapter(cleanAgent, adapter);
+  const label = cleanAgent || resolvedAdapter ? displayAgentName(cleanAgent, resolvedAdapter) : "";
+  if (!label) return null;
+
+  return (
+    <span
+      className={className ? `im-agent-icon ${className}` : "im-agent-icon"}
+      title={label}
+      role="img"
+      aria-label={label}
+    >
+      <AgentAvatar
+        adapter={resolvedAdapter}
+        agentId={agentId}
+        className="im-agent-icon-avatar"
+        fallback={<Bot size={11} aria-hidden="true" />}
+      />
+    </span>
+  );
+}

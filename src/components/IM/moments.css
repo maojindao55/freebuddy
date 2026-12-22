@@ -204,6 +204,35 @@
   white-space: nowrap;
   min-width: 0;
 }
+.im-agent-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  padding: 1px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fb-panel-bg) 88%, transparent);
+  border: 1px solid var(--fb-border);
+  color: var(--fb-text-secondary);
+  flex-shrink: 0;
+}
+.im-agent-icon-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+}
+.im-agent-icon-avatar .agent-brand-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 
 /* Compact single-row live status bar (Option A) */
 .im-live-bar {
@@ -881,9 +910,11 @@
   gap: 12px;
   flex-wrap: wrap;
 }
+.im-session-head > .im-session-title {
+  flex: 1 1 210px;
+}
 .im-session-title {
   margin: 0;
-  flex: 1 1 210px;
   min-width: 0;
   font-size: 14.5px;
   font-weight: 650;

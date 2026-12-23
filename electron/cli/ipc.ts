@@ -308,6 +308,7 @@ import {
 } from "./conversationContext.js";
 import { applyAgentLanguagePreference } from "./agentLanguage.js";
 import { BUTLERBUDDY_AGENT_ID } from "./agentProfiles.js";
+import { MEMBER_RUNTIME_OVERRIDES_KEY } from "./members.js";
 import {
   createButlerInboxItem,
   deleteButlerInboxItem,
@@ -319,6 +320,7 @@ import {
   listButlerLearnedSkillIds,
   listButlerMemories,
   markButlerInboxRead,
+  notifyButlerInboxRefresh,
   removeButlerLearnedSkillId,
   resolveButlerInboxItem,
   setButlerProactiveSettings,
@@ -2158,6 +2160,7 @@ export function registerCliIpc() {
       return;
     }
     setSetting(args.key, args.value);
+    if (args.key === MEMBER_RUNTIME_OVERRIDES_KEY) notifyButlerInboxRefresh("settings");
     if (
       args.key === "language" &&
       (args.value === "system" || args.value === "en" || args.value === "zh-CN")

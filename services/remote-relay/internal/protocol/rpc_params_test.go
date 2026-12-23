@@ -43,7 +43,7 @@ func TestValidateRPCRequestParams_AllMethods(t *testing.T) {
 		"butler.worktree.cleanup": `{"dispatchId":"dispatch_1"}`,
 		"butler.memory.upsert":   `{"id":"mem_1","category":"project","title":"Style","content":"Use TS","pinned":true,"enabled":true}`,
 		"butler.memory.delete":   `{"id":"mem_1"}`,
-		"butler.settings.set":    `{"replyMode":"attention_only","quietHoursEnabled":true,"quietHoursStart":"23:00","quietHoursEnd":"08:00"}`,
+		"butler.settings.set":    `{"runtimeKey":"codex-acp","replyMode":"attention_only","quietHoursEnabled":true,"quietHoursStart":"23:00","quietHoursEnd":"08:00"}`,
 		"scheduledSend.list":     `{"conversationId":"conversation_1"}`,
 		"scheduledSend.set":      `{"conversationId":"conversation_1","content":"hello later","triggerKind":"delay","delayMs":900000}`,
 		"scheduledSend.cancel":   `{"conversationId":"conversation_1","taskId":"task_1"}`,
@@ -158,6 +158,7 @@ func TestValidateRPCRequestParams_RejectsSchemaViolations(t *testing.T) {
 		{"butler.worktree.inspect missing dispatchId", "butler.worktree.inspect", `{}`},
 		{"butler.memory.upsert empty title", "butler.memory.upsert", `{"title":"","content":"ok"}`},
 		{"butler.settings.set invalid replyMode", "butler.settings.set", `{"replyMode":"loud"}`},
+		{"butler.settings.set invalid runtime", "butler.settings.set", `{"runtimeKey":"bad key"}`},
 		{"butler.settings.set invalid quietHoursStart", "butler.settings.set", `{"quietHoursStart":"25:00"}`},
 	}
 

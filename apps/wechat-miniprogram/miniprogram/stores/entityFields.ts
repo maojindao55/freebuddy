@@ -17,6 +17,7 @@
 
 import {
   exceedsChunkLimit,
+  isRemoteId,
   MAX_ATTACHMENT_BYTES,
   MAX_MESSAGE_ATTACHMENTS,
   type AgentPresentation,
@@ -58,6 +59,7 @@ import {
   type RemoteButlerOverview,
   type RemoteButlerProactiveReplyMode,
   type RemoteButlerProactiveSettings,
+  type RemoteButlerRuntime,
   type RemoteButlerUpdateScope,
   type RemoteButlerUpdatedEvent,
   type RemoteButlerWorktreeChangedFile,
@@ -1182,6 +1184,21 @@ export function pickButlerProactiveSettings(value: unknown): RemoteButlerProacti
   };
 }
 
+export function pickButlerRuntime(value: unknown): RemoteButlerRuntime | undefined {
+  if (!isRecord(value) || !isRemoteId(value.key) || !Array.isArray(value.options) ||
+      value.options.length > 100) return undefined;
+  const options: RemoteButlerRuntime["options"] = [];
+  const seen = new Set<string>();
+  for (const entry of value.options) {
+    if (!isRecord(entry) || !isRemoteId(entry.key) || seen.has(entry.key)) return undefined;
+    const label = cleanSingleLine(entry.label, 120);
+    if (!label) return undefined;
+    seen.add(entry.key);
+    options.push({ key: entry.key, label });
+  }
+  return seen.has(value.key) ? { key: value.key, options } : undefined;
+}
+
 export function pickButlerOverview(value: unknown): RemoteButlerOverview | null {
   if (!isRecord(value)) return null;
   const available = flag(value.available);
@@ -1204,9 +1221,11 @@ export function pickButlerOverview(value: unknown): RemoteButlerOverview | null 
     return null;
   }
   const defaultConversationId = optionalId(value.defaultConversationId);
+  const runtime = pickButlerRuntime(value.runtime);
   return {
     available,
     ...(defaultConversationId ? { defaultConversationId } : {}),
+    ...(runtime ? { runtime } : {}),
     agentId,
     agentName,
     inboxSummary,

@@ -722,7 +722,7 @@ declare global {
     onOpenPanel(
       cb: (panel: import("@/services/cli/types").ButlerCompanionPanel) => void
     ): () => void;
-    onInboxChanged(cb: () => void): () => void;
+    onInboxChanged(cb: (scope: "inbox" | "dispatch" | "settings") => void): () => void;
     onMemoriesChanged(cb: () => void): () => void;
     listMemories(opts?: {
       includeDisabled?: boolean;

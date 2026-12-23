@@ -189,6 +189,28 @@
         "path": { "type": "string", "minLength": 1, "maxLength": 260 }
       }
     },
+    "ButlerRuntime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "options"],
+      "properties": {
+        "key": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label"],
+            "properties": {
+              "key": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
+              "label": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" }
+            }
+          }
+        }
+      }
+    },
     "ButlerOverview": {
       "type": "object",
       "additionalProperties": false,
@@ -208,6 +230,7 @@
         "defaultConversationId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
         "agentId": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
         "agentName": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" },
+        "runtime": { "$ref": "#/$defs/ButlerRuntime" },
         "inboxSummary": { "$ref": "#/$defs/ButlerInboxSummary" },
         "inboxItems": {
           "type": "array",
@@ -499,6 +522,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "runtimeKey": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
         "replyMode": { "$ref": "#/$defs/ButlerProactiveReplyMode" },
         "quietHoursEnabled": { "type": "boolean" },
         "quietHoursStart": { "$ref": "#/$defs/ButlerHHMM" },
@@ -510,6 +534,7 @@
       "additionalProperties": false,
       "required": ["settings"],
       "properties": {
+        "runtimeKey": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/RemoteId" },
         "settings": { "$ref": "#/$defs/ButlerProactiveSettings" }
       }
     }

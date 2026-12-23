@@ -377,6 +377,12 @@ describe("public interactive Demo Sandbox", () => {
     butler.start();
     await waitUntil(() => (butlerBox.data?.inboxItems.length ?? 0) >= 3);
     assert.equal(butlerBox.data?.pendingCount, 2);
+    assert.deepEqual(butlerBox.data?.runtimePicker.labels, ["CodeBuddy", "Qoder"]);
+    await waitUntil(() => butlerBox.data?.runtimePicker.canEdit === true);
+    await butler.selectRuntime("1");
+    await butler.refresh();
+    assert.equal(butlerBox.data?.runtimePicker.index, 1);
+    assert.equal(butlerBox.data?.agentName, "ButlerBuddy");
     butler.selectTab("chats");
     await waitUntil(() => (butlerBox.data?.chatItems.length ?? 0) >= 2);
     assert.ok(butlerBox.data?.chatItems.some((c) => c.title.includes("ButlerBuddy")));

@@ -72,13 +72,16 @@ const {
 } = await import("../dist-electron/cli/butlerTaskDispatcher.js");
 const {
   clearConversationButlerSilentUnread,
+  getConversation,
   isConversationButlerSilentUnread
 } = await import("../dist-electron/cli/conversations.js");
 const { clearMainWindowPresence, setMainWindowPresence } = await import("../dist-electron/uiPresence.js");
 const { runAsCaller } = await import("../dist-electron/cli/callerContext.js");
-const { getSetting } = await import("../dist-electron/cli/settings.js");
+const { getSetting, setSetting } = await import("../dist-electron/cli/settings.js");
+const { cliAdapterDefinitions } = await import("../dist-electron/cli/adapters.js");
 const {
   projectRemoteButlerDispatchedTask,
+  setRemoteButlerSettings,
   projectRemoteButlerInboxItem,
   projectRemoteButlerUpdatedEvent
 } = await import("../dist-electron/remote/butlerService.js");
@@ -345,6 +348,9 @@ test("AdminDispatcher and TurnWriteDispatcher execute full remote Butler lifecyc
   const overviewRes = await readRpc("butler.overview");
   assert.equal(overviewRes.ok, true);
   assert.equal(validateOverview(overviewRes.result), true, JSON.stringify(validateOverview.errors));
+  assert.deepEqual(overviewRes.result.runtime.options, cliAdapterDefinitions
+    .filter(({ protocol }) => protocol === "acp")
+    .map(({ id, label }) => ({ key: id, label })));
   assert.ok(Buffer.byteLength(JSON.stringify(overviewRes.result), "utf8") <= MAX_FRAME_BYTES);
   assert.equal(JSON.stringify(overviewRes.result).includes(tempRoot), false);
   assert.equal(JSON.stringify(overviewRes.result).includes("/Users/alice"), false);
@@ -441,6 +447,40 @@ test("AdminDispatcher and TurnWriteDispatcher execute full remote Butler lifecyc
   const badSettings = await writeRpc("butler.settings.set", { quietHoursStart: "99:99" });
   assert.equal(badSettings.ok, false);
   assert.equal(badSettings.error.code, "invalid_request");
+
+  // Remote changes use the desktop persona override and leave the other personas alone.
+  const overridesKey = "member.runtimeOverrides";
+  setSetting(overridesKey, JSON.stringify({ "cli-onboarding-guide": "pi-acp", "cli-butlerbuddy": "codex-acp" }));
+  assert.equal((await readRpc("butler.overview")).result.runtime.key, "codex-acp");
+  const switchKey = "idem_butler_switch_agent_01";
+  const switched = await writeRpc("butler.settings.set", { runtimeKey: "opencode-acp" }, switchKey);
+  assert.equal(switched.ok, true);
+  assert.equal(validateSettingsSet(switched.value), true, JSON.stringify(validateSettingsSet.errors));
+  assert.equal(switched.value.runtimeKey, "opencode-acp");
+  assert.deepEqual(switched.value.settings, settingsRes.value.settings);
+  assert.deepEqual(JSON.parse(getSetting(overridesKey)), {
+    "cli-onboarding-guide": "pi-acp", "cli-butlerbuddy": "opencode-acp"
+  });
+  const switchedOverview = (await readRpc("butler.overview")).result;
+  assert.equal(switchedOverview.runtime.key, "opencode-acp");
+  assert.equal(switchedOverview.agentId, "cli-butlerbuddy");
+  assert.equal(switchedOverview.memories.length, 1);
+  const switchedChat = await writeRpc("butler.session.ensure", { createNew: true });
+  const created = runAsCaller(owner.id, () => getConversation(switchedChat.value.conversationId));
+  assert.equal(created.agentId, "cli-butlerbuddy");
+  assert.equal(created.adapter, "opencode-acp");
+  assert.equal(getSetting("butlerbuddy.petConversationId"), petBindingBefore);
+  const invalid = await writeRpc("butler.settings.set", { runtimeKey: "unknown-acp", replyMode: "off" });
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.error.code, "invalid_request");
+  assert.equal((await readRpc("butler.overview")).result.proactiveSettings.replyMode, "attention_only");
+  const rejectedPatch = runAsCaller(owner.id, () =>
+    setRemoteButlerSettings({ runtimeKey: "codex-acp", quietHoursStart: "99:99" }));
+  assert.equal(rejectedPatch.ok, false);
+  assert.equal((await readRpc("butler.overview")).result.runtime.key, "opencode-acp");
+  await writeRpc("butler.settings.set", { runtimeKey: "codex-acp" });
+  assert.deepEqual(await writeRpc("butler.settings.set", { runtimeKey: "opencode-acp" }, switchKey), switched);
+  assert.equal((await readRpc("butler.overview")).result.runtime.key, "codex-acp");
 
   // 4. Inbox resolve + idempotency + worktree apply & cleanup.
   const resolveKey = "idem_butler_resolve_inbox_01";

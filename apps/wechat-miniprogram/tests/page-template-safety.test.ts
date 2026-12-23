@@ -312,6 +312,7 @@ describe("declared pages are complete", () => {
     assert.ok(butlerWxml.includes('bindtap="onApproveInbox"'));
     assert.ok(butlerWxml.includes('bindtap="onApplyWorktree"'));
     assert.ok(butlerWxml.includes('bindtap="onSaveMemory"'));
+    assert.match(butlerWxml, /<picker\b[^<]*range="{{runtimePicker.labels}}"[^>]*bindchange="onSelectRuntime"/);
     assert.match(butlerWxml, /<textarea\b[^>]*fixed="{{true}}"[^>]*value="{{memoryDraft.content}}"/);
 
     const chatWxml = read(join(MP_ROOT, "pages", "chat", "chat.wxml"));

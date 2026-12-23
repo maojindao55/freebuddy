@@ -190,6 +190,10 @@ Page({
     void this.controller?.deleteMemory(event?.currentTarget?.dataset?.id);
   },
 
+  onSelectRuntime(event: InputEventLike) {
+    void this.controller?.selectRuntime(event?.detail?.value);
+  },
+
   onSelectReplyMode(event: DatasetEventLike) {
     void this.controller?.setProactiveReplyMode(event?.currentTarget?.dataset?.mode);
   },

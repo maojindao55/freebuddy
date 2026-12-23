@@ -850,8 +850,9 @@ const butlerBuddy = {
     ipcRenderer.on("butlerBuddy:openPanel", handler);
     return () => ipcRenderer.off("butlerBuddy:openPanel", handler);
   },
-  onInboxChanged(cb: () => void): () => void {
-    const handler = () => cb();
+  onInboxChanged(cb: (scope: "inbox" | "dispatch" | "settings") => void): () => void {
+    const handler = (_event: IpcRendererEvent, scope: unknown) =>
+      cb(scope === "dispatch" || scope === "settings" ? scope : "inbox");
     ipcRenderer.on("butlerBuddy:inboxChanged", handler);
     return () => ipcRenderer.off("butlerBuddy:inboxChanged", handler);
   },

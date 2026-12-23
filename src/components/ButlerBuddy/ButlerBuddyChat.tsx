@@ -144,6 +144,9 @@ export function ButlerBuddyChat() {
     if (!hasDesktopBridge) return;
     ensureDotSubscribed();
     void refreshDotAll();
+    const offSettings = window.freebuddy?.butlerBuddy?.onInboxChanged?.((scope) => {
+      if (scope === "settings") void useConversationStore.getState().reloadMemberRuntimeOverrides();
+    });
     const offOpenPanel = window.freebuddy?.butlerBuddy?.onOpenPanel?.(
       (panel) => {
         setActivePanel(panel);
@@ -151,7 +154,10 @@ export function ButlerBuddyChat() {
         if (panel === "memory") void useButlerDotStore.getState().refreshMemories();
       }
     );
-    return () => offOpenPanel?.();
+    return () => {
+      offSettings?.();
+      offOpenPanel?.();
+    };
   }, [ensureDotSubscribed, hasDesktopBridge, refreshDotAll]);
 
   useEffect(() => {

@@ -302,6 +302,10 @@ function App() {
     return () => off?.();
   }, [refreshConversationList]);
 
+  useEffect(() => window.freebuddy?.butlerBuddy?.onInboxChanged?.((scope) => {
+    if (scope === "settings") void useConversationStore.getState().reloadMemberRuntimeOverrides();
+  }), []);
+
   useEffect(() => {
     const off = window.freebuddy?.cli?.onConversationsChanged?.(() => {
       void Promise.all([refreshConversationList(), refreshProjects()]);

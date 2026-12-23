@@ -184,7 +184,7 @@ export function AgentBridgeListener() {
       await window.freebuddy?.window?.resolveBrowserTool?.({ requestId, result });
     };
 
-    const setTarget = (to: string | undefined, openPreview: boolean) => {
+    const setTarget = (to: string | undefined, action: "open-file" | "navigate" | "entry") => {
       const convId = useConversationStore.getState().activeId;
       if (to && convId) {
         const activeConv = useConversationStore
@@ -194,8 +194,10 @@ export function AgentBridgeListener() {
           .getState()
           .ensureFor(convId, activeConv?.cwd)
           .then(() => {
-            useBrowserStore.getState().navigate(convId, to);
-            if (openPreview) {
+            const browser = useBrowserStore.getState();
+            if (action === "open-file") browser.openFile(convId, to);
+            else browser.navigate(convId, to);
+            if (action !== "entry") {
               const layout = useDetailLayoutStore.getState();
               layout.setActiveTab("preview");
               layout.setDetailCollapsed(false);
@@ -210,12 +212,8 @@ export function AgentBridgeListener() {
         useDetailLayoutStore.getState().setActiveTab("preview");
         return;
       }
-      if (action === "navigate") {
-        setTarget(params?.to, true);
-        return;
-      }
-      if (action === "entry") {
-        setTarget(params?.to, false);
+      if (action === "open-file" || action === "navigate" || action === "entry") {
+        setTarget(params?.to, action);
         return;
       }
       if (action === "status") {

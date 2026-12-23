@@ -2165,16 +2165,18 @@ function createWindow() {
   initApplicationMenu();
   setupContextMenu(mainWindow, isDev);
 
+  const openBrowserFile = (filePath: string) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      safeSendToWebContents(mainWindow.webContents, "window:bridge", {
+        action: "open-file",
+        params: { to: filePath }
+      });
+    }
+  };
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("freebuddy-file://")) {
       try {
-        const filePath = resolveAttachmentFilePath(url);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          safeSendToWebContents(mainWindow.webContents, "window:bridge", {
-            action: "navigate",
-            params: { to: filePath }
-          });
-        }
+        openBrowserFile(resolveAttachmentFilePath(url));
       } catch {
         // ignore invalid attachment url
       }
@@ -2182,13 +2184,7 @@ function createWindow() {
     }
     if (url.startsWith("file://")) {
       try {
-        const filePath = fileURLToPath(url);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          safeSendToWebContents(mainWindow.webContents, "window:bridge", {
-            action: "navigate",
-            params: { to: filePath }
-          });
-        }
+        openBrowserFile(fileURLToPath(url));
       } catch {
         // ignore invalid file url
       }
@@ -2197,13 +2193,7 @@ function createWindow() {
     if (url.startsWith("freebuddy-browser://")) {
       try {
         const { root, rel } = parseBrowserUrl(url);
-        const filePath = path.resolve(root, rel);
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          safeSendToWebContents(mainWindow.webContents, "window:bridge", {
-            action: "navigate",
-            params: { to: filePath }
-          });
-        }
+        openBrowserFile(path.resolve(root, rel));
       } catch {
         // ignore invalid browser url
       }

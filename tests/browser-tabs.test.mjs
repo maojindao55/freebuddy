@@ -72,6 +72,68 @@ test("tab selection, per-tab history and latest redirected URLs survive a render
   assert.equal(restored.getState().byConv.a, undefined);
 });
 
+test("file clicks reuse a blank tab, keep distinct files open and select an existing file", async t => {
+  setup(t);
+  const { useBrowserStore: store, browserTab } = await load();
+  const state = store.getState();
+  const session = () => store.getState().byConv.a;
+  await state.ensureFor("a", "/project");
+  const first = session().activeTabId;
+  state.openFile("a", "/project/src/Comm.php");
+  assert.equal(session().activeTabId, first);
+  assert.equal(session().tabs.length, 1);
+
+  state.openFile("a", "/project/tests/Comm.php");
+  const second = session().activeTabId;
+  assert.notEqual(second, first);
+  const tabs = session().tabs;
+  assert.deepEqual(tabs.map(tab => tab.history), [["/project/src/Comm.php"], ["/project/tests/Comm.php"]]);
+
+  state.openFile("a", "./src/Comm.php:42:3");
+  assert.equal(session().activeTabId, first);
+  state.openFile("a", "file:///project/src/Comm.php#L42");
+  assert.equal(session().activeTabId, first);
+  assert.deepEqual(session().tabs, tabs, "switching files does not reload or change history");
+
+  const blank = state.newTab("a");
+  state.openFile("a", "/project/tests/Comm.php");
+  assert.equal(session().activeTabId, second, "an existing file takes priority over the blank tab");
+  state.selectTab("a", blank);
+  state.openFile("a", "/project/Order.php");
+  assert.equal(session().activeTabId, blank);
+  assert.equal(browserTab(session()).manualEntry, "/project/Order.php");
+  assert.equal(session().tabs.length, 3);
+});
+
+test("opening files preserves web tabs and respects ordinary navigation and restored paths", async t => {
+  const { closed } = setup(t);
+  const { useBrowserStore: store } = await load();
+  const state = store.getState();
+  const session = () => store.getState().byConv.a;
+  await state.ensureFor("a", "D:\\repo");
+  state.navigate("a", "https://example.org/");
+  const web = session().activeTabId;
+  state.openFile("a", "D:\\repo\\Comm.php");
+  const file = session().activeTabId;
+  assert.notEqual(file, web);
+  assert.deepEqual(closed, []);
+  state.navigate("a", "other.php");
+  assert.equal(session().activeTabId, file);
+  assert.equal(session().tabs.length, 2);
+  state.goBack("a");
+  state.selectTab("a", web);
+
+  const { useBrowserStore: restored } = await load();
+  await restored.getState().ensureFor("a", "D:/repo");
+  restored.getState().openFile("a", "freebuddy-file://open?path=%2Fd%3A%2Frepo%2FComm.php");
+  assert.equal(restored.getState().byConv.a.activeTabId, file);
+  restored.getState().goForward("a");
+  restored.getState().openFile("a", "D:/repo/other.php");
+  const snapshot = restored.getState().byConv.a;
+  assert.equal(snapshot.activeTabId, file);
+  assert.deepEqual(snapshot.tabs.map(tab => tab.manualEntry), ["https://example.org/", "other.php"]);
+});
+
 test("late events cannot navigate another tab, revive a closed tab or overwrite a replacement", async t => {
   const { saved } = setup(t);
   const { useBrowserStore: store, browserTab } = await load();

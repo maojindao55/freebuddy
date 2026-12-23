@@ -605,6 +605,19 @@ describe("three-end M5 acceptance: mini program ⇄ Go Relay ⇄ hidden-window E
         );
         assert.equal(session.connection.canWrite(), true);
 
+        // Exercise the same adapter list, write allowlist and desktop persistence as the workbench.
+        const butler = session.connection.butler;
+        await butler.refreshOverview({ force: true });
+        const before = butler.getState().runtime;
+        assert.ok(before, "the desktop advertises the ButlerBuddy runtime picker");
+        const target = before.options.find((option) => option.key !== before.key);
+        assert.ok(target);
+        const changed = await butler.setSettings({ runtimeKey: target.key });
+        assert.equal(changed.ok, true, changed.message);
+        await butler.refreshOverview({ force: true });
+        assert.equal(butler.getState().runtime?.key, target.key);
+        assert.equal(butler.getState().agentId, "cli-butlerbuddy");
+
         // Create from the mini-program UI, then confirm that replaying the same key returns the original result.
         let listView: ConversationsPageData | undefined;
         conversationList = createConversationsController({

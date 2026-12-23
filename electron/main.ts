@@ -2647,7 +2647,7 @@ async function bootstrap(): Promise<void> {
   bindButlerInboxChangedNotifier((event) => {
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
-        safeSendToWebContents(win.webContents, "butlerBuddy:inboxChanged", undefined);
+        safeSendToWebContents(win.webContents, "butlerBuddy:inboxChanged", event.scope ?? "inbox");
       }
     }
     try {

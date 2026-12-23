@@ -18,6 +18,7 @@ import {
   type ButlerWorkbenchView
 } from "../../services/butlerView";
 import { buildConnectionBanner, chatRoute, type ConnectionBanner } from "../../services/pageViews";
+import { subscribeConnectionStatus, subscribeRunSummaries } from "../../services/pageSubscriptions";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
 export interface ButlerMemoryDraft {
@@ -91,6 +92,7 @@ export interface ButlerController {
   toggleMemoryPinned(id: unknown): Promise<void>;
   toggleMemoryEnabled(id: unknown): Promise<void>;
   deleteMemory(id: unknown): Promise<void>;
+  selectRuntime(index: unknown): Promise<void>;
   setProactiveReplyMode(mode: unknown): Promise<void>;
   setQuietHoursEnabled(enabled: unknown): Promise<void>;
   setQuietHoursStart(hhmm: unknown): Promise<void>;
@@ -209,10 +211,10 @@ export function createButlerController(options: ButlerControllerOptions): Butler
       started = true;
       lastStatus = connection.stores.connection.getState().status;
       unsubscribeButler = butler.subscribe(render);
-      unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
+      unsubscribeConnection = subscribeConnectionStatus(connection.stores.connection, handleConnectionChange);
       unsubscribeHost = connection.stores.host.subscribe(render);
       unsubscribeConversations = connection.stores.conversations.subscribe(render);
-      unsubscribeRuns = connection.stores.runs.subscribe(render);
+      unsubscribeRuns = subscribeRunSummaries(connection.stores.runs, render);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
       render();
       if (connection.stores.connection.getState().status === "online") {
@@ -272,7 +274,7 @@ export function createButlerController(options: ButlerControllerOptions): Butler
     async openSession() {
       if (!started || !connection.canWrite()) return;
       const view = build();
-      if (!view.canNewChat) return;
+      if (!view.canNewChat || view.runtimePicker.saving) return;
       const outcome = await butler.ensureSession({ createNew: true });
       if (!started) return;
       if (!outcome.ok) {
@@ -574,6 +576,21 @@ export function createButlerController(options: ButlerControllerOptions): Butler
       if (!started) return;
       runtime.showToast({
         title: outcome.message,
+        icon: outcome.ok ? "success" : "none"
+      });
+    },
+
+    async selectRuntime(value) {
+      if (!started || !build().runtimePicker.canEdit) return;
+      const index = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+      if (typeof index !== "number" || !Number.isInteger(index)) return;
+      const { hostId, runtime: current } = butler.getState();
+      const target = current?.options[index];
+      if (!hostId || hostId !== connection.getHostId() || !target || target.key === current?.key) return;
+      const outcome = await butler.setSettings({ runtimeKey: target.key });
+      if (!started || connection.getHostId() !== hostId) return;
+      runtime.showToast({
+        title: outcome.ok ? "管家 Agent 已切换" : outcome.message,
         icon: outcome.ok ? "success" : "none"
       });
     },

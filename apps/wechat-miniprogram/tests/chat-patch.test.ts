@@ -9,6 +9,7 @@ import {
   type ChatScrollRequest
 } from "../miniprogram/pages/chat/chatPatch";
 import {
+  createChatController,
   EMPTY_CHAT_BUTLER_COMPANION,
   EMPTY_CHAT_SCHEDULED_SEND,
   EMPTY_DIGEST_RAIL,
@@ -24,6 +25,8 @@ import { createMessageStore } from "../miniprogram/stores/messageStore";
 import { createRunStore } from "../miniprogram/stores/runStore";
 import { parseMarkdown } from "../miniprogram/utils/markdown";
 import { messageSummary } from "./helpers/fakeTransport";
+import { createRecordingPageRuntime } from "./helpers/fakePageRuntime";
+import { createPageHarness } from "./helpers/pageHarness";
 
 function makePageData(overrides: Partial<ChatPageData> = {}): ChatPageData {
   const connection = createConnectionStore();
@@ -31,6 +34,7 @@ function makePageData(overrides: Partial<ChatPageData> = {}): ChatPageData {
   const view = buildChatView("c1", "Chat", messages.thread("c1"), connection.getState());
   return {
     ...view,
+    showComposer: view.canSend,
     modelPicker: EMPTY_MODEL_PICKER,
     canPickModel: false,
     attachmentPickerOpen: false,
@@ -68,6 +72,84 @@ function makeMessage(
 }
 
 describe("chat incremental diffing and stream throttling", () => {
+  test("a warm resume keeps the draft and transcript mounted, then appends missed messages", async (t) => {
+    const h = createPageHarness({ canWrite: () => true });
+    await h.boot();
+    const items = [messageSummary({ messageId: "m1" })];
+    h.responders["message.list"] = () => ({ items, nextCursor: null });
+    const patches: Record<string, unknown>[] = [];
+    const runtime = createRecordingPageRuntime();
+    const flusher = createChatDataFlusher({
+      applyPatch(patch, done) { patches.push(patch); done?.(); },
+      onScrollRequested: runtime.scrollToBottom
+    });
+    const controller = createChatController({
+      connection: h.connection,
+      conversationId: "c1",
+      runtime: { ...runtime, scrollToBottom: (options) => flusher.requestScroll({
+        force: !!options?.force, immediate: !!options?.immediate
+      }) },
+      setData: flusher.push
+    });
+    t.after(() => { controller.stop(); flusher.dispose(); h.connection.dispose(); });
+    controller.start();
+    await h.pump();
+    controller.onDraftInput({ detail: { value: "unfinished draft" } });
+    await h.settle();
+    const initialScrolls = runtime.scrollToBottomCount();
+    assert.ok(initialScrolls > 0);
+    assert.equal(patches[0].showComposer, true);
+
+    function background() {
+      controller.stop();
+      flusher.pause();
+      h.connection.notifyBackground();
+      patches.length = 0;
+    }
+    background();
+    h.connection.notifyForeground();
+    controller.start();
+    await h.pump();
+    assert.equal(runtime.scrollToBottomCount(), initialScrolls);
+    assert.ok(patches.every(p => !("draft" in p || "messages" in p || "showComposer" in p)));
+
+    background();
+    h.dropSocket();
+    items.push(messageSummary({ messageId: "m2", role: "assistant", content: "reply" }));
+    h.connection.notifyForeground();
+    controller.start();
+    await h.settle();
+    assert.ok(patches.some(p => p.canSend === false && p.canSubmit === false));
+    h.open();
+    await h.pump();
+    assert.ok(patches.some(p => p.canSend === true));
+    assert.ok(patches.every(p => !("draft" in p || "messages" in p || "showComposer" in p)));
+    assert.ok(patches.some(p => "messages[1]" in p));
+    assert.equal(runtime.scrollToBottomCount(), initialScrolls + 1);
+  });
+
+  test("late setData callbacks from before onHide cannot move the resumed page", () => {
+    const commits: Array<() => void> = [];
+    const scrolls: ChatScrollRequest[] = [];
+    let measured = 0;
+    const flusher = createChatDataFlusher({
+      applyPatch: (_, done) => { if (done) commits.push(done); },
+      onPatchCommitted: () => { measured++; },
+      onScrollRequested: request => scrolls.push(request)
+    });
+    flusher.push(makePageData());
+    flusher.requestScroll({ immediate: true, force: true });
+    flusher.pause();
+    flusher.push(makePageData({ draft: "new" }));
+    flusher.requestScroll({ immediate: false, force: false });
+    commits[0]();
+    assert.equal(measured, 0);
+    assert.deepEqual(scrolls, []);
+    commits[1]();
+    assert.equal(measured, 1);
+    assert.deepEqual(scrolls, [{ immediate: false, force: false }]);
+  });
+
   test("parseMarkdown caches repeated parses and returns the same blocks reference", () => {
     const sample = "# 标题\n\n第一段包含 **加粗** 与 `code`。";
     const first = parseMarkdown(sample);

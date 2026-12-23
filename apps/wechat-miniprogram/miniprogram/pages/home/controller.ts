@@ -325,7 +325,7 @@ export function createHomeController(options: HomeControllerOptions): HomeContro
       ...view,
       computers: hostView.computers,
       currentComputerName: hostView.currentComputerName,
-      computersLoading: hostView.computersLoading,
+      computersLoading: hostView.computersLoading && !hostControl.hasLoadedComputers(),
       computersError: hostView.computersError,
       activeRunCount: status?.activeRunCount ?? 0,
       pendingDecisionCount: status?.pendingDecisionCount ?? 0,

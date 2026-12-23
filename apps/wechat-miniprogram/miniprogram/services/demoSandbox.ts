@@ -696,6 +696,8 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
     }
   ];
 
+  const demoRuntimeOptions = agents.map(({ agentId, name }) => ({ key: agentId, label: name }));
+  let demoRuntimeKey = demoRuntimeOptions[0].key;
   let demoButlerSettings: RemoteButlerProactiveSettings = {
     replyMode: "all",
     quietHoursEnabled: true,
@@ -1621,6 +1623,7 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
           defaultConversationId: conversations.find((c) => conversationAgentMap[c.conversationId]?.agentId === "cli-butlerbuddy")?.conversationId ?? "conv-butler",
           agentId: "cli-butlerbuddy",
           agentName: "ButlerBuddy",
+          runtime: { key: demoRuntimeKey, options: demoRuntimeOptions },
           inboxSummary: computeDemoButlerInboxSummary(),
           inboxItems: [...demoButlerInbox],
           dispatches: [...demoButlerDispatches],
@@ -1945,11 +1948,19 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
 
       case "butler.settings.set": {
         const p = (params ?? {}) as {
+          runtimeKey?: RemoteId;
           replyMode?: RemoteButlerProactiveReplyMode;
           quietHoursEnabled?: boolean;
           quietHoursStart?: string;
           quietHoursEnd?: string;
         };
+        if (p.runtimeKey !== undefined) {
+          if (!demoRuntimeOptions.some(({ key }) => key === p.runtimeKey)) {
+            emitRpcError(reqId, "invalid_request", "演示 Agent 不可用");
+            return;
+          }
+          demoRuntimeKey = p.runtimeKey;
+        }
         demoButlerSettings = {
           replyMode: p.replyMode ?? demoButlerSettings.replyMode,
           quietHoursEnabled: p.quietHoursEnabled ?? demoButlerSettings.quietHoursEnabled,
@@ -1957,6 +1968,7 @@ export function createDemoSandboxHost(options: DemoSandboxOptions = {}): DemoSan
           quietHoursEnd: p.quietHoursEnd ?? demoButlerSettings.quietHoursEnd
         };
         const result: RemoteMethodResultMap["butler.settings.set"] = {
+          ...(p.runtimeKey !== undefined ? { runtimeKey: demoRuntimeKey } : {}),
           settings: { ...demoButlerSettings }
         };
         if (idemKey !== null) idempotencyResults.set(idemKey, result);

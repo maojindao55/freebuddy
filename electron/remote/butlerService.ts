@@ -31,6 +31,7 @@ import {
   listButlerInboxItems,
   listButlerMemories,
   markButlerInboxRead,
+  notifyButlerInboxRefresh,
   resolveButlerInboxItem,
   setButlerProactiveSettings,
   upsertButlerMemory,
@@ -50,7 +51,8 @@ import {
   requireOwnedConversation,
   type Conversation
 } from "../cli/conversations.js";
-import { listCliMembers } from "../cli/members.js";
+import { getDb } from "../cli/db.js";
+import { butlerRuntimeOptions, listCliMembers, setButlerRuntimeOverride } from "../cli/members.js";
 import { getSetting, setSetting } from "../cli/settings.js";
 import type {
   ButlerDispatchedTask,
@@ -361,6 +363,9 @@ export function readRemoteButlerOverview(
     ...(defaultConversationId ? { defaultConversationId } : {}),
     agentId: BUTLERBUDDY_AGENT_ID,
     agentName,
+    ...(member && butlerRuntimeOptions.some(({ key }) => key === member.cli.adapter)
+      ? { runtime: { key: member.cli.adapter, options: butlerRuntimeOptions } }
+      : {}),
     inboxSummary,
     inboxItems,
     dispatches,
@@ -856,14 +861,21 @@ export function deleteRemoteButlerMemory(
   };
 }
 
-export function setRemoteButlerProactiveSettings(
+export function setRemoteButlerSettings(
   params: RemoteMethodParamsMap["butler.settings.set"]
 ): ButlerRemoteActionResult<RemoteMethodResultMap["butler.settings.set"]> {
   try {
-    const settings = setButlerProactiveSettings(params);
+    const { runtimeKey, ...proactive } = params;
+    const updatesProactive = Object.keys(proactive).length > 0;
+    // The outer guard persists error receipts too. Roll back both settings on a rejected patch.
+    const settings = getDb().transaction(() => {
+      if (runtimeKey !== undefined) setButlerRuntimeOverride(runtimeKey);
+      return updatesProactive ? setButlerProactiveSettings(proactive) : getButlerProactiveSettings();
+    })();
+    if (runtimeKey !== undefined && !updatesProactive) notifyButlerInboxRefresh("settings");
     return {
       ok: true,
-      value: { settings }
+      value: { settings, ...(runtimeKey !== undefined ? { runtimeKey } : {}) }
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

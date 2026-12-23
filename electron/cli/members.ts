@@ -6,10 +6,10 @@ import {
   mergeRequiredSkillIds
 } from "./agentProfiles.js";
 import { listButlerLearnedSkillIds } from "./butlerStore.js";
-import { getSetting } from "./settings.js";
+import { getSetting, setSetting } from "./settings.js";
 import { listRuntimes } from "./check.js";
 
-const MEMBER_RUNTIME_OVERRIDES_KEY = "member.runtimeOverrides";
+export const MEMBER_RUNTIME_OVERRIDES_KEY = "member.runtimeOverrides";
 
 function loadMemberOverrideMap(key: string): Record<string, string> {
   const raw = getSetting(key);
@@ -32,6 +32,21 @@ function loadMemberOverrideMap(key: string): Record<string, string> {
 }
 
 export { builtinCliMembers, type CLIMember };
+
+// Keep the remote picker aligned with the desktop's OfficialPersonaPanel. Only
+// built-in ACP identifiers and labels cross the wire, never local launch options.
+export const butlerRuntimeOptions = cliAdapterDefinitions
+  .filter((definition) => definition.protocol === "acp")
+  .map(({ id, label }) => ({ key: id, label }));
+
+export function setButlerRuntimeOverride(runtimeKey: string): void {
+  if (!butlerRuntimeOptions.some(({ key }) => key === runtimeKey)) {
+    throw new Error("Unknown ButlerBuddy adapter");
+  }
+  const overrides = loadMemberOverrideMap(MEMBER_RUNTIME_OVERRIDES_KEY);
+  overrides[BUTLERBUDDY_AGENT_ID] = runtimeKey;
+  setSetting(MEMBER_RUNTIME_OVERRIDES_KEY, JSON.stringify(overrides));
+}
 
 export function listCliMembers(): CLIMember[] {
   const overrides = listOverrides();

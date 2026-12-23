@@ -92,6 +92,7 @@ export interface BriefPageView {
   readonly canReload: boolean;
   readonly isGenerating: boolean;
   readonly isRegenerating: boolean;
+  readonly showGenerate: boolean;
   readonly canGenerate: boolean;
   readonly generateLabel: string;
   readonly canCopy: boolean;
@@ -228,7 +229,7 @@ export function buildHomeBriefCardView(
   }
   if (!latest) {
     if (state.listFailed) return EMPTY_HOME_BRIEF_CARD;
-    if (state.loadingList) {
+    if (state.loadingList && state.cachedAtMs === null) {
       return { ...EMPTY_HOME_BRIEF_CARD, visible: true, loading: true };
     }
     return {
@@ -339,7 +340,7 @@ export function buildBriefPageView(
     viewMode = "offline";
   } else if (detailError && !hasBriefContent) {
     viewMode = "error";
-  } else if (isLoading && (!detail || detail.status === "idle")) {
+  } else if (isLoading && !detail && (state.emptyDate !== context.activeDate || summary)) {
     viewMode = "loading";
   } else if (detail) {
     if (detail.status === "error") viewMode = "error";
@@ -360,8 +361,9 @@ export function buildBriefPageView(
   const readFailed = Boolean(detailError) ||
     (viewMode === "error" && !detail && summary?.status === "ready");
   const canReload = context.hasHost && context.isOnline && !state.unsupported && readFailed;
-  const canGenerate = context.hasHost && context.isOnline && context.canWrite &&
-    !state.unsupported && !readFailed && !isLoading && context.activeDate <= context.todayDate;
+  const showGenerate = context.hasHost && context.isOnline && context.canWrite &&
+    !state.unsupported && !readFailed && viewMode !== "loading" && context.activeDate <= context.todayDate;
+  const canGenerate = showGenerate && !isLoading;
   const generateLabel = isGenerating
     ? "正在生成…"
     : viewMode === "idle" ? "生成简报" : "重新生成";
@@ -414,6 +416,7 @@ export function buildBriefPageView(
     canReload,
     isGenerating,
     isRegenerating,
+    showGenerate,
     canGenerate,
     generateLabel,
     canCopy,

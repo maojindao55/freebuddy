@@ -457,11 +457,18 @@ export interface RemoteButlerWorktreeInspectResult {
   mainRepoClean: boolean;
 }
 
+/** The ButlerBuddy persona stays the same when its underlying ACP adapter changes. */
+export interface RemoteButlerRuntime {
+  key: RemoteId;
+  options: Array<{ key: RemoteId; label: string }>;
+}
+
 export interface RemoteButlerOverview {
   available: boolean;
   defaultConversationId?: RemoteId;
   agentId: RemoteId;
   agentName: string;
+  runtime?: RemoteButlerRuntime;
   inboxSummary: RemoteButlerInboxSummary;
   inboxItems: RemoteButlerInboxItem[];
   dispatches: RemoteButlerDispatchedTask[];
@@ -763,6 +770,7 @@ export interface RemoteMethodParamsMap {
   };
   "butler.memory.delete": { id: RemoteId };
   "butler.settings.set": {
+    runtimeKey?: RemoteId;
     replyMode?: RemoteButlerProactiveReplyMode;
     quietHoursEnabled?: boolean;
     quietHoursStart?: string;
@@ -893,7 +901,7 @@ export interface RemoteMethodResultMap {
   };
   "butler.memory.upsert": { item: RemoteButlerMemoryItem };
   "butler.memory.delete": { id: RemoteId; deleted: boolean };
-  "butler.settings.set": { settings: RemoteButlerProactiveSettings };
+  "butler.settings.set": { settings: RemoteButlerProactiveSettings; runtimeKey?: RemoteId };
   "scheduledSend.set": { item: RemoteScheduledSendItem; serverTime: RemoteTimestamp };
   "scheduledSend.cancel": { conversationId: RemoteId; cancelled: boolean; taskId?: RemoteId };
   "scheduledSend.sendNow": { item: RemoteScheduledSendItem | null; triggered: boolean };

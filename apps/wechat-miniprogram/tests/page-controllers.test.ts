@@ -791,6 +791,33 @@ describe("home page controller", () => {
     controller.stop();
   });
 
+  test("the install guide waits for the first computer list and stays visible during a warm refresh", async () => {
+    let hosts: OwnedHostsResponse["hosts"] = [];
+    const { controller, authApi, auth, renders, h } = homeControllerFor(createPageHarness(), {
+      listComputers: async () => ({ ok: true, value: { hosts } })
+    });
+    authApi.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("empty-home") });
+    await auth.loginWithWeChat();
+    controller.start();
+    assert.equal(renders.last().computersLoading, true);
+    assert.ok(renders.all.every((data) => !pickHomeRenderData(data).showInstallGuide));
+    await settle();
+    assert.equal(pickHomeRenderData(renders.last()).showInstallGuide, true);
+    controller.stop();
+
+    const before = renders.count();
+    controller.start();
+    await settle();
+    assert.ok(renders.all.slice(before).every((data) => pickHomeRenderData(data).showInstallGuide));
+    controller.stop();
+    hosts = [{ hostId: PAGE_HOST, displayName: "Office Mac", online: true }];
+    controller.start();
+    await settle();
+    assert.equal(pickHomeRenderData(renders.last()).showInstallGuide, false);
+    controller.stop();
+    h.connection.dispose();
+  });
+
   /** Cold start where both the snapshot and `host.status` encounter the desktop still coming up. */
   async function coldStartRace() {
     const h = createPageHarness();

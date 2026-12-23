@@ -95,7 +95,8 @@ app.whenReady().then(async () => {
         pendingDecisions: () => coordinator.pendingDecisions()
       },
       status: () => ({
-        hostId: config.hostId, online: remoteOnline.value, appVersion: "m5-test",
+        // Advertise the Butler RPCs implemented by this fixture through Relay's version gate.
+        hostId: config.hostId, online: remoteOnline.value, appVersion: "0.11.15+m5-test",
         protocolVersion: 1, remoteEnabled: true,
         activeRunCount: Math.max(activeRunId ? 1 : 0, coordinator.activeRuns().length),
         pendingDecisionCount: coordinator.pendingDecisions().length,

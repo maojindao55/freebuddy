@@ -143,6 +143,14 @@ const DEFAULT_SETTINGS: RemoteButlerProactiveSettings = {
   quietHoursEnd: "08:00"
 };
 
+const BUTLER_RUNTIME = {
+  key: "codex-acp",
+  options: [
+    { key: "codex-acp", label: "Codex" },
+    { key: "opencode-acp", label: "OpenCode" }
+  ]
+};
+
 function makeOverview(overrides: Partial<RemoteButlerOverview> = {}): RemoteButlerOverview {
   return {
     available: true,
@@ -196,6 +204,10 @@ describe("ButlerBuddy routes and entity whitelists", () => {
   test("entity pickers strip unknown fields and control chars cleanly", () => {
     const pickedOverview = pickButlerOverview({
       ...makeOverview(),
+      runtime: {
+        key: "codex-acp",
+        options: BUTLER_RUNTIME.options.map((option) => ({ ...option, env: "private", binary: "/local" }))
+      },
       extraSecret: "leak",
       worktreeRoot: "/Users/secret/path",
       dispatches: [
@@ -207,6 +219,14 @@ describe("ButlerBuddy routes and entity whitelists", () => {
       ]
     });
     assert.ok(pickedOverview);
+    assert.deepEqual(pickedOverview.runtime, BUTLER_RUNTIME);
+    for (const runtime of [undefined, { ...BUTLER_RUNTIME, key: "missing" },
+      { key: "codex-acp", options: [...BUTLER_RUNTIME.options, BUTLER_RUNTIME.options[0]] },
+      { key: "bad key", options: [{ key: "bad key", label: "invalid" }] }]) {
+      const overview = pickButlerOverview({ ...makeOverview(), runtime });
+      assert.ok(overview);
+      assert.equal(overview.runtime, undefined);
+    }
     assert.equal("extraSecret" in pickedOverview, false);
     assert.equal("worktreeRoot" in pickedOverview, false);
     assert.equal("cwd" in pickedOverview.dispatches[0]!, false);
@@ -233,6 +253,7 @@ describe("ButlerFlow cache, real-time events, and upgrade recovery", () => {
       cachedAtMs: 1_000,
       available: true,
       defaultConversationId: "conv_a",
+      runtime: BUTLER_RUNTIME,
       agentId: BUTLER_AGENT_ID,
       agentName: "ButlerBuddy",
       inboxSummary: { pendingCount: 1, unreadCount: 1 },
@@ -244,6 +265,8 @@ describe("ButlerFlow cache, real-time events, and upgrade recovery", () => {
     });
     assert.ok(storage.data.has(BUTLER_CACHE_STORAGE_KEY));
     assert.equal(cache.readHost("host_a")?.defaultConversationId, "conv_a");
+    assert.deepEqual(cache.readHost("host_a")?.runtime, BUTLER_RUNTIME);
+    assert.equal(cache.readHost("host_b"), null);
 
     allowPersist = false;
     assert.equal(cache.readHost("host_a"), null);
@@ -398,6 +421,88 @@ describe("ButlerFlow cache, real-time events, and upgrade recovery", () => {
 });
 
 describe("Home, Butler Workbench, and Chat Companion controllers", () => {
+  test("workbench switches only a listed runtime and updates the selection after acknowledgement", async (t) => {
+    let writable = true;
+    const h = createPageHarness({
+      canWrite: () => writable,
+      entropy: { randomBytes: async () => new Uint8Array(16).fill(3) }
+    });
+    await h.boot();
+    const runtime = createRecordingPageRuntime();
+    let view!: ButlerPageData;
+    const controller = createButlerController({
+      connection: h.connection, runtime, setData: (data) => { view = data; }
+    });
+    t.after(() => { controller.stop(); h.connection.dispose(); });
+    controller.start();
+    const respond = (method: string, result: unknown) => {
+      h.hub.deliver(rpcResponseFrame(PAGE_HOST, h.requests(method).at(-1)!.id as string, result));
+    };
+    const save = "butler.settings.set";
+    respond("butler.overview", makeOverview({ runtime: BUTLER_RUNTIME }));
+    await settle();
+    assert.deepEqual(view.runtimePicker.labels, ["Codex", "OpenCode"]);
+    assert.equal(view.runtimePicker.index, 0);
+    for (const bad of [0, -1, 2, 1.2, "", "bad", null]) await controller.selectRuntime(bad);
+    writable = false;
+    await controller.selectRuntime(1);
+    assert.equal(h.requests(save).length, 0);
+    writable = true;
+    const pending = controller.selectRuntime("1");
+    await settle();
+    assert.equal(view.runtimePicker.canEdit, false);
+    assert.equal(view.runtimePicker.saving, true);
+    assert.equal(view.settings.saving, false);
+    await controller.openSession();
+    assert.equal(h.requests("butler.session.ensure").length, 0);
+    assert.equal(view.runtimePicker.index, 0);
+    await controller.selectRuntime(1);
+    assert.equal(h.requests(save).length, 1);
+    assert.deepEqual(paramsOf(h.requests(save)[0]), { runtimeKey: "opencode-acp" });
+    respond(save, { settings: DEFAULT_SETTINGS, runtimeKey: "opencode-acp" });
+    await pending;
+    assert.equal(view.runtimePicker.index, 1);
+    assert.equal(view.runtimePicker.canEdit, true);
+    assert.equal(view.agentName, "ButlerBuddy");
+    assert.equal(view.defaultConversationId, "conv_butler");
+    assert.equal(h.requests("butler.session.ensure").length, 0);
+    assert.equal(runtime.navigations.length, 0);
+
+    const failed = controller.selectRuntime(0);
+    await settle();
+    h.hub.deliver(rpcFailureFrame(PAGE_HOST, h.requests(save).at(-1)!.id as string, "invalid_request"));
+    await failed;
+    assert.equal(view.runtimePicker.index, 1);
+    assert.equal(view.runtimePicker.canEdit, true);
+
+    const missingAck = controller.selectRuntime(0);
+    await settle();
+    respond(save, { settings: DEFAULT_SETTINGS });
+    await missingAck;
+    assert.equal(view.runtimePicker.index, 1);
+    assert.equal(view.runtimePicker.canEdit, false);
+    respond("butler.overview", makeOverview());
+    await settle();
+    assert.equal(view.runtimePicker.needsUpgrade, true);
+    assert.equal(view.runtimePicker.index, -1);
+    assert.equal(view.settings.canEdit, true);
+    await controller.selectRuntime(1);
+    assert.equal(h.requests(save).length, 3);
+
+    const refreshing = h.connection.butler.refreshOverview({ force: true });
+    respond("butler.overview", makeOverview({ runtime: BUTLER_RUNTIME }));
+    await refreshing;
+    const switching = controller.selectRuntime(1);
+    await settle();
+    assert.equal(h.requests(save).length, 4);
+    const toastsBefore = runtime.toasts.length;
+    h.connection.setHostId(PAGE_HOST_2);
+    await switching;
+    assert.equal(h.connection.butler.getState().runtime, undefined);
+    assert.equal(view.runtimePicker.index, -1);
+    assert.equal(runtime.toasts.length, toastsBefore);
+  });
+
   test("HomeController renders Butler card, opens workbench, and ensures Butler session", async () => {
     const h = createPageHarness({
       canWrite: () => true,
@@ -492,6 +597,19 @@ describe("Home, Butler Workbench, and Chat Companion controllers", () => {
     );
     await inspectPromise;
     assert.equal(renders.at(-1)!.worktreeInspector.open, true);
+    assert.equal(renders.at(-1)!.worktreeInspector.canApply, true);
+
+    const recheck = butler.reloadWorktreeInspector();
+    await settle();
+    const preview = renders.at(-1)!.worktreeInspector;
+    assert.equal(preview.loading, false);
+    assert.equal(preview.diffPreview, makeWorktreeInspect().diffPreview);
+    assert.equal(preview.canApply, false);
+    assert.equal(preview.canCleanup, false);
+    h.hub.deliver(
+      rpcResponseFrame(PAGE_HOST, h.requests("butler.worktree.inspect").at(-1)!.id as string, makeWorktreeInspect())
+    );
+    await recheck;
     assert.equal(renders.at(-1)!.worktreeInspector.canApply, true);
 
     const applyPromise = butler.applyWorktree("disp_1");

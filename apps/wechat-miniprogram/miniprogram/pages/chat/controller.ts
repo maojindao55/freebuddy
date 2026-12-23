@@ -64,6 +64,8 @@ export const EMPTY_MODEL_PICKER: ChatModelPicker = {
 };
 
 export interface ChatPageData extends ChatView {
+  /** Keep the existing input mounted but disabled while reconnecting to the same host. */
+  readonly showComposer: boolean;
   readonly modelPicker: ChatModelPicker;
   readonly canPickModel: boolean;
   readonly attachmentPickerOpen: boolean;
@@ -182,6 +184,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let lastDecisionRefs: readonly unknown[] = [];
   let lastStopStateRef: unknown = undefined;
   let lastDecisionActionRefs: readonly unknown[] = [];
+  let composerHostId: string | null = null;
+  // The page survives onHide. Keep its scroll baseline until the controller is
+  // discarded so an unchanged thread doesn't force a second initial scroll.
   let wasLoaded = false;
   let lastMessageCount = 0;
   let lastLiveRunId: string | null = null;
@@ -435,6 +440,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
           : undefined
       }
     );
+    const status = view.banner.status;
+    const reconnecting = status === "connecting" || status === "authenticating" || status === "backoff";
     const picker = connection.getHostId() === modelHostId ? modelPicker : EMPTY_MODEL_PICKER;
     const agentId = thread.conversationAgent?.agentId ??
       connection.stores.conversations.getState().conversationAgents?.[conversationId]?.agentId;
@@ -500,6 +507,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       : EMPTY_CHAT_SCHEDULED_SEND;
     return {
       ...view,
+      showComposer: view.canSend || (reconnecting && hostId !== null && hostId === composerHostId),
       modelPicker: picker,
       canSubmit: view.canSubmit && !picker.saving && !(scheduledState?.busyByConversation[conversationId] === true),
       canPickModel: view.canSend && !view.activeRun?.isRunning &&
@@ -578,6 +586,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       return;
     }
     const view = build();
+    composerHostId = view.showComposer ? connection.getHostId() : null;
     const threadLoaded = connection.stores.messages.thread(conversationId).loaded;
     const liveRun = view.activeRun?.isRunning ? view.activeRun : null;
     const liveReply = liveRun ? view.messages.find(message => message.id === liveRun.replyMessageId)?.text ?? "" : "";
@@ -952,11 +961,6 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       lastDecisionRefs = [];
       lastStopStateRef = undefined;
       lastDecisionActionRefs = [];
-      wasLoaded = false;
-      lastMessageCount = 0;
-      lastLiveRunId = null;
-      lastLiveReply = "";
-      lastDecisionCount = 0;
       olderLoadsInFlight = 0;
       pendingRefresh = false;
       digestSheetOpen = false;

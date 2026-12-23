@@ -8,6 +8,7 @@ import {
   type InputEventLike
 } from "../../platform/pageRuntime";
 import { getAppSession } from "../../services/appSession";
+import { setChangedPageData } from "../../services/pagePatch";
 import { EMPTY_BUTLER_WORKBENCH } from "../../services/butlerView";
 import { readButlerDispatchId, readButlerTab } from "../../services/pageViews";
 import { attachPageTheme, type ThemePageData } from "../../services/theme";
@@ -49,13 +50,13 @@ Page({
       runtime: getPageRuntime(),
       initialTab: readButlerTab(query),
       initialDispatchId: readButlerDispatchId(query),
-      setData: (data) => this.setData(data)
+      setData: (data) => setChangedPageData(this, data)
     });
   },
 
   onShow() {
     this.unsubscribeTheme?.();
-    this.unsubscribeTheme = attachPageTheme((patch) => this.setData(patch));
+    this.unsubscribeTheme = attachPageTheme((patch) => setChangedPageData(this, patch));
     this.controller?.start();
   },
 
@@ -187,6 +188,10 @@ Page({
 
   onDeleteMemory(event: DatasetEventLike) {
     void this.controller?.deleteMemory(event?.currentTarget?.dataset?.id);
+  },
+
+  onSelectRuntime(event: InputEventLike) {
+    void this.controller?.selectRuntime(event?.detail?.value);
   },
 
   onSelectReplyMode(event: DatasetEventLike) {

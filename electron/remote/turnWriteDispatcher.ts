@@ -25,7 +25,7 @@ import {
   ensureRemoteButlerSession,
   projectRemoteButlerUpdatedEvent,
   resolveRemoteButlerInbox,
-  setRemoteButlerProactiveSettings,
+  setRemoteButlerSettings,
   upsertRemoteButlerMemory
 } from "./butlerService.js";
 import {
@@ -281,7 +281,7 @@ export function createTurnWriteDispatcher(input: {
             if (outcome.ok && outcome.value.deleted) updatedScope = "memory";
             return outcome;
           }
-          const outcome = setRemoteButlerProactiveSettings(validated.payload.params as RemoteMethodParamsMap["butler.settings.set"]);
+          const outcome = setRemoteButlerSettings(validated.payload.params as RemoteMethodParamsMap["butler.settings.set"]);
           if (outcome.ok) updatedScope = "settings";
           return outcome;
         }, true);

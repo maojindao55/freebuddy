@@ -39,9 +39,26 @@
         <button
           class="btn btn--primary btn--sm"
           wx:if="{{canNewChat}}"
-          disabled="{{sessionBusy}}"
+          disabled="{{sessionBusy || runtimePicker.saving}}"
           bindtap="onOpenSession"
         >{{sessionBusy ? '创建中…' : '新对话'}}</button>
+      </view>
+      <picker
+        wx:if="{{runtimePicker.index >= 0}}"
+        mode="selector"
+        range="{{runtimePicker.labels}}"
+        value="{{runtimePicker.index}}"
+        disabled="{{!runtimePicker.canEdit}}"
+        bindchange="onSelectRuntime"
+      >
+        <view class="butler-runtime" role="button" aria-label="管家 Agent，当前为 {{runtimePicker.labels[runtimePicker.index]}}">
+          <text class="butler-runtime__label">管家 Agent</text>
+          <text class="butler-runtime__value">{{runtimePicker.saving ? '切换中…' : runtimePicker.labels[runtimePicker.index]}}</text>
+          <view class="icon-chevron icon-chevron--down" wx:if="{{runtimePicker.canEdit}}" />
+        </view>
+      </picker>
+      <view class="butler-runtime" wx:elif="{{runtimePicker.needsUpgrade}}">
+        <text class="butler-hero__sub">升级电脑端后可切换管家 Agent</text>
       </view>
       <view class="callout callout--warn butler-hero__banner" wx:if="{{offlineHint}}">
         <text>{{offlineHint}}</text>
@@ -104,7 +121,7 @@
           <button
             class="btn btn--primary btn--sm butler-retry-btn"
             wx:if="{{canNewChat}}"
-            disabled="{{sessionBusy}}"
+            disabled="{{sessionBusy || runtimePicker.saving}}"
             bindtap="onOpenSession"
           >{{sessionBusy ? '创建中…' : '发起新对话'}}</button>
         </view>
@@ -583,6 +600,7 @@
           <text class="butler-settings__label">内容</text>
           <textarea
             class="butler-textarea"
+            fixed="{{true}}"
             value="{{memoryDraft.content}}"
             maxlength="2000"
             placeholder="描述需要 ButlerBuddy 长期记住的规则、项目路径习惯或输出偏好…"

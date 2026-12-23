@@ -20,8 +20,8 @@ import type {
   RemoteButlerMemoryCategory,
   RemoteButlerMemoryItem,
   RemoteButlerOverview,
-  RemoteButlerProactiveReplyMode,
   RemoteButlerProactiveSettings,
+  RemoteButlerRuntime,
   RemoteButlerUpdatedEvent,
   RemoteButlerWorktreeInspectResult,
   RemoteId,
@@ -34,7 +34,8 @@ import {
   pickButlerInboxItem,
   pickButlerInboxSummary,
   pickButlerMemoryItem,
-  pickButlerProactiveSettings
+  pickButlerProactiveSettings,
+  pickButlerRuntime
 } from "../stores/entityFields";
 import type { HostStore } from "../stores/hostStore";
 import { createDefaultScheduler, type Scheduler } from "../utils/scheduler";
@@ -61,6 +62,7 @@ const DEFAULT_PROACTIVE_SETTINGS: RemoteButlerProactiveSettings = {
 };
 
 export interface HostButlerCacheRecord {
+  readonly runtime?: RemoteButlerRuntime;
   readonly cachedAtMs: number;
   readonly available: boolean;
   readonly defaultConversationId?: RemoteId;
@@ -90,6 +92,7 @@ export interface ButlerActionState {
 }
 
 export interface ButlerState {
+  readonly runtime?: RemoteButlerRuntime;
   readonly hostId: RemoteId | null;
   readonly available: boolean;
   readonly agentId: RemoteId;
@@ -173,12 +176,7 @@ export interface ButlerFlow {
     readonly enabled?: boolean;
   }): Promise<ButlerMemorySaveOutcome>;
   deleteMemory(id: RemoteId): Promise<{ readonly ok: boolean; readonly message: string }>;
-  setSettings(request: {
-    readonly replyMode?: RemoteButlerProactiveReplyMode;
-    readonly quietHoursEnabled?: boolean;
-    readonly quietHoursStart?: string;
-    readonly quietHoursEnd?: string;
-  }): Promise<ButlerSettingsOutcome>;
+  setSettings(request: RemoteMethodParamsMap["butler.settings.set"]): Promise<ButlerSettingsOutcome>;
   onButlerUpdated(event: RemoteButlerUpdatedEvent): void;
   onHostChanged(hostId: RemoteId | null): void;
   clearHostCache(hostId: RemoteId): void;
@@ -307,6 +305,7 @@ function sanitizeHostCacheRecord(raw: unknown): HostButlerCacheRecord | null {
 
   return {
     cachedAtMs,
+    runtime: pickButlerRuntime(raw.runtime),
     available,
     ...(defaultConversationId ? { defaultConversationId } : {}),
     agentId,
@@ -411,6 +410,7 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
             available: cached.available,
             agentId: cached.agentId,
             agentName: cached.agentName,
+            runtime: cached.runtime,
             defaultConversationId: cached.defaultConversationId ?? null,
             inboxSummary: cached.inboxSummary,
             inboxItems: cached.inboxItems,
@@ -469,6 +469,7 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
       ...(state.defaultConversationId ? { defaultConversationId: state.defaultConversationId } : {}),
       agentId: state.agentId,
       agentName: state.agentName,
+      runtime: state.runtime,
       inboxSummary: state.inboxSummary,
       inboxItems: state.inboxItems.slice(0, MAX_CACHED_BUTLER_INBOX),
       dispatches: state.dispatches.slice(0, MAX_CACHED_BUTLER_DISPATCHES),
@@ -521,6 +522,7 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
         available: overview.available,
         agentId: overview.agentId,
         agentName: overview.agentName,
+        runtime: overview.runtime,
         defaultConversationId: overview.defaultConversationId ?? null,
         inboxSummary: overview.inboxSummary,
         inboxItems: overview.inboxItems,
@@ -1278,6 +1280,11 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
         return { ok: false, message: "尚未连接电脑" };
       }
       const actionKey = "settings:save";
+      const action = request.runtimeKey !== undefined ? "setRuntime" : "setSettings";
+      if (request.runtimeKey !== undefined &&
+          !scoped(hostId).runtime?.options.some(({ key }) => key === request.runtimeKey)) {
+        return { ok: false, message: "当前电脑不支持此管家 Agent" };
+      }
       if (actionLocked(hostId, actionKey)) {
         return { ok: false, message: "正在保存设置，请稍候" };
       }
@@ -1285,8 +1292,8 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
       setActionState(hostId, actionKey, {
         key: actionKey,
         phase: "in_flight",
-        action: "setSettings",
-        message: "正在保存主动汇报设置…"
+        action,
+        message: request.runtimeKey ? "正在切换管家 Agent…" : "正在保存主动汇报设置…"
       });
       const outcome = await options.writes.setButlerSettings(request);
       if (disposed || startEpoch !== epoch || options.getHostId() !== hostId) {
@@ -1297,7 +1304,7 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
           setActionState(hostId, actionKey, {
             key: actionKey,
             phase: "unknown",
-            action: "setSettings",
+            action,
             message: "结果未知，正在刷新设置",
             receipt: outcome.receipt ?? undefined
           });
@@ -1307,7 +1314,7 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
         setActionState(hostId, actionKey, {
           key: actionKey,
           phase: "error",
-          action: "setSettings",
+          action,
           message: outcome.error.message
         });
         return { ok: false, message: outcome.error.message };
@@ -1319,6 +1326,9 @@ export function createButlerFlow(options: ButlerFlowOptions): ButlerFlow {
         nextState = {
           ...prev,
           proactiveSettings: outcome.ack.settings,
+          runtime: outcome.ack.runtimeKey && prev.runtime
+            ? { ...prev.runtime, key: outcome.ack.runtimeKey }
+            : prev.runtime,
           cachedAtMs: nowMs()
         };
         return nextState;

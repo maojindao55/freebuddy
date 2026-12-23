@@ -215,6 +215,7 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 		"id": remoteIDParam(true),
 	},
 	"butler.settings.set": {
+		"runtimeKey":        remoteIDParam(false),
 		"replyMode":         enumStringParam(false, "all", "attention_only", "off"),
 		"quietHoursEnabled": booleanParam(false),
 		"quietHoursStart":   hhmmParam(false),

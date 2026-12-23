@@ -624,11 +624,12 @@ export function buildHomeView(input: HomeViewInput): HomeView {
       })
     : [];
   const list = input.conversations;
-  const conversationsLoading = hasHost && !!list && list.items.length === 0 && (
-    list.loading || list.refreshing || (!list.loaded && !list.error && connection.status === "online")
+  // A refresh keeps the last snapshot (including a confirmed empty list) until it resolves.
+  const conversationsLoading = hasHost && !!list && !list.loaded && list.items.length === 0 && (
+    list.loading || list.refreshing || (!list.error && connection.status === "online")
   );
   const showConversationGuide = hasHost && status.online && status.remoteEnabled && connection.status === "online" &&
-    !!list && list.loaded && !list.loading && !list.refreshing && !list.error &&
+    !!list && list.loaded && !list.error &&
     !list.hasMore && !list.truncated && list.items.length === 0 && listedConversationIds.size === 0 &&
     activeTasks.length === 0 && status.activeRunCount === 0 && status.pendingDecisionCount === 0;
 
@@ -1019,13 +1020,13 @@ export function buildConversationListView(
     showAllRecent,
     totalProjectCount: projectGroups.length,
     hasContent,
-    loading: list.loading,
+    loading: list.loading && !list.loaded,
     refreshing: list.refreshing,
     hasMore: list.hasMore,
     cursor: list.cursor,
     truncated: list.truncated,
     error: list.error,
-    empty: list.loaded && items.length === 0 && projectGroups.length === 0 && !list.loading && list.error === null,
+    empty: list.loaded && items.length === 0 && projectGroups.length === 0 && list.error === null,
     emptyMessage: readable ? EMPTY_CONVERSATIONS_NONE : EMPTY_CONVERSATIONS_OFFLINE,
     loadMoreEnabled: readable && list.hasMore && !list.loading,
     refreshEnabled: readable && !list.loading

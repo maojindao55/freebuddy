@@ -59,6 +59,33 @@
   margin-top: 14rpx;
 }
 
+.butler-runtime {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  margin-top: 20rpx;
+  padding-top: 16rpx;
+  min-height: 56rpx;
+  border-top: 1rpx solid var(--border-subtle);
+  font-size: 26rpx;
+}
+
+.butler-runtime__label {
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.butler-runtime__value {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .butler-tabs {
   display: flex;
   align-items: center;

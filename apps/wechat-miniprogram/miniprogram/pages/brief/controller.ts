@@ -12,6 +12,7 @@ import {
   type BriefPageView
 } from "../../services/briefView";
 import { createChatNavigation } from "../../services/chatNavigation";
+import { subscribeConnectionStatus } from "../../services/pageSubscriptions";
 import { buildConnectionBanner, type ConnectionBanner } from "../../services/pageViews";
 
 const BRIEF_DATE_PATTERN = /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
@@ -163,7 +164,7 @@ export function createBriefController(options: BriefControllerOptions): BriefCon
       openedItemId = "";
       lastStatus = connection.stores.connection.getState().status;
       unsubscribeBrief = briefFlow.subscribe(render);
-      unsubscribeConnection = connection.stores.connection.subscribe(handleConnectionChange);
+      unsubscribeConnection = subscribeConnectionStatus(connection.stores.connection, handleConnectionChange);
       unsubscribeHost = connection.stores.host.subscribe(render);
       void loadCurrent(false);
       render();

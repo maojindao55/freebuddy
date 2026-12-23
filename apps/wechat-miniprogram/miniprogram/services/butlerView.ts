@@ -447,6 +447,13 @@ export interface ButlerSettingsView {
 }
 
 export interface ButlerWorkbenchView {
+  readonly runtimePicker: {
+    readonly labels: readonly string[];
+    readonly index: number;
+    readonly canEdit: boolean;
+    readonly saving: boolean;
+    readonly needsUpgrade: boolean;
+  };
   readonly hasHost: boolean;
   readonly unsupported: boolean;
   readonly loading: boolean;
@@ -480,6 +487,7 @@ export interface ButlerWorkbenchView {
 }
 
 export const EMPTY_BUTLER_WORKBENCH: ButlerWorkbenchView = {
+  runtimePicker: { labels: [], index: -1, canEdit: false, saving: false, needsUpgrade: false },
   hasHost: false,
   unsupported: false,
   loading: false,
@@ -554,7 +562,8 @@ function buildWorktreeInspectorView(
     title: dispatch?.title ?? "后台任务工作区",
     branch: dispatch?.branch ?? "",
     projectName: dispatch?.projectName ?? "",
-    loading,
+    // Keep the current preview mounted during a recheck. Actions below still wait for it.
+    loading: loading && !detail,
     error,
     exists,
     worktreeStatus: status,
@@ -791,8 +800,10 @@ export function buildButlerWorkbenchView(
   });
 
   const settingsAction = state.actions["settings:save"];
+  const changingRuntime = settingsAction?.action === "setRuntime";
   const sessionAction = state.actions["session:ensure"];
   const allReadAction = state.actions["inbox:all"];
+  const runtimeIndex = state.runtime?.options.findIndex(({ key }) => key === state.runtime?.key) ?? -1;
   const offlineCached = !options.isOnline && state.cachedAtMs !== null;
 
   const chatItems = buildButlerConversationRows(
@@ -805,6 +816,14 @@ export function buildButlerWorkbenchView(
 
   return {
     hasHost: options.hasHost,
+    runtimePicker: {
+      labels: state.runtime?.options.map(({ label }) => label) ?? [],
+      index: runtimeIndex,
+      saving: changingRuntime && actionBusy(settingsAction),
+      canEdit: runtimeIndex >= 0 && writable && !state.unsupported && !state.refreshing && !state.error &&
+        !actionBusy(settingsAction) && !actionBusy(sessionAction),
+      needsUpgrade: !state.runtime && options.isOnline && !!state.updatedAt && !state.error
+    },
     unsupported: state.unsupported,
     loading: state.loading && !state.updatedAt && state.cachedAtMs === null,
     refreshing: state.refreshing,
@@ -837,9 +856,9 @@ export function buildButlerWorkbenchView(
       quietHoursEnabled: state.proactiveSettings.quietHoursEnabled,
       quietHoursStart: state.proactiveSettings.quietHoursStart,
       quietHoursEnd: state.proactiveSettings.quietHoursEnd,
-      saving: actionBusy(settingsAction),
+      saving: !changingRuntime && actionBusy(settingsAction),
       canEdit: writable && !actionBusy(settingsAction),
-      actionHint: actionHintText(settingsAction)
+      actionHint: changingRuntime ? "" : actionHintText(settingsAction)
     },
     worktreeInspector: buildWorktreeInspectorView(
       state,

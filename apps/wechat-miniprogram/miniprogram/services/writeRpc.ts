@@ -279,6 +279,7 @@ export interface ButlerMemoryDeleteRequest {
 export type ButlerMemoryDeleteAck = RemoteMethodResultMap[typeof BUTLER_MEMORY_DELETE_WRITE_METHOD];
 
 export interface ButlerSettingsSetRequest {
+  readonly runtimeKey?: RemoteId;
   readonly replyMode?: RemoteButlerProactiveReplyMode;
   readonly quietHoursEnabled?: boolean;
   readonly quietHoursStart?: string;
@@ -899,6 +900,9 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
       if (request === null || typeof request !== "object") {
         return Promise.resolve(refused("invalid_request", "管家设置参数无效"));
       }
+      if (request.runtimeKey !== undefined && !isValidRemoteId(request.runtimeKey)) {
+        return Promise.resolve(refused("invalid_request", "管家 Agent 无效"));
+      }
       const hhmm = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
       if (
         request.replyMode !== undefined &&
@@ -917,6 +921,7 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
       return executeWrite(
         BUTLER_SETTINGS_SET_WRITE_METHOD,
         {
+          ...(request.runtimeKey !== undefined ? { runtimeKey: request.runtimeKey } : {}),
           ...(request.replyMode !== undefined ? { replyMode: request.replyMode } : {}),
           ...(typeof request.quietHoursEnabled === "boolean" ? { quietHoursEnabled: request.quietHoursEnabled } : {}),
           ...(request.quietHoursStart !== undefined ? { quietHoursStart: request.quietHoursStart } : {}),
@@ -927,7 +932,9 @@ export function createWriteRpcApi(options: WriteRpcApiOptions): WriteRpcApi {
           if (raw === null || typeof raw !== "object") return null;
           const candidate = raw as Partial<ButlerSettingsSetAck>;
           const settings = pickButlerProactiveSettings(candidate.settings);
-          return settings ? { settings } : null;
+          if (!settings) return null;
+          if (request.runtimeKey === undefined) return { settings };
+          return candidate.runtimeKey === request.runtimeKey ? { settings, runtimeKey: request.runtimeKey } : null;
         },
         request.retryReceipt
       );

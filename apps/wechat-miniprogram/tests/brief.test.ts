@@ -257,6 +257,26 @@ describe("briefView & Markdown serializer", () => {
     assert.equal(empty.title, "每日简报");
     assert.match(empty.headline, /生成今日简报/);
     assert.equal(buildHomeBriefCardView({ ...state, list: [], loadingList: true }, context).loading, true);
+    const refreshing = { ...state, list: [], loadingList: true, cachedAtMs: Date.parse(ISOTIME) };
+    assert.deepEqual(buildHomeBriefCardView(refreshing, context), empty);
+  });
+
+  test("refresh keeps an idle or ready brief mounted but blocks generation until the read completes", () => {
+    const date = "2026-12-10";
+    const context = { activeDate: date, todayDate: date, hasHost: true, isOnline: true, canWrite: true };
+    for (const status of ["idle", "ready"] as const) {
+      const state: BriefState = {
+        hostId: PAGE_HOST, list: [], details: { [date]: makeDetail(date, { status }) },
+        loadingList: true, loadingDate: date, generatingDate: null, unsupported: false,
+        listFailed: false, detailError: null, cachedAtMs: Date.parse(ISOTIME)
+      };
+      const refreshing = buildBriefPageView(state, context);
+      assert.equal(refreshing.viewMode, status);
+      assert.equal(refreshing.showGenerate, true);
+      assert.equal(refreshing.canGenerate, false);
+      assert.equal(buildBriefPageView(state, { ...context, canWrite: false }).showGenerate, false);
+      assert.equal(buildBriefPageView({ ...state, loadingDate: null }, context).canGenerate, true);
+    }
   });
 
   test("hides Home card when unsupported or offline without cache", () => {

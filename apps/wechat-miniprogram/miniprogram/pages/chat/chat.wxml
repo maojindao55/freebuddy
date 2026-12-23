@@ -377,7 +377,7 @@
     </view>
   </view>
 
-  <view class="chat-dock" wx:if="{{canSend || usagePill || scheduledSend.pill.visible}}">
+  <view class="chat-dock" wx:if="{{showComposer || usagePill || scheduledSend.pill.visible}}">
     <view class="chat-dock__pills" wx:if="{{usagePill || scheduledSend.pill.visible}}">
       <view
         wx:if="{{usagePill}}"
@@ -415,7 +415,7 @@
       </view>
     </view>
 
-    <view class="composer-bar" wx:if="{{canSend}}">
+    <view class="composer-bar" wx:if="{{showComposer}}">
       <button
         class="btn btn--ghost composer__attach {{attachmentPickerOpen ? 'composer__attach--open' : ''}}"
         disabled="{{!canAttach}}"
@@ -441,6 +441,7 @@
                   <view class="conv-spinner conv-spinner--sm" aria-hidden="true" />
                 </view>
                 <view
+                  wx:if="{{canSend}}"
                   class="draft-att__photo-remove"
                   hover-class="row--hover"
                   role="button"
@@ -466,7 +467,7 @@
                   <text class="draft-att__status {{item.status === 'error' ? 'draft-att__status--error' : ''}}">{{item.statusLabel}}</text>
                 </view>
                 <view
-                  wx:if="{{item.status === 'error'}}"
+                  wx:if="{{canSend && item.status === 'error'}}"
                   class="draft-att__retry"
                   hover-class="row--hover"
                   role="button"
@@ -474,6 +475,7 @@
                   bindtap="onRetryDraftAttachment"
                 >重试</view>
                 <view
+                  wx:if="{{canSend}}"
                   class="draft-att__remove"
                   hover-class="row--hover"
                   role="button"
@@ -488,7 +490,7 @@
           </view>
         </scroll-view>
 
-        <view class="composer" wx:if="{{canSend}}">
+        <view class="composer">
           <textarea
             class="composer__input {{composerScrollable ? 'composer__input--scrollable' : ''}}"
             value="{{draft}}"
@@ -503,7 +505,7 @@
             cursor-spacing="28"
             confirm-type="send"
             confirm-hold="{{false}}"
-            disabled="{{sendPhase === 'sending' || sendPhase === 'unknown'}}"
+            disabled="{{!canSend || sendPhase === 'sending' || sendPhase === 'unknown'}}"
             bindfocus="onComposerFocus"
             bindblur="onComposerBlur"
             bindlinechange="onComposerLineChange"
@@ -511,7 +513,7 @@
             bindconfirm="onSend"
           />
           <button
-            wx:if="{{activeRun.isRunning}}"
+            wx:if="{{canSend && activeRun.isRunning}}"
             class="btn btn--danger composer__action composer__action--stop"
             disabled="{{!activeRun.canStop}}"
             aria-label="{{activeRun.stopping ? '停止中' : '停止回复'}}"
@@ -520,7 +522,7 @@
             <view class="composer__stop-icon" aria-hidden="true" />
           </button>
           <button
-            wx:elif="{{draftAttachments.length}}"
+            wx:elif="{{canSend && draftAttachments.length}}"
             class="btn btn--primary composer__action composer__action--send"
             disabled="{{!canSubmit}}"
             aria-label="{{sendPhase === 'sending' ? '发送中' : '发送消息'}}"
@@ -892,13 +894,13 @@
     </view>
   </view>
 
-  <view class="readonly-footer" wx:if="{{!canSend && readonlyNotice}}">
+  <view class="readonly-footer" wx:if="{{!showComposer && readonlyNotice}}">
     <text class="muted">{{readonlyNotice}}</text>
   </view>
 
   <view
-    class="chat-dock-spacer {{usagePill || scheduledSend.pill.visible ? 'chat-dock-spacer--with-usage' : ''}} {{canSend ? 'chat-dock-spacer--composer' : ''}} {{canSend && draftAttachments.length ? 'chat-dock-spacer--attachments' : ''}}"
-    wx:if="{{canSend || usagePill || scheduledSend.pill.visible}}"
+    class="chat-dock-spacer {{usagePill || scheduledSend.pill.visible ? 'chat-dock-spacer--with-usage' : ''}} {{showComposer ? 'chat-dock-spacer--composer' : ''}} {{showComposer && draftAttachments.length ? 'chat-dock-spacer--attachments' : ''}}"
+    wx:if="{{showComposer || usagePill || scheduledSend.pill.visible}}"
   />
 </view>
 </view>

@@ -62,8 +62,8 @@
           </view>
           <button
             class="btn btn--ghost btn--sm brief-gen-btn"
-            wx:if="{{canGenerate}}"
-            disabled="{{isGenerating}}"
+            wx:if="{{showGenerate}}"
+            disabled="{{!canGenerate || isGenerating}}"
             bindtap="onGenerateBrief"
           >{{generateLabel}}</button>
           <button
@@ -122,7 +122,7 @@
       <view class="brief-state-body" wx:elif="{{viewMode === 'idle'}}">
         <view class="empty-box">
           <view class="empty-title">{{activeDateLabel}}尚未生成简报</view>
-          <view class="empty-desc" wx:if="{{canGenerate}}">点击右上角「生成简报」，即可汇总当天的工作进展与待办事项。</view>
+          <view class="empty-desc" wx:if="{{showGenerate}}">点击右上角「生成简报」，即可汇总当天的工作进展与待办事项。</view>
           <view class="empty-desc" wx:else>当前为只读模式，可切换日期查看已生成的简报。</view>
         </view>
       </view>

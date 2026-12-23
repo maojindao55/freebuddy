@@ -545,6 +545,7 @@ describe("sendFlow, view models, controller & demo sandbox attachments", () => {
     });
     const toPage = (v: ReturnType<typeof buildChatView>): ChatPageData => ({
       ...v,
+      showComposer: v.canSend,
       modelPicker: { open: false, loading: false, saving: false, current: null, models: [], error: "" },
       canPickModel: true,
       attachmentPickerOpen: false,

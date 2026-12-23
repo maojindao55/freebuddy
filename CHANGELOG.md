@@ -2,6 +2,17 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.23] - 2026-12-23
+
+### 新功能
+
+- configure ButlerBuddy agent
+
+### 问题修复
+
+- avoid input flicker and redundant renders on foreground resume
+- preserve open tabs when clicking local files
+
 ## [0.11.22] - 2026-12-22
 
 ### 新功能

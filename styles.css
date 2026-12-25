@@ -8888,7 +8888,7 @@ html[data-surface="butler-screen-ball"] #root {
   outline: none;
   color: var(--fb-text-primary);
   background: transparent;
-  font-size: 14px;
+  font-size: var(--fb-chat-font-size, 14px);
   line-height: 1.6;
 }
 
@@ -10393,6 +10393,19 @@ button.new-task-context-control {
   background: transparent;
 }
 
+/* Keep shared Markdown renderers and the two mini chat surfaces at their own sizes. */
+.chat-view:not(.chat-view-mini),
+.chat-font-preview {
+  --fb-chat-code-size: calc(var(--fb-chat-font-size, 14px) - 1px);
+  --fb-chat-output-size: calc(var(--fb-chat-font-size, 14px) - 2px);
+  --fb-chat-line-height: calc(var(--fb-chat-font-size, 14px) * 22 / 14);
+  --fb-chat-heading-line-height: 1.3;
+}
+
+.chat-view:not(.chat-view-mini) :is(.markdown-code, .stream-command) code {
+  font-size: inherit;
+}
+
 .chat-scroll {
   display: flex;
   flex-direction: column;
@@ -10491,6 +10504,94 @@ button.new-task-context-control {
 
 .titlebar-icon-button:disabled {
   cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.chat-font-trigger:has(+ .chat-font-popover:popover-open) {
+  color: var(--fb-link);
+  background: var(--fb-brand-glow);
+}
+
+.chat-font-popover {
+  position: fixed;
+  inset: auto;
+  top: calc(anchor(bottom) + 6px);
+  right: anchor(right);
+  width: 244px;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--fb-border-strong);
+  border-radius: 12px;
+  background: var(--fb-panel-bg);
+  box-shadow: var(--fb-shadow-lg);
+  color: var(--fb-text-primary);
+  -webkit-app-region: no-drag;
+}
+
+.chat-font-popover strong {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.chat-font-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.chat-font-controls small {
+  flex-basis: 100%;
+  color: var(--fb-danger);
+}
+
+.chat-font-stepper {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--fb-border-strong);
+  border-radius: 9px;
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-primary);
+}
+
+.chat-font-stepper output {
+  width: 48px;
+  text-align: center;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-font-controls button {
+  display: inline-grid;
+  place-items: center;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fb-text-secondary);
+}
+
+.chat-font-stepper button {
+  width: 28px;
+}
+
+.chat-font-controls .chat-font-reset {
+  padding: 0 3px;
+}
+
+.chat-font-controls button:hover:not(:disabled),
+.chat-font-controls button:focus-visible {
+  color: var(--fb-link);
+  background: var(--fb-brand-glow);
+}
+
+.chat-font-controls button:disabled {
+  cursor: default;
   opacity: 0.48;
 }
 
@@ -11607,7 +11708,7 @@ button.new-task-context-control {
 
 .stream-text pre {
   font-family: var(--fb-mono);
-  font-size: 13px;
+  font-size: var(--fb-chat-code-size, 13px);
   background: var(--fb-panel-soft);
   padding: 12px;
   border-radius: 8px;
@@ -12417,7 +12518,7 @@ button.new-task-context-control {
   outline: none;
   color: var(--fb-text-primary);
   background: transparent;
-  font-size: 14px;
+  font-size: var(--fb-chat-font-size, 14px);
   line-height: 1.6;
 }
 
@@ -19659,7 +19760,7 @@ button.ghost:disabled {
   align-items: center;
   gap: 5px;
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
   color: var(--fb-text-secondary);
   letter-spacing: 0.01em;
 }
@@ -19667,7 +19768,7 @@ button.ghost:disabled {
 .stream-tool-call .stream-label {
   color: var(--fb-brand);
   font-family: var(--fb-mono);
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
 }
 
 .stream-error-suffix {
@@ -20049,8 +20150,8 @@ button.ghost:focus-visible,
 .stream-process {
   margin: 0;
   color: #969ba3;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--fb-chat-font-size, 14px);
+  line-height: var(--fb-chat-line-height, 22px);
 }
 
 .stream-process + .stream-process {
@@ -20119,6 +20220,17 @@ button.ghost:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.chat-view:not(.chat-view-mini) .stream-process-title {
+  flex-wrap: wrap;
+  row-gap: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.chat-view:not(.chat-view-mini) .stream-process-title > span {
+  max-width: 100%;
 }
 
 .stream-process-outcome {
@@ -20241,7 +20353,7 @@ button.ghost:focus-visible,
 .msg-system-bubble pre {
   margin: 0;
   font-family: var(--fb-font);
-  font-size: 13px;
+  font-size: var(--fb-chat-code-size, 13px);
   color: var(--fb-text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
@@ -20267,7 +20379,7 @@ button.ghost:focus-visible,
 .msg-user .msg-bubble pre {
   padding: 10px 16px;
   color: var(--fb-text-primary, #18181b);
-  font-size: 15px;
+  font-size: calc(var(--fb-chat-font-size, 14px) + 1px);
   line-height: 1.6;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   letter-spacing: -0.003em;
@@ -20312,9 +20424,9 @@ button.ghost:focus-visible,
   padding: 0;
   color: var(--fb-text-primary);
   font-family: var(--fb-chat-font);
-  font-size: 14px;
+  font-size: var(--fb-chat-font-size, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--fb-chat-line-height, 22px);
   letter-spacing: 0;
 }
 
@@ -20322,9 +20434,9 @@ button.ghost:focus-visible,
   display: block;
   min-width: 0;
   font-family: var(--fb-chat-font);
-  font-size: 14px;
+  font-size: var(--fb-chat-font-size, 14px);
   font-weight: 400;
-  line-height: 22px;
+  line-height: var(--fb-chat-line-height, 22px);
   letter-spacing: 0;
   color: var(--fb-text-primary);
   overflow-wrap: anywhere;
@@ -20346,12 +20458,12 @@ button.ghost:focus-visible,
 .markdown-body .markdown-heading:first-child {
   margin-top: 0;
 }
-.markdown-body h1.markdown-heading { font-size: 24px; }
-.markdown-body h2.markdown-heading { font-size: 20px; }
+.markdown-body h1.markdown-heading { font-size: calc(var(--fb-chat-font-size, 14px) + 10px); }
+.markdown-body h2.markdown-heading { font-size: calc(var(--fb-chat-font-size, 14px) + 6px); }
 .markdown-body h3.markdown-heading,
-.markdown-body h4.markdown-heading { font-size: 17px; line-height: 22px; }
+.markdown-body h4.markdown-heading { font-size: calc(var(--fb-chat-font-size, 14px) + 3px); line-height: var(--fb-chat-heading-line-height, 22px); }
 .markdown-body h5.markdown-heading,
-.markdown-body h6.markdown-heading { font-size: 15px; line-height: 20px; }
+.markdown-body h6.markdown-heading { font-size: calc(var(--fb-chat-font-size, 14px) + 1px); line-height: var(--fb-chat-heading-line-height, 20px); }
 
 .markdown-body p:last-child,
 .markdown-body ul:last-child,
@@ -20364,7 +20476,7 @@ button.ghost:focus-visible,
 .markdown-body ul,
 .markdown-body ol {
   margin: 0 0 11px;
-  padding-inline-start: 21px;
+  padding-inline-start: calc(var(--fb-chat-font-size, 14px) * 1.5);
   list-style-position: outside;
 }
 
@@ -20424,6 +20536,7 @@ button.ghost:focus-visible,
   border-bottom: 1px solid var(--fb-border);
   font-family: var(--fb-mono);
   font-size: 11.5px;
+  line-height: 22px;
   color: var(--fb-text-tertiary);
   user-select: none;
 }
@@ -20473,7 +20586,7 @@ button.ghost:focus-visible,
   background: transparent;
   color: var(--fb-text-primary);
   font-family: var(--fb-mono);
-  font-size: 13px;
+  font-size: var(--fb-chat-code-size, 13px);
   line-height: 1.6;
   letter-spacing: 0;
 }
@@ -20599,7 +20712,7 @@ button.ghost:focus-visible,
   background: transparent;
   border-radius: 0;
   font-style: normal;
-  line-height: 24px;
+  line-height: var(--fb-chat-line-height, 24px);
 }
 
 .markdown-body blockquote {
@@ -20645,7 +20758,7 @@ button.ghost:focus-visible,
   border-radius: 8px;
   background: #fafafa;
   font-family: var(--fb-mono);
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -20701,7 +20814,7 @@ button.ghost:focus-visible,
   width: 100%;
   min-width: 520px;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: var(--fb-chat-font-size, 14px);
 }
 
 .markdown-table-wrap th,
@@ -20734,8 +20847,8 @@ button.ghost:focus-visible,
   align-items: center;
   gap: 7px;
   color: #8a8a8a;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--fb-chat-font-size, 14px);
+  line-height: var(--fb-chat-line-height, 22px);
 }
 
 .stream-step-icon {
@@ -20772,7 +20885,7 @@ button.ghost:focus-visible,
   border-radius: 0;
   background: transparent;
   color: #8a8a8a;
-  font-size: 14px;
+  font-size: var(--fb-chat-font-size, 14px);
 }
 
 .stream-tool-result summary,
@@ -20782,7 +20895,7 @@ button.ghost:focus-visible,
   padding: 0;
   color: #8a8a8a;
   font-weight: 500;
-  line-height: 22px;
+  line-height: var(--fb-chat-line-height, 22px);
   cursor: default;
 }
 
@@ -20848,7 +20961,7 @@ button.ghost:focus-visible,
   min-width: 0;
   overflow: hidden;
   color: #8a8a8a;
-  font-size: 15px;
+  font-size: calc(var(--fb-chat-font-size, 14px) + 1px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -20978,7 +21091,7 @@ button.ghost:focus-visible,
   overflow-x: auto;
   border-radius: 8px;
   font-family: var(--fb-mono);
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -21049,7 +21162,7 @@ button.ghost:focus-visible,
   background: #050608;
   color: #f3f4f6;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
+  font-size: var(--fb-chat-output-size, 11px);
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
@@ -21086,7 +21199,7 @@ button.ghost:focus-visible,
   background: #fafafa;
   color: #4a4a4a;
   font-family: var(--fb-mono);
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
   line-height: 1.55;
   white-space: pre;
   word-break: normal;
@@ -21119,7 +21232,7 @@ button.ghost:focus-visible,
   background: #fafafa;
   color: #4a4a4a;
   font-family: var(--fb-mono);
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
   line-height: 1.55;
 }
 
@@ -21128,7 +21241,7 @@ button.ghost:focus-visible,
   padding-left: 12px;
   border-left: 1px solid rgba(148, 163, 184, 0.22);
   color: #777777;
-  font-size: 13px;
+  font-size: var(--fb-chat-font-size, 13px);
 }
 
 .stream-command {
@@ -21141,7 +21254,7 @@ button.ghost:focus-visible,
   box-shadow: none;
   color: #3f3f46;
   font-family: var(--fb-mono);
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
   white-space: pre;
 }
 
@@ -21169,7 +21282,7 @@ button.ghost:focus-visible,
   box-shadow: none;
   color: #52525b;
   font-family: var(--fb-mono);
-  font-size: 12px;
+  font-size: var(--fb-chat-output-size, 12px);
   line-height: 1.55;
 }
 
@@ -21219,7 +21332,7 @@ button.ghost:focus-visible,
   border-radius: 10px;
   background: var(--fb-panel-soft);
   color: var(--fb-text-primary);
-  font-size: 13px;
+  font-size: var(--fb-chat-code-size, 13px);
   line-height: 1.55;
 }
 
@@ -21281,7 +21394,7 @@ button.ghost:focus-visible,
   background: var(--fb-panel-bg);
   color: var(--fb-text-secondary);
   font-family: var(--fb-mono);
-  font-size: 11px;
+  font-size: var(--fb-chat-output-size, 11px);
   line-height: 1.55;
   white-space: pre;
 }
@@ -21899,6 +22012,36 @@ button.ghost:focus-visible,
 
 .general-preferences-row {
   flex-wrap: wrap;
+}
+
+.chat-font-setting .butler-settings-copy {
+  flex-basis: 160px;
+}
+
+.chat-font-preview {
+  margin: 0 16px 16px 64px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--fb-panel-soft);
+  color: var(--fb-text-primary);
+  font-family: var(--fb-chat-font);
+  font-size: var(--fb-chat-font-size);
+  line-height: var(--fb-chat-line-height);
+  overflow-wrap: anywhere;
+}
+
+.chat-font-preview small {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--fb-text-secondary);
+  font: 500 12px/1.5 var(--fb-font);
+}
+
+.chat-font-preview code {
+  display: block;
+  margin-top: 4px;
+  color: var(--fb-link);
+  font: var(--fb-chat-code-size)/1.6 var(--fb-mono);
 }
 
 .settings-surface select.general-settings-select {
@@ -28913,8 +29056,8 @@ button.ghost:focus-visible,
   border: 0;
   background: transparent;
   font-family: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: var(--fb-chat-font-size, 14px);
+  line-height: var(--fb-chat-line-height, 22px);
   text-align: left;
 }
 .history-details-link:focus-visible, .history-details-hint button:focus-visible {

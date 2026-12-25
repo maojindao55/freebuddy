@@ -333,7 +333,7 @@ test("MessageBubble compacts execution process while preserving final text", () 
   assert.doesNotMatch(src, /stream-process-head/);
   assert.doesNotMatch(src, /stream-process-recent/);
   assert.match(css, /\.stream-process\s*\{/);
-  assert.match(css, /\.stream-process\s*\{[^}]*color:\s*#969ba3;[^}]*font-size:\s*14px;/);
+  assert.match(css, /\.stream-process\s*\{[^}]*color:\s*#969ba3;[^}]*font-size:\s*var\(--fb-chat-font-size, 14px\);/);
   assert.match(css, /\.stream-process \+ \.stream-process\s*\{[\s\S]*?margin-top:\s*-12px;/);
   // The compacted-history link reuses the process summary affordance so both
   // read as the same inline, collapsible control.

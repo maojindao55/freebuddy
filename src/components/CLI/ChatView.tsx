@@ -37,6 +37,8 @@ import {
   BUTLERBUDDY_AGENT_ID,
   ONBOARDING_GUIDE_AGENT_ID
 } from "@/config/agentProfiles";
+import { chatFontStyle } from "@/config/chatFontSize";
+import { useSettingsStore } from "@/store/settingsStore";
 import { ButlerCompanionBar } from "@/components/ButlerBuddy/ButlerCompanionBar";
 import { ButlerProactiveMessageFooter } from "@/components/ButlerBuddy/ButlerProactiveMessageFooter";
 import { OnboardingGuideSetupCard } from "@/components/Onboarding/OnboardingGuideSetupCard";
@@ -1175,7 +1177,8 @@ export function ChatView({
     el.scrollTop = el.scrollHeight;
   }, []);
   const conv = conversations.find((c) => c.id === activeId);
-  useAutoResizeTextarea(chatTextareaRef, draft, `${conv?.id ?? ""}:${variant}`);
+  const chatFontSize = useSettingsStore((s) => variant === "mini" ? undefined : s.chatFontSize);
+  useAutoResizeTextarea(chatTextareaRef, draft, `${conv?.id ?? ""}:${variant}:${chatFontSize}`);
 
   const conversationMcpServerIds = useMemo(() => {
     const metadata = conv?.metadata;
@@ -2050,6 +2053,7 @@ export function ChatView({
     messages,
     live,
     submitPreview,
+    chatFontSize,
     scheduledSend?.createdAt,
     gatingPhaseId
   ]);
@@ -3354,7 +3358,10 @@ export function ChatView({
 
 
   return (
-    <div className={`chat-view${variant === "mini" ? " chat-view-mini" : ""}`}>
+    <div
+      className={`chat-view${variant === "mini" ? " chat-view-mini" : ""}`}
+      style={chatFontStyle(chatFontSize)}
+    >
       {referencePicker}
       {variant !== "mini" && <CodeWhipOverlay />}
       {conv?.agentId === BUTLERBUDDY_AGENT_ID && variant !== "mini" && (
@@ -3729,6 +3736,9 @@ export function ChatView({
             onKeyDown={(e) => {
               if (chatFileMentions.handleKeyDown(e)) return;
               if (skillCommands.handleKeyDown(e)) return;
+              // Keyboard navigation can return focus here while a popover is still open.
+              if (running && (e.key === "Escape" || e.ctrlKey || e.metaKey) &&
+                  document.querySelector(":popover-open")) return;
               if (running && conv?.id && e.key === "Escape") {
                 e.preventDefault();
                 void stopActive(conv.id);
@@ -4073,7 +4083,8 @@ function NewTaskHome({
   const currentUser = useConversationStore((s) => s.currentUser);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const voicePreviewRef = useRef<HTMLDivElement>(null);
-  useAutoResizeTextarea(textareaRef, draft, variant);
+  const chatFontSize = useSettingsStore((s) => variant === "mini" ? undefined : s.chatFontSize);
+  useAutoResizeTextarea(textareaRef, draft, `${variant}:${chatFontSize}`);
   useEffect(() => {
     const timer = window.setTimeout(() => {
       textareaRef.current?.focus();
@@ -4112,7 +4123,10 @@ function NewTaskHome({
   };
 
   return (
-    <div className={`new-task-view${variant === "mini" ? " new-task-view-mini" : ""}`}>
+    <div
+      className={`new-task-view${variant === "mini" ? " new-task-view-mini" : ""}`}
+      style={chatFontStyle(chatFontSize)}
+    >
       <div className="new-task-stack">
         <h1 className="new-task-title">{t("chat.heroTitle")}</h1>
         <div className="new-task-mode-tabs">

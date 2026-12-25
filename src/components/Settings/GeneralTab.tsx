@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
+import { ChatFontSizeSetting } from "@/components/CLI/ChatFontSize";
 import {
   DEFAULT_PINNED_SIDEBAR_ITEMS,
   PINNABLE_SIDEBAR_NAV_ITEMS,
@@ -764,6 +765,10 @@ export function GeneralTab({
               ))}
             </select>
           </div>
+
+          <div className="butler-settings-divider" />
+
+          <ChatFontSizeSetting />
 
           <div className="butler-settings-divider" />
 

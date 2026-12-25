@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import i18next from "i18next";
 import { cliClient } from "@/services/cli/client";
+import { DEFAULT_CHAT_FONT_SIZE, normalizeChatFontSize } from "@/config/chatFontSize";
 import {
   DEFAULT_PINNED_SIDEBAR_ITEMS,
   SIDEBAR_PINNED_ITEMS_SETTING_KEY,
@@ -27,6 +28,7 @@ import {
 } from "@/utils/detectTheme";
 
 const SIDEBAR_PINNED_STORAGE_KEY = "freebuddy.ui.sidebarPinnedItems.v1";
+const CHAT_FONT_SIZE_SETTING_KEY = "ui.chatFontSize";
 
 function readLocalSidebarPinnedItems(): PinnableSidebarNavId[] {
   try {
@@ -55,6 +57,7 @@ interface SettingsState {
   resolvedLanguage: AppLocale;
   theme: ThemePreference;
   resolvedTheme: ResolvedTheme;
+  chatFontSize: number;
   telemetryEnabled: boolean;
   sidebarPinnedItems: PinnableSidebarNavId[];
   butlerBuddyVisible: boolean;
@@ -68,6 +71,7 @@ interface SettingsState {
   butlerBuddyMainWindowShortcutError?: "shortcutUnavailable";
   load(): Promise<void>;
   setLanguage(lng: LanguagePreference): Promise<void>;
+  setChatFontSize(size: number): Promise<void>;
   setTheme(
     theme: ThemePreference,
     options?: { syncPeers?: boolean }
@@ -107,6 +111,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   resolvedLanguage: "en",
   theme: "system",
   resolvedTheme: getSystemTheme(),
+  chatFontSize: DEFAULT_CHAT_FONT_SIZE,
   telemetryEnabled: true,
   sidebarPinnedItems: [...DEFAULT_PINNED_SIDEBAR_ITEMS],
   butlerBuddyVisible: false,
@@ -151,6 +156,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     const preference = normalizeLanguagePreference(stored);
     const resolved = resolveLanguagePreference(preference, systemLanguage);
     const storedTheme = await cliClient.getSetting("theme");
+    const storedChatFontSize = await cliClient.getSetting(CHAT_FONT_SIZE_SETTING_KEY).catch(() => null);
     const storedTelemetryEnabled = await cliClient.getSetting("telemetry.enabled");
     const storedSidebarPinned = await cliClient
       .getSetting(SIDEBAR_PINNED_ITEMS_SETTING_KEY)
@@ -193,6 +199,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       resolvedLanguage: resolved,
       theme: themePreference,
       resolvedTheme,
+      chatFontSize: normalizeChatFontSize(storedChatFontSize),
       telemetryEnabled: storedTelemetryEnabled !== "false",
       sidebarPinnedItems,
       butlerBuddyVisible: butlerPreferences?.visible ?? false,
@@ -232,6 +239,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     }
     if (options?.syncPeers !== false) {
       window.freebuddy?.window?.broadcastTheme?.(theme);
+    }
+  },
+
+  async setChatFontSize(size) {
+    const chatFontSize = normalizeChatFontSize(size);
+    set({ chatFontSize });
+    if (cliClient.isAvailable()) {
+      await cliClient.setSetting(CHAT_FONT_SIZE_SETTING_KEY, String(chatFontSize));
     }
   },
 

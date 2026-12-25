@@ -12,6 +12,7 @@ import { MomentEditor } from "./components/IM/MomentEditor";
 import { useAccountStore } from "./store/accountStore";
 import { useIM, useIMSync } from "./store/imStore";
 import { ChatView } from "./components/CLI/ChatView";
+import { ChatFontSizeMenu } from "./components/CLI/ChatFontSize";
 import { ConversationList } from "./components/CLI/ConversationList";
 import { ConversationTaskPanel } from "./components/CLI/ConversationTaskPanel";
 import { TodoConversationsPanel } from "./components/CLI/TodoConversationsPanel";
@@ -1601,6 +1602,7 @@ function App() {
                   <LayoutGrid size={16} aria-hidden="true" />
                 </button>
               )}
+              <ChatFontSizeMenu />
               <button
                 type="button"
                 className={`titlebar-icon-button${activeConversation.todo ? " is-todo-active" : ""}`}

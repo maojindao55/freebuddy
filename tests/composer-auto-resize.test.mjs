@@ -55,11 +55,11 @@ test("computeTextareaAutoHeight clamps, expands, caps, shrinks, and handles unbo
 test("ChatView wires useAutoResizeTextarea to both composers and tracks composer extra height", () => {
   assert.match(
     chatViewSource,
-    /useAutoResizeTextarea\(chatTextareaRef,\s*draft,\s*`\$\{conv\?\.id \?\? ""\}:\$\{variant\}`\);/
+    /useAutoResizeTextarea\(chatTextareaRef,\s*draft,\s*`\$\{conv\?\.id \?\? ""\}:\$\{variant\}:\$\{chatFontSize\}`\);/
   );
   assert.match(
     chatViewSource,
-    /useAutoResizeTextarea\(textareaRef,\s*draft,\s*variant\);/
+    /useAutoResizeTextarea\(textareaRef,\s*draft,\s*`\$\{variant\}:\$\{chatFontSize\}`\);/
   );
   assert.match(
     chatViewSource,

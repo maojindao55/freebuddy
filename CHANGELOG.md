@@ -2,6 +2,13 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.24] - 2026-12-25
+
+### 新功能
+
+- show remaining Qoder account quota without starting a chat
+- add adjustable desktop conversation font size
+
 ## [0.11.23] - 2026-12-23
 
 ### 新功能

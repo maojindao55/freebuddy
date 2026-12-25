@@ -44,7 +44,8 @@ import {
   setDailyWorkBriefConfig
 } from "./dailyWorkBrief.js";
 import { listMessageFileEdits, readMessageFileEdit, readFileEditBlob, readFileEditSnapshot, readTurnFileSnapshotForHandoff } from "./fileEditBlobs.js";
-import { cliCheck, cliCheckUpdates, prepareCliUpgrade, verifyCliUpgrade, cliInstall, cliInstallStream, listRuntimes } from "./check.js";
+import { cliCheck, cliCheckUpdates, prepareCliUpgrade, verifyCliUpgrade, cliInstall, cliInstallStream, listRuntimes, resolveQoderCli } from "./check.js";
+import { readQoderUsage } from "./qoderUsage.js";
 import type { CliRuntimeUpdateRequest, CliUpgradePlan } from "../shared/cliRuntimeUpdate.js";
 import {
   listOverrides,
@@ -1045,6 +1046,7 @@ export function registerCliIpc() {
   registerHandler("cli:prepareUpgrade", (_e, args: CliRuntimeUpdateRequest) => prepareCliUpgrade(args));
   registerHandler("cli:verifyUpgrade", (_e, args: { request: CliRuntimeUpdateRequest; plan: CliUpgradePlan }) => verifyCliUpgrade(args.request, args.plan));
   registerHandler("cli:codexUsage", () => readCodexUsage());
+  registerHandler("cli:qoderUsage", () => readQoderUsage(resolveQoderCli));
   registerHandler("cli:antigravityUsage", async () => {
     const result = await readAntigravityUsage();
     recordActiveUsageSnapshot("agy-acp", result);

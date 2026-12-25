@@ -65,6 +65,7 @@
     "@freebuddy/workflow-runtime": "0.0.0",
     "@lobehub/icons": "^5.10.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@qoder-ai/qoder-agent-sdk": "^1.0.63",
     "adm-zip": "^0.6.0",
     "agy-acp-bridge": "^0.3.8",
     "ajv": "^8.20.0",

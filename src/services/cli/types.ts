@@ -470,7 +470,8 @@ export type {
   CliAccountStorageMode,
   CliAgentAccount,
   CliAgentSystemAccountState,
-  DetectedSystemAccount
+  DetectedSystemAccount,
+  QoderUsageResult
 } from "../../../electron/shared/cliAccountTypes";
 
 export interface CliTaskRow {

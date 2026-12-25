@@ -111,6 +111,7 @@ const cli = {
     return () => ipcRenderer.off(channel, handler);
   },
   codexUsage: () => ipcRenderer.invoke("cli:codexUsage"),
+  qoderUsage: () => ipcRenderer.invoke("cli:qoderUsage"),
   antigravityUsage: () => ipcRenderer.invoke("cli:antigravityUsage"),
   getAccountsState: (adapter: string) =>
     ipcRenderer.invoke("cliAccounts:getState", adapter),

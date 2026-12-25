@@ -11,7 +11,7 @@ import { cliClient } from "@/services/cli/client";
 import type {
   CodexResetCredit,
   CodexUsageResult,
-  CodexUsageWindow,
+  QoderUsageResult,
   AntigravityQuotaBucket,
   AntigravityUsageResult,
   ConversationMessage
@@ -130,6 +130,8 @@ export function WorkspacePanel({
     mountedFolders[0];
   const isCodexAgent =
     active?.adapter === "codex-acp" || active?.agentId === "cli-codex-acp";
+  const isQoderAgent =
+    active?.adapter === "qoder-acp" || active?.agentId === "cli-qoder-acp";
   const isAntigravityAgent =
     active?.adapter === "agy-acp" ||
     active?.adapter === "antigravity" ||
@@ -454,6 +456,8 @@ export function WorkspacePanel({
         />
       )}
 
+      {isQoderAgent && <QoderUsageCard />}
+
       {isCodexAgent && (
         <section className="side-card codex-usage-card">
           <div className="side-card-header">
@@ -486,14 +490,14 @@ export function WorkspacePanel({
           {codexUsage?.ok ? (
             <div className="codex-limit-list">
               {codexUsage.windows.map((usage) => (
-                <CodexLimitRow
+                <UsageLimitRow
                   key={`${usage.windowSeconds}-${usage.resetAt}`}
                   label={codexUsageWindowLabel(usage.windowSeconds, t)}
-                  usage={usage}
+                  leftPercent={usage.leftPercent}
                   leftLabel={t("workspace.codexUsageLeft", {
                     percent: usage.leftPercent
                   })}
-                  resetLabel={t("workspace.codexUsageResetAt", {
+                  detail={t("workspace.codexUsageResetAt", {
                     time: formatCodexResetAt(
                       usage.resetAt,
                       i18n.language,
@@ -894,19 +898,90 @@ function CodexResetCreditRow({
   );
 }
 
-function CodexLimitRow({
+function QoderUsageCard() {
+  const { t, i18n } = useTranslation();
+  const [usage, setUsage] = useState<QoderUsageResult>();
+  const [loading, setLoading] = useState(true);
+  const [refreshId, setRefreshId] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const refresh = async () => {
+      setLoading(true);
+      try {
+        const result = await cliClient.qoderUsage();
+        if (!cancelled) setUsage(result);
+      } catch {
+        if (!cancelled) setUsage({ ok: false });
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 5 * 60 * 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [refreshId]);
+
+  return (
+    <section className="side-card codex-usage-card">
+      <div className="side-card-header">
+        <span>{t("workspace.qoderUsage")}</span>
+        <button
+          className="codex-usage-refresh"
+          type="button"
+          disabled={loading}
+          onClick={() => setRefreshId((id) => id + 1)}
+        >
+          {t(loading ? "workspace.codexUsageLoading" : "workspace.codexUsageRefresh")}
+        </button>
+      </div>
+      {usage?.ok ? (
+        <div className="codex-limit-list">
+          {usage.buckets.map((bucket) => (
+            <UsageLimitRow
+              key={bucket.kind}
+              label={t(`workspace.qoderQuota.${bucket.kind}`)}
+              leftPercent={bucket.leftPercent}
+              leftLabel={t("workspace.codexUsageLeft", { percent: formatAccountQuotaPercent(bucket.leftPercent) })}
+              detail={`${bucket.remaining.toLocaleString(i18n.language)} / ${bucket.total.toLocaleString(i18n.language)} ${bucket.unit}`}
+            />
+          ))}
+          {(usage.planType || usage.expiresAt) && (
+            <div className="codex-limit-row">
+              <small>{[
+                usage.planType,
+                usage.expiresAt && t("workspace.qoderExpiresAt", {
+                  date: new Date(usage.expiresAt).toLocaleDateString(i18n.language)
+                })
+              ].filter(Boolean).join(" · ")}</small>
+            </div>
+          )}
+        </div>
+      ) : (
+        <p className="codex-usage-empty">
+          {t(loading ? "workspace.codexUsageLoading" : "workspace.qoderUsageUnavailable")}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function UsageLimitRow({
   label,
-  usage,
+  leftPercent,
   leftLabel,
-  resetLabel
+  detail
 }: {
   label: string;
-  usage: CodexUsageWindow;
+  leftPercent: number;
   leftLabel: string;
-  resetLabel: string;
+  detail: string;
 }) {
-  const isWarning = usage.leftPercent <= 20 && usage.leftPercent > 0;
-  const isDanger = usage.leftPercent === 0;
+  const isWarning = leftPercent <= 20 && leftPercent > 0;
+  const isDanger = leftPercent === 0;
   const barClass = isDanger ? "limit-danger" : isWarning ? "limit-warning" : "";
 
   return (
@@ -920,10 +995,10 @@ function CodexLimitRow({
       <div className="codex-limit-track" aria-hidden="true">
         <span
           className={`codex-limit-fill ${barClass}`}
-          style={{ width: `${usage.leftPercent}%` }}
+          style={{ width: `${leftPercent}%` }}
         />
       </div>
-      <small>{resetLabel}</small>
+      <small>{detail}</small>
     </div>
   );
 }

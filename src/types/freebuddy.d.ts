@@ -19,6 +19,7 @@ import type {
   CliTaskLogPage,
   CliTaskListArgs,
   CodexUsageResult,
+  QoderUsageResult,
   AntigravityUsageResult,
   CliAccountLoginInput,
   CliAccountMutationResult,
@@ -220,6 +221,7 @@ declare global {
       }) => void
     ): () => void;
     codexUsage(): Promise<CodexUsageResult>;
+    qoderUsage(): Promise<QoderUsageResult>;
     antigravityUsage(): Promise<AntigravityUsageResult>;
     getAccountsState?(adapter: string): Promise<CliAgentSystemAccountState>;
     importCurrentAccount?(args: {

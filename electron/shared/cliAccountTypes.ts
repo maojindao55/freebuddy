@@ -1,5 +1,17 @@
 export type CliAccountStorageMode = "global-slot" | "isolated-dir";
 
+export interface QoderQuotaBucket {
+  kind: "plan" | "addOn" | "organization";
+  remaining: number;
+  total: number;
+  unit: string;
+  leftPercent: number;
+}
+
+export type QoderUsageResult =
+  | { ok: true; planType?: string; expiresAt?: number; buckets: QoderQuotaBucket[] }
+  | { ok: false };
+
 export interface CliAccountQuotaBucket {
   bucketId: string;
   displayName: string;

@@ -88,6 +88,17 @@ test("workspace panel renders the Codex usage card from the CLI bridge", () => {
   assert.match(styles, /\.codex-reset-credit-row\s*\{/);
 });
 
+test("Qoder account quota is scoped to its workspace and uses a dedicated bridge", () => {
+  const preload = fs.readFileSync(new URL("../electron/preload.ts", import.meta.url), "utf8");
+  const ipc = fs.readFileSync(new URL("../electron/cli/ipc.ts", import.meta.url), "utf8");
+  assert.match(source, /active\?\.adapter === "qoder-acp"/);
+  assert.match(source, /isQoderAgent && <QoderUsageCard \/>/);
+  assert.match(source, /cliClient\.qoderUsage\(\)/);
+  assert.match(source, /workspace\.qoderUsageUnavailable/);
+  assert.match(preload, /qoderUsage: \(\) => ipcRenderer\.invoke\("cli:qoderUsage"\)/);
+  assert.match(ipc, /registerHandler\("cli:qoderUsage"/);
+});
+
 test("Codex usage card is rendered after the primary workspace cards", () => {
   const codexCard = source.indexOf('className="side-card codex-usage-card"');
   const runStateCard = source.indexOf('<AgentSessionCard');

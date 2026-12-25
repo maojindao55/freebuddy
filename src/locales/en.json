@@ -1327,6 +1327,14 @@
     "localAgent": "Local coding agent",
     "createToBegin": "Create a conversation to begin",
     "sessionConfig": "Session Config",
+    "qoderUsage": "Qoder Account Quota",
+    "qoderQuota": {
+      "plan": "Plan",
+      "addOn": "Add-on",
+      "organization": "Shared organization quota"
+    },
+    "qoderExpiresAt": "Expires {{date}}",
+    "qoderUsageUnavailable": "Account quota unavailable. Check that you’re signed in to Qoder CLI and refresh.",
     "codexUsage": "Codex Usage",
     "codexUsageRefresh": "Refresh",
     "codexUsageLoading": "Loading",

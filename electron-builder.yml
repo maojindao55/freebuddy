@@ -24,6 +24,8 @@ files:
   - package.json
   # Native tokscale packages are staged per target by beforePack below.
   - "!node_modules/@tokscale/cli-*/**/*"
+  # Quota queries use the installed Qoder CLI, not the SDK's platform-specific runtimes.
+  - "!node_modules/@qoder-ai/qoder-agent-sdk/dist/{_worker,_bundled}/**/*"
 
 extraResources:
   - from: assets/skills

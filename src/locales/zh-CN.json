@@ -1324,6 +1324,14 @@
     "localAgent": "本地编码 Agent",
     "createToBegin": "创建会话以开始",
     "sessionConfig": "会话配置",
+    "qoderUsage": "Qoder 账号额度",
+    "qoderQuota": {
+      "plan": "套餐额度",
+      "addOn": "加购额度",
+      "organization": "组织共享额度"
+    },
+    "qoderExpiresAt": "{{date}} 到期",
+    "qoderUsageUnavailable": "暂时无法读取账号额度，请确认已登录 Qoder CLI 后刷新。",
     "codexUsage": "Codex 使用额度",
     "codexUsageRefresh": "刷新",
     "codexUsageLoading": "读取中",

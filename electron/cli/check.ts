@@ -377,6 +377,17 @@ export function updateRuntimeRun(adapter: string, error?: string): void {
     .run(adapter, now, error ?? null, now);
 }
 
+export async function resolveQoderCli(env?: Record<string, string>): Promise<string | undefined> {
+  const effectiveEnv = env ?? await getFreshWindowsEnvironment({ ...process.env }) as Record<string, string>;
+  const cli = await which("qodercli", effectiveEnv);
+  if (cli) return cli;
+  // New releases use `qoder`, which may also be the IDE launcher.
+  const candidate = await which("qoder", effectiveEnv);
+  if (!candidate) return undefined;
+  const help = await runCheckProbe(candidate, ["--help"], effectiveEnv);
+  return help.ok && /--acp\b/.test(`${help.stdout}\n${help.stderr}`) ? candidate : undefined;
+}
+
 export async function cliCheck(
   adapter: string,
   binary?: string,
@@ -391,18 +402,11 @@ export async function cliCheck(
     ...process.env,
     ...(env || {})
   });
-  let resolved = await which(bin, effectiveEnv as Record<string, string>);
+  let resolved = adapter === "qoder-acp" && bin === "qodercli"
+    ? await resolveQoderCli(effectiveEnv as Record<string, string>)
+    : await which(bin, effectiveEnv as Record<string, string>);
   if (adapter === "agy-acp" && !resolved && bin === "agy") {
     resolved = await which(antigravityUpdateBinary(effectiveEnv), effectiveEnv as Record<string, string>);
-  }
-  // New Qoder CLI releases use `qoder`; do not confuse the IDE launcher
-  // with the ACP CLI. Respect explicit custom binaries.
-  if (adapter === "qoder-acp" && !resolved && bin === "qodercli") {
-    const candidate = await which("qoder", effectiveEnv as Record<string, string>);
-    if (candidate) {
-      const help = await runCheckProbe(candidate, ["--help"], effectiveEnv as Record<string, string>);
-      if (help.ok && /--acp\b/.test(`${help.stdout}\n${help.stderr}`)) resolved = candidate;
-    }
   }
   if (adapter === "dsh-acp" && !resolved && (!binary?.trim() || isDefaultDshAcpBinary(binary))) {
     for (const alt of ["deepseek-harness-acp", "dsh-acp", "dsh-acp-demo"]) {

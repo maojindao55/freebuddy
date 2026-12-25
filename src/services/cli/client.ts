@@ -18,6 +18,7 @@ import type {
   CliTaskLogPage,
   CliTaskRow,
   CodexUsageResult,
+  QoderUsageResult,
   AntigravityUsageResult,
   CliAccountLoginInput,
   CliAccountMutationResult,
@@ -128,6 +129,9 @@ export const cliClient = {
   },
   codexUsage(): Promise<CodexUsageResult> {
     return api().codexUsage();
+  },
+  qoderUsage(): Promise<QoderUsageResult> {
+    return api().qoderUsage();
   },
   antigravityUsage(): Promise<AntigravityUsageResult> {
     return api().antigravityUsage();

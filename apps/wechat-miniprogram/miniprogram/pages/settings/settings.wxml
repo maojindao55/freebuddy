@@ -39,6 +39,16 @@
     </view>
   </view>
 
+  <view class="card card--list" wx:if="{{!isDemoConnection}}">
+    <navigator class="account-row" hover-class="account-row--hover" url="/pages/year-review/year-review">
+      <view class="row-main">
+        <view class="account-row__title">这一年，AI 眼里的你</view>
+        <view class="account-row__desc">听一句年度吐槽，或收一封写给你的信</view>
+      </view>
+      <view class="icon-chevron icon-chevron--right account-row__arrow" />
+    </navigator>
+  </view>
+
   <view class="group-label">
     <text>外观与显示</text>
   </view>

@@ -1,0 +1,134 @@
+<view class="theme-root theme--{{theme}}">
+  <view class="page review">
+    <block wx:if="{{poster}}">
+      <view class="detail poster-heading">
+        <text>朋友圈海报</text><text>1080 × 1440 · PNG</text>
+      </view>
+      <canvas type="2d" id="year-poster" class="poster-canvas" />
+      <view class="card stack poster-editor">
+        <view class="detail"><text>{{poster.style === 'letter' ? '信中摘句' : '年度吐槽'}}</text><text>{{quoteLength}} / {{quoteLimit}}</text></view>
+        <textarea class="poster-copy" value="{{poster.text}}" maxlength="{{quoteLimit}}" disabled="{{saving}}" bindinput="editPoster" placeholder="写一句想分享的话" cursor-spacing="24" />
+        <view class="poster-credits">
+          <input class="credit-model" data-field="model" value="{{credit.model}}" maxlength="48" placeholder="模型名（选填）" disabled="{{saving}}" bindinput="editCredit" />
+          <input class="credit-agent" data-field="agent" value="{{credit.agent}}" maxlength="48" placeholder="Agent 名（选填）" disabled="{{saving}}" bindinput="editCredit" />
+        </view>
+        <view class="note">署名留空不显示。保存前请检查个人信息。{{poster.text !== picker.text ? '重新勾选会还原为所选原句。' : ''}}</view>
+      </view>
+      <view class="notice" wx:if="{{posterError}}">{{posterError}}</view>
+      <button class="btn btn--secondary" wx:if="{{needsAlbumPermission}}" open-type="openSetting">去设置相册权限</button>
+      <button class="btn btn--primary save-poster" disabled="{{!posterReady || saving}}" loading="{{saving}}" bindtap="savePoster">{{saving ? '正在保存…' : '保存高清海报到相册'}}</button>
+      <button class="btn btn--ghost close-poster" disabled="{{saving}}" bindtap="closePoster">重新勾选文案</button>
+    </block>
+    <block wx:elif="{{picker}}">
+      <view class="picker-title">想把哪几句发到朋友圈？</view>
+      <view class="note">{{style === 'letter' ? '可粘贴信中片段，按句勾选。不会自动读取信件。' : '选几句年度吐槽，也可以自己写。海报还会展示称号、活跃天数、会话数和消息数。'}}</view>
+      <view class="card stack">
+        <textarea class="poster-copy picker-source" value="{{picker.draft}}" maxlength="1000" bindinput="editSource" placeholder="{{style === 'letter' ? '粘贴信中喜欢的几句话' : '添加自己的文案（选填）'}}" cursor-spacing="24" />
+        <view class="note">按句末标点或换行拆分，只在本机处理，退出即清除。</view>
+      </view>
+      <view class="detail poster-heading"><text>已选 {{picker.count}} 句 · 按下方顺序拼接</text><text>{{picker.length}} / {{quoteLimit}} 字</text></view>
+      <checkbox-group bindchange="selectQuotes">
+        <label wx:for="{{picker.options}}" wx:key="text" class="quote-option {{item.checked ? 'quote-option--checked' : ''}}">
+          <checkbox value="{{item.text}}" checked="{{item.checked}}" color="#059669" />
+          <view><text wx:if="{{item.example}}" class="example-label">示例</text>{{item.text}}</view>
+        </label>
+      </checkbox-group>
+      <view class="notice" wx:if="{{picker.length > quoteLimit}}">超出 {{picker.length - quoteLimit}} 字，请少选几句或精简文案。</view>
+      <button class="btn btn--primary preview-poster" disabled="{{!picker.count || picker.length > quoteLimit}}" bindtap="openPoster">生成海报预览</button>
+      <button class="btn btn--ghost cancel-picker" bindtap="closePoster">返回{{style === 'letter' ? '写信页' : '年度画像'}}</button>
+    </block>
+    <block wx:elif="{{preview}}">
+      <view class="group-label">好友将看到这张卡片</view>
+      <view class="card">
+        <view class="share-title">{{report.shareTitle}}</view>
+        <image class="cover" mode="aspectFit" src="{{cover}}" />
+        <view class="note">FreeBuddy · 微信小程序</view>
+      </view>
+      <view class="note">只分享年份、称号和活跃天数。好友打开的是小程序首页，看不到你的报告、聊天或项目。</view>
+      <button class="btn btn--primary" open-type="share">分享给微信好友</button>
+      <button class="btn btn--ghost" bindtap="cancelShare">取消分享，返回画像</button>
+    </block>
+    <block wx:else>
+      <view class="theme-switch styles" wx:if="{{!loading && (!report || !report.messages)}}">
+        <view class="theme-switch__btn {{style === 'roast' ? 'theme-switch__btn--active' : ''}}" role="button" data-style="roast" bindtap="selectStyle">年度吐槽</view>
+        <view class="theme-switch__btn {{style === 'letter' ? 'theme-switch__btn--active' : ''}}" role="button" data-style="letter" bindtap="selectStyle">写给我的信</view>
+      </view>
+      <view class="card hero {{style === 'letter' ? 'letter hero--letter' : ''}}">
+        <view class="edition">FREEBUDDY　/　{{year}}</view>
+        <block wx:if="{{style === 'letter'}}">
+          <view class="headline">写给 {{year}} 年的我</view>
+          <view class="story">这一年，你见过许多不同状态下的我。有什么话，是你一直想说，却还没说的？</view>
+        </block>
+        <block wx:elif="{{report && report.ready}}">
+          <view class="subtitle">这一年，AI 眼里的你是</view>
+          <view class="headline">{{report.name}}</view>
+          <view class="story">{{report.joke}}</view>
+        </block>
+        <block wx:else>
+          <view class="headline"><view>这一年，</view>AI 眼里的你</view>
+          <view class="story">{{loading ? progress : '你的口头禅、习惯，还有 AI 一直想说的那句吐槽。'}}</view>
+        </block>
+      </view>
+      <block wx:if="{{style === 'letter'}}">
+        <view class="card stack">
+          <view>由你的电脑端管家执笔</view>
+          <view class="note">点击后会新建管家会话，发送下方请求。管家会尽量回顾全年可访问的会话和记忆，信件保留在该会话里，不会公开分享。</view>
+          <view class="notice" wx:if="{{error}}">{{error}}</view>
+          <button class="btn btn--primary" disabled="{{loading}}" loading="{{loading}}" bindtap="generate">{{loading ? progress : (letterChat ? '打开写信会话' : '请管家写信')}}</button>
+          <view class="detail" bindtap="togglePrompt" hover-class="row--hover">
+            <text>{{showPrompt ? '收起写信请求' : '查看写信请求'}}</text>
+            <view class="icon-chevron {{showPrompt ? 'icon-chevron--up' : 'icon-chevron--down'}}" />
+          </view>
+          <text class="letter-prompt" wx:if="{{showPrompt}}" user-select="{{true}}">{{prompt}}</text>
+        </view>
+        <view class="card stack" wx:if="{{!loading}}">
+          <view>挑几句喜欢的话</view>
+          <view class="note">复制信中片段后回来，逐句勾选。未选的内容不会出现在海报上。</view>
+          <button class="btn btn--secondary open-poster" bindtap="openPicker">勾选文案，制作朋友圈海报</button>
+        </view>
+      </block>
+      <block wx:elif="{{loading}}">
+        <view class="note">只在本机统计，离开页面即停止。</view>
+        <button class="btn btn--secondary" bindtap="reset">取消生成</button>
+      </block>
+      <block wx:elif="{{report && report.messages}}">
+        <view class="card">
+          <view class="metrics">
+            <view><view class="number">{{report.days}}</view>活跃天数</view>
+            <view><view class="number">{{report.conversations}}</view>会话数</view>
+            <view><view class="number">{{report.messages}}</view>用户消息</view>
+          </view>
+          <view class="chart">
+            <view class="column" wx:for="{{report.months}}" wx:key="month" aria-label="{{item.month}}月 {{item.count}} 条">
+              <view class="track"><view class="bar" wx:if="{{item.count}}" style="height: {{item.height}}%;" /></view>
+              <text>{{item.month}}</text>
+            </view>
+          </view>
+          <view class="note">每月消息分布 · 按手机本地时间</view>
+        </view>
+        <view wx:if="{{report.ready}}" class="card stack">
+          <view class="detail"><text>常聊时段</text><text>{{report.period}} · {{report.periodCount}} 条</text></view>
+          <view class="detail" wx:if="{{report.phrase}}"><text>高频短口令</text><text>{{report.phrase}}</text></view>
+          <view class="tags" wx:if="{{report.topics.length}}">
+            <text class="tag" wx:for="{{report.topics}}" wx:key="label">{{item.label}} · {{item.count}} 条</text>
+          </view>
+        </view>
+        <view class="note" wx:else>还不到 5 条用户消息，先看看足迹。再聊几句，就能解锁称号和吐槽。</view>
+        <view class="note" wx:if="{{report.partial}}">部分记录未读完或被截断，画像仅基于已读取的内容。</view>
+        <button class="btn btn--primary open-poster" wx:if="{{report.ready}}" bindtap="openPicker">勾选文案，制作朋友圈海报</button>
+        <button class="btn btn--secondary" wx:if="{{report.ready}}" bindtap="previewShare">预览脱敏分享卡</button>
+        <button class="btn btn--ghost" bindtap="reset">关闭并清除画像</button>
+      </block>
+      <block wx:else>
+        <view class="card stack">
+          <view>仅自己可见</view>
+          <view class="note">由小程序在本地按关键词和时间统计，不调用外部模型，不保存报告。离开页面即清除。</view>
+          <view class="notice" wx:if="{{error}}">{{error}}</view>
+          <view class="notice" wx:elif="{{report}}">本次读取范围内还没有今年的用户消息。</view>
+          <button class="btn btn--primary" bindtap="generate">{{error || report ? '重新生成' : '生成我的年度画像'}}</button>
+        </view>
+      </block>
+      <view class="note scope" wx:if="{{style === 'roast'}}">仅统计当前电脑授权可见的会话中，{{year}} 年的用户消息。最多查看 200 个会话，每个最多 60 条消息，不代表全年总量。共用电脑时可能包含其他人的输入。</view>
+    </block>
+  </view>
+</view>

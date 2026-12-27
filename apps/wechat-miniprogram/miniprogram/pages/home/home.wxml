@@ -188,6 +188,14 @@
     </view>
   </block>
 
+  <navigator class="review-invite" url="/pages/year-review/year-review" hover-class="row--hover">
+    <view>
+      <view class="review-invite__title">这一年，AI 眼里的你</view>
+      <view class="review-invite__hint">看年度数据长图，收一封 AI 来信</view>
+    </view>
+    <text class="review-invite__cta">去看看</text>
+  </navigator>
+
   <view class="card home-info home-butler" wx:if="{{butler.visible}}">
     <view
       class="butler-card"

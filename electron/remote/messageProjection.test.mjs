@@ -65,6 +65,25 @@ function addTaskMessage(id, runId, content) {
   appendMessage({ id, conversationId: "conv_projection", role: "assistant", status: "done", content, taskId: runId });
 }
 
+test("conversation pages continue past the first hundred conversations", () => {
+  withStore(({ owner }) => {
+    for (let i = 0; i < 120; i++) {
+      createConversation({ id: "conv_page_" + i, title: "Sample " + i, agentId: "agent_projection",
+        agentName: "Agent", adapter: "codex", ownerId: owner.id });
+    }
+    const snapshots = new SnapshotService(status, () => 0);
+    const first = snapshots.conversationPage(undefined, undefined, 50);
+    assert.equal(first.nextCursor, "50");
+    const second = snapshots.conversationPage(undefined, first.nextCursor, 50);
+    assert.equal(second.nextCursor, "100");
+    const third = snapshots.conversationPage(undefined, second.nextCursor, 50);
+    assert.equal(third.nextCursor, null);
+    const ids = [first, second, third].flatMap(page => page.items.map(item => item.conversationId));
+    assert.equal(ids.length, 121);
+    assert.equal(new Set(ids).size, 121);
+  });
+});
+
 test("assistant metadata-only streams never become MessageSummary content", () => {
   const projected = projectMessageContent("assistant", JSON.stringify([
     { kind: "session", sessionId: "session_secret_should_not_show" },

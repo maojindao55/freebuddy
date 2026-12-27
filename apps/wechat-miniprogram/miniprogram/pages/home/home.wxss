@@ -505,3 +505,17 @@
   line-height: 1.5;
   color: var(--text-muted);
 }
+
+.review-invite {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  background: #1b1939;
+  border-radius: 24rpx;
+  margin-bottom: 24rpx;
+  padding: 26rpx 30rpx;
+}
+.review-invite__title { font-size: 31rpx; font-weight: 700; color: #f9f9f2; }
+.review-invite__hint { font-size: 23rpx; margin-top: 6rpx; color: #cec7ff; }
+.review-invite__cta { flex: none; border-radius: 36rpx; padding: 14rpx 21rpx; color: #1b1939; font-size: 24rpx; font-weight: 600; background: #dfff68; }

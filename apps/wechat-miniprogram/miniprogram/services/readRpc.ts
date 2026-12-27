@@ -50,6 +50,9 @@ export interface ReadRpcApi {
   ): Promise<RpcResult<RemoteMethodResultMap["conversation.get"]>>;
   listConversationModels(conversationId: RemoteId): Promise<RpcResult<RemoteMethodResultMap["conversation.models"]>>;
   getConversationDigest(conversationId: RemoteId): Promise<RpcResult<RemoteMethodResultMap["conversation.digest"]>>;
+  getConversationYearSummary(
+    params: RemoteMethodParamsMap["conversation.yearSummary"]
+  ): Promise<RpcResult<RemoteMethodResultMap["conversation.yearSummary"]>>;
   listMessages(
     conversationId: RemoteId,
     page?: RemotePageParams
@@ -134,6 +137,19 @@ export function createReadRpcApi(client: RpcClient, getHostId: () => string | nu
       const models = result.value.models.slice(0, 100).flatMap(raw => pickConversationModel(raw) ?? []);
       const current = pickConversationModel(result.value.current);
       return { ok: true, value: { models, ...(current ? { current } : {}) } };
+    },
+
+    async getConversationYearSummary(params) {
+      const hostId = getHostId();
+      if (hostId === null) return NO_HOST_FAILURE;
+      const result = await client.request("conversation.yearSummary", hostId, params);
+      if (!result.ok && result.error.code === "conflict" && result.error.retryable && getHostId() === hostId) {
+        const status = await client.request("host.status", hostId, {});
+        if (status.ok && status.value?.hostId === hostId && getHostId() === hostId) {
+          return client.request("conversation.yearSummary", hostId, params);
+        }
+      }
+      return result;
     },
 
     async listMessages(conversationId, page = {}) {

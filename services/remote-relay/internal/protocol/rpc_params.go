@@ -126,6 +126,11 @@ var rpcRequestParamSpecs = map[string]map[string]rpcParamRule{
 	"conversation.digest": {
 		"conversationId": remoteIDParam(true),
 	},
+	"conversation.yearSummary": {
+		"year":     integerParam(true, 2000, 2100),
+		"asOf":     timestampParam(true),
+		"timeZone": stringParam(true, 1, 64),
+	},
 	"message.list": {
 		"conversationId": remoteIDParam(true),
 		"cursor":         stringParam(false, 1, 256),

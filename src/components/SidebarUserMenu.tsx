@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronRight, ChevronsUpDown, Copy, Dog, LogOut, QrCode, Settings, Smartphone, UserRound } from "lucide-react";
-import { isOfficialCloudRelayEndpoint } from "@freebuddy/protocol/remote";
+import { ArrowLeft, Sparkles, Check, ChevronRight, ChevronsUpDown, Copy, Dog, LogOut, QrCode, Settings, Smartphone, UserRound } from "lucide-react";
+import { OFFICIAL_PAIRING_QR_ORIGIN, isOfficialCloudRelayEndpoint } from "@freebuddy/protocol/remote";
 import { pairedIdentity, useAccountStore } from "@/store/accountStore";
 import { useConversationStore } from "@/store/conversationStore";
 import { useSettingsStore } from "@/store/settingsStore";
@@ -38,6 +38,8 @@ export function SidebarUserMenu({
     : me?.username?.trim() || t("sidebar.hostAccount");
   const uid = identity?.uid;
   const [open, setOpen] = useState(false);
+  const [yearReview, setYearReview] = useState(false);
+  const [codeFailed, setCodeFailed] = useState(false);
   const [login, setLogin] = useState(false);
   const [pairedSigningIn, setPairedSigningIn] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -70,6 +72,7 @@ export function SidebarUserMenu({
   useEffect(() => {
     if (!open) {
       setLogin(false);
+      setYearReview(false);
       setNotice("");
       return;
     }
@@ -121,7 +124,24 @@ export function SidebarUserMenu({
       </button>
       {open && (
         <div className="sidebar-user-dropdown" role="dialog" aria-label={t("account.center")}>
-          {login && canUseAccount && !account ? <AccountLogin onBack={back} /> : (
+          {yearReview ? (
+            <div className="account-login">
+              <button type="button" className="sidebar-user-item" onClick={() => setYearReview(false)}>
+                <ArrowLeft size={15} />{t("account.yearReview")}
+              </button>
+              <div className="account-qr">
+                {codeFailed ? <p className="account-note">{t("account.reviewFallback")}</p> : (
+                  <img width="168" height="168" referrerPolicy="no-referrer"
+                    src={OFFICIAL_PAIRING_QR_ORIGIN + "/v1/wechat/year-review-code"}
+                    onError={() => setCodeFailed(true)} alt={t("account.reviewScan")} />
+                )}
+                {!codeFailed && <p className="account-note">{t("account.reviewScan")}</p>}
+              </div>
+              <button type="button" className="sidebar-user-item" onClick={() => { setOpen(false); onOpenPhone(); }}>
+                <Smartphone size={15} />{t("account.phone")}<ChevronRight size={14} />
+              </button>
+            </div>
+          ) : login && canUseAccount && !account ? <AccountLogin onBack={back} /> : (
             <>
               <div className="account-header">
                 {avatar}
@@ -175,6 +195,11 @@ export function SidebarUserMenu({
                 <p className="account-note" role="status">{notice || t("account.unavailable")}</p>
               )}
               <div className="account-rule" />
+              {canUsePhone && (
+                <button type="button" className="sidebar-user-item" onClick={() => { setCodeFailed(false); setYearReview(true); }}>
+                  <Sparkles size={15} />{t("account.yearReview")}<ChevronRight size={14} />
+                </button>
+              )}
               {canUsePhone && (
                 <button type="button" className="sidebar-user-item" onClick={() => { setOpen(false); onOpenPhone(); }}>
                   <Smartphone size={15} strokeWidth={1.8} />

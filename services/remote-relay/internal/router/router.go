@@ -662,6 +662,10 @@ var versionGatedMethods = map[string]struct {
 		minVersion:         [3]uint64{0, 11, 5},
 		unsupportedMessage: "this host does not support usage summaries",
 	},
+	"conversation.yearSummary": {
+		minVersion:         [3]uint64{0, 11, 24},
+		unsupportedMessage: "this host does not support annual conversation summaries",
+	},
 	"conversation.digest": {
 		minVersion:         [3]uint64{0, 11, 8},
 		unsupportedMessage: "this host does not support conversation digests",

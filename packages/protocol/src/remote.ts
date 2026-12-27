@@ -73,6 +73,7 @@ export const READ_REMOTE_METHODS = [
   "conversation.get",
   "conversation.models",
   "conversation.digest",
+  "conversation.yearSummary",
   "message.list",
   "task.list",
   "task.readLog",
@@ -228,6 +229,18 @@ export interface ConversationDigestTopic {
   turnCount: number;
   files: string[];
   updatedAt: RemoteTimestamp;
+}
+
+/** Calendar-year activity in the requesting device's time zone. No conversation or message data. */
+export interface ConversationYearSummary {
+  messages: number;
+  conversations: number;
+  days: number;
+  months: number[];
+  longestStreak: number;
+  earlyDays: number;
+  peakCount: number;
+  partners: number;
 }
 
 export interface ConversationDigestSummary {
@@ -713,6 +726,7 @@ export interface RemoteMethodParamsMap {
   "conversation.get": { conversationId: RemoteId };
   "conversation.models": { conversationId: RemoteId };
   "conversation.digest": { conversationId: RemoteId };
+  "conversation.yearSummary": { year: number; asOf: RemoteTimestamp; timeZone: string };
   "message.list": RemotePageParams & { conversationId: RemoteId };
   "task.list": RemotePageParams & { projectId?: RemoteId; conversationId?: RemoteId };
   "task.readLog": RemotePageParams & { taskId: RemoteId };
@@ -803,6 +817,7 @@ export interface RemoteMethodResultMap {
   "conversation.get": ConversationSummary;
   "conversation.models": { models: ConversationModel[]; current?: ConversationModel };
   "conversation.digest": ConversationDigestSummary;
+  "conversation.yearSummary": ConversationYearSummary;
   "message.list": MessagePageResult;
   "task.list": RemotePageResult<TaskSummary>;
   "task.readLog": RemotePageResult<TaskLogItem>;
@@ -926,6 +941,7 @@ const METHOD_EVENT_MAP: { [K in RemoteMethod]: readonly RemoteEventName[] } = {
   "conversation.get": [],
   "conversation.models": [],
   "conversation.digest": [],
+  "conversation.yearSummary": [],
   "message.list": [],
   "task.list": [],
   "task.readLog": [],
@@ -1216,7 +1232,7 @@ export function isRemoteId(value: unknown): value is RemoteId {
   return typeof value === "string" && value.length <= 128 && REMOTE_ID_RE.test(value);
 }
 
-function isTimestamp(value: unknown): value is string {
+export function isTimestamp(value: unknown): value is string {
   return typeof value === "string" && TIMESTAMP_RE.test(value);
 }
 

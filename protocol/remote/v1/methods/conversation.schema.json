@@ -87,6 +87,31 @@
         "name": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/DisplayName" }
       }
     },
+    "conversation.yearSummary.params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["year", "asOf", "timeZone"],
+      "properties": {
+        "year": { "type": "integer", "minimum": 2000, "maximum": 2100 },
+        "asOf": { "$ref": "https://freebuddy.dev/protocol/remote/v1/common.schema.json#/$defs/Timestamp" },
+        "timeZone": { "type": "string", "minLength": 1, "maxLength": 64, "description": "IANA zone or signed UTC offset of the requesting device." }
+      }
+    },
+    "conversation.yearSummary.result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messages", "conversations", "days", "months", "longestStreak", "earlyDays", "peakCount", "partners"],
+      "properties": {
+        "messages": { "type": "integer", "minimum": 0 },
+        "conversations": { "type": "integer", "minimum": 0 },
+        "days": { "type": "integer", "minimum": 0, "maximum": 366 },
+        "months": { "type": "array", "minItems": 12, "maxItems": 12, "items": { "type": "integer", "minimum": 0, "maximum": 31 } },
+        "longestStreak": { "type": "integer", "minimum": 0, "maximum": 366 },
+        "earlyDays": { "type": "integer", "minimum": 0, "maximum": 366 },
+        "peakCount": { "type": "integer", "minimum": 0 },
+        "partners": { "type": "integer", "minimum": 0 }
+      }
+    },
     "conversation.digest.params": {
       "type": "object",
       "additionalProperties": false,

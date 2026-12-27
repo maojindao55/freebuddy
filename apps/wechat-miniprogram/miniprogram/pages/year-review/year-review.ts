@@ -1,86 +1,176 @@
 import { getPageRuntime, type DatasetEventLike, type InputEventLike } from "../../platform/pageRuntime";
-import { drawPoster, exportPoster, makePoster, quotePicker, QUOTE_LIMIT, type YearPoster } from "../../services/yearPoster";
-import { getAppSession } from "../../services/appSession";
-import { chatRoute } from "../../services/pageViews";
+import {
+  drawPoster, exportPoster, letterPoster, LETTER_LIMIT, POSTER_HEIGHT, quotePicker,
+  type PosterAssets, type YearPoster
+} from "../../services/yearPoster";
+import { posterAssets } from "../../services/yearPosterAssets";
+import { PHRASE_LIMIT, SIGNATURE_LIMIT, SUMMARY_HEIGHT, summaryPoster, type SummaryPoster } from "../../services/yearSummary";
+import { deactivateDemoSession, getAppSession, isDemoSessionActive } from "../../services/appSession";
+import { chatRoute, streamedReplyText } from "../../services/pageViews";
 import { attachPageTheme } from "../../services/theme";
-import { buildYearReview, yearLetterPrompt, type YearReview } from "../../services/yearReview";
+import { buildYearReview, campaignYear, yearLetterPrompt, YearSummaryUnsupported } from "../../services/yearReview";
+import { evaluationFromReply, evaluationPrompt } from "../../services/yearButler";
+import { creditName, letterAgent, letterFromReply, letterPreview, toggleLetterQuote, type YearLetter } from "../../services/yearLetter";
 
-const cover = "/assets/icons/brand-app-icon.png";
 const emptyPoster = {
   picker: null as ReturnType<typeof quotePicker> | null,
   poster: null as YearPoster | null,
   posterReady: false,
+  drawing: false,
+  hasCode: false,
   quoteLength: 0,
-  credit: { model: "", agent: "" },
+  posterHeight: POSTER_HEIGHT,
+  credit: { model: "", agent: "", avatar: "" },
   saving: false,
   posterError: "",
   needsAlbumPermission: false
 };
 
+interface ReviewRequest {
+  style: "summary" | "letter";
+  asOf: number;
+  id: string;
+  agentId: string;
+  host: string;
+  year: number;
+  runId: string | null;
+}
+
+const emptyReview = {
+  ...emptyPoster,
+  loading: false, progress: "", error: "", evaluating: false,
+  letter: null as YearLetter | null, receiving: false, canResume: false,
+  stream: "", followStream: true, streamTop: 0, writer: emptyPoster.credit,
+  showPrompt: false, butlerChat: "", needsApproval: false
+};
+
+function reviewMessage(message: string) {
+  return message.replace(/\s*(?:管家|ButlerBuddy)\s*/g, " AI ").trim();
+}
+
+function canReview() {
+  const state = getAppSession().auth.getState();
+  return !isDemoSessionActive() && state.mode === "wechat" && state.hasCredential && state.status === "signedIn";
+}
+
+function top() {
+  if (typeof wx !== "undefined") wx.pageScrollTo?.({ scrollTop: 0, duration: 0 });
+}
+
 Page({
   data: {
+    ...emptyReview,
     theme: "light",
     themePreference: "system",
     themeLabel: "跟随系统",
-    year: new Date().getFullYear(),
-    style: "roast" as "roast" | "letter",
+    ...campaignYear(new Date()),
+    style: "summary" as "summary" | "letter",
     prompt: "",
-    showPrompt: false,
-    letterChat: "",
-    loading: false,
-    progress: "",
-    error: "",
-    report: null as YearReview | null,
-    preview: false,
-    ...emptyPoster,
-    quoteLimit: QUOTE_LIMIT,
-    cover
+    signedIn: false,
+    demo: false,
+    summaryHeight: SUMMARY_HEIGHT,
+    signatureLimit: SIGNATURE_LIMIT,
+    phraseLimit: PHRASE_LIMIT,
+    quoteLimit: LETTER_LIMIT
   },
   canvas: null as WechatMiniprogram.Canvas | null,
+  assets: {} as PosterAssets,
   generation: 0,
   unsubscribe: null as (() => void) | null,
+  // Keep only request identifiers and the reporting cutoff when returning from an approval.
+  reviewRequest: null as ReviewRequest | null,
+  unwatchLetter: null as (() => void) | null,
+  pollTimer: null as ReturnType<typeof setTimeout> | null,
+
+  onLoad(query?: Record<string, unknown>) {
+    this.setData(campaignYear(new Date(), query?.year));
+  },
 
   onShow() {
     const session = getAppSession();
     const { auth, connection } = session;
     let host = connection.getHostId();
     const check = () => {
-      const state = auth.getState();
+      const signedIn = canReview();
       const nextHost = connection.getHostId();
-      if (session !== getAppSession() || host !== nextHost || state.mode !== "wechat" || !state.hasCredential || state.status !== "signedIn") {
+      if (session !== getAppSession() || host !== nextHost || signedIn !== this.data.signedIn) {
         host = nextHost;
         this.reset();
+        this.setData({ signedIn });
       }
     };
+    this.unsubscribe?.();
+    const now = new Date();
+    const choice = campaignYear(now, this.data.year);
+    const previousYear = choice.year < now.getFullYear();
+    const request = this.reviewRequest;
+    if (request) {
+      const receipt = connection.sends.state(request.id);
+      if (this.data.style === request.style && request.year === choice.year && request.host === host && canReview() &&
+        receipt && receipt.hostId === host && (!request.runId || receipt.runId === request.runId)) {
+        if (receipt.phase === "submitted") request.runId = receipt.runId;
+        const canResume = !!request.runId || receipt.phase === "sending";
+        this.setData({ butlerChat: request.id, canResume });
+      } else {
+        this.reviewRequest = null;
+      }
+    }
+    this.setData({ ...choice, signedIn: canReview(), demo: isDemoSessionActive(),
+      prompt: yearLetterPrompt(choice.year, previousYear) });
     const offTheme = attachPageTheme(patch => this.setData(patch));
     const offAuth = auth.subscribe(check);
     const offHost = connection.stores.host.subscribe(check);
     this.unsubscribe = () => { offTheme(); offAuth(); offHost(); };
-    const year = new Date().getFullYear();
-    this.setData({ year, prompt: yearLetterPrompt(year) });
   },
 
   onHide() {
     this.unsubscribe?.();
     this.unsubscribe = null;
-    this.reset();
+    this.invalidate();
+    this.setData({ ...emptyReview });
   },
 
   onUnload() {
-    this.generation++;
+    this.reviewRequest = null;
+    this.invalidate();
     this.unsubscribe?.();
     this.unsubscribe = null;
   },
 
-  reset() {
+  invalidate() {
     this.generation++;
+    this.unwatchLetter?.();
+    this.unwatchLetter = null;
+    if (this.pollTimer !== null) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
     this.canvas = null;
-    this.setData({ ...emptyPoster, loading: false, progress: "", error: "", preview: false, report: null, showPrompt: false, letterChat: "" });
+    this.assets = {};
+  },
+
+  reset() {
+    this.reviewRequest = null;
+    this.invalidate();
+    this.setData({ ...emptyReview }, top);
+  },
+
+  connect() {
+    if (isDemoSessionActive()) deactivateDemoSession();
+    const runtime = getPageRuntime();
+    if (canReview()) runtime.switchTab("/pages/settings/settings");
+    else runtime.reLaunch("/pages/index/index");
+  },
+
+  chooseYear(event: DatasetEventLike) {
+    const year = Number(event.currentTarget.dataset.year);
+    if (this.data.loading || this.data.poster || year === this.data.year || !this.data.years.includes(year)) return;
+    const previousYear = year < new Date().getFullYear();
+    this.reset();
+    this.setData({ year, prompt: yearLetterPrompt(year, previousYear) });
   },
 
   selectStyle(event: DatasetEventLike) {
     const style = event.currentTarget.dataset.style;
-    if (this.data.loading || this.data.style === style || (style !== "letter" && style !== "roast")) return;
+    if (this.data.loading || this.data.style === style || (style !== "letter" && style !== "summary")) return;
     this.reset();
     this.setData({ style });
   },
@@ -89,26 +179,21 @@ Page({
     this.setData({ showPrompt: !this.data.showPrompt });
   },
 
-  openLetter() {
+  openChat() {
+    if (!this.data.butlerChat || !canReview()) return;
     const run = this.generation;
-    getPageRuntime().navigateTo(chatRoute(this.data.letterChat), () => {
-      if (run === this.generation) this.setData({ loading: false, error: "未能打开会话，请重试。不会重复发送写信请求。" });
+    getPageRuntime().navigateTo(chatRoute(this.data.butlerChat), () => {
+      if (run === this.generation) this.setData({ loading: false, error: "未能打开会话，请重试。不会重复发送请求。" });
     });
   },
 
   async generate() {
-    if (this.data.loading) return;
-    const letter = this.data.style === "letter";
-    if (letter && this.data.letterChat) {
-      this.openLetter();
-      return;
-    }
-    this.reset();
+    if (this.data.loading || this.data.evaluating || this.data.receiving || this.data.letter || this.data.picker || this.data.poster) return;
+    if (this.data.style === "letter" && this.data.butlerChat) return this.receiveLetter();
     const session = getAppSession();
-    const { auth, connection } = session;
-    const state = auth.getState();
-    if (state.mode !== "wechat" || !state.hasCredential || state.status !== "signedIn") {
-      this.setData({ error: letter ? "请先用微信登录，再请管家写信。" : "请先用微信登录，再生成真实会话画像。" });
+    const { connection } = session;
+    if (!canReview()) {
+      this.setData({ error: "请先用微信登录并连接电脑。" });
       return;
     }
     const host = connection.getHostId();
@@ -116,53 +201,33 @@ Page({
       this.setData({ error: "请在「我的」连接电脑后重试。" });
       return;
     }
+    const resume = this.data.canResume && this.reviewRequest?.style === "summary" ? this.reviewRequest : null;
+    if (!resume) this.reset();
+    if (this.data.style === "letter") return this.askButler();
+    const asOf = resume?.asOf ?? Date.now();
     const run = this.generation;
-    const active = () => {
-      const current = auth.getState();
-      return run === this.generation && session === getAppSession() && connection.getHostId() === host &&
-        current.mode === "wechat" && current.hasCredential && current.status === "signedIn";
-    };
-    if (letter) {
-      if (!connection.canWrite()) {
-        this.setData({ error: "当前电脑暂时不能发送消息，请检查连接和权限。" });
-        return;
-      }
-      this.setData({ loading: true, progress: "正在打开管家会话…" });
-      try {
-        const chat = await connection.butler.ensureSession({ createNew: true });
-        if (!active()) return;
-        if (!chat.ok || !chat.created || !connection.canWrite()) {
-          this.setData({ loading: false, error: chat.ok ? "无法在新会话写信，请稍后重试。" : chat.message });
-          return;
-        }
-        const id = chat.conversationId;
-        this.setData({ letterChat: id, progress: "正在发送写信请求…" });
-        connection.sends.setDraft(id, this.data.prompt);
-        const outcome = await connection.sends.send(id);
-        if (!active()) return;
-        if (!outcome.started) {
-          this.setData({ loading: false, error: outcome.reason || "请求未发送，请在管家会话中确认。" });
-          return;
-        }
-        void connection.state.loadConversations(true);
-        this.openLetter();
-      } catch {
-        if (active()) this.setData({ loading: false, error: this.data.letterChat
-          ? "发送结果未确认，请打开会话查看。" : "无法连接管家，请稍后重试。" });
-      }
-      return;
-    }
-    this.setData({ loading: true, progress: "正在整理会话…" });
+    const active = () => run === this.generation && session === getAppSession() &&
+      connection.getHostId() === host && canReview();
+    this.setData({ loading: true, progress: `正在统计 ${this.data.year} 年的对话…`, error: "" });
     try {
-      const report = await buildYearReview(connection.reads, new Date(), active, (done, total) => {
-        if (active()) this.setData({ progress: `已查看 ${done} / ${total} 个会话` });
-      });
+      const report = await buildYearReview(connection.reads, new Date(asOf), active, this.data.year);
       if (active() && report) {
-        this.setData({ report, loading: false, year: report.year });
+        const poster = summaryPoster(report);
+        if (!poster) {
+          this.setData({ loading: false, error: "未归档会话中没有这一年的用户消息，可以换个年份。" });
+          return;
+        }
+        this.setData({ loading: false });
+        // Start drawing immediately. The word and the artwork can arrive in either order.
+        this.renderPoster(poster);
+        if (resume) await this.receiveEvaluation();
+        else await this.askButler(poster, asOf);
         return;
       }
-    } catch {
-      if (active()) this.setData({ error: "没有读完会话，请检查电脑连接后重试。" });
+    } catch (error) {
+      if (active()) this.setData({ error: error instanceof YearSummaryUnsupported
+        ? "当前连接暂不支持全年统计，请更新电脑端后重试。"
+        : "未能获取全年统计，请检查电脑连接后重试。" });
     }
     if (this.generation === run) {
       this.generation++;
@@ -170,64 +235,337 @@ Page({
     }
   },
 
-  openPicker() {
-    const { style, report, loading, picker } = this.data;
-    if (loading || picker || (style === "roast" && !report?.ready)) return;
-    this.setData({ picker: quotePicker(style, report), preview: false }, () => {
-      wx.pageScrollTo({ scrollTop: 0, duration: 0 });
+  async askButler(summary?: SummaryPoster, asOf = Date.now()) {
+    const { style, prompt, loading, evaluating, butlerChat } = this.data;
+    if (loading || evaluating || butlerChat || (summary ? style !== "summary" : style !== "letter")) return;
+    const session = getAppSession();
+    const { connection } = session;
+    const host = connection.getHostId();
+    if (!canReview() || !host || connection.getSnapshot().status !== "online" || !connection.canWrite()) {
+      this.setData({ error: summary ? "当前电脑暂不支持 AI 题字，仍可保存数据长图。" : "当前电脑暂时不能发送消息，请检查连接和权限。" });
+      return;
+    }
+    const run = this.generation;
+    const active = () => run === this.generation && session === getAppSession() &&
+      connection.getHostId() === host && canReview();
+    this.setData({ loading: !summary, evaluating: !!summary, progress: "正在打开 AI 会话…", error: "" });
+    try {
+      const chat = await connection.butler.ensureSession({ createNew: true });
+      if (!active()) return;
+      if (!chat.ok || !chat.created || !connection.canWrite()) {
+        this.setData({ error: chat.ok ? "无法在新会话发送，请稍后重试。" : reviewMessage(chat.message) });
+        return;
+      }
+      const id = chat.conversationId;
+      this.setData({ butlerChat: id, progress: "正在发送请求…" });
+      connection.sends.setDraft(id, summary ? evaluationPrompt(summary) : prompt);
+      const request: ReviewRequest = { style, asOf, id, host, agentId: chat.agentId, year: this.data.year, runId: null };
+      this.reviewRequest = request;
+      const outcome = await connection.sends.send(id);
+      const receipt = connection.sends.state(id);
+      if (receipt?.phase === "submitted" && receipt.hostId === host) request.runId = receipt.runId;
+      if (!active()) return;
+      if (!outcome.started) {
+        if (summary) this.reviewRequest = null;
+        this.setData({ error: outcome.reason ? reviewMessage(outcome.reason) : "请求未发送，请在 AI 会话中确认。" });
+        return;
+      }
+      void connection.state.loadConversations(true);
+      if (!summary) {
+        this.setData({ loading: false, canResume: !!request.runId });
+        await this.receiveLetter();
+        return;
+      }
+      if (!request.runId) {
+        this.setData({ error: "发送结果未确认，请打开会话查看。" });
+        return;
+      }
+      await this.receiveEvaluation();
+    } catch {
+      if (active()) {
+        this.unwatchLetter?.();
+        this.unwatchLetter = null;
+        this.setData({ receiving: false, stream: "", error: this.data.butlerChat
+          ? "发送结果未确认，请打开会话查看。" : "无法连接 AI，请稍后重试。" });
+      }
+    } finally {
+      if (active()) this.setData({ loading: false, evaluating: !!summary && this.pollTimer !== null });
+    }
+  },
+
+  async receiveEvaluation() {
+    const request = this.reviewRequest;
+    if (request?.style !== "summary" || this.data.poster?.style !== "summary" ||
+      this.data.poster.word || this.pollTimer !== null || this.data.butlerChat !== request.id) return;
+    const session = getAppSession();
+    const { connection } = session;
+    const { host, id, runId } = request;
+    const run = this.generation;
+    const active = () => run === this.generation && session === getAppSession() &&
+      connection.getHostId() === host && canReview();
+    if (!active()) return;
+    if (!runId) {
+      this.setData({ error: "暂未确认题字请求，请打开 AI 会话查看。", canResume: false });
+      return;
+    }
+    const runs = connection.stores.runs;
+    const current = () => runs.getState().runsById[runId];
+    const progress = "AI 正在回顾这一年的对话和记忆…";
+    this.setData({ evaluating: true, canResume: false, needsApproval: false, progress, error: "" });
+    const poll = async (remaining: number) => {
+      if (!active()) return;
+      this.pollTimer = null;
+      const status = current()?.status;
+      const page = status === "running" || status === "failed" || status === "stopped"
+        ? null : await connection.reads.listMessages(id, { limit: 10 }).catch(() => null);
+      if (!active()) return;
+      const turn = current();
+      const invalid = turn && (turn.conversationId !== id || turn.status === "failed" || turn.status === "stopped");
+      const inscription = page?.ok && !invalid && turn?.status !== "running"
+        ? evaluationFromReply(page.value.items, id, runId, turn?.status === "finished") : null;
+      const poster = this.data.poster;
+      if (inscription && poster?.style === "summary") {
+        const next = { ...poster, ...inscription };
+        if (this.data.posterReady && this.canvas && !this.data.saving) this.updatePoster(next);
+        else this.setData({ poster: next });
+        this.reviewRequest = null;
+        this.setData({ evaluating: false, needsApproval: false, error: "" });
+        return;
+      }
+      if (!invalid && remaining > 0 && connection.getSnapshot().status === "online") {
+        const needsApproval = runs.decisionsForConversation(id).some(item => item.runId === runId && item.status === "pending");
+        if (needsApproval !== this.data.needsApproval) {
+          this.setData({ needsApproval, progress: needsApproval ? "回顾历史记录需要你的授权" : progress });
+        }
+        this.pollTimer = setTimeout(() => { void poll(remaining - 1); }, 1500);
+        return;
+      }
+      if (invalid) this.reviewRequest = null;
+      this.setData({ evaluating: false, needsApproval: false, canResume: !invalid,
+        error: invalid ? "这次题字未完成，仍可保存数据长图。" : "暂未收到完整的题字和短句，仍可保存数据长图。" });
+    };
+    await poll(80);
+  },
+
+  async receiveLetter() {
+    const request = this.reviewRequest;
+    const { style, letter, receiving, butlerChat, picker } = this.data;
+    if (!request || style !== "letter" || letter || receiving || picker || request.id !== butlerChat) return;
+    const session = getAppSession();
+    const { connection } = session;
+    const { host, id, runId } = request;
+    const run = this.generation;
+    const active = () => run === this.generation && session === getAppSession() &&
+      connection.getHostId() === host && canReview();
+    if (!active()) return;
+    if (!runId) {
+      this.setData({ error: "暂未确认写信请求，请稍后再试或打开写信会话查看。" });
+      return;
+    }
+    this.setData({ receiving: true, showPrompt: false, stream: "", followStream: true, streamTop: 0, error: "",
+      progress: "AI 正在回顾这一年…" }, top);
+    const runs = connection.stores.runs;
+    const currentRun = () => runs.getState().runsById[runId];
+    let remaining = 48;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const detach = () => {
+      this.unwatchLetter?.();
+      this.unwatchLetter = null;
+    };
+    const stop = (error: string, canResume = true) => {
+      detach();
+      this.setData({ receiving: false, stream: "", credit: emptyPoster.credit, writer: emptyPoster.credit, error, canResume });
+    };
+    if (connection.getSnapshot().status !== "online") return stop("电脑已离线，重新连接后可以继续收信。");
+
+    // These lookups are independent of the text stream. Only public display names reach the page.
+    const updateCredit = (patch: Partial<typeof emptyPoster.credit>) => {
+      if (!active() || !this.data.receiving) return;
+      const writer = { ...this.data.writer, ...patch };
+      this.setData({ writer, credit: writer });
+    };
+    const loadAgent = async () => {
+      await connection.butler.refreshOverview({ force: true });
+      if (active()) updateCredit(letterAgent(connection.butler.getState(), host, request.agentId));
+    };
+    let modelUnavailable = false;
+    const loadModel = async () => {
+      const models = await connection.reads.listConversationModels(id).catch(() => null);
+      const model = models?.ok ? creditName(models.value.current?.name) : "";
+      modelUnavailable = !model;
+      if (model) updateCredit({ model });
+    };
+    const byline = Promise.all([loadAgent().catch(() => undefined), loadModel().catch(() => undefined)]);
+
+    const paintStream = () => {
+      if (!active() || !this.data.receiving) return;
+      const current = currentRun();
+      if (current?.conversationId !== id || current.status !== "running") return;
+      const pending = runs.decisionsForConversation(id).some(item => item.runId === runId && item.status === "pending");
+      const stream = letterPreview(streamedReplyText(current, 32_768));
+      const progress = pending ? "请到写信会话确认授权" : stream ? "正在执笔" : "AI 正在回顾这一年…";
+      if (stream !== this.data.stream) remaining = 48;
+      if (stream !== this.data.stream || progress !== this.data.progress) {
+        this.setData({ stream, progress, streamTop: this.data.followStream ? stream.length * 100 : this.data.streamTop });
+      }
+    };
+
+    // The stream is for reading only. Re-read the completed, persisted message before enabling selection.
+    const poll = async () => {
+      if (!active() || !this.data.receiving) return;
+      this.pollTimer = null;
+      if (connection.getSnapshot().status !== "online") return stop("电脑已离线，重新连接后可以继续收信。");
+      const current = currentRun();
+      if (current && (current.conversationId !== id || current.status === "failed" || current.status === "stopped")) {
+        return stop("这次写信没有完成，请打开写信会话查看。", false);
+      }
+      if (current?.status === "running") {
+        paintStream();
+      } else {
+        const page = await connection.reads.listMessages(id, { limit: 10 }).catch(() => null);
+        if (!active()) return;
+        if (!page?.ok) return stop("暂时无法读取这封信，请检查电脑连接后继续收信。");
+        const reply = letterFromReply(page.value.items, id, runId, currentRun()?.status);
+        if (reply === "incomplete") return stop("没能读到完整的信，请到写信会话查看。", false);
+        if (reply) {
+          detach();
+          // A new session may not expose its model until the first turn has been persisted.
+          const ready = modelUnavailable ? Promise.all([byline, loadModel()]) : byline;
+          await new Promise<void>(done => {
+            const deadline = setTimeout(done, 1200);
+            void ready.then(() => { clearTimeout(deadline); done(); });
+          });
+          if (active()) this.setData({ letter: reply, receiving: false, stream: "", error: "" }, top);
+          return;
+        }
+      }
+      if (remaining-- <= 0) return stop("信还没送到，稍后可以继续收信，无需重新发送。");
+      this.pollTimer = setTimeout(() => { void poll(); }, 2500);
+    };
+
+    const off = runs.subscribe(() => {
+      if (!active() || !this.data.receiving) return;
+      const current = currentRun();
+      if (!current || current.conversationId !== id) return;
+      if (current.status !== "running") {
+        if (this.pollTimer !== null) {
+          clearTimeout(this.pollTimer);
+          void poll();
+        }
+      } else if (refreshTimer === null) {
+        refreshTimer = setTimeout(() => { refreshTimer = null; paintStream(); }, 80);
+      }
     });
+    this.unwatchLetter = () => {
+      off();
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+    };
+    await poll();
+  },
+
+  toggleFollow() {
+    const { stream, followStream } = this.data;
+    this.setData({ followStream: !followStream, streamTop: stream.length * 100 });
+  },
+
+  toggleQuote(event: DatasetEventLike) {
+    const { letter, poster } = this.data;
+    if (!letter || poster) return;
+    const index = Number(event.currentTarget.dataset.index);
+    this.setData({ letter: toggleLetterQuote(letter, index) });
+  },
+
+  openPicker() {
+    const { style, loading, receiving, letter, picker, poster } = this.data;
+    if (style !== "letter" || loading || receiving || letter || picker || poster) return;
+    this.setData({ picker: quotePicker() }, top);
   },
 
   editSource(event: InputEventLike) {
-    const { style, report, picker, poster } = this.data;
+    const { picker, poster } = this.data;
     if (!picker || poster) return;
     const selected = picker.options.filter(item => item.checked).map(item => item.text);
-    this.setData({ picker: quotePicker(style, report, event.detail.value, selected) });
+    this.setData({ picker: quotePicker(event.detail.value, selected) });
   },
 
   selectQuotes(event: { detail: { value: string[] } }) {
-    const { style, report, picker, poster } = this.data;
+    const { picker, poster } = this.data;
     if (!picker || poster) return;
-    this.setData({ picker: quotePicker(style, report, picker.draft, event.detail.value) });
+    this.setData({ picker: quotePicker(picker.draft, event.detail.value) });
   },
 
   openPoster() {
-    const { style, year, report, picker } = this.data;
-    if (!picker || this.data.poster) return;
-    const poster = makePoster(style, year, report, picker.text);
-    if (!poster) return;
-    const run = ++this.generation;
-    this.setData({ poster }, () => {
+    const { year, picker, letter } = this.data;
+    const selection = picker ?? letter;
+    if (!selection || this.data.poster) return;
+    const poster = letterPoster(year, selection.text);
+    if (poster) this.renderPoster(poster);
+  },
+
+  renderPoster(poster: YearPoster) {
+    this.invalidate();
+    const run = this.generation;
+    this.setData({ poster, drawing: true }, () => {
       if (run !== this.generation) return;
-      wx.pageScrollTo({ scrollTop: 0, duration: 0 });
+      top();
       wx.createSelectorQuery().in(this).select("#year-poster").node().exec(results => {
         if (run !== this.generation) return;
-        this.canvas = results[0]?.node ?? null;
-        this.updatePoster(poster);
+        const canvas: WechatMiniprogram.Canvas | undefined = results[0]?.node;
+        if (!canvas) {
+          this.setData({ drawing: false, posterError: "海报绘制失败，请返回后重新制作。" });
+          return;
+        }
+        this.canvas = canvas;
+        if (poster.style !== "summary") this.updatePoster(poster);
+        const paint = (assets: PosterAssets) => {
+          if (run !== this.generation || !this.data.poster) return;
+          this.assets = assets;
+          this.updatePoster(this.data.poster);
+        };
+        void posterAssets(canvas, poster, isDemoSessionActive() ? null : getAppSession(), paint, this.data.writer.avatar).then(assets => {
+          if (run !== this.generation) return;
+          this.setData({ drawing: false, hasCode: !!assets.code });
+          paint(assets);
+        });
       });
     });
   },
 
   editPoster(event: InputEventLike) {
     const { poster, saving } = this.data;
-    if (!poster || saving) return;
-    const text = Array.from(event.detail.value).slice(0, QUOTE_LIMIT).join("");
+    if (!poster || saving) return undefined;
+    const limit = poster.style === "summary" ? SIGNATURE_LIMIT : this.data.quoteLimit;
+    const text = Array.from(event.detail.value).slice(0, limit).join("");
     this.updatePoster({ ...poster, text });
+    return event.detail.value === text ? undefined : text;
+  },
+
+  editPhrase(event: InputEventLike) {
+    const { poster, saving } = this.data;
+    if (poster?.style !== "summary" || !poster.word || saving) return;
+    const phrase = Array.from(event.detail.value).slice(0, PHRASE_LIMIT).join("");
+    this.updatePoster({ ...poster, phrase });
+    return phrase === event.detail.value ? undefined : phrase;
   },
 
   editCredit(event: InputEventLike & DatasetEventLike) {
     const { poster, saving, credit } = this.data;
     const field = event.currentTarget.dataset.field;
     if (!poster || saving || (field !== "model" && field !== "agent")) return;
-    this.updatePoster(poster, { ...credit, [field]: event.detail.value });
+    const value = event.detail.value;
+    const writer = this.data.writer;
+    const avatar = field === "model" ? credit.avatar : value.trim() === writer.agent ? writer.avatar : "";
+    this.updatePoster(poster, { ...credit, [field]: value, avatar });
   },
 
   updatePoster(poster: YearPoster, nextCredit?: typeof emptyPoster.credit) {
     const credit = nextCredit ?? this.data.credit;
     try {
       if (!this.canvas) throw new Error("canvas unavailable");
-      drawPoster(this.canvas, poster, credit);
-      this.setData({ poster, credit, quoteLength: Array.from(poster.text).length, posterReady: !!poster.text.trim(), posterError: "" });
+      drawPoster(this.canvas, poster, credit, this.assets);
+      const posterReady = poster.style === "summary" || !!poster.text.trim();
+      this.setData({ poster, credit, posterHeight: this.canvas.height, quoteLength: Array.from(poster.text).length,
+        posterReady, posterError: this.data.saving ? this.data.posterError : "" });
     } catch {
       this.setData({ posterReady: false, posterError: "海报绘制失败，请返回后重新制作。" });
     }
@@ -235,16 +573,17 @@ Page({
 
   closePoster() {
     if (this.data.saving) return;
-    this.generation++;
-    this.canvas = null;
+    if (this.data.poster?.style === "summary") return this.reset();
+    this.invalidate();
     const picker = this.data.poster ? this.data.picker : null;
-    const credit = picker ? this.data.credit : emptyPoster.credit;
-    this.setData({ ...emptyPoster, picker, credit }, () => wx.pageScrollTo({ scrollTop: 0, duration: 0 }));
+    const credit = picker || this.data.letter ? this.data.credit : emptyPoster.credit;
+    this.setData({ ...emptyPoster, picker, credit }, top);
   },
 
   async savePoster() {
-    if (!this.canvas || !this.data.posterReady || this.data.saving) return;
+    if (!this.canvas || this.data.drawing || !this.data.posterReady || this.data.saving) return;
     const run = this.generation;
+    const waitingForWord = this.data.evaluating;
     this.setData({ saving: true, posterError: "", needsAlbumPermission: false });
     try {
       const filePath = await exportPoster(this.canvas);
@@ -261,20 +600,21 @@ Page({
         posterError: denied ? "请允许保存到相册，返回后再次点击保存。" : "未能保存海报，请稍后重试。"
       });
     } finally {
-      if (run === this.generation) this.setData({ saving: false });
+      if (run === this.generation) {
+        // Keep the canvas stable while exporting the version the user chose.
+        const { poster } = this.data;
+        if (waitingForWord && poster?.style === "summary" && poster.word) this.updatePoster(poster);
+        this.setData({ saving: false });
+      }
     }
   },
 
-  previewShare() {
-    if (this.data.report?.ready && !this.data.picker) this.setData({ preview: true });
-  },
-
-  cancelShare() {
-    this.setData({ preview: false });
-  },
-
-  onShareAppMessage(event) {
-    const title = event.from === "button" && this.data.preview && this.data.report?.shareTitle;
-    return { title: title || "FreeBuddy · 这一年，AI 眼里的你", path: "/pages/index/index", imageUrl: cover };
+  onShareAppMessage() {
+    const { year } = this.data;
+    return {
+      title: `${year} 年度回顾 · AI 会用哪个字形容你的这一年？`,
+      path: `/pages/year-review/year-review?year=${year}`,
+      imageUrl: "/assets/icons/brand-app-icon.png"
+    };
   }
 });

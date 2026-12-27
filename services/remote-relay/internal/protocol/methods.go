@@ -12,6 +12,7 @@ var ReadMethods = map[string]struct{}{
 	"conversation.get":    {},
 	"conversation.models": {},
 	"conversation.digest": {},
+	"conversation.yearSummary": {},
 	"message.list":        {},
 	"task.list":           {},
 	"task.readLog":        {},

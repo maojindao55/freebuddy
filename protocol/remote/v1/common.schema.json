@@ -155,6 +155,7 @@
         "conversation.get",
         "conversation.models",
         "conversation.digest",
+        "conversation.yearSummary",
         "message.list",
         "task.list",
         "task.readLog",

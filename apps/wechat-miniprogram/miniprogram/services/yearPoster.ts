@@ -1,44 +1,30 @@
-import type { YearReview } from "./yearReview";
+import { circle, label, type Context } from "./yearArt";
+import { drawSummary, SUMMARY_HEIGHT, type SummaryAssets, type SummaryPoster } from "./yearSummary";
 
 export const POSTER_WIDTH = 1080;
 export const POSTER_HEIGHT = 1440;
-export const QUOTE_LIMIT = 80;
+const SHORT_EXCERPT_LENGTH = 80;
+export const LETTER_LIMIT = 500;
+const LETTER_TEXT_HEIGHT = 580;
 
-type ReviewSample = Pick<YearReview, "ready" | "name" | "joke" | "days" | "messages" | "conversations">;
-export type YearPoster = {
-  year: number;
-  text: string;
-} & ({ style: "letter" } | { style: "roast"; name: string; days: number; messages: number; conversations: number });
+export type YearPoster = SummaryPoster | { style: "letter"; year: number; text: string };
 
 function sentences(source: string) {
   const parts = source.match(/[^。！？!?\r\n]+[。！？!?]*[」』”）】]*/g) ?? [];
   return parts.map(part => part.trim()).filter(Boolean);
 }
 
-export function quotePicker(style: YearPoster["style"], report: ReviewSample | null, draft = "", selected: string[] = []) {
-  const suggestions = style === "letter" ? [
-    "有些答案，是在走了很远之后，回头看才发现，原来自己早就选好了。",
-    "你不必把每一天都过成一份成绩单。",
-    "愿下一年，仍有时间听听自己。"
-  ] : report?.ready ? [`陪你聊了 ${report.days} 天，AI 终于忍不住了。`, ...sentences(report.joke)] : [];
-  const custom = new Set(sentences(draft));
-  const options = Array.from(new Set([...custom, ...suggestions]), text => ({
-    text, checked: selected.includes(text), example: style === "letter" && !custom.has(text)
-  }));
+export function quotePicker(draft = "", selected: string[] = []) {
+  const options = Array.from(new Set(sentences(draft)), text => ({ text, checked: selected.includes(text) }));
   const chosen = options.filter(item => item.checked);
   const text = chosen.map(item => item.text).join(" ");
   return { draft, options, text, count: chosen.length, length: Array.from(text).length };
 }
 
-export function makePoster(style: YearPoster["style"], year: number, report: ReviewSample | null, text: string): YearPoster | null {
-  if (!text.trim() || Array.from(text).length > QUOTE_LIMIT) return null;
-  if (style === "letter") return { style, year, text };
-  if (!report?.ready) return null;
-  const { name, days, messages, conversations } = report;
-  return { style, year, name, text, days, messages, conversations };
+export function letterPoster(year: number, text: string): YearPoster | null {
+  if (!text.trim() || Array.from(text).length > LETTER_LIMIT) return null;
+  return { style: "letter", year, text };
 }
-
-type Context = WechatMiniprogram.CanvasRenderingContext.CanvasRenderingContext2D;
 
 export function wrapQuote(text: string, width: number, measure: (line: string) => number): string[] {
   const rows: string[] = [];
@@ -49,7 +35,7 @@ export function wrapQuote(text: string, width: number, measure: (line: string) =
       const move = /[，。？！、；：」』”）》…,.!?]/.test(ch) || /[「『“（《]/.test(last);
       const candidate = move ? row.slice(0, -last.length) : row;
       const clause = candidate.match(/^.*(?:[，。？！；：]|(?=[「『“（《]))/)?.[0];
-      const line = clause && measure(clause) >= width * 0.6 ? clause : candidate;
+      const line = clause && measure(clause) >= width * 0.5 ? clause : candidate;
       rows.push(line);
       row = row.slice(line.length);
     }
@@ -59,110 +45,65 @@ export function wrapQuote(text: string, width: number, measure: (line: string) =
   return rows;
 }
 
-function label(ctx: Context, value: string, x: number, y: number, font: string, color: string) {
-  ctx.font = font;
-  ctx.fillStyle = color;
-  ctx.fillText(value, x, y);
+function measureQuote(ctx: Context, text: string) {
+  const font = '"Songti SC", STSong, serif';
+  const maxWidth = 840;
+  const space = LETTER_TEXT_HEIGHT;
+  let size = 61;
+  let rows: string[] = [];
+  // Longer extracts use more paper to keep the text readable.
+  if (Array.from(text).length > SHORT_EXCERPT_LENGTH) {
+    for (size = 46; size >= 30; size -= 2) {
+      ctx.font = `${size}px ${font}`;
+      rows = wrapQuote(text, maxWidth, row => ctx.measureText(row).width);
+      if (rows.length * size * 1.65 <= 3000 || size === 30) break;
+    }
+    return { rows, size, font, maxWidth, space: Math.max(space, Math.ceil(rows.length * size * 1.65)) };
+  }
+  let best = -Infinity;
+  // Prefer a slightly smaller font over breaking a clause or leaving one
+  // word on its own. Stop when no smaller size can improve the result.
+  for (let px = size; px >= 29 && px > best; px -= 2) {
+    ctx.font = `${px}px ${font}`;
+    const lines = wrapQuote(text, maxWidth, row => ctx.measureText(row).width);
+    if (lines.length * px * 1.5 > space && px > 29) continue;
+    const orphan = lines.length > 1 && ctx.measureText(lines[lines.length - 1]).width < maxWidth * 0.3;
+    const midClause = lines.slice(0, -1).some(line => !/[，。？！、；：」』”）》…,.!?\s]$/.test(line));
+    const score = px - (orphan ? 16 : 0) - (midClause ? 8 : 0);
+    if (score > best) { size = px; rows = lines; best = score; }
+  }
+  return { rows, size, font, maxWidth, space };
 }
 
-function circle(ctx: Context, x: number, y: number, radius: number, color: string) {
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.fill();
-}
-
-function quote(ctx: Context, text: string, letter: boolean) {
-  const font = letter ? '"Songti SC", STSong, serif' : 'sans-serif';
-  const maxWidth = letter ? 840 : 900;
-  const space = letter ? 580 : 370;
-  let size = letter ? 61 : 55;
-  let rows: string[];
-  do {
-    ctx.font = `${size}px ${font}`;
-    rows = wrapQuote(text, maxWidth, row => ctx.measureText(row).width);
-    if (rows.length * size * 1.5 <= space) break;
-    size -= 2;
-  } while (size >= 29);
+function drawQuote(ctx: Context, layout: ReturnType<typeof measureQuote>) {
+  const { rows, size, font, maxWidth, space } = layout;
   if (!rows.length) return;
+  ctx.font = `${size}px ${font}`;
   const line = Math.min(space / rows.length, size * 1.65);
-  const first = (letter ? 464 : 554) + (space - rows.length * line) / 2;
-  ctx.fillStyle = letter ? "#422f25" : "#fafbea";
+  const first = 464 + (space - rows.length * line) / 2;
+  ctx.fillStyle = "#422f25";
   rows.forEach((row, index) => {
     const y = first + index * line;
-    ctx.fillText(row.trim(), letter ? 120 : 90, y);
-    if (letter) {
-      ctx.fillStyle = "#deceb4";
-      ctx.fillRect(120, y + 22, maxWidth, 2);
-      ctx.fillStyle = "#422f25";
-    }
+    ctx.fillText(row.trim(), 120, y);
+    ctx.fillStyle = "#deceb4";
+    ctx.fillRect(120, y + 22, maxWidth, 2);
+    ctx.fillStyle = "#422f25";
   });
 }
 
-function roast(ctx: Context, poster: YearPoster & { style: "roast" }) {
-  const ink = "#151535";
-  const lime = "#dfff68";
-  const violet = "#aea1ff";
-  ctx.fillStyle = ink;
-  ctx.fillRect(0, 0, POSTER_WIDTH, POSTER_HEIGHT);
-  ctx.fillStyle = lime;
-  ctx.fillRect(0, 0, POSTER_WIDTH, 425);
-  label(ctx, `我的 ${poster.year}  /  AI 年终总结`, 84, 108, "bold 46px sans-serif", ink);
-  label(ctx, "这一年，AI 眼里的我是", 84, 215, "40px sans-serif", ink);
-  label(ctx, poster.name, 76, 361, "bold 116px sans-serif", ink);
+export type PosterAssets = SummaryAssets & { avatars?: Record<string, WechatMiniprogram.Image> };
 
-  ctx.save();
-  ctx.translate(890, 220);
-  ctx.rotate(0.23);
-  ctx.beginPath();
-  for (let i = 0; i < 32; i++) {
-    const r = i % 2 ? 135 : 177;
-    const theta = Math.PI * i / 16;
-    ctx.lineTo(Math.cos(theta) * r, Math.sin(theta) * r);
-  }
-  ctx.closePath();
-  ctx.fillStyle = violet;
-  ctx.fill();
-  ctx.strokeStyle = ink;
-  ctx.lineWidth = 7;
-  ctx.stroke();
-  ctx.lineWidth = 16;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(-65, -50);
-  ctx.lineTo(-34, -24);
-  ctx.lineTo(-65, 2);
-  ctx.moveTo(-20, 10);
-  ctx.lineTo(19, 10);
-  ctx.stroke();
-  circle(ctx, 60, -27, 15, ink);
-  ctx.beginPath();
-  ctx.arc(0, 0, 79, 0.21 * Math.PI, 0.79 * Math.PI);
-  ctx.stroke();
-  ctx.restore();
-
-  quote(ctx, poster.text, false);
-  ctx.fillStyle = violet;
-  ctx.fillRect(90, 925, 900, 3);
-  [poster.days, poster.conversations, poster.messages].forEach((value, i) => {
-    const x = 90 + 302 * i;
-    label(ctx, String(value), x, 1056, "bold 82px sans-serif", lime);
-    label(ctx, ["活跃天数", "会话数", "用户消息"][i], x, 1116, "34px sans-serif", violet);
-  });
-  label(ctx, "* 本地生成 · 仅统计本次读取的会话", 90, 1190, "26px sans-serif", violet);
-}
-
-function letter(ctx: Context, poster: YearPoster) {
+function letter(ctx: Context, poster: YearPoster, layout: ReturnType<typeof measureQuote>, extra: number) {
   const paper = "#fff7e8";
   const red = "#a44930";
-  const bg = ctx.createLinearGradient(0, 0, 1080, 1440);
+  const bg = ctx.createLinearGradient(0, 0, POSTER_WIDTH, POSTER_HEIGHT + extra);
   bg.addColorStop(0, "#f0c8a1");
   bg.addColorStop(1, "#c96e48");
   ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, POSTER_WIDTH, POSTER_HEIGHT);
+  ctx.fillRect(0, 0, POSTER_WIDTH, POSTER_HEIGHT + extra);
   ctx.fillStyle = paper;
-  ctx.fillRect(48, 48, 984, 1344);
-  label(ctx, "AI 年终来信  /  A LETTER TO MYSELF", 120, 164, "bold 29px serif", red);
+  ctx.fillRect(48, 48, 984, 1344 + extra);
+  label(ctx, "AI 来信  /  A LETTER FROM AI", 120, 164, "bold 29px serif", red);
   label(ctx, `写给 ${poster.year} 年的我`, 112, 286, 'bold 72px "Songti SC", STSong, serif', "#422f25");
 
   ctx.save();
@@ -190,55 +131,91 @@ function letter(ctx: Context, poster: YearPoster) {
   ctx.fill();
   label(ctx, String(poster.year), -46, 77, "bold 39px serif", paper);
   ctx.restore();
-  quote(ctx, poster.text, true);
-  label(ctx, `— ${poster.year} · 年度信笺`, 606, 1116, '38px "Songti SC", STSong, serif', red);
+  drawQuote(ctx, layout);
+  label(ctx, `— ${poster.year} · 年度信笺`, 606, 1116 + extra, '38px "Songti SC", STSong, serif', red);
   ctx.fillStyle = "#d8bfa4";
-  ctx.fillRect(120, 1202, 840, 2);
+  ctx.fillRect(120, 1202 + extra, 840, 2);
 }
 
-export type PosterCredit = { model: string; agent: string };
+export type PosterCredit = { model: string; agent: string; avatar?: string };
+
+function fitCredit(ctx: Context, text: string, limit: number) {
+  if (ctx.measureText(text).width <= limit) return text;
+  const chars = Array.from(text);
+  while (chars.length && ctx.measureText(chars.join("") + "…").width > limit) chars.pop();
+  return chars.join("") + "…";
+}
 
 function creditLine(ctx: Context, credit: PosterCredit, width: number) {
   const model = credit.model.trim();
   const agent = credit.agent.trim();
-  const parts = [model && `模型 ${model}`, agent && `Agent ${agent}`].filter(Boolean);
-  const separator = "  ·  ";
+  const parts = [agent, model].filter(Boolean);
+  const separator = " · ";
   const available = width - (parts.length === 2 ? ctx.measureText(separator).width : 0);
   return parts.map((part, i) => {
     const other = parts[1 - i];
     const limit = other ? available - Math.min(available / 2, ctx.measureText(other).width) : available;
-    if (ctx.measureText(part).width <= limit) return part;
-    const chars = Array.from(part);
-    while (chars.length && ctx.measureText(chars.join("") + "…").width > limit) chars.pop();
-    return chars.join("") + "…";
+    return fitCredit(ctx, part, limit);
   }).join(separator);
 }
 
-export function drawPoster(canvas: WechatMiniprogram.Canvas, poster: YearPoster, credit: PosterCredit) {
-  canvas.width = POSTER_WIDTH;
-  canvas.height = POSTER_HEIGHT;
-  const ctx = canvas.getContext("2d");
-  if (poster.style === "roast") roast(ctx, poster);
-  else letter(ctx, poster);
-  const isLetter = poster.style === "letter";
-  const color = isLetter ? "#88513e" : "#fafbea";
-  const x = isLetter ? 120 : 90;
-  ctx.font = "25px sans-serif";
-  const line = creditLine(ctx, credit, POSTER_WIDTH - 2 * x);
-  const baseline = line ? 1294 : 1316;
-  if (line) {
-    ctx.fillStyle = isLetter ? "#9a7766" : "#a4a2c7";
-    ctx.fillText(line, x, 1346);
+function letterByline(ctx: Context, credit: PosterCredit, assets: PosterAssets, baseline: number) {
+  const avatar = credit.agent.trim() && credit.avatar ? assets.avatars?.[credit.avatar] : undefined;
+  const center = baseline - 14;
+  const right = assets.code ? 768 : 960;
+  ctx.fillStyle = "#d8bfa4";
+  ctx.fillRect(388, center - 23, 2, 46);
+  let x = 418;
+  if (avatar) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x + 32, center, 32, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(avatar, x, center - 32, 64, 64);
+    ctx.restore();
+    x += 80;
   }
-  label(ctx, "FreeBuddy", x, baseline, "bold 49px sans-serif", color);
-  label(ctx, "微信搜一搜 · FreeBuddy", x + 502, baseline - 2, "32px sans-serif", color);
+  ctx.font = "36px sans-serif";
+  const names = [credit.agent.trim(), credit.model.trim()].filter(Boolean).join(" · ");
+  if (ctx.measureText(names).width > right - x) ctx.font = "30px sans-serif";
+  ctx.fillStyle = "#422f25";
+  ctx.fillText(creditLine(ctx, credit, right - x), x, baseline);
+}
+
+export function drawPoster(canvas: WechatMiniprogram.Canvas, poster: YearPoster, credit: PosterCredit, assets: PosterAssets = {}) {
+  canvas.width = POSTER_WIDTH;
+  if (poster.style === "summary") {
+    canvas.height = SUMMARY_HEIGHT;
+    return drawSummary(canvas.getContext("2d"), poster, assets);
+  }
+  const layout = measureQuote(canvas.getContext("2d"), poster.text);
+  const extra = layout.space - LETTER_TEXT_HEIGHT;
+  canvas.height = POSTER_HEIGHT + extra;
+  const ctx = canvas.getContext("2d");
+  letter(ctx, poster, layout, extra);
+  const x = 120;
+  const hasCredit = !!(credit.agent.trim() || credit.model.trim());
+  const baseline = (hasCredit ? 1294 : 1316) + extra;
+  label(ctx, "FreeBuddy", x, baseline, hasCredit ? "bold 46px sans-serif" : "bold 49px sans-serif", "#88513e");
+  const hint = assets.code ? "微信扫码回顾" : "微信搜一搜 · FreeBuddy";
+  if (hasCredit) {
+    letterByline(ctx, credit, assets, baseline);
+    label(ctx, hint, x, 1352 + extra, "28px sans-serif", "#9a7766");
+  } else {
+    label(ctx, hint, x + (assets.code ? 358 : 502), baseline - 2, "32px sans-serif", "#88513e");
+  }
+  if (assets.code) {
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(POSTER_WIDTH - x - 164, 1218 + extra, 164, 164);
+    ctx.drawImage(assets.code, POSTER_WIDTH - x - 158, 1224 + extra, 152, 152);
+  }
 }
 
 export function exportPoster(canvas: WechatMiniprogram.Canvas): Promise<string> {
   return new Promise((resolve, reject) => {
     wx.canvasToTempFilePath({
-      canvas, fileType: "png", width: POSTER_WIDTH, height: POSTER_HEIGHT,
-      destWidth: POSTER_WIDTH, destHeight: POSTER_HEIGHT,
+      canvas, fileType: "png", width: canvas.width, height: canvas.height,
+      destWidth: canvas.width, destHeight: canvas.height,
       success: result => resolve(result.tempFilePath), fail: reject
     });
   });

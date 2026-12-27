@@ -1424,18 +1424,18 @@ function agentForRun(run: TrackedRun, thread: MessageThreadState, agents?: reado
   return agents?.find(candidate => candidate.agentId === run.agentId) ?? (agent?.agentId ? undefined : agent);
 }
 
-function streamedReplyText(run: TrackedRun): string {
+export function streamedReplyText(run: TrackedRun, max = MAX_MESSAGE_RENDER_CHARS): string {
   let replyText = "";
   let lastMessageId: RemoteId | undefined;
   for (const item of run.items) {
     if (item.kind !== "text" || item.role !== "assistant") continue;
-    const text = renderMessageText(item.content);
+    const text = renderMessageText(item.content, max);
     const continuesReply = replyText.length > 0 && item.append === true &&
       (item.messageId === undefined || item.messageId === lastMessageId);
     if (!continuesReply && !text.trim()) continue;
     replyText = replyText && !continuesReply ? `${replyText}\n\n${text}` : replyText + text;
     if (!continuesReply) lastMessageId = item.messageId;
-    if (replyText.length > MAX_MESSAGE_RENDER_CHARS) return renderMessageText(replyText);
+    if (replyText.length > max) return renderMessageText(replyText, max);
   }
   return replyText;
 }

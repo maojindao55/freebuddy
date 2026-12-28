@@ -473,6 +473,8 @@ function sameMessageAttachments(
       left.badgeLabel !== right.badgeLabel ||
       left.mediaUrl !== right.mediaUrl ||
       left.renderUrl !== right.renderUrl ||
+      left.loadOnTap !== right.loadOnTap ||
+      left.originalStatus !== right.originalStatus ||
       left.loadFailed !== right.loadFailed
     ) {
       return false;

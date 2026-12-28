@@ -1746,12 +1746,30 @@
 }
 
 .msg-img-card {
+  position: relative;
   border-radius: 24rpx;
   overflow: hidden;
   background: var(--bg-card-subtle);
   box-shadow: 0 4rpx 20rpx rgba(15, 23, 42, 0.08);
   line-height: 0;
   transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.msg-img__original {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  padding: 16rpx;
+  color: #fff;
+  font-size: 22rpx;
+  line-height: 42rpx;
+}
+
+.msg-img__original text {
+  display: block;
+  padding: 0 16rpx;
+  border-radius: 24rpx;
+  background: rgba(15, 23, 42, 0.72);
 }
 
 .msg-img-card--hover {

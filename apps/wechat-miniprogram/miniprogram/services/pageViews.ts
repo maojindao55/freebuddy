@@ -10,6 +10,7 @@
  * Write controls derive their availability from the App-owned write gate.
  */
 
+import type { ImagePreviewState } from "./attachmentClient";
 import type { ConversationListState } from "../stores/conversationStore";
 import type { ConnectionState } from "../stores/connectionStore";
 import type { HostState } from "../stores/hostStore";
@@ -1049,6 +1050,8 @@ export interface ChatMessageAttachmentView {
   readonly mediaUrl: string;
   readonly renderUrl: string;
   readonly loadFailed: boolean;
+  readonly loadOnTap?: boolean;
+  readonly originalStatus?: ImagePreviewState["originalStatus"];
 }
 
 export interface ChatDraftAttachmentView {
@@ -1159,7 +1162,7 @@ export interface ChatRuntimeContext {
   readonly isWechatAdmin?: boolean;
   readonly isDemo?: boolean;
   readonly resolveMediaUrl?: (attachmentId: RemoteId) => string;
-  readonly resolveImagePreview?: (attachmentId: RemoteId) => { readonly src: string; readonly failed: boolean };
+  readonly resolveImagePreview?: (attachmentId: RemoteId) => ImagePreviewState;
 }
 
 export interface ChatSendContext {
@@ -1332,7 +1335,7 @@ function parseMarkdownCached(text: string): readonly MarkdownBlock[] {
 function buildMessageAttachmentViews(
   attachments: readonly MessageAttachment[] | undefined,
   resolveMediaUrl?: (attachmentId: RemoteId) => string,
-  resolveImagePreview?: (attachmentId: RemoteId) => { readonly src: string; readonly failed: boolean }
+  resolveImagePreview?: (attachmentId: RemoteId) => ImagePreviewState
 ): readonly ChatMessageAttachmentView[] {
   if (!attachments || attachments.length === 0) return [];
   return attachments.map((att) => {
@@ -1351,6 +1354,8 @@ function buildMessageAttachmentViews(
       badgeLabel,
       mediaUrl,
       renderUrl: preview.src,
+      ...(preview.deferred ? { loadOnTap: true } : {}),
+      ...(preview.originalStatus ? { originalStatus: preview.originalStatus } : {}),
       loadFailed: preview.failed
     };
   });

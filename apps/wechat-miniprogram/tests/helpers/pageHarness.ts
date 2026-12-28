@@ -10,6 +10,7 @@
 import { createHostTargetRegistry } from "../../miniprogram/config/hostTarget";
 import { createAdminConnection, type AdminConnection, type AdminCredential } from "../../miniprogram/services/adminConnection";
 import { createOperatorTokenSession, type OperatorTokenSession } from "../../miniprogram/services/adminSession";
+import type { AttachmentClient } from "../../miniprogram/services/attachmentClient";
 import { createMemoryResumeCursorStorage } from "../../miniprogram/services/resumeCursorStorage";
 import { createAdminStores, type AdminStores } from "../../miniprogram/stores/adminStores";
 import type { SecureEntropy } from "../../miniprogram/services/writeRpc";
@@ -84,6 +85,7 @@ export interface PageHarnessOptions {
   readonly devSession?: OperatorTokenSession;
   readonly canWrite?: () => boolean;
   readonly entropy?: SecureEntropy;
+  readonly attachments?: AttachmentClient;
 }
 
 export function createPageHarness(options: PageHarnessOptions = {}): PageHarness {
@@ -106,6 +108,7 @@ export function createPageHarness(options: PageHarnessOptions = {}): PageHarness
     stores,
     resumeStorage: storage,
     canWrite: options.canWrite,
+    attachments: options.attachments,
     entropy: options.entropy
   });
 

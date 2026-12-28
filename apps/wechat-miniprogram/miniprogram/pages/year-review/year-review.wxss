@@ -1,7 +1,16 @@
-.review {
+.review, .poster-view {
   display: flex;
   flex-direction: column;
   gap: 20rpx;
+}
+/* Keep the canvas mounted at its normal dimensions while the artwork and inscription finish. */
+.poster-view--pending {
+  position: fixed;
+  top: 0;
+  left: -150vw;
+  width: 100%;
+  visibility: hidden;
+  pointer-events: none;
 }
 .review .card { margin: 0; }
 .review .text-link {
@@ -216,6 +225,47 @@
 .summary-content .entry-caption { text-shadow: 0 2rpx 10rpx #07172f; }
 .entry-note { color: #cfdef2; margin: 88rpx 0 26rpx; font-size: 24rpx; line-height: 1.6; }
 .summary-action { background: #ffe5a6; color: #15233d; border: 0; }
+.review .regenerate { color: #ffe5a6; }
+.preparing {
+  background: linear-gradient(180deg, rgba(7, 23, 47, 0.08) 190rpx, #07172f 380rpx);
+}
+.preparing .entry-title { font-size: 46rpx; }
+.preparing .entry-caption { width: 372rpx; min-height: 126rpx; font-size: 26rpx; }
+.preparation-steps {
+  display: flex;
+  gap: 14rpx;
+  margin: 76rpx 0 32rpx;
+}
+.preparation-step {
+  flex: 1;
+  font-size: 24rpx;
+  font-weight: 600;
+  color: #b4c3d8;
+}
+.step-track {
+  height: 8rpx;
+  margin-bottom: 16rpx;
+  border-radius: 8rpx;
+  background: #354961;
+  overflow: hidden;
+}
+.step--done, .step--active, .step--approval { color: #ffe5a6; }
+.step--done .step-track { background: #ffe5a6; }
+.step--active .step-track::after {
+  content: "";
+  display: block;
+  width: 50%;
+  height: 100%;
+  border-radius: 8rpx;
+  background: #ffe5a6;
+  animation: preparing-step 1.5s ease-in-out infinite alternate;
+}
+@keyframes preparing-step {
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
+}
+.preparation-detail { color: #cfdef2; font-size: 25rpx; line-height: 1.6; }
+.preparation-detail > view { flex: none; font-variant-numeric: tabular-nums; }
 .mail-entry {
   color: #523421;
   padding: 38rpx 36rpx;

@@ -21,6 +21,13 @@ ${facts.join("。")}。
 只回复两行纯文本。第一行只有一个汉字。第二行用「」括住一句中文短句，建议 8 至 16 字，含标点最多 ${PHRASE_LIMIT} 字。`;
 }
 
+export function validInscription(word: string, phrase: string) {
+  return typeof word === "string" && /^[\u3400-\u4dbf\u4e00-\u9fff]$/.test(word) &&
+    typeof phrase === "string" && Array.from(phrase).length <= PHRASE_LIMIT &&
+    (phrase.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g)?.length ?? 0) >= 2 &&
+    /^(?:AI|[\u3400-\u4dbf\u4e00-\u9fff，。！？、…—‘’“”「」 ])+$/.test(phrase);
+}
+
 export function evaluationFromReply(items: unknown[], conversationId: string, runId: string, finished = false) {
   if (!conversationId || !runId) return null;
   for (const item of items) {
@@ -35,10 +42,8 @@ export function evaluationFromReply(items: unknown[], conversationId: string, ru
     const quoted = /^(?:「(.+)」|“(.+)”|"(.+)")([。！？]?)$/.exec(lines[1]);
     if (!quoted && (!finished || /^[「“"]|[」”"]$/.test(lines[1]))) continue;
     const phrase = quoted ? (quoted[1] ?? quoted[2] ?? quoted[3]).trim() + quoted[4] : lines[1];
-    if (Array.from(phrase).length > PHRASE_LIMIT || (phrase.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g)?.length ?? 0) < 2) continue;
     // Do not print links, IDs, markup or process notes from an unexpected reply.
-    if (!/^(?:AI|[\u3400-\u4dbf\u4e00-\u9fff，。！？、…—‘’“”「」 ])+$/.test(phrase)) continue;
-    return { word, phrase };
+    if (validInscription(word, phrase)) return { word, phrase };
   }
   return null;
 }

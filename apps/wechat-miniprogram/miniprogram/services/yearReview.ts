@@ -43,7 +43,7 @@ function phoneTimeZone(now: Date): string {
   return (offset < 0 ? "-" : "+") + two(Math.floor(Math.abs(offset) / 60)) + ":" + two(Math.abs(offset) % 60);
 }
 
-function checkedTotals(value: ConversationYearSummary, end: Date): ConversationYearSummary {
+export function checkedYearReview(value: ConversationYearSummary, end: Date): YearReview {
   if (!value || !Array.isArray(value.months) || value.months.length !== 12) throw new Error("invalid year summary");
   const { messages, conversations, days, longestStreak, earlyDays, peakCount, partners } = value;
   const months = [...value.months];
@@ -60,7 +60,8 @@ function checkedTotals(value: ConversationYearSummary, end: Date): ConversationY
   }
   const totals: ConversationYearSummary = { messages, conversations, days, months, longestStreak, earlyDays, peakCount, partners };
   if (value.agentStats !== undefined) totals.agentStats = checkedAgentStats(value.agentStats, conversations, end.getMonth());
-  return totals;
+  const through = [end.getMonth() + 1, end.getDate()].map(n => String(n).padStart(2, "0")).join(".");
+  return { year: end.getFullYear(), through, ...totals };
 }
 
 export async function buildYearReview(
@@ -79,6 +80,5 @@ export async function buildYearReview(
     throw new Error("year summary unavailable");
   }
   const end = year === now.getFullYear() ? now : new Date(year, 11, 31);
-  const through = [end.getMonth() + 1, end.getDate()].map(n => String(n).padStart(2, "0")).join(".");
-  return { year, through, ...checkedTotals(result.value, end) };
+  return checkedYearReview(result.value, end);
 }

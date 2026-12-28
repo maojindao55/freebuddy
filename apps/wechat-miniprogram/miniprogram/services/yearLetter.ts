@@ -2,6 +2,8 @@ import { pickMessage } from "../stores/entityFields";
 import type { ButlerState } from "./butlerFlow";
 import { agentAvatarSrc, inferAgentIconKey } from "../utils/agentAvatar";
 import type { TrackedRunStatus } from "../stores/runStore";
+import type { ReadRpcApi } from "./readRpc";
+import type { SavedLetter } from "./yearReviewHistory";
 import { LETTER_LIMIT } from "./yearPoster";
 
 export interface YearLetter {
@@ -108,6 +110,26 @@ export function letterFromReply(items: unknown[], conversationId: string, runId:
     // may no longer be tracked, so require the requested sign-off in that case.
     if (!status && !/(?:^|\n)\s*(?:\*\*)?——\s*你的\s*AI(?:\*\*)?\s*$/i.test(message.content)) return null;
     return readLetter(message.content);
+  }
+  return null;
+}
+
+// A completed letter may have been followed by other turns in the same conversation.
+// The original run is no longer in the live run store after a cold start.
+export async function readSavedLetter(
+  reads: Pick<ReadRpcApi, "listMessages">, { id, runId }: SavedLetter, active: () => boolean
+) {
+  let cursor: string | undefined;
+  const seen = new Set<string>();
+  while (active()) {
+    const page = await reads.listMessages(id, { limit: 50, cursor }).catch(() => null);
+    if (!active()) return null;
+    if (!page?.ok || !Array.isArray(page.value?.items)) return "unavailable";
+    const reply = letterFromReply(page.value.items, id, runId, "finished");
+    if (reply || !page.value.nextCursor) return reply;
+    cursor = page.value.nextCursor;
+    if (typeof cursor !== "string" || seen.has(cursor)) return "unavailable";
+    seen.add(cursor);
   }
   return null;
 }

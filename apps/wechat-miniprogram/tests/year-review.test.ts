@@ -7,6 +7,8 @@ import * as appSession from "../miniprogram/services/appSession";
 import * as theme from "../miniprogram/services/theme";
 import { buildYearReview, campaignYear, yearLetterPrompt, YearSummaryUnsupported, type ReviewReads } from "../miniprogram/services/yearReview";
 import { evaluationFromReply, evaluationPrompt } from "../miniprogram/services/yearButler";
+import { createYearReviewHistory } from "../miniprogram/services/yearReviewHistory";
+import { createFakeWechatApi } from "./helpers/fakeWechatApi";
 import { createRunStore } from "../miniprogram/stores/runStore";
 import type { YearLetter } from "../miniprogram/services/yearLetter";
 import { summaryPoster } from "../miniprogram/services/yearSummary";
@@ -200,6 +202,35 @@ test("cancellation drops a late summary and failed or unsupported hosts never fa
   await assert.rejects(generate(reads), YearSummaryUnsupported);
 });
 
+test("annual history rejects damaged records and keeps working without device storage", () => {
+  const api = createFakeWechatApi();
+  const report = { year: 2026, through: "12.25", ...totals() };
+  const inscription = { word: "拓", phrase: "你把草稿写成了故事" };
+  const letter = { id: "letter", runId: "run", agentId: "agent" };
+  const history = createYearReviewHistory(api);
+  history.saveSummary("pc", report, inscription);
+  history.saveLetter("pc", 2026, letter);
+  const [key] = api.storage.keys();
+  const restored = createYearReviewHistory(api).get("pc", 2026);
+  assert.deepEqual(restored?.summary, { report, ...inscription });
+  assert.deepEqual(restored?.letter, letter);
+  for (const summary of [
+    { report: { ...report, days: 99 }, ...inscription },
+    { report: { ...report, through: "02.31" }, ...inscription },
+    { report, ...inscription, phrase: "https://private" }
+  ]) {
+    api.storage.set(key, JSON.stringify([{ host: "pc", year: 2026, summary, letter }]));
+    const clean = createYearReviewHistory(api).get("pc", 2026);
+    assert.equal(clean?.summary, undefined);
+    assert.deepEqual(clean?.letter, letter);
+  }
+  api.storage.set(key, "{broken");
+  assert.equal(createYearReviewHistory(api).get("pc", 2026), undefined);
+  const memory = createYearReviewHistory(createFakeWechatApi({ failWith: "storage unavailable" }));
+  memory.saveSummary("pc", report);
+  assert.deepEqual(memory.get("pc", 2026)?.summary?.report, report);
+});
+
 test("annual review has two opt-in flows, invalidates host changes and keeps WeChat sharing generic", async t => {
   const reads = source();
   let calls = 0;
@@ -223,6 +254,7 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
   const sent: string[] = [];
   let created = true;
   const runs = createRunStore();
+  const api = createFakeWechatApi();
   let modelReads = 0;
   const session = {
     auth: {
@@ -230,6 +262,7 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
       subscribe(fn: () => void) { authChanged = fn; return () => {}; }
     },
     connection: {
+      yearReviews: createYearReviewHistory(api),
       reads: Object.assign(reads, {
         async listConversationModels(id: string) {
           if (++modelReads === 1) return { ok: true, value: { models: [] } };
@@ -261,15 +294,20 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     data: {
       loading: boolean; error: string; style: string; prompt: string; showPrompt: boolean;
       posterReady: boolean; drawing: boolean; saving: boolean; needsAlbumPermission: boolean; posterError: string;
+      waitForSummary: boolean; waitSeconds: number;
       picker: { text: string } | null;
       letter: YearLetter | null; receiving: boolean; butlerChat: string; progress: string;
       stream: string; followStream: boolean; streamTop: number; quoteLimit: number;
       credit: { model: string; agent: string; avatar: string };
       poster: { style: string; text: string; word?: string; phrase?: string } | null;
       showLineup: boolean; year: number; signedIn: boolean; evaluating: boolean; needsApproval: boolean; canResume: boolean;
+      summaryThrough: string; hasLetter: boolean;
     };
     pollTimer: ReturnType<typeof setTimeout> | null;
     onLoad(query: Record<string, string>): void;
+    chooseYear(event: { currentTarget: { dataset: { year: number } } }): void;
+    openPrevious(): Promise<void>;
+    previewSummary(): void;
     openPicker(): void;
     receiveEvaluation(): Promise<void>;
     editPhrase(event: { detail: { value: string } }): void;
@@ -289,6 +327,7 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     generate(): Promise<void>;
     onShow(): void;
     onHide(): void;
+    onUnload(): void;
     onShareAppMessage(): { title: string; path: string; imageUrl: string };
   }
   const globals = globalThis as unknown as { Page?: (page: ReviewPage) => void };
@@ -438,11 +477,41 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     page.onHide();
     assert.equal(page.data.letter, null);
     assert.doesNotMatch(JSON.stringify(page.data), /private-memory|别忘了今天/);
+    page.onUnload();
+    assert.doesNotMatch(JSON.stringify([...api.storage.values()]), /private-memory|别忘了今天|请给我写一封信|Model A/);
+    session.connection.yearReviews = createYearReviewHistory(api);
+    runs.reset();
     page.onShow();
-    const stale = page.generate();
+    assert.equal(page.data.hasLetter, true);
+    assert.equal(page.data.butlerChat, "");
+    assert.equal(fetched, 1);
+    reads.listMessages = async (id, params) => {
+      assert.equal(id, "letter-chat");
+      fetched++;
+      if (!params?.cursor) return { ok: true, value: { items: [{ ...reply, runId: "later", content: "private-later" }], nextCursor: "older" } };
+      assert.equal(params.cursor, "older");
+      return { ok: true, value: { items: [reply], nextCursor: null } };
+    };
+    await Promise.all([page.openPrevious(), page.openPrevious()]);
+    assert.equal(fetched, 3);
+    const restored = () => page.data.letter;
+    assert.equal(restored()?.lines[1], "你把勇气留给了明天。");
+    assert.equal(restored()?.count, 0);
+    assert.equal(sent.length, 1);
+    assert.doesNotMatch(JSON.stringify(page.data), /private-later/);
+    page.onHide();
+    page.onShow();
+    reads.listMessages = async () => ({ ok: true, value: { items: [], nextCursor: null } });
+    await page.openPrevious();
+    assert.match(page.data.error, /未找到/);
+    assert.equal(page.data.butlerChat, "");
+    assert.equal(page.pollTimer, null);
+    reads.listMessages = async () => ({ ok: true, value: { items: [reply], nextCursor: null } });
+    const stale = page.openPrevious();
     host = "another-host";
     changed();
     await stale;
+    assert.equal(page.data.hasLetter, false);
     assert.equal(page.data.letter, null);
     assert.equal(page.data.butlerChat, "");
     assert.equal(page.data.receiving, false);
@@ -596,18 +665,78 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     page.onHide();
   });
 
-  function attachCanvas() {
+  function recordingCanvas() {
     const labels: string[] = [];
     const ctx = new Proxy({
       measureText: (text: string) => ({ width: text.length * 24 }),
       createLinearGradient: () => ({ addColorStop() {} }),
       fillText(text: string) { labels.push(text); }
     }, { get(target, key) { return Reflect.get(target, key) ?? (() => {}); } });
-    page.canvas = { getContext: () => ctx } as unknown as WechatMiniprogram.Canvas;
+    return { labels, canvas: { getContext: () => ctx } as unknown as WechatMiniprogram.Canvas };
+  }
+
+  function attachCanvas() {
+    const { labels, canvas } = recordingCanvas();
+    page.canvas = canvas;
     page.data.posterReady = true;
     page.data.drawing = false;
     return labels;
   }
+
+  await t.test("the progress view waits for both the canvas and inscription, in either order", async sub => {
+    sub.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+    const platform = globalThis as unknown as { wx?: unknown };
+    const originalWx = platform.wx;
+    const { labels, canvas } = recordingCanvas();
+    const images: Array<() => void> = [];
+    Object.assign(canvas, { createImage() {
+      return { onload() {}, set src(_: string) { images.push(() => this.onload()); } };
+    } });
+    const query = { in: () => query, select: () => query, node: () => query,
+      exec: (done: (nodes: unknown[]) => void) => done([{ node: canvas }]) };
+    platform.wx = { createSelectorQuery: () => query };
+    sub.after(() => { platform.wx = originalWx; });
+    const setData = page.setData;
+    sub.mock.method(page, "setData", (patch: object, done?: () => void) => {
+      setData(patch);
+      done?.();
+    });
+    for (const wordFirst of [false, true]) {
+      showSummary();
+      labels.length = 0;
+      reply = wordFirst ? reviewReply : undefined;
+      const generating = page.generate();
+      assert.equal(page.data.loading, true);
+      await generating;
+      assert.equal(page.data.loading, false);
+      assert.equal(page.data.waitForSummary, true);
+      assert.equal(page.data.drawing, true);
+      assert.equal(page.data.evaluating, !wordFirst);
+      page.previewSummary();
+      assert.equal(page.data.waitForSummary, true);
+      assert.ok(images.length);
+      images.splice(0).forEach(ready => ready());
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(page.data.drawing, false);
+      assert.equal(page.data.posterReady, true);
+      if (!wordFirst) {
+        sub.mock.timers.tick(1500);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(page.data.waitSeconds, 1);
+        assert.equal(page.data.evaluating, true);
+        assert.equal(page.data.waitForSummary, true);
+        reply = reviewReply;
+        sub.mock.timers.tick(1500);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      assert.equal(page.data.evaluating, false);
+      assert.equal(page.data.poster?.word, "拓");
+      assert.ok(labels.includes("拓") && labels.includes(phrase));
+      page.onHide();
+      assert.equal(page.data.waitSeconds, 0);
+      assert.equal(page.data.waitForSummary, false);
+    }
+  });
 
   await t.test("a late word preserves signature edits and redraws an already visible preview", async sub => {
     sub.mock.timers.enable({ apis: ["setTimeout"] });
@@ -618,11 +747,16 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     assert.equal(page.data.poster?.word, "");
     assert.equal(page.data.evaluating, true);
     const labels = attachCanvas();
+    const beforePreview = sent.length;
+    page.previewSummary();
+    assert.equal(page.data.waitForSummary, false);
+    assert.equal(page.data.evaluating, true);
     page.data.poster!.text = "我的署名";
     reply = { ...reviewReply, content: "恒\n「每次停笔，你都又写下一行」" };
     sub.mock.timers.tick(1500);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(page.data.poster?.word, "恒");
+    assert.equal(sent.length, beforePreview);
     assert.ok(labels.includes("恒") && labels.includes("我的署名"));
     assert.ok(labels.includes("每次停笔，你都又写下一行"));
     page.editPhrase({ detail: { value: "又写下一行" } });
@@ -634,6 +768,34 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     assert.equal(page.data.evaluating, false);
     assert.equal(page.pollTimer, null);
     page.onHide();
+    page.onUnload();
+    assert.doesNotMatch(JSON.stringify([...api.storage.values()]), /我的署名|private-/);
+    session.connection.yearReviews = createYearReviewHistory(api);
+    const before = [calls, requests.length, sent.length];
+    showSummary();
+    const year = page.data.year;
+    const choose = (year: number) => page.chooseYear({ currentTarget: { dataset: { year } } });
+    assert.ok(page.data.summaryThrough);
+    choose(year - 1);
+    assert.equal(page.data.summaryThrough, "");
+    await page.openPrevious();
+    assert.equal(page.data.poster, null);
+    choose(year);
+    await page.openPrevious();
+    const restored = () => page.data.poster;
+    assert.equal(page.data.waitForSummary, false);
+    assert.equal(restored()?.word, "恒");
+    assert.equal(restored()?.phrase, "每次停笔，你都又写下一行");
+    assert.equal(restored()?.text, "");
+    assert.deepEqual([calls, requests.length, sent.length], before);
+    page.closePoster();
+    writable = false;
+    await page.generate();
+    assert.equal(restored()?.word, "");
+    page.closePoster();
+    await page.openPrevious();
+    assert.equal(restored()?.word, "恒");
+    page.onHide();
   });
 
   await t.test("a pending export stays unchanged when a word arrives during the save", async sub => {
@@ -642,6 +804,7 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     reply = undefined;
     await page.generate();
     const labels = attachCanvas();
+    page.previewSummary();
     const platform = globalThis as unknown as { wx?: unknown };
     const originalWx = platform.wx;
     sub.after(() => { platform.wx = originalWx; });
@@ -711,6 +874,21 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     assert.equal(sent.length, before + 1);
     assert.equal(page.data.needsApproval, false);
     assert.equal(page.data.canResume, false);
+    page.onHide();
+  });
+
+  await t.test("a new session cannot resume an inscription even if host, conversation and run IDs match", async sub => {
+    let epoch = 1;
+    sub.mock.method(appSession, "getSessionEpoch", () => epoch);
+    showSummary();
+    reply = undefined;
+    await page.generate();
+    assert.ok(page.pollTimer);
+    page.onHide();
+    epoch++;
+    page.onShow();
+    assert.equal(page.data.canResume, false);
+    assert.equal(page.data.butlerChat, "");
     page.onHide();
   });
 

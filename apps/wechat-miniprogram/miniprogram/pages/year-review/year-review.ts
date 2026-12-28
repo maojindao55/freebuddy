@@ -5,18 +5,25 @@ import {
 } from "../../services/yearPoster";
 import { posterAssets } from "../../services/yearPosterAssets";
 import { PHRASE_LIMIT, SIGNATURE_LIMIT, SUMMARY_HEIGHT, summaryPoster, type SummaryPoster } from "../../services/yearSummary";
-import { deactivateDemoSession, getAppSession, isDemoSessionActive } from "../../services/appSession";
+import {
+  deactivateDemoSession, getAppSession, getSessionEpoch, isDemoSessionActive, isDevDesktopLanSession
+} from "../../services/appSession";
 import { chatRoute, streamedReplyText } from "../../services/pageViews";
 import { attachPageTheme } from "../../services/theme";
-import { buildYearReview, campaignYear, yearLetterPrompt, YearSummaryUnsupported } from "../../services/yearReview";
+import { buildYearReview, campaignYear, yearLetterPrompt, YearSummaryUnsupported, type YearReview } from "../../services/yearReview";
+import type { SavedLetter } from "../../services/yearReviewHistory";
 import { evaluationFromReply, evaluationPrompt } from "../../services/yearButler";
-import { creditName, letterAgent, letterFromReply, letterPreview, toggleLetterQuote, type YearLetter } from "../../services/yearLetter";
+import {
+  creditName, letterAgent, letterFromReply, letterPreview, readSavedLetter, toggleLetterQuote, type YearLetter
+} from "../../services/yearLetter";
 
 const emptyPoster = {
   picker: null as ReturnType<typeof quotePicker> | null,
   poster: null as YearPoster | null,
   posterReady: false,
   drawing: false,
+  waitForSummary: false,
+  waitSeconds: 0,
   hasCode: false,
   quoteLength: 0,
   posterHeight: POSTER_HEIGHT,
@@ -27,6 +34,7 @@ const emptyPoster = {
 };
 
 interface ReviewRequest {
+  sessionEpoch: number;
   style: "summary" | "letter";
   asOf: number;
   id: string;
@@ -49,8 +57,21 @@ function reviewMessage(message: string) {
 }
 
 function canReview() {
-  const state = getAppSession().auth.getState();
-  return !isDemoSessionActive() && state.mode === "wechat" && state.hasCredential && state.status === "signedIn";
+  const session = getAppSession();
+  const state = session.auth.getState();
+  if (isDemoSessionActive() || !state.hasCredential || state.status !== "signedIn") return false;
+  return state.mode === "wechat" || (state.mode === "dev" && isDevDesktopLanSession(session));
+}
+
+function previousReview(year: number) {
+  const { connection } = getAppSession();
+  const host = connection.getHostId();
+  return host && canReview() ? connection.yearReviews.get(host, year) : undefined;
+}
+
+function historyLabels(year: number) {
+  const previous = previousReview(year);
+  return { summaryThrough: previous?.summary?.report.through ?? "", hasLetter: !!previous?.letter };
 }
 
 function top() {
@@ -68,6 +89,9 @@ Page({
     prompt: "",
     signedIn: false,
     demo: false,
+    devLan: false,
+    summaryThrough: "",
+    hasLetter: false,
     summaryHeight: SUMMARY_HEIGHT,
     signatureLimit: SIGNATURE_LIMIT,
     phraseLimit: PHRASE_LIMIT,
@@ -79,6 +103,7 @@ Page({
   unsubscribe: null as (() => void) | null,
   // Keep only request identifiers and the reporting cutoff when returning from an approval.
   reviewRequest: null as ReviewRequest | null,
+  currentReport: null as YearReview | null,
   unwatchLetter: null as (() => void) | null,
   pollTimer: null as ReturnType<typeof setTimeout> | null,
 
@@ -106,7 +131,9 @@ Page({
     const request = this.reviewRequest;
     if (request) {
       const receipt = connection.sends.state(request.id);
-      if (this.data.style === request.style && request.year === choice.year && request.host === host && canReview() &&
+      // Different LAN desktops share the fixed development host ID.
+      if (request.sessionEpoch === getSessionEpoch() && this.data.style === request.style &&
+        request.year === choice.year && request.host === host && canReview() &&
         receipt && receipt.hostId === host && (!request.runId || receipt.runId === request.runId)) {
         if (receipt.phase === "submitted") request.runId = receipt.runId;
         const canResume = !!request.runId || receipt.phase === "sending";
@@ -115,7 +142,7 @@ Page({
         this.reviewRequest = null;
       }
     }
-    this.setData({ ...choice, signedIn: canReview(), demo: isDemoSessionActive(),
+    this.setData({ ...choice, ...historyLabels(choice.year), signedIn: canReview(), demo: isDemoSessionActive(), devLan: isDevDesktopLanSession(session),
       prompt: yearLetterPrompt(choice.year, previousYear) });
     const offTheme = attachPageTheme(patch => this.setData(patch));
     const offAuth = auth.subscribe(check);
@@ -127,7 +154,7 @@ Page({
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.invalidate();
-    this.setData({ ...emptyReview });
+    this.setData({ ...emptyReview, summaryThrough: "", hasLetter: false });
   },
 
   onUnload() {
@@ -145,12 +172,13 @@ Page({
     this.pollTimer = null;
     this.canvas = null;
     this.assets = {};
+    this.currentReport = null;
   },
 
   reset() {
     this.reviewRequest = null;
     this.invalidate();
-    this.setData({ ...emptyReview }, top);
+    this.setData({ ...emptyReview, ...historyLabels(this.data.year) }, top);
   },
 
   connect() {
@@ -165,7 +193,7 @@ Page({
     if (this.data.loading || this.data.poster || year === this.data.year || !this.data.years.includes(year)) return;
     const previousYear = year < new Date().getFullYear();
     this.reset();
-    this.setData({ year, prompt: yearLetterPrompt(year, previousYear) });
+    this.setData({ year, ...historyLabels(year), prompt: yearLetterPrompt(year, previousYear) });
   },
 
   selectStyle(event: DatasetEventLike) {
@@ -189,6 +217,24 @@ Page({
     getPageRuntime().navigateTo(chatRoute(this.data.butlerChat), () => {
       if (run === this.generation) this.setData({ loading: false, error: "未能打开会话，请重试。不会重复发送请求。" });
     });
+  },
+
+  async openPrevious() {
+    const { year, style, loading, receiving, poster, letter, picker } = this.data;
+    if (loading || receiving || poster || letter || picker) return;
+    const previous = previousReview(year);
+    if (!previous) return;
+    if (style === "summary" && previous.summary) {
+      const { report, word, phrase } = previous.summary;
+      const saved = summaryPoster(report);
+      if (!saved) return;
+      this.reset();
+      this.renderPoster({ ...saved, word, phrase });
+    } else if (style === "letter" && previous.letter) {
+      this.reset();
+      this.setData({ butlerChat: previous.letter.id });
+      await this.receiveLetter({ ...previous.letter, host: previous.host });
+    }
   },
 
   async generate() {
@@ -221,9 +267,10 @@ Page({
           this.setData({ loading: false, error: "未归档会话中没有这一年的用户消息，可以换个年份。" });
           return;
         }
-        this.setData({ loading: false });
-        // Start drawing immediately. The word and the artwork can arrive in either order.
-        this.renderPoster(poster);
+        // Paint in parallel with the inscription, then reveal both together by default.
+        this.renderPoster(poster, true);
+        this.currentReport = report;
+        connection.yearReviews.saveSummary(host, report);
         if (resume) await this.receiveEvaluation();
         else await this.askButler(poster, asOf);
         return;
@@ -263,7 +310,9 @@ Page({
       const id = chat.conversationId;
       this.setData({ butlerChat: id, progress: "正在发送请求…" });
       connection.sends.setDraft(id, summary ? evaluationPrompt(summary) : prompt);
-      const request: ReviewRequest = { style, asOf, id, host, agentId: chat.agentId, year: this.data.year, runId: null };
+      const request: ReviewRequest = {
+        sessionEpoch: getSessionEpoch(), style, asOf, id, host, agentId: chat.agentId, year: this.data.year, runId: null
+      };
       this.reviewRequest = request;
       const outcome = await connection.sends.send(id);
       const receipt = connection.sends.state(id);
@@ -315,7 +364,8 @@ Page({
     const runs = connection.stores.runs;
     const current = () => runs.getState().runsById[runId];
     const progress = "AI 正在回顾这一年的对话和记忆…";
-    this.setData({ evaluating: true, canResume: false, needsApproval: false, progress, error: "" });
+    const started = Date.now();
+    this.setData({ evaluating: true, canResume: false, needsApproval: false, waitSeconds: 0, progress, error: "" });
     const poll = async (remaining: number) => {
       if (!active()) return;
       this.pollTimer = null;
@@ -330,6 +380,7 @@ Page({
       const poster = this.data.poster;
       if (inscription && poster?.style === "summary") {
         const next = { ...poster, ...inscription };
+        if (this.currentReport) connection.yearReviews.saveSummary(host, this.currentReport, inscription);
         if (this.data.posterReady && this.canvas && !this.data.saving) this.updatePoster(next);
         else this.setData({ poster: next });
         this.reviewRequest = null;
@@ -338,8 +389,9 @@ Page({
       }
       if (!invalid && remaining > 0 && connection.getSnapshot().status === "online") {
         const needsApproval = runs.decisionsForConversation(id).some(item => item.runId === runId && item.status === "pending");
-        if (needsApproval !== this.data.needsApproval) {
-          this.setData({ needsApproval, progress: needsApproval ? "回顾历史记录需要你的授权" : progress });
+        const waitSeconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
+        if (needsApproval !== this.data.needsApproval || (this.data.waitForSummary && waitSeconds !== this.data.waitSeconds)) {
+          this.setData({ needsApproval, waitSeconds, progress: needsApproval ? "回顾历史记录需要你的授权" : progress });
         }
         this.pollTimer = setTimeout(() => { void poll(remaining - 1); }, 1500);
         return;
@@ -351,8 +403,8 @@ Page({
     await poll(80);
   },
 
-  async receiveLetter() {
-    const request = this.reviewRequest;
+  async receiveLetter(previous?: SavedLetter & { host: string }) {
+    const request = previous ?? this.reviewRequest;
     const { style, letter, receiving, butlerChat, picker } = this.data;
     if (!request || style !== "letter" || letter || receiving || picker || request.id !== butlerChat) return;
     const session = getAppSession();
@@ -367,7 +419,7 @@ Page({
       return;
     }
     this.setData({ receiving: true, showPrompt: false, stream: "", followStream: true, streamTop: 0, error: "",
-      progress: "AI 正在回顾这一年…" }, top);
+      progress: previous ? "正在读取上次的来信…" : "AI 正在回顾这一年…" }, top);
     const runs = connection.stores.runs;
     const currentRun = () => runs.getState().runsById[runId];
     let remaining = 48;
@@ -378,9 +430,15 @@ Page({
     };
     const stop = (error: string, canResume = true) => {
       detach();
+      if (previous) {
+        this.setData({ ...emptyReview, error });
+        return;
+      }
       this.setData({ receiving: false, stream: "", credit: emptyPoster.credit, writer: emptyPoster.credit, error, canResume });
     };
-    if (connection.getSnapshot().status !== "online") return stop("电脑已离线，重新连接后可以继续收信。");
+    if (connection.getSnapshot().status !== "online") {
+      return stop(previous ? "请连接原来的电脑后重读这封信。" : "电脑已离线，重新连接后可以继续收信。");
+    }
 
     // These lookups are independent of the text stream. Only public display names reach the page.
     const updateCredit = (patch: Partial<typeof emptyPoster.credit>) => {
@@ -400,6 +458,28 @@ Page({
       if (model) updateCredit({ model });
     };
     const byline = Promise.all([loadAgent().catch(() => undefined), loadModel().catch(() => undefined)]);
+
+    const showLetter = async (reply: YearLetter) => {
+      detach();
+      if (!previous) connection.yearReviews.saveLetter(host, this.data.year, { id, runId, agentId: request.agentId });
+      this.reviewRequest = null;
+      // A new session may not expose its model until the first turn has been persisted.
+      const ready = !previous && modelUnavailable ? Promise.all([byline, loadModel()]) : byline;
+      await new Promise<void>(done => {
+        const deadline = setTimeout(done, 1200);
+        void ready.then(() => { clearTimeout(deadline); done(); });
+      });
+      if (active()) this.setData({ letter: reply, receiving: false, canResume: false, stream: "", error: "" }, top);
+    };
+
+    // Reopening is a single read of an already completed run, with no stream or polling.
+    if (previous) {
+      const reply = await readSavedLetter(connection.reads, previous, active);
+      if (!active()) return;
+      if (reply === "unavailable") return stop("暂时无法读取这封信，请检查电脑连接后重试。");
+      if (!reply || reply === "incomplete") return stop("原会话中未找到完整的来信，可以请 AI 重新写信。");
+      return showLetter(reply);
+    }
 
     const paintStream = () => {
       if (!active() || !this.data.receiving) return;
@@ -431,17 +511,7 @@ Page({
         if (!page?.ok) return stop("暂时无法读取这封信，请检查电脑连接后继续收信。");
         const reply = letterFromReply(page.value.items, id, runId, currentRun()?.status);
         if (reply === "incomplete") return stop("没能读到完整的信，请到写信会话查看。", false);
-        if (reply) {
-          detach();
-          // A new session may not expose its model until the first turn has been persisted.
-          const ready = modelUnavailable ? Promise.all([byline, loadModel()]) : byline;
-          await new Promise<void>(done => {
-            const deadline = setTimeout(done, 1200);
-            void ready.then(() => { clearTimeout(deadline); done(); });
-          });
-          if (active()) this.setData({ letter: reply, receiving: false, stream: "", error: "" }, top);
-          return;
-        }
+        if (reply) return showLetter(reply);
       }
       if (remaining-- <= 0) return stop("信还没送到，稍后可以继续收信，无需重新发送。");
       this.pollTimer = setTimeout(() => { void poll(); }, 2500);
@@ -506,17 +576,24 @@ Page({
     if (poster) this.renderPoster(poster);
   },
 
-  renderPoster(poster: YearPoster) {
+  previewSummary() {
+    const { poster, evaluating, posterReady, drawing } = this.data;
+    if (poster?.style !== "summary" || !evaluating || !posterReady || drawing) return;
+    // Keep polling the same request. The preview can still receive the inscription.
+    this.setData({ waitForSummary: false }, top);
+  },
+
+  renderPoster(poster: YearPoster, waitForSummary = false) {
     this.invalidate();
     const run = this.generation;
-    this.setData({ poster, drawing: true }, () => {
+    this.setData({ poster, loading: false, drawing: true, waitForSummary }, () => {
       if (run !== this.generation) return;
       top();
       wx.createSelectorQuery().in(this).select("#year-poster").node().exec(results => {
         if (run !== this.generation) return;
         const canvas: WechatMiniprogram.Canvas | undefined = results[0]?.node;
         if (!canvas) {
-          this.setData({ drawing: false, posterError: "海报绘制失败，请返回后重新制作。" });
+          this.setData({ drawing: false, waitForSummary: false, posterError: "海报绘制失败，请返回后重新制作。" });
           return;
         }
         this.canvas = canvas;
@@ -526,10 +603,13 @@ Page({
           this.assets = assets;
           this.updatePoster(this.data.poster);
         };
-        void posterAssets(canvas, poster, isDemoSessionActive() ? null : getAppSession(), paint, this.data.writer.avatar).then(assets => {
+        // The temporary LAN relay has no WeChat app credentials to generate a release code.
+        const session = getAppSession();
+        const codeSource = isDemoSessionActive() || isDevDesktopLanSession(session) ? null : session;
+        void posterAssets(canvas, poster, codeSource, paint, this.data.writer.avatar).then(assets => {
           if (run !== this.generation) return;
-          this.setData({ drawing: false, hasCode: !!assets.code });
           paint(assets);
+          this.setData({ drawing: false, hasCode: !!assets.code });
         });
       });
     });
@@ -571,7 +651,7 @@ Page({
       this.setData({ poster, credit, posterHeight: this.canvas.height, quoteLength: Array.from(poster.text).length,
         posterReady, posterError: this.data.saving ? this.data.posterError : "" });
     } catch {
-      this.setData({ posterReady: false, posterError: "海报绘制失败，请返回后重新制作。" });
+      this.setData({ posterReady: false, waitForSummary: false, posterError: "海报绘制失败，请返回后重新制作。" });
     }
   },
 

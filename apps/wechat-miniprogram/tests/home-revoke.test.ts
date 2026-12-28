@@ -191,8 +191,13 @@ describe("host revoke confirmation", () => {
 describe("host revoke success", () => {
   test("clears the selected host, disconnects and stops showing it as online", async () => {
     const { controller, client, renders, h } = await fixture();
+    const letter = { id: "letter", runId: "run", agentId: "agent" };
+    h.connection.yearReviews.saveLetter(PAGE_HOST, 2026, letter);
+    h.connection.yearReviews.saveLetter("another-host", 2026, letter);
     await controller.revokeHost();
 
+    assert.equal(h.connection.yearReviews.get(PAGE_HOST, 2026), undefined);
+    assert.deepEqual(h.connection.yearReviews.get("another-host", 2026)?.letter, letter);
     assert.deepEqual(client.calls, [{ token: ACCESS_TOKEN, hostId: PAGE_HOST }]);
     assert.equal(h.connection.getHostId(), null);
     assert.equal(h.connection.getSnapshot().status, "signedOut");

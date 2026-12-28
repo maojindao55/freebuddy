@@ -91,7 +91,7 @@ function drawQuote(ctx: Context, layout: ReturnType<typeof measureQuote>) {
   });
 }
 
-export type PosterAssets = SummaryAssets & { avatars?: Record<string, WechatMiniprogram.Image> };
+export type PosterAssets = SummaryAssets;
 
 function letter(ctx: Context, poster: YearPoster, layout: ReturnType<typeof measureQuote>, extra: number) {
   const paper = "#fff7e8";

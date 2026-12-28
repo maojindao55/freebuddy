@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ConversationYearSummary, MessageSummary } from "../miniprogram/protocol/remote.generated";
+import type { ConversationYearSummary, MessageSummary, YearAgentStats } from "../miniprogram/protocol/remote.generated";
 import { createReadRpcApi, type ReadRpcApi } from "../miniprogram/services/readRpc";
 import type { RpcClient } from "../miniprogram/services/rpcClient";
 import * as appSession from "../miniprogram/services/appSession";
@@ -78,6 +78,55 @@ test("the poster preserves all twelve months and counts beyond conversation and 
   assert.equal(poster.text, "");
   assert.equal(poster.word, "");
   assert.equal(poster.phrase, "");
+});
+
+const lineup: YearAgentStats = {
+  agents: [
+    { id: "qoder", months: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+    { id: "antigravity", months: [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+  ],
+  sharedConversations: 1, identifiedTurns: 3,
+  favoriteModel: { names: ["Gemini 3.8 Flash"], turns: 2 },
+  favoritePair: { id: "antigravity", model: "Gemini 3.8 Flash", turns: 2 }
+};
+
+test("the annual and monthly Agent rosters preserve ties without changing the inscription request", async () => {
+  const value = { ...totals(), days: 2, peakCount: 5, months: [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+  const stats = { ...lineup, extra: "private name", agents: lineup.agents.map(a => ({ ...a, label: "private label" })) };
+  const report = await generate(source({ ...value, agentStats: stats }));
+  assert.ok(report);
+  assert.doesNotMatch(JSON.stringify(report), /private/);
+  const poster = summaryPoster(report)!;
+  const roster = poster.lineup!;
+  assert.equal(roster.turns, 5);
+  assert.equal(roster.sharedConversations, 1);
+  assert.deepEqual(roster.agents.map(row => row.name), ["Antigravity", "Qoder"]);
+  assert.equal(roster.agents[0].leading, "1月并列、2月");
+  assert.equal(roster.monthly[0].names, "Antigravity、Qoder");
+  assert.equal(roster.monthly[1].names, "Antigravity");
+  assert.equal(roster.monthly[11].icons.length, 0);
+  assert.equal(roster.leaders[0].src, "/assets/agents/antigravity.png");
+  assert.equal(roster.models[0].src, "/assets/agents/gemini.png");
+  assert.equal(roster.pair!.agent, "Antigravity");
+  const old = summaryPoster((await generate(source(value)))!)!;
+  assert.equal(old.lineup, undefined);
+  assert.equal(evaluationPrompt(poster), evaluationPrompt(old));
+});
+
+test("invalid ranking fields and private labels cannot get onto the poster", async () => {
+  for (const patch of [
+    { agents: [] }, { agents: [lineup.agents[0], lineup.agents[0]] },
+    { agents: [{ id: "private-id", months: totals().months }] }, { agents: [{ id: "codex", months: [1] }] },
+    { identifiedTurns: 10 }, { sharedConversations: 2 }, { favoriteModel: undefined },
+    { favoriteModel: { names: ["private/path/to/model"], turns: 1 } },
+    { favoriteModel: { names: ["Gemini 3.8 Flash"], turns: 4 } },
+    { favoritePair: { id: "cursor", model: "GPT-5.4", turns: 2 } }
+  ]) {
+    const agentStats = { ...lineup, ...patch } as YearAgentStats;
+    await assert.rejects(generate(source({ ...totals(), agentStats })), /invalid annual Agent statistics/);
+  }
+  await assert.rejects(buildYearReview(source({ ...totals(), agentStats: lineup }),
+    new Date(2026, 0, 1), () => true), /invalid annual Agent statistics/);
 });
 
 test("the inscription requests an authorized year in review and supplies only aggregate data", async () => {
@@ -217,7 +266,7 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
       stream: string; followStream: boolean; streamTop: number; quoteLimit: number;
       credit: { model: string; agent: string; avatar: string };
       poster: { style: string; text: string; word?: string; phrase?: string } | null;
-      year: number; signedIn: boolean; evaluating: boolean; needsApproval: boolean; canResume: boolean;
+      showLineup: boolean; year: number; signedIn: boolean; evaluating: boolean; needsApproval: boolean; canResume: boolean;
     };
     pollTimer: ReturnType<typeof setTimeout> | null;
     onLoad(query: Record<string, string>): void;
@@ -231,6 +280,7 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     canvas: WechatMiniprogram.Canvas | null;
     savePoster(): Promise<void>;
     selectStyle(event: { currentTarget: { dataset: { style: string } } }): void;
+    toggleLineup(): void;
     togglePrompt(): void;
     toggleFollow(): void;
     openChat(): void;
@@ -661,6 +711,24 @@ test("annual review has two opt-in flows, invalidates host changes and keeps WeC
     assert.equal(sent.length, before + 1);
     assert.equal(page.data.needsApproval, false);
     assert.equal(page.data.canResume, false);
+    page.onHide();
+  });
+
+  await t.test("opening the lineup shares no extra data and resets when the poster is dismissed", async () => {
+    showSummary();
+    const stats = { ...lineup, agents: lineup.agents.map(agent => ({ ...agent, months: totals().months })),
+      identifiedTurns: 0, favoriteModel: undefined, favoritePair: undefined };
+    reads.getConversationYearSummary = source({ ...totals(), agentStats: stats }).getConversationYearSummary;
+    writable = false;
+    const card = page.onShareAppMessage();
+    await page.generate();
+    assert.equal(page.data.showLineup, false);
+    page.toggleLineup();
+    assert.equal(page.data.showLineup, true);
+    assert.deepEqual(page.onShareAppMessage(), card);
+    page.closePoster();
+    assert.equal(page.data.showLineup, false);
+    assert.equal(page.data.poster, null);
     page.onHide();
   });
 

@@ -1,6 +1,9 @@
+import Database from "better-sqlite3";
+import { setImmediate as yieldToDesktop } from "node:timers/promises";
 import { isTimestamp, type ConversationYearSummary, type RemoteMethodParamsMap } from "@freebuddy/protocol/remote";
 import { getCallerUserId, isCallerAdmin } from "../cli/callerContext.js";
 import { getDb } from "../cli/db.js";
+import { agentFamily, YearAgentActivity } from "./yearAgentStats.js";
 import { projectMessageContent } from "./snapshotService.js";
 
 type YearParams = RemoteMethodParamsMap["conversation.yearSummary"];
@@ -19,17 +22,37 @@ export function validYearParams(params: Record<string, unknown>): params is Year
   }
 }
 
-// Count recognizable AI families once, including legacy and profile-specific IDs.
-// Custom display names and unrecognized IDs do not identify a partner.
-function partnerFamily(id: string): string | undefined {
-  const name = id.toLowerCase().replace(/^cli-/, "");
-  if (/^agy-acp(?:[-_]|$)/.test(name)) return "antigravity";
-  if (/^dsh-acp(?:[-_]|$)/.test(name)) return "deepseek";
-  return /^(butlerbuddy|codex|claude|opencode|cursor|kimi|qoder|comate|codebuddy|grok|antigravity|gemini|deepseek|zcode|cline|devin|pi)(?:[-_]|$)/.exec(name)?.[1];
+type Reply = {
+  rowId: number;
+  at: string;
+  task: string | null;
+  status: string;
+  author: string | null;
+  adapter: string | null;
+  partnerId: string;
+};
+
+export async function readYearSummary(params: YearParams): Promise<ConversationYearSummary> {
+  const source = getDb();
+  if (source.memory) return collect(source, params);
+  // Model metadata lives in the original reply streams. Use a separate WAL
+  // snapshot so we can yield without holding the app's connection or mixing in
+  // new messages while unpacking a large year.
+  const db = new Database(source.name, { readonly: true, fileMustExist: true });
+  try {
+    db.exec("BEGIN");
+    return await collect(db, params);
+  } finally {
+    db.close();
+  }
 }
 
-export function readYearSummary({ year, asOf, timeZone }: YearParams): ConversationYearSummary {
-  const db = getDb();
+async function collect(db: Database.Database, { year, asOf, timeZone }: YearParams): Promise<ConversationYearSummary> {
+  let nextYield = performance.now() + 12;
+  async function pause() {
+    await yieldToDesktop();
+    nextYield = performance.now() + 12;
+  }
   const format = new Intl.DateTimeFormat("en-US", {
     timeZone, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23"
   });
@@ -57,49 +80,65 @@ export function readYearSummary({ year, asOf, timeZone }: YearParams): Conversat
       AND m.role = 'user' AND m.created_at BETWEEN @from AND @until
   `);
   const replies = db.prepare(`
-    SELECT m.rowid AS rowId, m.created_at AS at, COALESCE(m.agent_id, c.agent_id) AS agentId
+    SELECT m.rowid AS rowId, m.created_at AS at, m.task_id AS task, m.status,
+           COALESCE(NULLIF(m.agent_id, ''), t.agent_id) AS author,
+           COALESCE(o.base_adapter, NULLIF(m.adapter, ''), t.adapter) AS adapter,
+           COALESCE(m.agent_id, c.agent_id) AS partnerId
     FROM conversations c JOIN conversation_messages m ON m.conversation_id = c.id
+    LEFT JOIN cli_tasks t ON t.id = m.task_id
+    LEFT JOIN cli_executor_overrides o ON o.id = COALESCE(NULLIF(m.adapter, ''), t.adapter)
     WHERE c.id = ? AND m.role = 'assistant' AND m.created_at BETWEEN ? AND ?
+    ORDER BY m.created_at, m.rowid
   `);
   const content = db.prepare("SELECT content FROM conversation_messages WHERE rowid = ?").pluck();
 
-  return db.transaction(() => {
-    const counts = new Map<number, number>();
-    const early = new Set<number>();
-    const months = Array<number>(12).fill(0);
-    const conversations = new Set<string>();
-    const partners = new Set<string>();
-    let messages = 0;
-    for (const row of users.iterate({ from, until, owner }) as Iterable<{ id: string; at: string }>) {
+  const counts = new Map<number, number>();
+  const early = new Set<number>();
+  const months = Array<number>(12).fill(0);
+  const conversations = new Set<string>();
+  const partners = new Set<string>();
+  let messages = 0;
+  for (const row of users.iterate({ from, until, owner }) as Iterable<{ id: string; at: string }>) {
+    if (!db.memory && performance.now() >= nextYield) await pause();
+    const date = localDate(row.at);
+    if (!date) continue;
+    conversations.add(row.id);
+    messages++;
+    if (!counts.has(date.key)) months[date.month]++;
+    counts.set(date.key, (counts.get(date.key) ?? 0) + 1);
+    if (date.hour < 6) early.add(date.key);
+  }
+
+  const activity = new YearAgentActivity();
+  for (const id of conversations) {
+    for (const row of replies.iterate(id, from, until) as Iterable<Reply>) {
+      if (!db.memory && performance.now() >= nextYield) await pause();
       const date = localDate(row.at);
       if (!date) continue;
-      conversations.add(row.id);
-      messages++;
-      if (!counts.has(date.key)) months[date.month]++;
-      counts.set(date.key, (counts.get(date.key) ?? 0) + 1);
-      if (date.hour < 6) early.add(date.key);
-    }
-
-    // Inspect text only for a possible first reply from a new family, and
-    // only in conversations with user activity in the selected year.
-    for (const id of conversations) {
-      const rows = replies.iterate(id, from, until) as Iterable<{ rowId: number; at: string; agentId: string }>;
-      for (const row of rows) {
-        const family = partnerFamily(row.agentId);
-        if (!family || partners.has(family) || !localDate(row.at)) continue;
-        const text = projectMessageContent("assistant", content.get(row.rowId) as string).content;
-        if (text.trim()) partners.add(family);
+      let stored: string | undefined;
+      const stream = () => stored ??= content.get(row.rowId) as string;
+      // Keep the existing visible-reply counter for the inscription and older clients.
+      const partner = agentFamily(row.partnerId);
+      if (partner && !partners.has(partner) && projectMessageContent("assistant", stream()).content.trim()) {
+        partners.add(partner);
       }
+      // Author and model must belong to the original task. Reassigning a
+      // conversation later must not move its history to the current Agent.
+      if (row.status !== "done" || !row.task || row.author === "cli-onboarding-guide") continue;
+      const agent = agentFamily(row.author ?? "") ?? agentFamily(row.adapter ?? "");
+      if (agent && agent !== "butlerbuddy") activity.add(id, row.task, agent, date.month, stream);
     }
-    let longestStreak = 0, streak = 0, previous = -1;
-    for (const day of [...counts.keys()].sort((a, b) => a - b)) {
-      streak = day === previous + 1 ? streak + 1 : 1;
-      longestStreak = Math.max(longestStreak, streak);
-      previous = day;
-    }
-    return {
-      messages, conversations: conversations.size, days: counts.size, months,
-      longestStreak, earlyDays: early.size, peakCount: Math.max(0, ...counts.values()), partners: partners.size
-    };
-  })();
+  }
+  const agentStats = activity.summary();
+  let longestStreak = 0, streak = 0, previous = -1;
+  for (const day of [...counts.keys()].sort((a, b) => a - b)) {
+    streak = day === previous + 1 ? streak + 1 : 1;
+    longestStreak = Math.max(longestStreak, streak);
+    previous = day;
+  }
+  return {
+    messages, conversations: conversations.size, days: counts.size, months,
+    longestStreak, earlyDays: early.size, peakCount: Math.max(0, ...counts.values()), partners: partners.size,
+    ...(agentStats ? { agentStats } : {})
+  };
 }

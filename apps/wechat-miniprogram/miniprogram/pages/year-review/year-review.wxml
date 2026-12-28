@@ -26,7 +26,28 @@
         </view>
         <input class="signature" value="{{poster.text}}" maxlength="{{signatureLimit}}" disabled="{{saving || !posterReady}}"
           bindinput="editPoster" placeholder="{{poster.word ? '默认显示「我的年度一字」' : '默认显示「我的协作足迹」'}}" />
-        <view class="note">按本地日期统计，发过消息就算活跃一天。柱状图展示每月活跃天数，金色为最高月份。凌晨指 0 点到 6 点前。</view>
+        <block wx:if="{{poster.lineup}}">
+          <view class="note">柱高代表每月活跃天数，金色为最活跃月份。头像是当月完成轮次最多的 Agent。</view>
+          <view class="detail lineup-toggle" role="button" aria-expanded="{{showLineup}}" hover-class="row--hover" bindtap="toggleLineup">
+            <text class="lineup-badge">{{poster.lineup.badge}}</text>
+            <view class="lineup-action">{{showLineup ? '收起阵容' : '查看 ' + poster.lineup.agents.length + ' 位 Agent'}}<view class="icon-chevron {{showLineup ? 'icon-chevron--up' : 'icon-chevron--down'}}" /></view>
+          </view>
+          <view wx:if="{{showLineup}}" class="lineup">
+            <view wx:if="{{poster.lineup.pair}}" class="best-pair">
+              <view class="note">黄金组合 · {{poster.lineup.pair.turns}} 轮</view>
+              <view>{{poster.lineup.pair.agent}} × {{poster.lineup.pair.model}}</view>
+            </view>
+            <view wx:for="{{poster.lineup.agents}}" wx:key="id" class="lineup-row">
+              <image class="lineup-avatar" src="{{item.src}}" mode="aspectFit" aria-hidden="true" />
+              <view class="lineup-name">{{item.name}}<view wx:if="{{item.leading}}" class="note">{{item.leading}}主力</view></view>
+              <text>{{item.turns}} 轮</text>
+            </view>
+            <view wx:if="{{poster.lineup.models.length}}" class="lineup-model">常用模型 · {{poster.lineup.modelNames}}{{poster.lineup.models.length > 1 ? '（并列）' : ''}}</view>
+            <view class="note">按未归档会话中已完成的外部 Agent 任务去重。{{poster.lineup.turns}} 轮中，{{poster.lineup.identifiedTurns}} 轮有可识别的模型记录。模型和搭配仅统计这些记录。</view>
+            <view class="note">同一会话有多位 Agent 完成任务，计为一个协作会话。月榜并列时同时展示头像，三位及以上显示人数。</view>
+          </view>
+        </block>
+        <view wx:else class="note">按本地日期统计，发过消息就算活跃一天。柱状图展示每月活跃天数，金色为最高月份。凌晨指 0 点到 6 点前。</view>
         <button wx:if="{{error && butlerChat}}" class="text-link" bindtap="openChat">打开 AI 会话</button>
       </view>
       <view wx:else class="card stack poster-editor">
@@ -159,7 +180,7 @@
     <block wx:elif="{{loading}}">
       <view class="card stack center">
         <view class="title" aria-live="polite">{{progress}}</view>
-        <view class="note">电脑正在汇总这一年的记录，手机只接收统计数字。</view>
+        <view class="note">电脑正在汇总这一年的活跃天数、Agent 和模型使用情况。</view>
         <button class="btn btn--secondary" bindtap="reset">取消等待</button>
       </view>
     </block>

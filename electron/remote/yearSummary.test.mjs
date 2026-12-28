@@ -27,14 +27,18 @@ function store(t) {
     (id, title, agent_id, agent_name, adapter, archived, created_at, updated_at, owner_id)
     VALUES (?, 'private title', 'cli-codex-acp', 'private alias', 'codex', ?, ?, ?, ?)`);
   const insertMessage = db.prepare(`INSERT INTO conversation_messages
-    (id, conversation_id, role, status, content, agent_id, created_at, updated_at)
-    VALUES (?, ?, ?, 'done', ?, ?, ?, ?)`);
+    (id, conversation_id, role, status, content, agent_id, created_at, updated_at, task_id, adapter)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   let seq = 0;
   const dispatcher = new AdminDispatcher("host", new SnapshotService(() => { throw new Error("must not page snapshots"); }));
   return {
     chat(id, at = params.asOf, archived = 0) { insertChat.run(id, archived, at, at, user.id); },
-    add(id, at, role = "user", agent = null, text = "private text") {
-      insertMessage.run("msg" + ++seq, id, role, text, agent, at, at);
+    add(id, at, role = "user", agent = null, text = "private text", { task = null, status = "done", adapter = null } = {}) {
+      insertMessage.run("msg" + ++seq, id, role, status, text, agent, at, at, task, adapter);
+    },
+    task(id, agent) {
+      db.prepare(`INSERT INTO cli_tasks (id, agent_id, agent_name, adapter, status, prompt, created_at, updated_at)
+        VALUES (?, ?, 'private alias', 'private adapter', 'done', 'private prompt', ?, ?)`).run(id, agent, params.asOf, params.asOf);
     },
     async request(extra = {}) {
       const response = await dispatcher.dispatch({
@@ -73,7 +77,7 @@ test("yearSummary counts the full year beyond 1,000 recent chats and 240 message
     conversations: 1003, messages: 1314, days: 14, months: [2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2],
     longestStreak: 2, earlyDays: 1, peakCount: 1301, partners: 1
   });
-  assert.equal(runAsCaller("other", () => readYearSummary(params)).messages, 0);
+  assert.equal((await runAsCaller("other", () => readYearSummary(params))).messages, 0);
 });
 
 test("previous years use local dates, not chat update time, across leap day and daylight saving", async t => {
@@ -118,4 +122,88 @@ test("yearSummary rejects invalid parameters and empty data returns twelve zeroe
     conversations: 0, messages: 0, days: 0, months: Array(12).fill(0),
     longestStreak: 0, earlyDays: 0, peakCount: 0, partners: 0
   });
+});
+
+
+function replyWithModel(currentValue, currentLabel) {
+  return JSON.stringify([
+    { kind: "text", role: "assistant", content: "private reply" },
+    { kind: "config-options", options: [
+      { id: "provider", currentValue: "private provider" },
+      { id: "model", currentValue, currentLabel, values: [{ id: "unused-model", name: "private account" }] }
+    ] }
+  ]);
+}
+
+test("Agent stats group actual completed tasks, retain month boundaries, and publish only brand aggregates", async t => {
+  const { chat, add, request, task } = store(t);
+  const first = "2025-12-31T16:00:00.000Z";
+  const second = "2026-01-31T16:00:00.000Z";
+  for (const id of ["one", "two", "empty", "old"]) chat(id, first, id === "old" ? 1 : 0);
+  add("one", first);
+  add("one", second);
+  add("two", second);
+  add("old", first);
+  const codex = replyWithModel("private-provider/gpt-5.4", "private alias");
+  const gemini = replyWithModel("gemini-3.8-flash");
+  add("one", first, "assistant", "cli-codex-acp", codex, { task: "first" });
+  add("one", first, "assistant", "cli-codex-acp", codex, { task: "first" });
+  add("one", second, "assistant", "cli-agy-acp", gemini, { task: "second" });
+  add("one", second, "assistant", "cli-agy-acp", gemini, { task: "third" });
+  task("task_author", "cli-claude-agent-acp");
+  add("two", second, "assistant", null, replyWithModel("auto", "GPT-5.4"), { task: "task_author" });
+  add("two", second, "assistant", "private-alias", "legacy text", { task: "historic", adapter: "claude-agent-acp" });
+  // Exclude failed / cancelled / ongoing / out of scope replies, internal AI, and unknown families.
+  for (const status of ["killed", "failed", "running"]) {
+    add("two", second, "assistant", "cli-pi", gemini, { status, task: status });
+  }
+  for (const id of ["cli-butlerbuddy", "cli-onboarding-guide"]) {
+    add("one", first, "assistant", id, gemini, { task: id, adapter: "codex-acp" });
+  }
+  add("one", first, "assistant", "private-unknown", codex, { task: "unknown" });
+  add("one", "2025-12-31T15:59:59.999Z", "assistant", "cli-cursor", codex, { task: "prior" });
+  add("one", "2026-12-28T12:00:00.001Z", "assistant", "cli-cursor", codex, { task: "new" });
+  for (const id of ["empty", "old"]) add(id, first, "assistant", "cli-opencode", codex, { task: id });
+
+  const { result } = await request();
+  assert.ok(validResult(result), JSON.stringify(validResult.errors));
+  assert.doesNotMatch(JSON.stringify(result), /private|unused|task_author|agent_id|cli-/);
+  assert.equal(result.messages, 3);
+  const { agents, ...summary } = result.agentStats;
+  assert.deepEqual(Object.fromEntries(agents.map(a => [a.id, a.months])), {
+    codex: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    antigravity: [0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    claude: [0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  });
+  assert.deepEqual(summary, {
+    sharedConversations: 1,
+    identifiedTurns: 3,
+    favoriteModel: { names: ["Gemini 3.8 Flash"], turns: 2 },
+    favoritePair: { id: "antigravity", model: "Gemini 3.8 Flash", turns: 2 }
+  });
+  assert.equal((await runAsCaller("another", () => readYearSummary(params))).agentStats, undefined);
+});
+
+test("monthly and yearly rankings preserve ties, and model-less history never invents a winner", async t => {
+  const { chat, add, request } = store(t);
+  chat("a");
+  add("a", params.asOf);
+  for (const [i, value] of ["default", "private-model-name", "unknown", ""].entries()) {
+    add("a", params.asOf, "assistant", "cli-codex", replyWithModel(value), { task: "legacy-" + i });
+  }
+  add("a", params.asOf, "assistant", "cli-codex", "not-json", { task: "malformed" });
+  let stats = (await request()).result.agentStats;
+  assert.equal(stats.agents[0].months[11], 5);
+  assert.equal(stats.identifiedTurns, 0);
+  assert.equal(stats.favoriteModel, undefined);
+  assert.equal(stats.favoritePair, undefined);
+  for (const [i, model] of ["gpt-5.4", "GPT-5.4[effort=high]", "claude-opus-4-6", "Claude Opus 4.6"].entries()) {
+    add("a", params.asOf, "assistant", "cli-qoder", replyWithModel(model), { task: String(i) });
+  }
+  add("a", params.asOf, "assistant", "cli-qoder", replyWithModel("auto"), { task: "fifth" });
+  stats = (await request()).result.agentStats;
+  assert.deepEqual(stats.agents.map(a => a.months[11]), [5, 5]);
+  assert.equal(stats.identifiedTurns, 4);
+  assert.deepEqual(stats.favoriteModel, { names: ["Claude Opus 4.6", "GPT-5.4"], turns: 2 });
+  assert.equal(stats.favoritePair, undefined);
 });

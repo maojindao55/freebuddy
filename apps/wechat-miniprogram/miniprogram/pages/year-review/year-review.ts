@@ -41,7 +41,7 @@ const emptyReview = {
   loading: false, progress: "", error: "", evaluating: false,
   letter: null as YearLetter | null, receiving: false, canResume: false,
   stream: "", followStream: true, streamTop: 0, writer: emptyPoster.credit,
-  showPrompt: false, butlerChat: "", needsApproval: false
+  showPrompt: false, showLineup: false, butlerChat: "", needsApproval: false
 };
 
 function reviewMessage(message: string) {
@@ -173,6 +173,10 @@ Page({
     if (this.data.loading || this.data.style === style || (style !== "letter" && style !== "summary")) return;
     this.reset();
     this.setData({ style });
+  },
+
+  toggleLineup() {
+    this.setData({ showLineup: !this.data.showLineup });
   },
 
   togglePrompt() {

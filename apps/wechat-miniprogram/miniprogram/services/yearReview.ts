@@ -1,4 +1,5 @@
 import type { ConversationYearSummary } from "../protocol/remote.generated";
+import { checkedAgentStats } from "./yearAgents";
 import type { ReadRpcApi } from "./readRpc";
 
 export type ReviewReads = Pick<ReadRpcApi, "getConversationYearSummary">;
@@ -57,7 +58,9 @@ function checkedTotals(value: ConversationYearSummary, end: Date): ConversationY
       (messages ? !days || !conversations || !longestStreak || !peakCount : partners > 0)) {
     throw new Error("invalid year summary");
   }
-  return { messages, conversations, days, months, longestStreak, earlyDays, peakCount, partners };
+  const totals: ConversationYearSummary = { messages, conversations, days, months, longestStreak, earlyDays, peakCount, partners };
+  if (value.agentStats !== undefined) totals.agentStats = checkedAgentStats(value.agentStats, conversations, end.getMonth());
+  return totals;
 }
 
 export async function buildYearReview(

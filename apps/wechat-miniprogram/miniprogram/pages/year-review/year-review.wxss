@@ -24,6 +24,17 @@
   box-shadow: 0 14rpx 36rpx rgba(15, 23, 42, 0.14);
 }
 .poster-canvas--summary { width: 612rpx; height: 1190rpx; background: #051027; }
+.lineup-toggle { padding: 16rpx 0 4rpx; border-top: 1rpx solid var(--border); font-size: 26rpx; }
+.lineup-badge { font-weight: 600; }
+.lineup-action { display: flex; align-items: center; gap: 14rpx; color: var(--brand-text); }
+.lineup { font-size: 26rpx; line-height: 1.5; }
+.best-pair { padding: 18rpx 22rpx; border-radius: 16rpx; background: var(--bg-surface); font-weight: 600; word-break: break-word; }
+.best-pair .note { color: var(--brand-text); }
+.lineup-row { display: flex; gap: 18rpx; align-items: center; padding: 16rpx 0; border-bottom: 1rpx solid var(--border); }
+.lineup-avatar { flex: none; width: 54rpx; height: 54rpx; border-radius: 50%; }
+.lineup-name { flex: 1; min-width: 0; }
+.lineup-model { margin: 20rpx 0 10rpx; font-weight: 500; word-break: break-word; }
+.lineup > .note { margin-top: 12rpx; }
 .signature {
   background: var(--bg-surface);
   border-radius: 14rpx;

@@ -80,7 +80,7 @@ Read methods may omit `idempotencyKey`. Write methods must send `idempotencyKey`
 
 `conversation.models` returns the current model and available choices for the host owner's conversation. `conversation.setModel` accepts a choice ID from that list and saves it for the next turn. The host checks current availability and rejects changes during active runs.
 
-`conversation.yearSummary` counts user activity across all visible, unarchived conversations by message timestamp, through `asOf` (inclusive) in the specified calendar year and device time zone. The response contains only totals and twelve monthly active-day counts. It does not use list pagination or return conversation identifiers, message text, or titles.
+`conversation.yearSummary` counts user activity across all visible, unarchived conversations by message timestamp, through `asOf` (inclusive) in the specified calendar year and device time zone. The response includes totals, twelve monthly active-day counts and optional `agentStats`. These count distinct completed tasks per public Agent family and month, conversations with multiple families, and the top model and Agent/model pairing where the historical task recorded an identifiable selection. Omit the pairing on ties. Only recognized public names may leave the host. It does not use list pagination or return conversation identifiers, message text, or titles.
 
 `conversation.digest` returns the structured requirement outline for a host owner's conversation (either rule-based turn outlines or async Butler-consolidated topics), including sanitized titles, summaries, statuses, jump message IDs, and touched file basenames without forwarding local directory paths or raw errors.
 

@@ -231,6 +231,21 @@ export interface ConversationDigestTopic {
   updatedAt: RemoteTimestamp;
 }
 
+/** Stable public families only. Local Agent IDs, account names and configuration stay on the desktop. */
+export const YEAR_AGENT_IDS = [
+  "codex", "claude", "antigravity", "opencode", "cursor", "kimi", "qoder", "comate",
+  "codebuddy", "grok", "gemini", "deepseek", "zcode", "cline", "devin", "pi"
+] as const;
+export type YearAgentId = (typeof YEAR_AGENT_IDS)[number];
+
+export interface YearAgentStats {
+  agents: { id: YearAgentId; months: number[] }[];
+  sharedConversations: number;
+  identifiedTurns: number;
+  favoriteModel?: { names: string[]; turns: number };
+  favoritePair?: { id: YearAgentId; model: string; turns: number };
+}
+
 /** Calendar-year activity in the requesting device's time zone. No conversation or message data. */
 export interface ConversationYearSummary {
   messages: number;
@@ -241,6 +256,7 @@ export interface ConversationYearSummary {
   earlyDays: number;
   peakCount: number;
   partners: number;
+  agentStats?: YearAgentStats;
 }
 
 export interface ConversationDigestSummary {

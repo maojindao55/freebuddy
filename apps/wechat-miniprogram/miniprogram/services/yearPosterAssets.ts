@@ -22,9 +22,14 @@ export async function posterAssets(canvas: WechatMiniprogram.Canvas, poster: Yea
   }
   async function loadSummary() {
     if (poster.style !== "summary") return;
+    const paths = new Set([...(poster.lineup?.agents ?? []), ...(poster.lineup?.models ?? [])].map(row => row.src));
     [assets.landscape, assets.metrics] = await Promise.all([
       load(canvas, "/assets/year-review/night.jpg"),
-      load(canvas, "/assets/year-review/metrics.png")
+      load(canvas, "/assets/year-review/metrics.png"),
+      ...[...paths].map(async path => {
+        const image = await load(canvas, path).catch(() => undefined);
+        if (image) avatars[path] = image;
+      })
     ]);
     // A slow code request should not hold up the local preview.
     if (!assets.code) onSummaryReady?.(assets);

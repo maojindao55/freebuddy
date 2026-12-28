@@ -1,4 +1,5 @@
-import { label, type Context } from "./yearArt";
+import { yearLineup, type YearLineup } from "./yearAgents";
+import { circle, label, type Context } from "./yearArt";
 import type { YearReview } from "./yearReview";
 
 export const SUMMARY_HEIGHT = 2100;
@@ -9,9 +10,10 @@ export type SummaryAssets = {
   landscape?: WechatMiniprogram.Image;
   metrics?: WechatMiniprogram.Image;
   code?: WechatMiniprogram.Image;
+  avatars?: Record<string, WechatMiniprogram.Image>;
 };
 
-// Keep the public poster limited to the displayed totals, a signature and the validated inscription.
+// No raw session, profile or task data enters the canvas.
 export function summaryPoster(report: YearReview) {
   if (!report.messages) return null;
   return {
@@ -19,7 +21,8 @@ export function summaryPoster(report: YearReview) {
     word: "", phrase: "", text: "", days: report.days,
     months: report.months, longestStreak: report.longestStreak,
     conversations: report.conversations, messages: report.messages, partners: report.partners,
-    peakCount: report.peakCount, earlyDays: report.earlyDays
+    peakCount: report.peakCount, earlyDays: report.earlyDays,
+    ...(report.agentStats ? { lineup: yearLineup(report.agentStats) } : {})
   };
 }
 
@@ -96,8 +99,12 @@ const panels = [
   { x: 723, y: 1545, w: 327, h: 346, bg: "#10284B" }
 ];
 
+function formatted(n: number) {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
 function metric(ctx: Context, icons: SummaryAssets["metrics"], index: number, caption: string,
-  value: number, unit: string, icon = index) {
+  value: number, unit: string, icon = index, compact = false) {
   const panel = panels[index];
   const small = index >= 4;
   const pad = small ? 32 : 42;
@@ -108,9 +115,9 @@ function metric(ctx: Context, icons: SummaryAssets["metrics"], index: number, ca
   if (icons) ctx.drawImage(icons, icon * 64, 0, 64, 64, x, y - iconSize + 6, iconSize, iconSize);
   label(ctx, caption, x + (icons ? iconSize + 14 : 0), y, small ? "bold 37px sans-serif" : "bold 40px sans-serif", color);
 
-  const number = String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  const size = index < 2 ? 144 : small ? 94 : 116;
-  const baseline = panel.y + (index < 2 ? 229 : small ? 183 : 208);
+  const number = formatted(value);
+  const size = compact ? 112 : index < 2 ? 144 : small ? 94 : 116;
+  const baseline = panel.y + (compact ? 195 : index < 2 ? 229 : small ? 183 : 208);
   const unitFont = small ? "bold 33px sans-serif" : "bold 38px sans-serif";
   ctx.font = unitFont;
   const room = panel.w - pad * 2 - ctx.measureText(unit).width - 14;
@@ -121,16 +128,106 @@ function metric(ctx: Context, icons: SummaryAssets["metrics"], index: number, ca
   label(ctx, unit, x + width + 10, baseline - 2, unitFont, color);
 }
 
-function monthBars(ctx: Context, months: number[]) {
+type Portrait = { name: string; src: string };
+
+function portrait(ctx: Context, assets: SummaryAssets, item: Portrait, x: number, y: number, size: number) {
+  const image = assets.avatars?.[item.src];
+  ctx.save();
+  ctx.shadowColor = "rgba(3,20,43,0.22)";
+  ctx.shadowBlur = 6;
+  circle(ctx, x, y, size / 2 + 2, "#FFFFFF");
+  ctx.shadowBlur = 0;
+  if (image) {
+    ctx.beginPath();
+    ctx.arc(x, y, size / 2, 0, 2 * Math.PI);
+    ctx.clip();
+    ctx.drawImage(image, x - size / 2, y - size / 2, size, size);
+  } else {
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    label(ctx, item.name.slice(0, 2).toUpperCase(), x, y, "bold " + Math.floor(size * 0.42) + "px sans-serif", "#18385C");
+  }
+  ctx.restore();
+}
+
+function roster(ctx: Context, assets: SummaryAssets, team: YearLineup) {
+  const { agents } = team;
+  ctx.save();
+  ctx.textAlign = "center";
+  const cx = 861;
+  label(ctx, "我的 AI 阵容", cx, 678, "bold 42px sans-serif", "#163D34");
+  const n = String(agents.length);
+  ctx.font = "bold 114px sans-serif";
+  const right = cx + ctx.measureText(n).width / 2 - 24;
+  ctx.textAlign = "right";
+  ctx.fillText(n, right, 788);
+  ctx.textAlign = "left";
+  label(ctx, "位", right + 10, 781, "bold 40px sans-serif", "#163D34");
+
+  // A centered last row keeps small rosters as deliberate as the full wall.
+  const columns = agents.length <= 6 ? 3 : agents.length <= 12 ? 4 : 5;
+  const rows = Math.ceil(agents.length / columns);
+  const gap = Math.min(314 / columns, 208 / rows);
+  const size = agents.length === 1 ? 108 : gap - 10;
+  agents.forEach((agent, i) => {
+    const row = Math.floor(i / columns);
+    const length = Math.min(columns, agents.length - row * columns);
+    const x = cx + (i % columns - (length - 1) / 2) * gap;
+    const y = 900 + (row - (rows - 1) / 2) * gap;
+    portrait(ctx, assets, agent, x, y, size);
+  });
+  ctx.restore();
+}
+
+function favorite(ctx: Context, assets: SummaryAssets, index: 2 | 3, entries: (Portrait & { turns: number })[],
+  identified: number) {
+  const panel = panels[index];
+  const x = panel.x + 36;
+  const width = panel.w - 72;
+  const color = index === 2 ? "#FFFFFF" : "#132D51";
+  const unit = index === 2 ? "位" : "款";
+  const tied = entries.length > 1;
+  const caption = index === 2 ? "主力 Agent" : "常用模型";
+  const name = tied ? entries.length + " " + unit + "并列第一" : entries[0].name;
+  ctx.save();
+  const icons = entries.slice(0, 3);
+  const iconSpace = tied ? 64 + 44 * (icons.length - 1) : 84;
+  fit(ctx, caption, 41, width - iconSpace - 12);
+  ctx.fillStyle = color;
+  ctx.fillText(caption, x, 1181);
+  icons.reverse().forEach((item, i) =>
+    portrait(ctx, assets, item, panel.x + panel.w - 70 - i * 44, 1172, tied ? 58 : 82));
+  fit(ctx, name, 72, width);
+  ctx.fillStyle = color;
+  ctx.fillText(name, x, 1290);
+  const turns = (tied ? "各 " : "") + formatted(entries[0].turns) + " 轮";
+  const sub = index === 3 ? "  /  已识别 " + formatted(identified) + " 轮" : "";
+  fit(ctx, turns + sub, index === 3 ? 36 : 46, width);
+  ctx.fillStyle = index === 2 ? "#FFDFB2" : "#21405D";
+  ctx.fillText(turns + sub, x, 1359);
+  ctx.restore();
+}
+
+function monthBars(ctx: Context, poster: SummaryPoster, assets: SummaryAssets) {
+  const { months, lineup } = poster;
   const peak = Math.max(...months);
   ctx.save();
   ctx.lineCap = "round";
   ctx.textAlign = "center";
   const bottom = 999;
-  const height = 138;
+  const height = lineup ? 116 : 138;
   months.forEach((days, i) => {
     const x = 85 + i * 46.4;
     const high = days > 0 && days === peak;
+    const winners = lineup?.monthly[i].icons;
+    if (winners?.length === 1) portrait(ctx, assets, winners[0], x, 845, 37);
+    else if (winners?.length === 2) {
+      portrait(ctx, assets, winners[0], x, 824, 31);
+      portrait(ctx, assets, winners[1], x, 859, 31);
+    } else if (winners && winners.length > 2) {
+      circle(ctx, x, 845, 20, "#FFE9AC");
+      label(ctx, String(winners.length), x, 854, "bold 25px sans-serif", "#112B46");
+    }
     ctx.lineWidth = 24;
     ctx.strokeStyle = "rgba(211,236,255,0.13)";
     ctx.beginPath();
@@ -173,15 +270,29 @@ export function drawSummary(ctx: Context, poster: SummaryPoster, assets: Summary
   }
   header(ctx, poster);
   const icons = assets.metrics;
-  metric(ctx, icons, 0, "累计活跃", poster.days, "天");
-  monthBars(ctx, poster.months);
-  metric(ctx, icons, 1, "最长连聊", poster.longestStreak, "天");
-  metric(ctx, icons, 2, "参与会话", poster.conversations, "个");
-  metric(ctx, icons, 3, "发出消息", poster.messages, "条");
-  if (poster.partners) metric(ctx, icons, 4, "AI 搭档", poster.partners, "位");
-  else metric(ctx, icons, 4, "活跃月份", poster.months.filter(Boolean).length, "个", 7);
-  metric(ctx, icons, 5, "单日峰值", poster.peakCount, "条");
-  metric(ctx, icons, 6, "凌晨活跃", poster.earlyDays, "天");
+  const team = poster.lineup;
+  metric(ctx, icons, 0, "累计活跃", poster.days, "天", 0, !!team);
+  monthBars(ctx, poster, assets);
+  if (team) {
+    roster(ctx, assets, team);
+    favorite(ctx, assets, 2, team.leaders, team.identifiedTurns);
+    if (team.models.length) favorite(ctx, assets, 3, team.models, team.identifiedTurns);
+    else metric(ctx, icons, 3, "完成轮次", team.turns, "轮", 3);
+    metric(ctx, icons, 4, "参与会话", poster.conversations, "个", 2);
+    metric(ctx, icons, 5, "发出消息", poster.messages, "条", 3);
+    if (team.sharedConversations) metric(ctx, icons, 6, "多 AI 协作", team.sharedConversations, "个会话", 4);
+    else if (team.models.length) metric(ctx, icons, 6, "完成轮次", team.turns, "轮", 4);
+    else metric(ctx, icons, 6, "活跃月份", poster.months.filter(Boolean).length, "个", 7);
+  } else {
+    // Legacy reports and years without attributable tasks still have valid user activity.
+    metric(ctx, icons, 1, "最长连聊", poster.longestStreak, "天");
+    metric(ctx, icons, 2, "参与会话", poster.conversations, "个");
+    metric(ctx, icons, 3, "发出消息", poster.messages, "条");
+    if (poster.partners) metric(ctx, icons, 4, "AI 搭档", poster.partners, "位");
+    else metric(ctx, icons, 4, "活跃月份", poster.months.filter(Boolean).length, "个", 7);
+    metric(ctx, icons, 5, "单日峰值", poster.peakCount, "条");
+    metric(ctx, icons, 6, "凌晨活跃", poster.earlyDays, "天");
+  }
 
   label(ctx, "AI 会送你哪个字？", 52, 1995, "bold 43px sans-serif", "#FFF8E8");
   label(ctx, "统计未归档会话 · 按本地日期计算", 54, 2051, "28px sans-serif", "#B3C7DE");

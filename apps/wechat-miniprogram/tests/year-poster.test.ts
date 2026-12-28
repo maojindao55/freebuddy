@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { drawPoster, exportPoster, letterPoster, LETTER_LIMIT, quotePicker, wrapQuote } from "../miniprogram/services/yearPoster";
 import type { AppSession } from "../miniprogram/services/appSession";
 import { posterAssets } from "../miniprogram/services/yearPosterAssets";
+import { YEAR_AGENT_IDS } from "../miniprogram/protocol/remote.generated";
+import { yearLineup } from "../miniprogram/services/yearAgents";
 import { SUMMARY_HEIGHT, type SummaryPoster } from "../miniprogram/services/yearSummary";
 
 test("the letter poster contains only the selected text and year", () => {
@@ -137,6 +139,58 @@ test("a summary draws the monthly calendar, fits large numbers and exports its f
     options.success?.({ tempFilePath: "summary.png", errMsg: "ok" });
   } };
   assert.equal(await exportPoster(canvas), "summary.png");
+});
+
+test("the Agent poster uses bundled icons, handles missing images, ties and unidentified models", async () => {
+  const lineup = yearLineup({
+    agents: YEAR_AGENT_IDS.map(id => ({ id, months: [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] })),
+    sharedConversations: 8, identifiedTurns: 60,
+    favoriteModel: { names: ["Gemini 3.8 Flash", "GLM-5.2"], turns: 30 }
+  });
+  assert.equal(lineup.leaders.length, YEAR_AGENT_IDS.length);
+  assert.equal(lineup.badge, "AI 收藏家");
+  assert.equal(lineup.pair, null);
+  const poster: SummaryPoster = {
+    style: "summary", year: 2026, through: "12.28", word: "拓", phrase: "把想法变成了作品。", text: "",
+    days: 26, months: [26, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], conversations: 16, messages: 260,
+    longestStreak: 17, partners: 16, peakCount: 28, earlyDays: 3, lineup
+  };
+  const paths: string[] = [];
+  const labels: string[] = [];
+  const images: string[] = [];
+  const ctx = new Proxy({
+    measureText: (text: string) => ({ width: text.length * 27 }),
+    fillText: (text: string) => labels.push(text),
+    drawImage: (image: { path: string }) => images.push(image.path),
+    createLinearGradient: () => ({ addColorStop() {} })
+  }, { get(target, key) { return Reflect.get(target, key) ?? (() => {}); } });
+  const canvas = {
+    getContext: () => ctx,
+    createImage: () => ({
+      path: "", onload() {}, onerror() {},
+      set src(path: string) {
+        this.path = path;
+        paths.push(path);
+        if (path.endsWith("codex.png")) this.onerror();
+        else this.onload();
+      }
+    })
+  } as unknown as WechatMiniprogram.Canvas;
+  const assets = await posterAssets(canvas, poster, null);
+  assert.ok(paths.every(path => path.startsWith("/assets/")));
+  assert.equal(new Set(paths).size, paths.length);
+  drawPoster(canvas, poster, { model: "", agent: "" }, assets);
+  assert.ok(images.includes("/assets/agents/antigravity.png") && images.includes("/assets/agents/gemini.png"));
+  assert.ok(labels.includes("CO") && labels.includes("我的 AI 阵容"));
+  assert.ok(labels.includes("16 位并列第一") && labels.includes("2 款并列第一"));
+  assert.ok(labels.includes("多 AI 协作") && labels.includes("主力 Agent") && labels.includes("常用模型"));
+  assert.ok(labels.includes("拓") && labels.includes(poster.phrase) && labels.includes("我在 FreeBuddy 的这一年"));
+  labels.length = 0;
+  const single = yearLineup({ agents: [{ id: "codex", months: poster.months }], sharedConversations: 0, identifiedTurns: 0 });
+  drawPoster(canvas, { ...poster, lineup: single }, { model: "", agent: "" });
+  assert.ok(labels.includes("Codex") && labels.includes("完成轮次"));
+  assert.ok(!labels.includes("常用模型") && !labels.includes("多 AI 协作"));
+  assert.ok(labels.includes("活跃月份"));
 });
 
 test("letter excerpts fit the paper and export full-resolution PNGs", async t => {

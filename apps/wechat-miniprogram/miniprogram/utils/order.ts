@@ -19,17 +19,17 @@ export function isNewerTimestamp(candidate: string | undefined, current: string 
   return candidate > current;
 }
 
-/** Total order used for message rendering: `createdAt`, then id for stability. */
+/** Preserve host order on ties. A prompt and its reply can share a millisecond and IDs are random. */
 export function compareMessagesByCreation(
-  left: { createdAt?: string; messageId: string },
-  right: { createdAt?: string; messageId: string }
+  left: { createdAt?: string },
+  right: { createdAt?: string }
 ): number {
   const leftAt = typeof left.createdAt === "string" ? left.createdAt : "";
   const rightAt = typeof right.createdAt === "string" ? right.createdAt : "";
   if (leftAt !== rightAt) {
     return leftAt < rightAt ? -1 : 1;
   }
-  return left.messageId < right.messageId ? -1 : left.messageId > right.messageId ? 1 : 0;
+  return 0;
 }
 
 export function conversationActivityTimestamp(item: {

@@ -562,6 +562,30 @@ describe("read-through paging", () => {
     );
   });
 
+  test("a live letter update keeps its content and takes its place after the same-millisecond request", async () => {
+    const h = harness();
+    await booted(h);
+    const user = messageSummary({ messageId: "z-request", content: "请给我写一封信" });
+    const reply = messageSummary({ messageId: "a-reply", role: "assistant", runId: "run-1" });
+    const pending = h.connection.state.loadMessages("c1", true);
+    h.hub.deliver(eventFrame(HOST_ID, "message.updated", 8, { ...reply, content: "亲爱的你" }));
+    h.answerPage("message.list", [user, { ...reply, content: "" }], null);
+    assert.equal((await pending).ok, true);
+    const transcript = () => h.stores.messages.thread("c1").items.map(m => m.content);
+    assert.deepEqual(transcript(), ["请给我写一封信", "亲爱的你"]);
+
+    const nextUser = messageSummary({ messageId: "b-next", content: "谢谢" });
+    h.hub.deliver(eventFrame(HOST_ID, "message.created", 9, nextUser));
+    const refresh = h.connection.state.loadMessages("c1", true);
+    h.hub.deliver(eventFrame(HOST_ID, "message.updated", 10, { ...reply, content: "亲爱的你，展信佳。" }));
+    assert.deepEqual(transcript(), ["请给我写一封信", "亲爱的你，展信佳。", "谢谢"]);
+
+    // A refresh can start at the reply when its prompt falls just outside the newest page.
+    h.answerPage("message.list", [reply, nextUser], "older");
+    assert.equal((await refresh).ok, true);
+    assert.deepEqual(transcript(), ["请给我写一封信", "亲爱的你，展信佳。", "谢谢"]);
+  });
+
   test("a late message page does not overwrite an event that arrived while it was in flight", async () => {
     const h = harness();
     await booted(h, 7);

@@ -111,7 +111,8 @@ function conversationUpdatedAt(index: number): string {
 }
 
 function messageId(index: number): string {
-  return `msg_it_${pad(index, 3)}`;
+  // IDs deliberately sort opposite to insertion order, like a random ID can in a real turn.
+  return `msg_it_${pad(MESSAGE_COUNT - index, 3)}`;
 }
 
 function messageContent(index: number): string {
@@ -123,7 +124,8 @@ function messageRole(index: number): "user" | "assistant" {
 }
 
 function messageCreatedAt(index: number): string {
-  return new Date(SEED_EPOCH_MS + index * 1_000).toISOString();
+  // Each prompt/reply pair shares a timestamp, including the pair split by each page boundary.
+  return new Date(SEED_EPOCH_MS + Math.floor(index / 2) * 1_000).toISOString();
 }
 
 const TARGET_CONVERSATION = conversationId(TARGET_CONVERSATION_INDEX);

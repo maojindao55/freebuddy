@@ -961,7 +961,8 @@ describe("W5 chat page controls", () => {
       conversationId: CONVERSATION,
       role: "assistant",
       runId: RUN,
-      createdAt: "2026-09-14T10:00:01.000Z"
+      // The desktop inserts the prompt and the empty reply in one transaction.
+      createdAt: ISOTIME
     };
     const earlier = { ...assistant, messageId: "m-old", runId: "run-old", content: "streaming", createdAt: "2026-09-14T09:59:00.000Z" };
     let final = false;

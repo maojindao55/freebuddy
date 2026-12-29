@@ -32,7 +32,10 @@ function mapEvent(channel: string, payload: unknown, snapshots: SnapshotService)
   // Do not forward arbitrary internal payloads. Only stable IDs are allowed.
   const record = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
   if (name === "conversation.updated" && typeof record.conversationId === "string" && REMOTE_ID_RE.test(record.conversationId)) { const item = snapshots.conversation(record.conversationId); return item && REMOTE_ID_RE.test(item.conversationId) ? { name, data: { ...item } } : undefined; }
-  if (name === "message.updated" && typeof record.conversationId === "string" && REMOTE_ID_RE.test(record.conversationId)) { const item = snapshots.messages(record.conversationId).at(-1); return item && REMOTE_ID_RE.test(item.messageId) && REMOTE_ID_RE.test(item.conversationId) ? { name, data: { ...item } } : undefined; }
+  if (name === "message.updated" && typeof record.conversationId === "string" && REMOTE_ID_RE.test(record.conversationId)) {
+    const item = snapshots.latestMessage(record.conversationId);
+    return item && REMOTE_ID_RE.test(item.messageId) && REMOTE_ID_RE.test(item.conversationId) ? { name, data: { ...item } } : undefined;
+  }
   if (name === "task.updated" && typeof record.taskId === "string" && REMOTE_ID_RE.test(record.taskId)) { const item = snapshots.task(record.taskId); return item && REMOTE_ID_RE.test(item.taskId) ? { name, data: item } : undefined; }
   if (name === "workflow.updated" && typeof record.workflowId === "string" && REMOTE_ID_RE.test(record.workflowId)) { const item = snapshots.workflows().find(x => x.workflowId === record.workflowId); return item && REMOTE_ID_RE.test(item.workflowId) ? { name, data: item } : undefined; }
   if (name === "delegation.updated" && typeof record.delegationId === "string" && REMOTE_ID_RE.test(record.delegationId)) { const item = snapshots.delegation(record.delegationId); return item && REMOTE_ID_RE.test(item.delegationId) ? { name, data: item } : undefined; }

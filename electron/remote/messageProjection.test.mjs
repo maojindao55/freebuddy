@@ -233,6 +233,41 @@ test("message.list, SnapshotService reads, and live message.updated events share
   }
 }));
 
+test("a live update does not rescan old messages or their attachments", () => withStore(() => {
+  const inspected = [];
+  const host = createReadonlyRemoteHost({
+    hostId, status,
+    attachmentService: { projectMessageAttachments(message) { inspected.push(message.id); return []; } }
+  });
+  for (let i = 0; i < 100; i++) addMessage("old_" + i, "user", "history");
+  addMessage("newest", "assistant", "reply");
+  const sent = [];
+  const detach = host.attachEvents({ send: frame => { sent.push(frame); return true; } });
+  try {
+    broadcastEvent("messages://changed", { conversationId: "conv_projection" });
+    assert.equal(sent[0].payload.data.messageId, "newest");
+    assert.equal(inspected.length, 1);
+    assert.equal(inspected[0], "newest");
+  } finally {
+    detach();
+  }
+}));
+
+test("remote history skips oversized assistant bodies before scanning attachments and keeps the cursor", () => withStore(() => {
+  addMessage("old", "user", "question");
+  addMessage("large", "assistant", "图".repeat(1_500_000));
+  const lengths = [];
+  const snapshots = new SnapshotService(status, () => 0, Date.now, undefined, {
+    projectMessageAttachments(message) { lengths.push(message.content.length); return []; }
+  });
+  const page = snapshots.messagePage("conv_projection", undefined, 1);
+  assert.equal(page.items[0].content, "");
+  assert.equal(page.items[0].truncated, true);
+  assert.deepEqual(lengths, [0]);
+  assert.ok(page.nextCursor);
+  assert.equal(snapshots.messagePage("conv_projection", page.nextCursor, 1).items[0].messageId, "old");
+}));
+
 test("message summaries preserve stored message IDs and expose the linked run ID", () => withStore(() => {
   const messageId = "r_message_fixture";
   const runId = "r_run_fixture";

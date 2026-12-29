@@ -133,7 +133,7 @@
           </view>
         </picker>
         <text class="muted" wx:if="{{createForm.projects.loading}}">正在加载项目…</text>
-        <text class="create-error-hint" wx:elif="{{createForm.projects.error}}">项目加载失败，请重试</text>
+        <text class="create-error-hint" wx:elif="{{createForm.projects.error}}">{{createForm.projects.error}}</text>
         <text class="muted" wx:elif="{{!createForm.projects.items.length && !createForm.projects.cursor}}">桌面端暂无项目</text>
         <button
           class="btn btn--secondary"
@@ -155,7 +155,7 @@
           </view>
         </picker>
         <text class="muted" wx:if="{{createForm.agents.loading}}">正在加载 Agent…</text>
-        <text class="create-error-hint" wx:elif="{{createForm.agents.error}}">Agent 加载失败，请重试</text>
+        <text class="create-error-hint" wx:elif="{{createForm.agents.error}}">{{createForm.agents.error}}</text>
         <text class="muted" wx:elif="{{!createForm.agents.items.length && !createForm.agents.cursor}}">桌面端暂无已启用的 Agent</text>
         <button
           class="btn btn--secondary"

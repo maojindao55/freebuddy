@@ -2137,6 +2137,79 @@ describe("conversations page controller", () => {
     assert.equal(renders.last().showAllRecent, false);
   });
 
+  test("new chat keeps this computer's choices during a timeout and preserves selections by ID on recovery", async () => {
+    const h = createPageHarness({ canWrite: () => true });
+    const projects = Array.from({ length: 18 }, (_, i) => ({
+      projectId: "p-" + i, name: "Project " + i, updatedAt: ISOTIME
+    }));
+    const agents = [
+      { agentId: "a1", name: "Agent 1", available: true },
+      { agentId: "off", name: "Disabled", available: false },
+      { agentId: "a2", name: "Agent 2", available: true }
+    ];
+    h.responders["sync.snapshot"] = () => snapshotPayload(PAGE_HOST, 7, { projects, agents });
+    h.responders["project.list"] = () => ({ items: projects, nextCursor: null });
+    await h.boot();
+    const { controller, renders } = conversationsFixture(h);
+    controller.start();
+    await h.pump();
+    controller.openCreate("p-3");
+    controller.setCreateTitle("未提交");
+    for (const method of ["project.list", "agent.list"]) {
+      h.hub.deliver(requestErrorFrame(h.requests(method).at(-1)!.id as string, "rpc_timeout", PAGE_HOST));
+    }
+    await settle();
+    const cached = renders.last().createForm!;
+    assert.equal(renders.last().hostOnline, false);
+    assert.match(cached.agents.error, /请求超时.*上次同步/);
+    assert.equal(cached.projects.items.length, 18);
+    assert.equal(cached.projectIndex, 3);
+    assert.deepEqual(cached.agentNames, ["选择 Agent", "Agent 1", "Agent 2"]);
+    controller.selectChoice("agents", "2");
+    assert.equal(renders.last().canSubmitCreate, true);
+    h.responders["project.list"] = () => ({ items: projects.slice().reverse(), nextCursor: null });
+    h.responders["agent.list"] = () => ({ items: agents.slice().reverse(), nextCursor: null });
+    h.hub.deliver(snapshotFrame(PAGE_HOST, 8, { projects, agents }));
+    await h.pump();
+    const updated = renders.last().createForm!;
+    assert.equal(renders.last().hostOnline, true);
+    assert.equal(h.requests("agent.list").length, 2);
+    assert.equal(updated.title, "未提交");
+    assert.equal(updated.projects.items[updated.projectIndex].id, "p-3");
+    assert.equal(updated.agents.items[updated.agentIndex].id, "a2");
+    assert.ok(!updated.agents.error && !updated.projects.error);
+    assert.equal(h.requests("conversation.create").length, 0);
+    h.connection.setHostId(PAGE_HOST_2);
+    assert.equal(renders.last().createForm, null);
+    controller.stop();
+  });
+
+  test("an offline desktop blocks creation until recovery, without retrying a denied list", async () => {
+    const h = createPageHarness({ canWrite: () => true });
+    const projects = [{ projectId: "p1", name: "P", updatedAt: ISOTIME }];
+    const agents = [{ agentId: "a1", name: "A", available: true }];
+    h.responders["sync.snapshot"] = () => snapshotPayload(PAGE_HOST, 7, { projects, agents });
+    h.responders["project.list"] = () => ({ items: projects, nextCursor: null });
+    await h.boot();
+    const { controller, renders } = conversationsFixture(h);
+    controller.start();
+    await h.pump();
+    controller.openCreate();
+    h.hub.deliver(requestErrorFrame(h.requests("project.list").at(-1)!.id as string, "host_offline", PAGE_HOST));
+    h.hub.deliver(rpcFailureFrame(PAGE_HOST, h.requests("agent.list").at(-1)!.id as string, "method_not_allowed"));
+    await settle();
+    assert.equal(renders.last().hostOnline, false);
+    assert.equal(renders.last().createForm!.agents.items.length, 0);
+    assert.equal(renders.last().canSubmitCreate, false);
+    const status = h.stores.host.getState().host!;
+    h.stores.host.setHostStatus({ ...status, serverTime: "2026-09-14T11:00:00.000Z" }, Date.now());
+    await h.pump();
+    assert.equal(h.requests("project.list").length, 3);
+    assert.equal(h.requests("agent.list").length, 1);
+    assert.equal(renders.last().hostOnline, true);
+    controller.stop();
+  });
+
   test("openCreate presets project, auto-selects sole agent, and dismissCreateError clears idle error", async () => {
     const h = createPageHarness({
       canWrite: () => true,
@@ -2771,6 +2844,63 @@ describe("chat page controller", () => {
     });
     return { runtime, controller, renders };
   }
+
+  test("the same desktop coming back online recovers failed messages and models without replaying writes", async () => {
+    const h = createPageHarness({ canWrite: () => true });
+    await h.boot();
+    const { controller, renders } = chatFixture(h);
+    controller.start();
+    const requests = h.framesSent().map(frame => (frame.payload as { method?: string }).method);
+    assert.ok(requests.indexOf("message.list") < requests.indexOf("conversation.models"));
+    for (const method of ["message.list", "conversation.models"]) {
+      h.hub.deliver(requestErrorFrame(h.requests(method).at(-1)!.id as string, "host_offline", PAGE_HOST));
+    }
+    await settle();
+    assert.match(renders.last().error ?? "", /主机离线/);
+    h.stores.host.setProjects([]);
+    assert.equal(h.requests("message.list").length, 1);
+    h.responders["message.list"] = () => ({ items: [messageSummary({ content: "恢复" })], nextCursor: null });
+    h.responders["conversation.models"] = () => ({ models: [] });
+    h.hub.deliver(snapshotFrame(PAGE_HOST, 8, { conversations: [conversationSummary()] }));
+    await h.pump();
+    assert.equal(h.requests("message.list").length, 2);
+    assert.equal(h.requests("conversation.models").length, 2);
+    assert.equal(renders.last().messages[0]?.text, "恢复");
+    assert.equal(renders.last().error, null);
+    assert.equal(renders.last().modelPicker.error, "");
+    assert.equal(h.requests("conversation.send").length, 0);
+    controller.stop();
+  });
+
+  test("tapping retry twice reloads the chat once without sending anything", async () => {
+    const h = await connectedConversations();
+    const { controller, renders } = chatFixture(h);
+    controller.start();
+    h.hub.deliver(requestErrorFrame(h.requests("message.list").at(-1)!.id as string, "rpc_timeout", PAGE_HOST));
+    await settle();
+    assert.match(renders.last().error ?? "", /请求超时/);
+    h.responders["message.list"] = () => ({ items: [messageSummary({ content: "重试成功" })], nextCursor: null });
+    controller.retryMessages();
+    controller.retryMessages();
+    await h.pump();
+    assert.equal(h.requests("message.list").length, 2);
+    assert.equal(renders.last().messages[0]?.text, "重试成功");
+    assert.equal(renders.last().error, null);
+    assert.equal(h.requests("conversation.send").length, 0);
+    controller.stop();
+  });
+
+  test("a snapshot racing the first message page triggers one fresh read on the same desktop", async () => {
+    const h = await connectedConversations();
+    const { controller, renders } = chatFixture(h);
+    h.responders["message.list"] = () => ({ items: [messageSummary({ content: "最新" })], nextCursor: null });
+    controller.start();
+    h.hub.deliver(snapshotFrame(PAGE_HOST, 9, { conversations: [conversationSummary()] }));
+    await h.pump();
+    assert.equal(h.requests("message.list").length, 2);
+    assert.equal(renders.last().messages[0]?.text, "最新");
+    controller.stop();
+  });
 
   test("start reads the newest window and renders messages as plain text", async () => {
     const h = await connectedConversations();

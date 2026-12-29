@@ -15,6 +15,8 @@
  */
 
 import type { AdminConnection } from "../../services/adminConnection";
+import { subscribeHostUpdates } from "../../services/pageSubscriptions";
+import { describeErrorCode, isTransientReadError } from "../../stores/connectionStore";
 import { buildChatView, butlerRoute, chatRoute, type ChatView } from "../../services/pageViews";
 import { MAX_MESSAGES_PER_THREAD } from "../../stores/messageStore";
 import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
@@ -100,6 +102,7 @@ export interface ChatController {
   stop(): void;
   render(): void;
   refresh(): void;
+  retryMessages(): void;
   loadOlder(): void;
   onDraftInput(event: InputEventLike): void;
   onSend(event?: InputEventLike): void;
@@ -195,6 +198,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let olderLoadsInFlight = 0;
   let loadInFlight = false;
   let pendingRefresh = false;
+  let retryMessagesHost: RemoteId | null = null;
+  let retryModelsHost: RemoteId | null = null;
   let unsubscribeConnection: (() => void) | null = null;
   let unsubscribeMessages: (() => void) | null = null;
   let unsubscribeConversations: (() => void) | null = null;
@@ -580,10 +585,13 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   }
 
   async function loadModels(operation: number): Promise<boolean> {
+    retryModelsHost = null;
     const result = await connection.reads.listConversationModels(conversationId);
     if (operation !== modelOperation || modelHostId !== connection.getHostId()) return false;
     if (!result.ok) {
-      const error = result.error.code === "method_not_allowed" ? "当前桌面端或 Relay 版本还不支持模型切换" : "无法读取模型列表，请重试";
+      if (isTransientReadError(result.error)) retryModelsHost = modelHostId;
+      const error = result.error.code === "method_not_allowed" ? "当前桌面端或 Relay 版本还不支持模型切换"
+        : (describeErrorCode(result.error.code) || "无法读取模型列表") + "，请重试";
       setModelPicker({ loading: false, models: [], error });
       return false;
     }
@@ -668,7 +676,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     }
   }
 
-  async function load(refresh: boolean): Promise<void> {
+  async function load(refresh: boolean, retryDropped = true): Promise<void> {
     if (loadInFlight) {
       if (refresh) {
         pendingRefresh = true;
@@ -679,9 +687,18 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       render();
       return;
     }
+    const hostId = connection.getHostId();
+    let dropped = false;
+    if (refresh) retryMessagesHost = null;
     loadInFlight = true;
     try {
-      await connection.state.loadMessages(conversationId, refresh);
+      const result = await connection.state.loadMessages(conversationId, refresh);
+      if (!result.ok && refresh && started && hostId && hostId === connection.getHostId()) {
+        if (result.retryOnHostOnline) retryMessagesHost = hostId;
+        // A new baseline supersedes pending reads but contains no chat history.
+        // Re-read once against it without ever chasing a switch to a different host.
+        dropped = result.reason === "dropped" && retryDropped;
+      }
     } finally {
       loadInFlight = false;
     }
@@ -689,6 +706,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     if (pendingRefresh && started) {
       pendingRefresh = false;
       void load(true);
+    } else if (dropped && started) {
+      await load(true, false);
     }
   }
 
@@ -745,7 +764,12 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     render();
   }
 
-  function handleHostChange(): void {
+  function handleHostChange(freshOnline: boolean): void {
+    const hostId = connection.getHostId();
+    if (freshOnline && hostId && connection.stores.host.getState().host?.hostId === hostId) {
+      if (retryMessagesHost === hostId) void load(true);
+      if (retryModelsHost === hostId) refreshModels();
+    }
     const nextAgents = connection.stores.host.getState().agents;
     if (nextAgents === lastAgentsRef) return;
     lastAgentsRef = nextAgents;
@@ -955,7 +979,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       unsubscribeMessages = connection.stores.messages.subscribe(handleMessagesChange);
       // The conversation title lives in another store and can be renamed on the host.
       unsubscribeConversations = connection.stores.conversations.subscribe(handleConversationsChange);
-      unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
+      unsubscribeHost = subscribeHostUpdates(connection.stores.host, handleHostChange);
       unsubscribeSends = connection.sends.subscribe(handleSendsChange);
       unsubscribeRuns = connection.stores.runs.subscribe(handleRunsChange);
       unsubscribeActions = connection.actions.subscribe(handleActionsChange);
@@ -984,10 +1008,10 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         render();
         syncScheduleTickTimer();
       }) ?? null;
-      refreshModels();
       render();
       syncScheduleTickTimer();
       void load(true).then(() => consumeInitialMessageJump());
+      refreshModels();
       void connection.usage.refresh();
       void connection.digest.refresh(conversationId);
       void connection.butler.refreshOverview();
@@ -996,6 +1020,8 @@ export function createChatController(options: ChatControllerOptions): ChatContro
 
     stop() {
       started = false;
+      retryMessagesHost = null;
+      retryModelsHost = null;
       cancelImagePreview();
       jumpToken += 1;
       clearHighlightTimer();
@@ -1060,7 +1086,14 @@ export function createChatController(options: ChatControllerOptions): ChatContro
 
     render,
 
+    retryMessages() {
+      if (!started || loadInFlight) return;
+      void load(true);
+      if (modelPicker.error) refreshModels();
+    },
+
     refresh() {
+      if (modelPicker.error) refreshModels();
       void connection.usage.refresh({ force: true });
       void connection.digest.refresh(conversationId, { force: true });
       void connection.butler.refreshOverview({ force: true });

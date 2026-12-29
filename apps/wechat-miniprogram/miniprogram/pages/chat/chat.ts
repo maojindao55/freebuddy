@@ -455,6 +455,10 @@ Page({
     this.controller?.refresh();
   },
 
+  onRetryMessages() {
+    this.controller?.retryMessages();
+  },
+
   onLoadOlder(_event: DatasetEventLike) {
     this.captureOlderAnchor();
     this.controller?.loadOlder();

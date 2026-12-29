@@ -10,6 +10,7 @@
  * Write controls derive their availability from the App-owned write gate.
  */
 
+import type { ImagePreviewState } from "./attachmentClient";
 import type { ConversationListState } from "../stores/conversationStore";
 import type { ConnectionState } from "../stores/connectionStore";
 import type { HostState } from "../stores/hostStore";
@@ -1049,6 +1050,8 @@ export interface ChatMessageAttachmentView {
   readonly mediaUrl: string;
   readonly renderUrl: string;
   readonly loadFailed: boolean;
+  readonly loadOnTap?: boolean;
+  readonly originalStatus?: ImagePreviewState["originalStatus"];
 }
 
 export interface ChatDraftAttachmentView {
@@ -1159,7 +1162,7 @@ export interface ChatRuntimeContext {
   readonly isWechatAdmin?: boolean;
   readonly isDemo?: boolean;
   readonly resolveMediaUrl?: (attachmentId: RemoteId) => string;
-  readonly resolveImagePreview?: (attachmentId: RemoteId) => { readonly src: string; readonly failed: boolean };
+  readonly resolveImagePreview?: (attachmentId: RemoteId) => ImagePreviewState;
 }
 
 export interface ChatSendContext {
@@ -1332,7 +1335,7 @@ function parseMarkdownCached(text: string): readonly MarkdownBlock[] {
 function buildMessageAttachmentViews(
   attachments: readonly MessageAttachment[] | undefined,
   resolveMediaUrl?: (attachmentId: RemoteId) => string,
-  resolveImagePreview?: (attachmentId: RemoteId) => { readonly src: string; readonly failed: boolean }
+  resolveImagePreview?: (attachmentId: RemoteId) => ImagePreviewState
 ): readonly ChatMessageAttachmentView[] {
   if (!attachments || attachments.length === 0) return [];
   return attachments.map((att) => {
@@ -1351,6 +1354,8 @@ function buildMessageAttachmentViews(
       badgeLabel,
       mediaUrl,
       renderUrl: preview.src,
+      ...(preview.deferred ? { loadOnTap: true } : {}),
+      ...(preview.originalStatus ? { originalStatus: preview.originalStatus } : {}),
       loadFailed: preview.failed
     };
   });
@@ -1424,18 +1429,18 @@ function agentForRun(run: TrackedRun, thread: MessageThreadState, agents?: reado
   return agents?.find(candidate => candidate.agentId === run.agentId) ?? (agent?.agentId ? undefined : agent);
 }
 
-function streamedReplyText(run: TrackedRun): string {
+export function streamedReplyText(run: TrackedRun, max = MAX_MESSAGE_RENDER_CHARS): string {
   let replyText = "";
   let lastMessageId: RemoteId | undefined;
   for (const item of run.items) {
     if (item.kind !== "text" || item.role !== "assistant") continue;
-    const text = renderMessageText(item.content);
+    const text = renderMessageText(item.content, max);
     const continuesReply = replyText.length > 0 && item.append === true &&
       (item.messageId === undefined || item.messageId === lastMessageId);
     if (!continuesReply && !text.trim()) continue;
     replyText = replyText && !continuesReply ? `${replyText}\n\n${text}` : replyText + text;
     if (!continuesReply) lastMessageId = item.messageId;
-    if (replyText.length > MAX_MESSAGE_RENDER_CHARS) return renderMessageText(replyText);
+    if (replyText.length > max) return renderMessageText(replyText, max);
   }
   return replyText;
 }

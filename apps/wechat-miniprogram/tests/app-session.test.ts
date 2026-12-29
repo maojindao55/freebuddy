@@ -419,6 +419,26 @@ describe("wechat credential wiring", () => {
     restored.dispose();
   });
 
+  test("annual reviews survive a WeChat restart and credential rotation, but not logout", async () => {
+    const api = createFakeAuthApi();
+    const environment = resolveEnvironment({ envVersion: "develop", override: "dev" });
+    api.route(AUTH_PATHS.wechat, { statusCode: 200, data: authResponse("year") });
+    api.route(AUTH_PATHS.refresh, { statusCode: 200, data: authResponse("rotated") });
+    const first = createAppSession({ api, environment });
+    assert.ok((await first.auth.loginWithWeChat()).ok);
+    const letter = { id: "letter-chat", runId: "letter-run", agentId: "writer" };
+    first.connection.yearReviews.saveLetter(HOST_ID, 2026, letter);
+    first.dispose();
+
+    const restored = createAppSession({ api, environment });
+    assert.ok(await restored.auth.refreshNow());
+    assert.deepEqual(restored.connection.yearReviews.get(HOST_ID, 2026)?.letter, letter);
+    await restored.auth.logout();
+    assert.equal(restored.connection.yearReviews.get(HOST_ID, 2026), undefined);
+    assert.doesNotMatch(JSON.stringify([...api.storage]), /letter-chat|letter-run/);
+    restored.dispose();
+  });
+
   test("DEV mode keeps its host target out of storage", () => {
     const devHost = createFakeWechatHost({ envVersion: "develop" });
     const devSession = createAppSession({

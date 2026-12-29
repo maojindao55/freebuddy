@@ -34,6 +34,10 @@ export type AttachmentActionOutcome =
 export interface ImagePreviewState {
   readonly src: string;
   readonly failed: boolean;
+  readonly deferred?: boolean;
+  /** Keep the smaller source in the thread even when the native gallery can use a local original. */
+  readonly originalSrc?: string;
+  readonly originalStatus?: "available" | "loading";
 }
 
 export interface AttachmentClient {
@@ -62,8 +66,10 @@ const TICKET_BATCH_SIZE = 20;
 const TICKET_EXPIRY_MARGIN_MS = 30_000;
 const TICKET_FAIL_COOLDOWN_MS = 10_000;
 const DEFAULT_TICKET_LIFETIME_MS = 240_000;
-const MAX_CONCURRENT_IMAGE_DOWNLOADS = 2;
+const MAX_BACKGROUND_THUMBS = 2;
 const MAX_CACHED_IMAGE_PREVIEWS = 120;
+// A stalled background preview must not occupy one of the two slots for a full file timeout.
+const THUMB_TIMEOUT_MS = 12_000;
 const IMAGE_RETRY_DELAYS_MS = [700, 1_800] as const;
 const OPEN_DOCUMENT_TYPES = new Set(["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx"]);
 
@@ -145,7 +151,11 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
 
   const tickets = new Map<string, TicketEntry>();
   const tempFiles = new Map<string, string>();
+  const originalDownloads = new Map<string, Promise<AttachmentFileDownloadOutcome>>();
   const thumbTempFiles = new Map<string, string>();
+  // The chat asks for the same newest-first list after every completed download.
+  // Keep the last automatic window so evictions don't start the same transfers again.
+  let autoPreviewKeys = new Set<string>();
   const thumbFailed = new Set<string>();
   const thumbDecodeErrors = new Map<string, number>();
   const thumbInFlight = new Set<string>();
@@ -156,19 +166,20 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
   const failedUntil = new Map<string, number>();
   const listeners = new Set<() => void>();
   let activeThumbDownloads = 0;
+  let tappedThumbKey: string | null = null;
   let generation = 0;
 
   function cacheKey(hostId: RemoteId, attachmentId: RemoteId): string {
     return `${hostId}\0${attachmentId}`;
   }
 
-  function rememberThumbFile(key: string, tempFilePath: string): void {
-    thumbTempFiles.delete(key);
-    thumbTempFiles.set(key, tempFilePath);
-    while (thumbTempFiles.size > MAX_CACHED_IMAGE_PREVIEWS) {
-      const oldest = thumbTempFiles.keys().next().value;
+  function rememberFile(cache: Map<string, string>, key: string, tempFilePath: string): void {
+    cache.delete(key);
+    cache.set(key, tempFilePath);
+    while (cache.size > MAX_CACHED_IMAGE_PREVIEWS) {
+      const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
-      thumbTempFiles.delete(oldest);
+      cache.delete(oldest);
     }
   }
 
@@ -203,7 +214,14 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
   function enqueueThumb(hostId: RemoteId, attachmentId: RemoteId, attempt: number, front = false): void {
     if (typeof api.downloadFile !== "function") return;
     const key = cacheKey(hostId, attachmentId);
-    if (thumbTempFiles.has(key) || thumbInFlight.has(key) || thumbQueuedKeys.has(key)) return;
+    if (thumbTempFiles.has(key) || thumbInFlight.has(key) || tempFiles.has(key)) return;
+    if (thumbQueuedKeys.has(key)) {
+      if (front) {
+        const index = thumbQueue.findIndex(job => job.key === key);
+        if (index > 0) thumbQueue.unshift(...thumbQueue.splice(index, 1));
+      }
+      return;
+    }
     thumbQueuedKeys.add(key);
     const entry = { hostId, attachmentId, key, attempt };
     if (front) {
@@ -237,7 +255,7 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
     try {
       let res = await api.downloadFile!({
         url: thumbDownloadUrl(ticketUrl),
-        timeout: DEFAULT_TRANSFER_TIMEOUT_MS
+        timeout: THUMB_TIMEOUT_MS
       });
       if (res.statusCode === 401 && startGen === generation) {
         tickets.delete(key);
@@ -246,14 +264,14 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
         if (refreshed && startGen === generation) {
           res = await api.downloadFile!({
             url: thumbDownloadUrl(refreshed),
-            timeout: DEFAULT_TRANSFER_TIMEOUT_MS
+            timeout: THUMB_TIMEOUT_MS
           });
         }
       }
       if (startGen !== generation) return;
       if (res.statusCode === 200 && res.tempFilePath) {
         thumbFailed.delete(key);
-        rememberThumbFile(key, res.tempFilePath);
+        rememberFile(thumbTempFiles, key, res.tempFilePath);
         notify();
         return;
       }
@@ -273,9 +291,9 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
         notify();
       }
     } finally {
-      thumbInFlight.delete(key);
-      activeThumbDownloads = Math.max(0, activeThumbDownloads - 1);
       if (startGen === generation) {
+        thumbInFlight.delete(key);
+        activeThumbDownloads -= 1;
         pumpImageQueue();
       }
     }
@@ -285,9 +303,13 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
     if (typeof api.downloadFile !== "function") return;
     const startGen = generation;
     let index = 0;
-    while (activeThumbDownloads < MAX_CONCURRENT_IMAGE_DOWNLOADS && index < thumbQueue.length) {
+    while (index < thumbQueue.length) {
       const job = thumbQueue[index];
-      if (thumbTempFiles.has(job.key) || thumbInFlight.has(job.key)) {
+      // Allow one foreground transfer when both background slots are occupied. Repeated
+      // taps on an active job still share the same download.
+      if (activeThumbDownloads >= MAX_BACKGROUND_THUMBS &&
+          (activeThumbDownloads > MAX_BACKGROUND_THUMBS || tappedThumbKey !== job.key)) break;
+      if (thumbTempFiles.has(job.key) || thumbInFlight.has(job.key) || tempFiles.has(job.key)) {
         thumbQueue.splice(index, 1);
         thumbQueuedKeys.delete(job.key);
         continue;
@@ -313,6 +335,7 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
       }
       thumbQueue.splice(index, 1);
       thumbQueuedKeys.delete(job.key);
+      if (tappedThumbKey === job.key) tappedThumbKey = null;
       void runThumbDownload(job, url, startGen);
     }
   }
@@ -407,12 +430,52 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
     } catch {
       if (startGen === generation) markFailed();
     } finally {
-      for (const key of keys) {
-        inFlight.delete(key);
-      }
       if (startGen === generation) {
+        for (const key of keys) inFlight.delete(key);
         pumpImageQueue();
       }
+    }
+  }
+
+  async function downloadFile(hostId: RemoteId, attachment: MessageAttachment): Promise<AttachmentFileDownloadOutcome> {
+    if (typeof api.downloadFile !== "function") {
+      return { ok: false, message: "当前微信基础库不支持下载文件" };
+    }
+    const key = cacheKey(hostId, attachment.attachmentId);
+    const startGen = generation;
+    let url = validTicketUrl(hostId, attachment.attachmentId);
+    if (!url) {
+      await requestTicketsBatch(hostId, [attachment.attachmentId], startGen);
+      url = validTicketUrl(hostId, attachment.attachmentId);
+    }
+    if (startGen !== generation || !url) {
+      return { ok: false, message: "无法获取文件访问凭据，请确认电脑在线" };
+    }
+
+    try {
+      let res = await api.downloadFile({ url, timeout: DEFAULT_TRANSFER_TIMEOUT_MS });
+      if (res.statusCode === 401 && startGen === generation) {
+        tickets.delete(key);
+        await requestTicketsBatch(hostId, [attachment.attachmentId], startGen);
+        const refreshedUrl = validTicketUrl(hostId, attachment.attachmentId);
+        if (startGen === generation && refreshedUrl) {
+          res = await api.downloadFile({ url: refreshedUrl, timeout: DEFAULT_TRANSFER_TIMEOUT_MS });
+        }
+      }
+      if (startGen !== generation) return { ok: false, message: "电脑连接已切换" };
+      if (res.statusCode === 200 && res.tempFilePath) {
+        rememberFile(tempFiles, key, res.tempFilePath);
+        return { ok: true, tempFilePath: res.tempFilePath };
+      }
+      if (res.statusCode === 404) {
+        return { ok: false, message: "主机上的原文件已不存在或超出授权工作区" };
+      }
+      if (res.statusCode === 503) {
+        return { ok: false, message: "电脑当前离线，无法获取文件" };
+      }
+      return { ok: false, message: "文件下载失败，请稍后重试" };
+    } catch (err) {
+      return { ok: false, message: safeMessage(err) || "文件下载失败" };
     }
   }
 
@@ -499,6 +562,10 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
           if (!picked) {
             return { ok: false, code: "internal_error", message: "服务端返回的附件信息无效" };
           }
+          if (startGen === generation && picked.kind === "image" && /^image\/(jpeg|png|webp|gif)$/i.test(picked.mimeType)) {
+            // This is the exact local file uploaded, including any compression done by the picker.
+            rememberFile(tempFiles, cacheKey(hostId, picked.attachmentId), file.path);
+          }
           return { ok: true, attachment: picked };
         }
         const errBody = parseJsonBody(res.data);
@@ -517,13 +584,18 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
     imageSrc(hostId, attachmentId) {
       const key = cacheKey(hostId, attachmentId);
       const cachedThumb = thumbTempFiles.get(key);
-      if (cachedThumb) {
-        return { src: cachedThumb, failed: false };
+      const originalSrc = tempFiles.get(key);
+      if (originalSrc) {
+        return { src: cachedThumb ?? originalSrc, originalSrc, failed: false };
+      }
+      if (cachedThumb || thumbFailed.has(key)) {
+        return { src: cachedThumb ?? "", failed: !cachedThumb, originalStatus: originalDownloads.has(key) ? "loading" : "available" };
       }
       if (typeof api.downloadFile !== "function") {
         return { src: validTicketUrl(hostId, attachmentId), failed: false };
       }
-      return { src: "", failed: thumbFailed.has(key) };
+      const pending = thumbQueuedKeys.has(key) || thumbInFlight.has(key) || thumbRetryTimers.has(key);
+      return { src: "", failed: false, deferred: !pending };
     },
 
     ensureTickets(hostId, attachmentIds) {
@@ -551,30 +623,37 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
     },
 
     ensureImagePreviews(hostId, attachmentIds) {
-      if (!hostId || attachmentIds.length === 0) return;
-      client.ensureTickets(hostId, attachmentIds);
-      if (typeof api.downloadFile !== "function") return;
-      const seen = new Set<RemoteId>();
+      if (!hostId) return;
+      if (typeof api.downloadFile !== "function") return client.ensureTickets(hostId, attachmentIds);
+      const nextWindow = new Set<string>();
+      const missing: RemoteId[] = [];
       for (const attId of attachmentIds) {
-        if (!attId || seen.has(attId)) continue;
-        seen.add(attId);
+        if (nextWindow.size >= MAX_CACHED_IMAGE_PREVIEWS) break;
+        if (!attId) continue;
         const key = cacheKey(hostId, attId);
-        if (thumbTempFiles.has(key) || thumbFailed.has(key) || thumbRetryTimers.has(key)) continue;
+        if (tempFiles.has(key) || nextWindow.has(key)) continue;
+        nextWindow.add(key);
+        if (autoPreviewKeys.has(key) || thumbTempFiles.has(key) || thumbFailed.has(key) || thumbRetryTimers.has(key)) continue;
+        missing.push(attId);
         enqueueThumb(hostId, attId, 0, false);
       }
+      autoPreviewKeys = nextWindow;
+      client.ensureTickets(hostId, missing);
       pumpImageQueue();
     },
 
     retryImagePreview(hostId, attachmentId) {
       if (!hostId || !attachmentId) return;
       const key = cacheKey(hostId, attachmentId);
+      if (thumbInFlight.has(key)) return;
+      tappedThumbKey = key;
       cancelThumbRetryTimer(key);
       thumbTempFiles.delete(key);
       thumbFailed.delete(key);
       thumbDecodeErrors.delete(key);
       failedUntil.delete(key);
-      client.ensureTickets(hostId, [attachmentId]);
       enqueueThumb(hostId, attachmentId, 0, true);
+      client.ensureTickets(hostId, [attachmentId]);
       notify();
       pumpImageQueue();
     },
@@ -583,6 +662,7 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
       if (!hostId || !attachmentId) return;
       const key = cacheKey(hostId, attachmentId);
       cancelThumbRetryTimer(key);
+      tempFiles.delete(key);
       thumbTempFiles.delete(key);
       const count = (thumbDecodeErrors.get(key) ?? 0) + 1;
       thumbDecodeErrors.set(key, count);
@@ -601,50 +681,24 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
     },
 
     async downloadToTempFile(hostId, attachment) {
-      if (typeof api.downloadFile !== "function") {
-        return { ok: false, message: "当前微信基础库不支持下载文件" };
-      }
       const key = cacheKey(hostId, attachment.attachmentId);
-      const cachedTemp = tempFiles.get(key);
-      if (cachedTemp && validTicketUrl(hostId, attachment.attachmentId)) {
-        return { ok: true, tempFilePath: cachedTemp };
+      const cached = tempFiles.get(key);
+      if (cached && (attachment.kind === "image" || validTicketUrl(hostId, attachment.attachmentId))) {
+        return { ok: true, tempFilePath: cached };
       }
-
-      const startGen = generation;
-      let url = validTicketUrl(hostId, attachment.attachmentId);
-      if (!url) {
-        await requestTicketsBatch(hostId, [attachment.attachmentId], startGen);
-        url = validTicketUrl(hostId, attachment.attachmentId);
-      }
-      if (!url) {
-        return { ok: false, message: "无法获取文件访问凭据，请确认电脑在线" };
-      }
-
+      if (attachment.kind !== "image") return downloadFile(hostId, attachment);
+      const active = originalDownloads.get(key);
+      if (active) return active;
+      const download = downloadFile(hostId, attachment);
+      originalDownloads.set(key, download);
+      notify();
       try {
-        let res = await api.downloadFile({ url, timeout: DEFAULT_TRANSFER_TIMEOUT_MS });
-        if (res.statusCode === 401 && startGen === generation) {
-          tickets.delete(key);
-          await requestTicketsBatch(hostId, [attachment.attachmentId], startGen);
-          const refreshedUrl = validTicketUrl(hostId, attachment.attachmentId);
-          if (refreshedUrl) {
-            res = await api.downloadFile({ url: refreshedUrl, timeout: DEFAULT_TRANSFER_TIMEOUT_MS });
-          }
+        return await download;
+      } finally {
+        if (originalDownloads.get(key) === download) {
+          originalDownloads.delete(key);
+          notify();
         }
-        if (res.statusCode === 200 && res.tempFilePath) {
-          if (startGen === generation) {
-            tempFiles.set(key, res.tempFilePath);
-          }
-          return { ok: true, tempFilePath: res.tempFilePath };
-        }
-        if (res.statusCode === 404) {
-          return { ok: false, message: "主机上的原文件已不存在或超出授权工作区" };
-        }
-        if (res.statusCode === 503) {
-          return { ok: false, message: "电脑当前离线，无法获取文件" };
-        }
-        return { ok: false, message: "文件下载失败，请稍后重试" };
-      } catch (err) {
-        return { ok: false, message: safeMessage(err) || "文件下载失败" };
       }
     },
 
@@ -671,10 +725,14 @@ export function createAttachmentClient(options: AttachmentClientOptions): Attach
       thumbRetryTimers.clear();
       tickets.clear();
       tempFiles.clear();
+      originalDownloads.clear();
       thumbTempFiles.clear();
+      autoPreviewKeys.clear();
       thumbFailed.clear();
       thumbDecodeErrors.clear();
       thumbInFlight.clear();
+      activeThumbDownloads = 0;
+      tappedThumbKey = null;
       thumbQueue.length = 0;
       thumbQueuedKeys.clear();
       inFlight.clear();

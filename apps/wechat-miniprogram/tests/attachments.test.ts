@@ -18,6 +18,8 @@ import { createWriteRpcApi, type SecureEntropy } from "../miniprogram/services/w
 import { createWechatApi, type WechatApi, type WechatLike } from "../miniprogram/platform/wechatApi";
 import { createDefaultScheduler, nextIdFactory } from "../miniprogram/utils/scheduler";
 import { createRecordingPageRuntime } from "./helpers/fakePageRuntime";
+import { messageSummary } from "./helpers/fakeTransport";
+import { createPageHarness, PAGE_HOST, PAGE_HOST_2 } from "./helpers/pageHarness";
 import { createRealSocketTask } from "./helpers/realSocket";
 import { createRealWechatApi } from "./helpers/realWechatApi";
 import { cleanupRelayBuild, startRelay } from "./helpers/relayProcess";
@@ -162,6 +164,10 @@ describe("attachmentClient unit behaviour", () => {
     });
     assert.equal(ok.ok, true);
     if (ok.ok) assert.equal(ok.attachment.attachmentId, "att_up_1");
+    assert.equal(client.imageSrc!("host_1", "att_up_1").src, "/tmp/photo.png");
+    assert.equal(client.imageSrc!("host_2", "att_up_1").src, "");
+    client.clear();
+    assert.equal(client.imageSrc!("host_1", "att_up_1").src, "");
     assert.equal(refreshCount, 1);
     assert.deepEqual(seenAuthHeaders, ["Bearer tok_expired", "Bearer tok_fresh"]);
   });
@@ -305,6 +311,131 @@ describe("attachmentClient unit behaviour", () => {
         size: 120_000
       }
     ]);
+  });
+
+  test("tapping a queued image prioritizes it, previews local files and downloads the original only on request", async t => {
+    const previews: Array<{ current: string; urls: readonly string[] }> = [];
+    const downloads: string[] = [];
+    const finish = new Map<string, (status?: number) => void>();
+    const api = baseFakeApi({
+      request: async () => ({
+        statusCode: 200,
+        data: { tickets: { a: "a", b: "b", c: "c", d: "d" } } as never
+      }),
+      downloadFile: ({ url, timeout }) => new Promise(resolve => {
+        const query = new URL(url).searchParams;
+        const thumb = query.get("variant") === "thumb";
+        const key = (thumb ? "thumb-" : "original-") + query.get("ticket");
+        if (thumb) assert.ok(timeout && timeout < 60_000);
+        downloads.push(key);
+        finish.set(key, (statusCode = 200) => resolve({ statusCode, tempFilePath: "/wxtmp/" + key }));
+      }),
+      previewImage: async options => { previews.push(options); }
+    });
+    const attachments = createAttachmentClient({
+      api, httpBaseUrl: "https://relay.example",
+      credential: { getAccessToken: () => "tok", handleAuthRejected: async () => false, clear: () => {} }
+    });
+    const h = createPageHarness({ attachments });
+    const images = ["a", "b", "c", "d"].map(attachmentId => ({
+      attachmentId, kind: "image", name: attachmentId + ".jpg", mimeType: "image/jpeg", size: 4_000_000
+    }));
+    h.responders["message.list"] = () => ({
+      items: [messageSummary({ role: "assistant", attachments: images })], nextCursor: null
+    });
+    await h.boot();
+    const runtime = createRecordingPageRuntime();
+    let view!: ChatPageData;
+    const controller = createChatController({
+      connection: h.connection, runtime, api, conversationId: "c1", setData: data => { view = data; }
+    });
+    t.after(() => { controller.stop(); h.connection.dispose(); });
+    controller.start();
+    await h.pump();
+    const tap = (id: string, original = false) => controller.onPreviewMessageImage(id, "msg1", original);
+    assert.deepEqual(downloads, ["thumb-a", "thumb-b"]);
+    tap("d");
+    tap("d");
+    assert.deepEqual(downloads, ["thumb-a", "thumb-b", "thumb-d"], "a tap bypasses both stalled background downloads");
+    finish.get("thumb-b")!();
+    await h.settle();
+    assert.deepEqual(downloads, ["thumb-a", "thumb-b", "thumb-d"]);
+    finish.get("thumb-d")!();
+    await h.settle();
+    const gallery = ["/wxtmp/thumb-b", "/wxtmp/thumb-d"];
+    assert.deepEqual(previews, [{ current: gallery[1], urls: gallery }]);
+
+    // The relay could take a minute to send an original. Ordinary taps must not wait for it.
+    tap("b");
+    assert.deepEqual(previews.at(-1), { current: gallery[0], urls: gallery });
+    assert.deepEqual(downloads, ["thumb-a", "thumb-b", "thumb-d", "thumb-c"]);
+    const before = view;
+    tap("b", true);
+    tap("b", true);
+    assert.equal(view.messages[0].imageAttachments?.[1].originalStatus, "loading");
+    assert.ok(diffChatPageData(before, view)?.["messages[0].imageAttachments"]);
+    assert.equal(downloads.filter(id => id === "original-b").length, 1);
+    finish.get("original-b")!();
+    await h.settle();
+    assert.equal(view.messages[0].imageAttachments?.[1].originalStatus, undefined);
+    assert.equal(previews.length, 3);
+    assert.deepEqual(previews.at(-1), { current: "/wxtmp/original-b", urls: ["/wxtmp/original-b", gallery[1]] });
+    tap("b");
+    assert.equal(previews.at(-1)?.current, "/wxtmp/original-b");
+    assert.equal(downloads.length, 5);
+
+    tap("d", true);
+    finish.get("original-d")!(503);
+    await h.settle();
+    assert.match(runtime.toasts.at(-1)!, /离线/);
+    tap("d");
+    assert.equal(previews.at(-1)?.current, gallery[1]);
+    tap("a");
+    controller.stop();
+    finish.get("thumb-a")!();
+    await h.settle();
+    assert.equal(previews.length, 5);
+    controller.start();
+    await h.pump();
+    tap("d", true);
+    h.connection.setHostId(PAGE_HOST_2);
+    finish.get("original-d")!();
+    await h.settle();
+    assert.equal(attachments.imageSrc!(PAGE_HOST, "d").src, "");
+    assert.equal(previews.length, 5);
+  });
+
+  test("long threads do not cycle through evicted thumbnails on every attachment notification", async t => {
+    const ids = Array.from({ length: 121 }, (_, i) => "img_" + i);
+    const downloads: string[] = [];
+    const client = createAttachmentClient({
+      api: baseFakeApi({
+        request: async ({ data }) => {
+          const batch = (data as { attachmentIds: string[] }).attachmentIds;
+          return { statusCode: 200, data: { tickets: Object.fromEntries(batch.map(id => [id, id])) } as never };
+        },
+        downloadFile: async ({ url }) => {
+          const id = new URL(url).searchParams.get("ticket")!;
+          downloads.push(id);
+          return { statusCode: 200, tempFilePath: "/wxtmp/" + id };
+        }
+      }),
+      httpBaseUrl: "https://relay.example",
+      credential: { getAccessToken: () => "tok", handleAuthRejected: async () => false, clear: () => {} }
+    });
+    // Match the chat's render subscription, with a safety limit in case the loop returns.
+    const render = () => { if (downloads.length < 150) client.ensureImagePreviews!(PAGE_HOST, ids); };
+    const off = client.subscribe(render);
+    t.after(() => { off(); client.clear(); });
+    render();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(downloads, ids.slice(0, 120));
+    assert.ok(client.imageSrc!(PAGE_HOST, ids[120]).deferred);
+    client.retryImagePreview!(PAGE_HOST, ids[120]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(downloads, ids);
+    assert.equal(client.imageSrc!(PAGE_HOST, ids[120]).src, "/wxtmp/img_120");
+    assert.ok(client.imageSrc!(PAGE_HOST, ids[0]).deferred);
   });
 
   test("ensureImagePreviews bounds concurrency to 2, requests thumb variant, and retries 429", async () => {
@@ -755,6 +886,8 @@ describe("E2E with real Go remote-relay streaming pipe (zero Relay persistence)"
     writeFileSync(uploadFile, pngBytes);
     const reportBytes = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n", "utf8");
     const genChartBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x55, 0x66, 0x77, 0x88]);
+    const thumbnailBytes = genChartBytes.subarray(0, 8);
+    const imageTransfers: string[] = [];
 
     const storedOnHost = new Map<string, { attachment: MessageAttachment; bytes: Buffer }>();
     const sentTurns: Array<{ conversationId: string; content: string; attachmentIds?: string[] }> = [];
@@ -867,6 +1000,7 @@ describe("E2E with real Go remote-relay streaming pipe (zero Relay persistence)"
           const transferId = String(params.transferId);
           const transferToken = String(params.transferToken);
           const attId = String(params.attachmentId);
+          if (attId !== "att_e2e_report_1") imageTransfers.push(String(params.variant ?? "original"));
           const entry = attId === "att_e2e_report_1"
             ? {
                 attachment: {
@@ -887,7 +1021,7 @@ describe("E2E with real Go remote-relay streaming pipe (zero Relay persistence)"
                     mimeType: "image/png",
                     size: genChartBytes.byteLength
                   },
-                  bytes: genChartBytes
+                  bytes: params.variant === "thumb" ? thumbnailBytes : genChartBytes
                 }
               : storedOnHost.get(attId);
           if (!entry) {
@@ -985,6 +1119,8 @@ describe("E2E with real Go remote-relay streaming pipe (zero Relay persistence)"
     await waitFor(() => hostOnline, 10_000, "e2e fake host online");
 
     const wxApi = createRealWechatApi({ loginCode: () => "unused" });
+    const previews: string[] = [];
+    wxApi.previewImage = async ({ current }) => { previews.push(current); };
     wxApi.openDocument = async (opts) => {
       openedDocs.push(opts);
     };
@@ -1062,19 +1198,33 @@ describe("E2E with real Go remote-relay streaming pipe (zero Relay persistence)"
     await waitFor(
       () => {
         const asstView = controllerView?.messages.find((m) => m.id === "m_asst_e2e");
-        return Boolean(asstView?.imageAttachments?.[0]?.mediaUrl);
+        return Boolean(asstView?.imageAttachments?.[0]?.renderUrl);
       },
       10_000,
-      "ChatController minted media ticket for assistant generated image"
+      "ChatController downloaded a local preview for the assistant generated image"
     );
     const asstView = controllerView!.messages.find((m) => m.id === "m_asst_e2e")!;
     assert.equal(asstView.fileAttachments?.length, 1);
     assert.equal(asstView.imageAttachments?.length, 1);
     const genImgUrl = asstView.imageAttachments![0].mediaUrl;
     assert.match(genImgUrl, /\/v1\/media\?ticket=/);
-    const fetchedGenImg = await fetch(genImgUrl);
-    assert.equal(fetchedGenImg.status, 200);
-    assert.deepEqual(Buffer.from(await fetchedGenImg.arrayBuffer()), genChartBytes);
+    const thumb = asstView.imageAttachments![0].renderUrl;
+    assert.ok(thumb.startsWith(join(tmpdir(), "fb-wx-dl-")));
+    t.after(() => rmSync(dirname(thumb), { recursive: true, force: true }));
+    assert.deepEqual(readFileSync(thumb), thumbnailBytes);
+    ctrl.onPreviewMessageImage("att_e2e_up_1", "m_user_e2e");
+    ctrl.onPreviewMessageImage("att_e2e_gen_img_1", "m_asst_e2e");
+    assert.deepEqual(previews, [uploadFile, thumb]);
+    assert.deepEqual(imageTransfers, ["thumb"]);
+    ctrl.onPreviewMessageImage("att_e2e_gen_img_1", "m_asst_e2e", true);
+    await waitFor(() => previews.length === 3, 10_000, "requested original was delivered");
+    const original = previews[2];
+    assert.ok(original.startsWith(join(tmpdir(), "fb-wx-dl-")));
+    t.after(() => rmSync(dirname(original), { recursive: true, force: true }));
+    assert.deepEqual(readFileSync(original), genChartBytes);
+    ctrl.onPreviewMessageImage("att_e2e_gen_img_1", "m_asst_e2e");
+    assert.equal(previews[3], original);
+    assert.deepEqual(imageTransfers, ["thumb", "original"]);
 
     // 4. Verify Relay tempDir only contains SQLite files (zero attachment artifacts on disk)
     const relayFiles = readdirSync(relay.tempDir);

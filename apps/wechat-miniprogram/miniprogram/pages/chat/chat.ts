@@ -528,7 +528,7 @@ Page({
 
   onPreviewMessageImage(event: DatasetEventLike) {
     const dataset = event?.currentTarget?.dataset ?? {};
-    this.controller?.onPreviewMessageImage(dataset.id, dataset.key);
+    this.controller?.onPreviewMessageImage(dataset.id, dataset.key, dataset.kind === "original");
   },
 
   onMessageImageError(event: DatasetEventLike) {

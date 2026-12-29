@@ -13,6 +13,7 @@ import {
   type RpcRequestFrame,
   type RpcResponseFrame,
   type RemoteMethod,
+  type RemoteMethodParamsMap,
   type RemoteMethodResultMap
 } from "@freebuddy/protocol/remote";
 import { SnapshotService } from "./snapshotService.js";
@@ -33,6 +34,7 @@ import {
   ScheduledSendRemoteNotFoundError,
   readRemoteScheduledSendList
 } from "./scheduledSendService.js";
+import { readYearSummary, validYearParams } from "./yearSummary.js";
 import { readUsageSummary } from "./usageSummary.js";
 import { RemoteAttachmentInvalidError, RemoteAttachmentNotFoundError } from "./attachmentService.js";
 
@@ -119,6 +121,7 @@ export class AdminDispatcher {
     if (method === "sync.snapshot") return only(params, ["conversationLimit"]) && (params.conversationLimit === undefined || typeof params.conversationLimit === "number" && Number.isInteger(params.conversationLimit) && params.conversationLimit >= 1 && params.conversationLimit <= 100);
     if (["project.list", "workflow.list", "delegation.list"].includes(method)) return page(params) && only(params, ["cursor", "limit"]);
     if (method === "agent.list" || method === "conversation.list" || method === "task.list") return page(params) && only(params, method === "task.list" ? ["cursor", "limit", "projectId", "conversationId"] : ["cursor", "limit", "projectId"]) && Object.values(params).every(v => v === undefined || typeof v === "string" || Number.isInteger(v));
+    if (method === "conversation.yearSummary") return only(params, ["year", "asOf", "timeZone"]) && validYearParams(params);
     if (method === "conversation.get" || method === "conversation.models" || method === "conversation.digest") return only(params, ["conversationId"]) && id(params.conversationId);
     if (["message.list"].includes(method)) return page(params) && only(params, ["cursor", "limit", "conversationId"]) && id(params.conversationId);
     if (["task.readLog"].includes(method)) return page(params) && only(params, ["cursor", "limit", "taskId"]) && id(params.taskId);
@@ -167,6 +170,7 @@ export class AdminDispatcher {
         if (!result) throw new NotFound();
         return result;
       }
+      case "conversation.yearSummary": return readYearSummary(params as RemoteMethodParamsMap["conversation.yearSummary"]);
       case "conversation.digest": {
         const result = (this.options.readConversationDigest ?? readRemoteConversationDigest)(params.conversationId as string);
         if (!result) throw new NotFound();

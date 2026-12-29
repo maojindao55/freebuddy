@@ -541,3 +541,17 @@
   padding-top: 14rpx;
   border-top: 1rpx solid var(--border);
 }
+
+.welcome-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22rpx 26rpx;
+  margin-top: 24rpx;
+  border-radius: 20rpx;
+  font-size: 26rpx;
+  background: var(--brand-bg);
+  color: var(--brand-text);
+  font-weight: 600;
+}
+.welcome-review text + text { font-size: 24rpx; font-weight: 500; }

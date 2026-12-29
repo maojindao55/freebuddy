@@ -59,6 +59,7 @@ import {
 import type { AuthTokenStore } from "./tokenStore";
 import { createWechatBriefCacheStorage } from "./briefFlow";
 import { createWechatButlerCacheStorage } from "./butlerFlow";
+import { createYearReviewHistory } from "./yearReviewHistory";
 import { createAdminStores, type AdminStores } from "../stores/adminStores";
 
 /** The admin endpoint is derived from the environment table; it is never operator input. */
@@ -164,6 +165,8 @@ export function createAppSession(options: AppSessionOptions): AppSession {
       shouldPersist: () => auth.getState().mode === "wechat"
     });
 
+  // Demo and local desktop sessions must not touch the normal administrator's caches.
+  const isolated = options.lockTarget === true || !!options.resumeStorage;
   const connection: AdminConnection =
     options.connection ??
     createAdminConnection({
@@ -209,19 +212,10 @@ export function createAppSession(options: AppSessionOptions): AppSession {
             authState.mode === "dev"
           );
         }),
-      // Cursors are the only thing persisted; see `services/resumeCursorStorage.ts`. The
-      // isolated local-dev-desktop session injects memory-only storage instead.
       resumeStorage: options.resumeStorage ?? createWechatResumeCursorStorage(api),
-      // Daily brief offline cache is persisted per host only in normal WeChat sessions; isolated
-      // Demo Sandbox and local-dev-desktop sessions run memory-only.
-      briefCache:
-        options.lockTarget === true || options.resumeStorage
-          ? undefined
-          : createWechatBriefCacheStorage(api, () => auth.getState().mode === "wechat"),
-      butlerCache:
-        options.lockTarget === true || options.resumeStorage
-          ? undefined
-          : createWechatButlerCacheStorage(api, () => auth.getState().mode === "wechat")
+      yearReviews: createYearReviewHistory(isolated ? undefined : api),
+      briefCache: isolated ? undefined : createWechatBriefCacheStorage(api, () => auth.getState().mode === "wechat"),
+      butlerCache: isolated ? undefined : createWechatButlerCacheStorage(api, () => auth.getState().mode === "wechat")
     });
 
   const dev = createDevConnectController({
@@ -233,6 +227,14 @@ export function createAppSession(options: AppSessionOptions): AppSession {
     lockedHostId: options.lockTarget === true ? (options.lockedHostId ?? DEV_DESKTOP_HOST_ID) : undefined
   });
   devController = dev;
+
+  // Refresh keeps the same administrator. A new login or a revoked credential ends that scope,
+  // even when the annual review page is not mounted.
+  const offReviewAuth = auth.subscribe(state => {
+    if (state.mode === "none" || state.status === "signedOut" || state.status === "authenticating") {
+      connection.yearReviews.clearAll();
+    }
+  });
 
   let networkUnsubscribe: (() => void) | null = null;
   let lifecycleEpoch = 0;
@@ -278,6 +280,8 @@ export function createAppSession(options: AppSessionOptions): AppSession {
 
     dispose() {
       lifecycleEpoch += 1;
+      offReviewAuth();
+      if (isolated) connection.yearReviews.clearAll();
       if (networkUnsubscribe !== null) {
         try {
           networkUnsubscribe();
@@ -318,7 +322,7 @@ export function createAppSession(options: AppSessionOptions): AppSession {
 }
 
 let normalSession: AppSession | null = null;
-let devDesktopSession: AppSession | null = null;
+let devDesktopSession: { session: AppSession; isLan: boolean } | null = null;
 let demoSession: AppSession | null = null;
 let demoSandboxHost: DemoSandboxHost | null = null;
 let sessionEpoch = 0;
@@ -346,6 +350,16 @@ export function isDevDesktopActive(): boolean {
   return devDesktopSession !== null;
 }
 
+/** Only the active develop session established with a validated private LAN target qualifies. */
+export function isDevDesktopLanSession(session: AppSession): boolean {
+  return devDesktopSession?.session === session && devDesktopSession.isLan;
+}
+
+function disposeDevDesktop(): void {
+  devDesktopSession?.session.dispose();
+  devDesktopSession = null;
+}
+
 export function isDemoSessionActive(): boolean {
   return demoSession !== null;
 }
@@ -361,7 +375,7 @@ export function getAppSession(): AppSession {
     return demoSession;
   }
   if (devDesktopSession) {
-    return devDesktopSession;
+    return devDesktopSession.session;
   }
   if (!normalSession) {
     normalSession = createAppSession({ api: getWechatApi(), environment: getActiveEnvironment() });
@@ -425,10 +439,7 @@ export async function activateDevDesktop(
     demoSandboxHost.dispose();
     demoSandboxHost = null;
   }
-  if (devDesktopSession) {
-    devDesktopSession.dispose();
-    devDesktopSession = null;
-  }
+  disposeDevDesktop();
   // Detach the normal context first: one socket at a time, zero persistence writes.
   if (normalSession) {
     normalSession.suspend();
@@ -452,7 +463,7 @@ export async function activateDevDesktop(
   });
   session.start();
   session.connection.connect(target.isLan ? "局域网开发版直连" : "本机开发版直连");
-  devDesktopSession = session;
+  devDesktopSession = { session, isLan: target.isLan };
   sessionEpoch += 1;
   return { ok: true };
 }
@@ -463,8 +474,7 @@ export function deactivateDevDesktop(): void {
   if (!devDesktopSession) {
     return;
   }
-  devDesktopSession.dispose();
-  devDesktopSession = null;
+  disposeDevDesktop();
   sessionEpoch += 1;
   // Restore the previous context completely: listener, dial permission and (if it still has a
   // credential) its own connection. The switch never wrote or cleared its persisted state.
@@ -488,10 +498,7 @@ export function activateDemoSession(): AppSession {
     demoSandboxHost.dispose();
     demoSandboxHost = null;
   }
-  if (devDesktopSession) {
-    devDesktopSession.dispose();
-    devDesktopSession = null;
-  }
+  disposeDevDesktop();
   if (normalSession) {
     normalSession.suspend();
   }
@@ -553,10 +560,7 @@ export function resetAppSession(): void {
     demoSandboxHost.dispose();
     demoSandboxHost = null;
   }
-  if (devDesktopSession) {
-    devDesktopSession.dispose();
-    devDesktopSession = null;
-  }
+  disposeDevDesktop();
   if (normalSession) {
     normalSession.dispose();
     normalSession = null;

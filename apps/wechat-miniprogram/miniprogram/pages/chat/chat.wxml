@@ -262,13 +262,18 @@
             data-key="{{item.id}}"
             binderror="onMessageImageError"
           />
-          <view wx:elif="{{att.loadFailed}}" class="msg-img msg-img--loading msg-img--failed {{item.imageAttachments.length > 1 ? 'msg-img--grid' : 'msg-img--single'}}">
-            <text class="msg-img__retry">加载失败 · 点此重试</text>
+          <view wx:elif="{{att.loadFailed || att.loadOnTap}}" class="msg-img msg-img--loading msg-img--failed {{item.imageAttachments.length > 1 ? 'msg-img--grid' : 'msg-img--single'}}">
+            <text class="msg-img__retry">{{att.loadFailed ? '加载失败 · 点此重试' : '点按加载图片'}}</text>
             <text class="msg-img__name">{{att.name}}</text>
           </view>
           <view wx:else class="msg-img msg-img--loading {{item.imageAttachments.length > 1 ? 'msg-img--grid' : 'msg-img--single'}}">
             <view class="conv-spinner conv-spinner--sm" aria-hidden="true" />
             <text class="msg-img__name">{{att.name}}</text>
+          </view>
+          <view wx:if="{{att.originalStatus}}" class="msg-img__original" role="button"
+            aria-label="{{att.originalStatus === 'loading' ? '正在加载原图' : '查看原图 ' + att.sizeLabel}}"
+            data-kind="original" data-id="{{att.attachmentId}}" data-key="{{item.id}}" catchtap="onPreviewMessageImage">
+            <text>{{att.originalStatus === 'loading' ? '加载中…' : item.imageAttachments.length > 1 ? '原图' : '原图 · ' + att.sizeLabel}}</text>
           </view>
         </view>
       </view>

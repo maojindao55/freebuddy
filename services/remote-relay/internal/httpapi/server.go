@@ -105,6 +105,7 @@ func NewServer(cfg config.Config, db *store.DB, logger *slog.Logger) *Server {
 	mux.HandleFunc("/v1/profile", ProfileHandler(profileStore, sessionStore, authService, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/hosts/owner-profile", HostOwnerProfileHandler(pairingStore, profileStore, cfg, logger))
 	mux.HandleFunc("/v1/wechat/media/", WeChatPendingMediaHandler(profileStore))
+	mux.HandleFunc("GET /v1/wechat/year-review-code", yearReviewCodeHandler(authService.WeChatClient()))
 	mux.HandleFunc("/v1/wechat/callback", WeChatCallbackHandler(profileStore, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/attachments/upload", AttachmentUploadHandler(transferManager, rtr, sessionStore, cfg, logger, auditLogger))
 	mux.HandleFunc("/v1/media/tickets", MediaTicketsHandler(transferManager, rtr, sessionStore, cfg))

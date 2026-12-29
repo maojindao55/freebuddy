@@ -792,7 +792,17 @@ func TestE2E_UsageSummaryRequiresCompatibleHostStatus(t *testing.T) {
 }
 
 func TestE2E_ConversationDigest_LegacyHostCompat(t *testing.T) {
-	for _, version := range []string{"0.11.7", "0.11.8"} {
+	testConversationReadCompat(t, "conversation.digest", `{"conversationId":"conv_1"}`, "0.11.7", "0.11.8")
+}
+
+func TestE2E_ConversationYearSummary_LegacyHostCompat(t *testing.T) {
+	testConversationReadCompat(t, "conversation.yearSummary",
+		`{"year":2026,"asOf":"2026-12-28T00:00:00.000Z","timeZone":"Asia/Shanghai"}`, "0.11.23", "0.11.24")
+}
+
+func testConversationReadCompat(t *testing.T, method, params, legacy, current string) {
+	t.Helper()
+	for _, version := range []string{legacy, current} {
 		t.Run(version, func(t *testing.T) {
 			ts, _, _ := setupE2ETLSServer(t, nil)
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -830,8 +840,8 @@ func TestE2E_ConversationDigest_LegacyHostCompat(t *testing.T) {
 				}
 			}
 
-			request("req_digest_unknown", "conversation.digest", `{"conversationId":"conv_1"}`)
-			reject("req_digest_unknown", protocol.ErrCodeConflict, true)
+			request("req_read_unknown", method, params)
+			reject("req_read_unknown", protocol.ErrCodeConflict, true)
 			request("req_status", "host.status", `{}`)
 			read(host, "req_status", protocol.FrameTypeRpcRequest)
 			now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -844,12 +854,12 @@ func TestE2E_ConversationDigest_LegacyHostCompat(t *testing.T) {
 			}
 			read(admin, "msg_status", protocol.FrameTypeRpcResponse)
 
-			request("req_digest_known", "conversation.digest", `{"conversationId":"conv_1"}`)
-			if version == "0.11.8" {
-				read(host, "req_digest_known", protocol.FrameTypeRpcRequest)
+			request("req_read_known", method, params)
+			if version == current {
+				read(host, "req_read_known", protocol.FrameTypeRpcRequest)
 				return
 			}
-			reject("req_digest_known", protocol.ErrCodeMethodNotAllowed, false)
+			reject("req_read_known", protocol.ErrCodeMethodNotAllowed, false)
 			request("req_status_again", "host.status", `{}`)
 			read(host, "req_status_again", protocol.FrameTypeRpcRequest)
 		})

@@ -310,7 +310,17 @@ export class SnapshotService {
   }
   conversationPage(projectId?: string, cursor?: string, limit?: number): RemoteMethodResultMap["conversation.list"] {
     const folderMap = buildFolderToProjectIdMap(listProjects());
-    const matching = listConversations({ limit: projectId ? 1000 : PAGE_MAX })
+    // Fetch one extra row beyond this page. Limiting the whole query to PAGE_MAX
+    // used to make the 100th conversation look like the end of the history.
+    const offset = Number.parseInt(cursor ?? "0", 10);
+    const start = Number.isSafeInteger(offset) && offset > 0 ? offset : 0;
+    const fetchLimit = projectId ? 1000 : Math.min(1000, start + PAGE_MAX + 1);
+    let rows = listConversations({ limit: fetchLimit });
+    if (rows.length === fetchLimit && fetchLimit < 1000 && rows.some(row => !ID.test(row.id))) {
+      // Legacy IDs removed by the projection must not hide a later page.
+      rows = listConversations({ limit: 1000 });
+    }
+    const matching = rows
       .filter(raw => ID.test(raw.id))
       .map(raw => ({ raw, summary: projectRemoteConversation(raw, folderMap) }))
       .filter(entry => !projectId || entry.summary.projectId === projectId);

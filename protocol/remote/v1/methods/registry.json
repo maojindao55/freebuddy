@@ -82,6 +82,16 @@
       "events": []
     },
     {
+      "method": "conversation.yearSummary",
+      "kind": "read",
+      "timeoutMs": 15000,
+      "autoRetry": true,
+      "idempotencyRequired": false,
+      "expiresAtRequired": false,
+      "schema": "methods/conversation.schema.json",
+      "events": []
+    },
+    {
       "method": "message.list",
       "kind": "read",
       "timeoutMs": 15000,

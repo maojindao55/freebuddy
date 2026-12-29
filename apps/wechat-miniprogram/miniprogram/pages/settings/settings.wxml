@@ -39,6 +39,16 @@
     </view>
   </view>
 
+  <view class="card card--list">
+    <navigator class="account-row" hover-class="account-row--hover" url="/pages/year-review/year-review">
+      <view class="row-main">
+        <view class="account-row__title">这一年，AI 眼里的你</view>
+        <view class="account-row__desc">年度数据长图与 AI 来信</view>
+      </view>
+      <view class="icon-chevron icon-chevron--right account-row__arrow" />
+    </navigator>
+  </view>
+
   <view class="group-label">
     <text>外观与显示</text>
   </view>

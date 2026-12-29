@@ -45,6 +45,7 @@ import { createConversationCreateFlow } from "./conversationCreateFlow";
 import { createSendFlow, type SendFlow } from "./sendFlow";
 import { createUsageFlow, type UsageFlow } from "./usageFlow";
 import { createDigestFlow, type DigestFlow } from "./digestFlow";
+import { createYearReviewHistory, type YearReviewHistory } from "./yearReviewHistory";
 import {
   createBriefFlow,
   type BriefCacheStorage,
@@ -133,6 +134,7 @@ export interface AdminConnectionOptions {
   readonly briefCache?: BriefCacheStorage;
   /** Optional persistent offline cache for ButlerBuddy state (WeChat session only). */
   readonly butlerCache?: ButlerCacheStorage;
+  readonly yearReviews?: YearReviewHistory;
   /** Secure entropy for write idempotency keys. Absent means writes are refused locally. */
   readonly entropy?: SecureEntropy;
   /** Environment/credential gate supplied by the App; combined with online + selected host here. */
@@ -197,6 +199,7 @@ export interface AdminConnection {
   /** App-owned daily work brief cache shared by Home and Brief. */
   readonly brief: BriefFlow;
   readonly butler: ButlerFlow;
+  readonly yearReviews: YearReviewHistory;
   readonly scheduledSend: ScheduledSendFlow;
   readonly attachments: AttachmentClient;
   /** Full write gate, including online + selected host. */
@@ -498,6 +501,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     cache: options.butlerCache
   });
   butlerFlow = butler;
+  const yearReviews = options.yearReviews ?? createYearReviewHistory();
   const scheduledSend = createScheduledSendFlow({
     reads,
     writes,
@@ -748,6 +752,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
       digest.reset();
       brief.clearAll();
       butler.clearAll();
+      yearReviews.clearAll();
       scheduledSend.clearAll();
       attachments.clear();
       clearRemoteReadSyncState();
@@ -864,6 +869,7 @@ export function createAdminConnection(options: AdminConnectionOptions): AdminCon
     digest,
     brief,
     butler,
+    yearReviews,
     scheduledSend,
     attachments,
     canWrite: canWriteNow,

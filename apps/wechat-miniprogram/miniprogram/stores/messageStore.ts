@@ -5,7 +5,7 @@
  * reported as `truncated` rather than silently disappearing) and threads per session (least
  * recently used first), so browsing many conversations cannot grow memory forever.
  *
- * Message pages are appended or replaced according to how they were requested, and duplicates
+ * Message pages are prepended or replaced according to how they were requested, and duplicates
  * never double-render. `message.created` / `message.updated` events merge by `messageId`, which
  * also means a late page cannot resurrect deleted styling of an already known message.
  *
@@ -80,10 +80,6 @@ function initialState(): MessageStoreState {
   return { threads: {}, order: [] };
 }
 
-function sortMessages(items: readonly MessageSummary[]): readonly MessageSummary[] {
-  return [...items].sort(compareMessagesByCreation);
-}
-
 export function createMessageStore(): MessageStore {
   const store = createStore<MessageStoreState>(initialState());
 
@@ -134,25 +130,25 @@ export function createMessageStore(): MessageStore {
         return;
       }
       const incoming = Array.isArray(page.items) ? page.items : [];
+      // The host returns each page in (created_at, rowid) order. Take positions from the
+      // page even when a live update already supplied a newer copy of the reply.
       const base = refresh ? [] : current.items;
-      const merged = [...base];
+      const cached = new Map(base.map(item => [item.messageId, item]));
+      const pageItems = new Map<RemoteId, MessageSummary>();
       for (const candidate of incoming) {
-        const index = merged.findIndex((item) => item.messageId === candidate.messageId);
-        if (index === -1) {
-          merged.push(candidate);
-        } else if (
-          isNewerTimestamp(candidate.createdAt, merged[index].createdAt) ||
-          (merged[index].content.length === 0 && candidate.content.length > 0) ||
-          ((merged[index].attachments?.length ?? 0) === 0 && (candidate.attachments?.length ?? 0) > 0)
-        ) {
-          // A message we already hold came back from a page. `message.updated` is the live,
-          // authoritative channel and `createdAt` never changes for an existing message, so the
-          // page must not roll a non-empty cached message back — while an empty streaming
-          // placeholder may still be promoted to the persisted content.
-          merged[index] = candidate;
-        }
+        const id = candidate.messageId;
+        const existing = pageItems.get(id) ?? cached.get(id);
+        const usePage = !existing || isNewerTimestamp(candidate.createdAt, existing.createdAt) ||
+          (existing.content.length === 0 && candidate.content.length > 0) ||
+          ((existing.attachments?.length ?? 0) === 0 && (candidate.attachments?.length ?? 0) > 0);
+        pageItems.set(id, usePage ? candidate : existing);
       }
-      const sorted = sortMessages(merged);
+      // Prepend older history. When a refresh races with events, insert the page at the
+      // first shared message so a cached prompt before the page stays before its reply.
+      const firstShared = base.findIndex(item => pageItems.has(item.messageId));
+      const merged = base.filter(item => !pageItems.has(item.messageId));
+      merged.splice(Math.max(0, firstShared), 0, ...pageItems.values());
+      const sorted = merged.sort(compareMessagesByCreation);
       // Keep the newest window: the host pages older history through cursors.
       const windowed = sorted.length > MAX_MESSAGES_PER_THREAD ? sorted.slice(sorted.length - MAX_MESSAGES_PER_THREAD) : sorted;
       const nextCursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
@@ -163,7 +159,7 @@ export function createMessageStore(): MessageStore {
         if (agent) messageAgents.set(message.messageId, agent);
       }
 
-      const truncated = windowed.length < merged.length;
+      const truncated = windowed.length < sorted.length;
       writeThread(conversationId, {
         items: windowed,
         ...(page.conversationAgent ? { conversationAgent: page.conversationAgent } : {}),
@@ -198,7 +194,7 @@ export function createMessageStore(): MessageStore {
       const current = store.getState().threads[message.conversationId] ?? createThread(message.conversationId);
       const index = current.items.findIndex((item) => item.messageId === message.messageId);
       const merged = index === -1 ? [...current.items, message] : current.items.map((item, i) => (i === index ? message : item));
-      const sorted = sortMessages(merged);
+      const sorted = merged.sort(compareMessagesByCreation);
       const windowed = sorted.length > MAX_MESSAGES_PER_THREAD ? sorted.slice(sorted.length - MAX_MESSAGES_PER_THREAD) : sorted;
       const messageAgents = windowed.length < sorted.length && current.messageAgents
         ? new Map(windowed.flatMap(message => {

@@ -1,0 +1,257 @@
+<view class="theme-root theme--{{theme}}">
+  <view class="page review">
+    <view wx:if="{{devLan && signedIn}}" class="note center">局域网直连 · 使用电脑开发版的会话记录</view>
+    <block wx:if="{{style === 'summary' && (loading || (waitForSummary && (drawing || evaluating)))}}">
+      <view class="summary-entry">
+        <image class="summary-art" src="/assets/year-review/night.jpg" mode="widthFix" aria-hidden="true" />
+        <view class="summary-content preparing">
+          <view class="entry-kicker">FREEBUDDY　/　{{year}}</view>
+          <view aria-live="polite">
+            <view class="entry-title">{{loading ? '正在统计年度数据' : needsApproval ? '等待你的授权' : drawing ? '正在绘制长图' : '等待 AI 题字'}}</view>
+            <view wx:if="{{loading}}" class="entry-caption">正在汇总活跃天数、会话和模型使用情况。</view>
+            <view wx:elif="{{needsApproval}}" class="entry-caption">请在 AI 会话中确认授权，回来后点「继续收取题字」。</view>
+            <view wx:elif="{{drawing}}" class="entry-caption">这一年，你在 {{poster.days}} 天里发出了 {{poster.messages}} 条消息。</view>
+            <view wx:else class="entry-caption">长图已画好，等年度一字和短句写好后一起展示。</view>
+          </view>
+          <view class="preparation-steps">
+            <view wx:for="{{[
+              { label: '统计数据', state: loading ? 'active' : 'done' },
+              { label: '绘制长图', state: loading ? 'pending' : drawing ? 'active' : 'done' },
+              { label: 'AI 题字', state: loading ? 'pending' : needsApproval ? 'approval' : poster.word ? 'done' : error ? 'skipped' : 'active' }
+            ]}}" wx:key="label" class="preparation-step step--{{item.state}}">
+              <view class="step-track" aria-hidden="true"></view>
+              <text>{{item.state === 'done' ? '✓ ' : ''}}{{item.label}}</text>
+            </view>
+          </view>
+          <button wx:if="{{needsApproval}}" class="btn summary-action" bindtap="openChat">打开 AI 会话确认授权</button>
+          <view wx:elif="{{evaluating}}" class="detail preparation-detail">
+            <text>{{progress}}</text>
+            <view wx:if="{{waitSeconds}}">已等待 {{waitSeconds}} 秒</view>
+          </view>
+          <button wx:if="{{posterReady && !drawing && evaluating}}" class="text-link regenerate" bindtap="previewSummary">先看数据长图</button>
+        </view>
+      </view>
+      <button wx:if="{{loading}}" class="btn btn--ghost" bindtap="reset">取消等待</button>
+    </block>
+    <view wx:if="{{poster}}" class="poster-view {{waitForSummary && (drawing || evaluating) ? 'poster-view--pending' : ''}}">
+      <view class="detail poster-heading">
+        <text>{{poster.style === 'summary' ? '年度数据长图' : '年度信笺海报'}}</text><text>1080 × {{poster.style === 'summary' ? summaryHeight : posterHeight}} · PNG</text>
+      </view>
+      <view wx:if="{{poster.style === 'summary'}}" aria-live="polite">
+        <view wx:if="{{evaluating}}" class="note center">{{progress}}</view>
+        <view wx:elif="{{error}}" class="notice">{{error}}</view>
+        <view wx:elif="{{poster.word}}" class="center word-note">AI 送你的年度一字「{{poster.word}}」</view>
+        <button wx:if="{{needsApproval}}" class="text-link" bindtap="openChat">打开 AI 会话确认授权</button>
+        <button wx:elif="{{canResume}}" class="text-link" bindtap="receiveEvaluation">继续收取题字</button>
+      </view>
+      <canvas type="2d" id="year-poster" style="{{poster.style === 'letter' ? 'height:' + (posterHeight / 2) + 'rpx;' : ''}}" class="poster-canvas {{poster.style === 'summary' ? 'poster-canvas--summary' : ''}}" />
+      <view wx:if="{{poster.style === 'summary'}}" class="card stack poster-editor">
+        <block wx:if="{{poster.word}}">
+          <view class="detail">
+            <text>年度短句（可改或清空）</text><text>{{poster.phrase.length}} / {{phraseLimit}}</text>
+          </view>
+          <input class="signature" value="{{poster.phrase}}" maxlength="{{phraseLimit}}" disabled="{{saving || !posterReady}}"
+            bindinput="editPhrase" placeholder="留空时只保留题字" />
+          <view class="note">分享前请确认短句中没有你想保密的内容。</view>
+        </block>
+        <view class="detail">
+          <text>长图署名（选填）</text><text>{{quoteLength}} / {{signatureLimit}}</text>
+        </view>
+        <input class="signature" value="{{poster.text}}" maxlength="{{signatureLimit}}" disabled="{{saving || !posterReady}}"
+          bindinput="editPoster" placeholder="{{poster.word ? '默认显示「我的年度一字」' : '默认显示「我的协作足迹」'}}" />
+        <block wx:if="{{poster.lineup}}">
+          <view class="note">柱高代表每月活跃天数，金色为最活跃月份。头像是当月完成轮次最多的 Agent。</view>
+          <view class="detail lineup-toggle" role="button" aria-expanded="{{showLineup}}" hover-class="row--hover" bindtap="toggleLineup">
+            <text class="lineup-badge">{{poster.lineup.badge}}</text>
+            <view class="lineup-action">{{showLineup ? '收起阵容' : '查看 ' + poster.lineup.agents.length + ' 位 Agent'}}<view class="icon-chevron {{showLineup ? 'icon-chevron--up' : 'icon-chevron--down'}}" /></view>
+          </view>
+          <view wx:if="{{showLineup}}" class="lineup">
+            <view wx:if="{{poster.lineup.pair}}" class="best-pair">
+              <view class="note">黄金组合 · {{poster.lineup.pair.turns}} 轮</view>
+              <view>{{poster.lineup.pair.agent}} × {{poster.lineup.pair.model}}</view>
+            </view>
+            <view wx:for="{{poster.lineup.agents}}" wx:key="id" class="lineup-row">
+              <image class="lineup-avatar" src="{{item.src}}" mode="aspectFit" aria-hidden="true" />
+              <view class="lineup-name">{{item.name}}<view wx:if="{{item.leading}}" class="note">{{item.leading}}主力</view></view>
+              <text>{{item.turns}} 轮</text>
+            </view>
+            <view wx:if="{{poster.lineup.models.length}}" class="lineup-model">常用模型 · {{poster.lineup.modelNames}}{{poster.lineup.models.length > 1 ? '（并列）' : ''}}</view>
+            <view class="note">按未归档会话中已完成的外部 Agent 任务去重。{{poster.lineup.turns}} 轮中，{{poster.lineup.identifiedTurns}} 轮有可识别的模型记录。模型和搭配仅统计这些记录。</view>
+            <view class="note">同一会话有多位 Agent 完成任务，计为一个协作会话。月榜并列时同时展示头像，三位及以上显示人数。</view>
+          </view>
+        </block>
+        <view wx:else class="note">按本地日期统计，发过消息就算活跃一天。柱状图展示每月活跃天数，金色为最高月份。凌晨指 0 点到 6 点前。</view>
+        <button wx:if="{{error && butlerChat}}" class="text-link" bindtap="openChat">打开 AI 会话</button>
+      </view>
+      <view wx:else class="card stack poster-editor">
+        <view class="detail"><text>信中摘句</text><text>{{quoteLength}} / {{quoteLimit}}</text></view>
+        <textarea class="poster-copy" value="{{poster.text}}" maxlength="-1" disabled="{{saving}}" bindinput="editPoster" placeholder="写一句想分享的话" cursor-spacing="24" />
+        <view class="poster-credits">
+          <image wx:if="{{credit.avatar && credit.agent}}" class="writer-avatar" src="{{credit.avatar}}" mode="aspectFit" />
+          <input class="credit-model" data-field="model" value="{{credit.model}}" maxlength="48" placeholder="模型名（选填）" disabled="{{saving}}" bindinput="editCredit" />
+          <input class="credit-agent" data-field="agent" value="{{credit.agent}}" maxlength="48" placeholder="Agent 名（选填）" disabled="{{saving}}" bindinput="editCredit" />
+        </view>
+        <view class="note">{{letter ? '署名可改或清空，改 Agent 名会隐藏头像。' : '署名留空不显示。'}}保存前请检查个人信息。{{(picker && poster.text !== picker.text) || (letter && poster.text !== letter.text) ? '重新选句会还原为所选原句。' : ''}}</view>
+      </view>
+      <view class="note" wx:if="{{!drawing && !hasCode && !posterError}}">小程序码暂不可用，已保留微信搜索提示。</view>
+      <view class="notice" wx:if="{{posterError}}">{{posterError}}</view>
+      <button class="btn btn--secondary" wx:if="{{needsAlbumPermission}}" open-type="openSetting">去设置相册权限</button>
+      <button class="btn btn--primary save-poster" disabled="{{drawing || !posterReady || saving}}" loading="{{saving}}" bindtap="savePoster">{{drawing ? '正在准备海报…' : saving ? '正在保存…' : evaluating ? '先保存未题字的长图' : '保存到相册'}}</button>
+      <button class="btn btn--ghost close-poster" disabled="{{saving}}" bindtap="closePoster">{{letter ? '返回来信，重新选句' : picker ? '重新勾选原句' : '返回年度回顾'}}</button>
+    </view>
+    <block wx:elif="{{picker}}">
+      <view class="picker-title">想把哪几句发到朋友圈？</view>
+      <view class="note">粘贴以前的来信，勾选想留在信笺上的原句。</view>
+      <view class="card stack">
+        <textarea class="poster-copy picker-source" value="{{picker.draft}}" maxlength="1000" bindinput="editSource" placeholder="粘贴信中喜欢的几句话" cursor-spacing="24" />
+        <view class="note">按句末标点或换行拆分，只在本机处理，退出即清除。</view>
+      </view>
+      <view class="detail poster-heading"><text>已选 {{picker.count}} 句 · 按下方顺序拼接</text><text>{{picker.length}} / {{quoteLimit}} 字</text></view>
+      <checkbox-group bindchange="selectQuotes">
+        <label wx:for="{{picker.options}}" wx:key="text" class="quote-option {{item.checked ? 'quote-option--checked' : ''}}">
+          <checkbox value="{{item.text}}" checked="{{item.checked}}" color="#059669" />
+          <view>{{item.text}}</view>
+        </label>
+      </checkbox-group>
+      <view class="notice" wx:if="{{picker.length > quoteLimit}}">超出 {{picker.length - quoteLimit}} 字，请少选几句或精简文案。</view>
+      <button class="btn btn--primary preview-poster" disabled="{{!picker.count || picker.length > quoteLimit}}" bindtap="openPoster">预览信笺海报</button>
+      <button class="btn btn--ghost cancel-picker" bindtap="closePoster">返回写信页</button>
+    </block>
+    <block wx:elif="{{letter}}">
+      <view class="card letter inbox">
+        <view class="letter-meta">
+          <view class="edition">FREEBUDDY　/　{{year}} AI 来信</view>
+          <view wx:if="{{writer.agent || writer.model}}" class="writer">
+            <image wx:if="{{writer.avatar}}" class="writer-avatar" src="{{writer.avatar}}" mode="aspectFit" />
+            <text>{{writer.agent}}{{writer.agent && writer.model ? '  ·  ' : ''}}{{writer.model}}</text>
+          </view>
+        </view>
+        <view class="headline">想留下哪一句？</view>
+        <view class="note">点选原句，再点取消。只把选中的话印上信笺。</view>
+        <view wx:if="{{letter.highlights.length}}" class="highlights">
+          <view class="chapter">信中金句</view>
+          <view wx:for="{{letter.highlights}}" wx:key="*this" wx:for-item="idx" role="checkbox"
+            aria-checked="{{letter.checked[idx]}}" class="excerpt {{letter.checked[idx] ? 'excerpt--picked' : ''}}"
+            bindtap="toggleQuote" data-index="{{idx}}" hover-class="row--hover">
+            <view class="excerpt-mark">{{letter.checked[idx] ? '✓' : '＋'}}</view>
+            <text>{{letter.lines[idx]}}</text>
+          </view>
+        </view>
+      </view>
+      <view class="card letter paper">
+        <view class="detail"><text class="chapter">来信全文</text><text class="note">正文也可点选</text></view>
+        <view class="paragraph" wx:for="{{letter.paragraphs}}" wx:key="start">
+          <text wx:for="{{item.indices}}" wx:for-item="idx" wx:key="*this" bindtap="toggleQuote" data-index="{{idx}}"
+            role="checkbox" aria-checked="{{letter.checked[idx]}}" class="{{letter.checked[idx] ? 'inked' : ''}}">{{letter.lines[idx]}}</text>
+        </view>
+      </view>
+      <view class="notice" wx:if="{{error}}">{{error}}</view>
+      <view class="actions letter-links">
+        <button class="btn btn--secondary" bindtap="openChat">打开写信会话</button>
+        <button class="btn btn--ghost" data-style="summary" bindtap="selectStyle">返回年度回顾</button>
+      </view>
+      <view class="letter-tray">
+        <view aria-live="polite">
+          <view class="tray-title">已选 {{letter.count}} 句</view>
+          <view class="tray-over" wx:if="{{letter.length > quoteLimit}}">超出 {{letter.length - quoteLimit}} 字，请少选几句</view>
+          <view class="note" wx:else>{{letter.length}} / {{quoteLimit}} 字 · 自动排版</view>
+        </view>
+        <view><button class="btn btn--primary" bindtap="openPoster" disabled="{{!letter.count || letter.length > quoteLimit}}">预览信笺海报</button></view>
+      </view>
+    </block>
+
+    <block wx:elif="{{receiving}}">
+      <view class="card letter paper writing">
+        <view class="letter-meta">
+          <view class="edition">FREEBUDDY　/　{{year}} AI 来信</view>
+          <view wx:if="{{writer.agent || writer.model}}" class="writer">
+            <image wx:if="{{writer.avatar}}" class="writer-avatar" src="{{writer.avatar}}" mode="aspectFit" />
+            <text>{{writer.agent}}{{writer.agent && writer.model ? '  ·  ' : ''}}{{writer.model}}</text>
+          </view>
+        </view>
+        <view class="detail">
+          <text class="chapter" aria-live="polite">{{progress}}</text>
+          <text wx:if="{{stream}}" role="button" class="note follow" bindtap="toggleFollow">{{followStream ? '暂停跟随' : '跟随最新'}}</text>
+        </view>
+        <scroll-view wx:if="{{stream}}" class="stream-paper" scroll-y="{{true}}" scroll-top="{{streamTop}}">
+          <view class="paragraph handwriting"><text>{{stream}}</text><text class="pen" aria-hidden="true">▍</text></view>
+        </scroll-view>
+        <view wx:else class="paragraph">写给 {{year}} 年的我<text class="pen" aria-hidden="true">▍</text></view>
+      </view>
+      <view class="note center">写完后可直接点选原句，做成信笺海报。</view>
+      <view class="actions">
+        <button class="btn btn--secondary" bindtap="openChat">打开写信会话</button>
+        <button class="btn btn--ghost" data-style="summary" bindtap="selectStyle">返回年度回顾</button>
+      </view>
+    </block>
+
+    <block wx:elif="{{style === 'letter'}}">
+      <view class="card letter">
+        <view class="edition">FREEBUDDY　/　AI 来信</view>
+        <view class="headline">写给 {{year}} 年的我</view>
+        <view class="story">这一年，你见过许多不同状态下的我。有什么话，是你一直想说，却还没说的？</view>
+      </view>
+      <view class="card stack">
+        <view class="title">{{butlerChat || hasLetter ? '写给你的信' : '由你电脑上的 AI 执笔'}}</view>
+        <view class="note" wx:if="{{hasLetter && !butlerChat}}">从这台电脑的原会话重读上次的信。请 AI 重新写信会新建会话。</view>
+        <view class="note" wx:elif="{{!butlerChat}}">AI 会新建会话，回顾你已授权的历史会话和记忆。请求和信件保留在该会话中。</view>
+        <view wx:if="{{(!butlerChat && !hasLetter) || loading || canResume}}" class="note">可以边写边读，写好后点选原句，生成最多 {{quoteLimit}} 字的信笺海报。</view>
+        <view class="notice" wx:if="{{error}}">{{error}}</view>
+        <button wx:if="{{!signedIn}}" class="btn btn--primary" bindtap="connect">{{demo ? '退出演示并连接电脑' : '登录并连接电脑'}}</button>
+        <block wx:elif="{{hasLetter && !butlerChat && !loading}}">
+          <button class="btn btn--primary" bindtap="openPrevious">重读上次来信</button>
+          <button class="btn btn--secondary" bindtap="generate">请 AI 重新写信</button>
+        </block>
+        <button wx:elif="{{!butlerChat || loading || canResume}}" class="btn btn--primary" disabled="{{loading}}" loading="{{loading}}" bindtap="generate">{{loading ? progress : (butlerChat ? '继续收信' : '请 AI 写信')}}</button>
+        <button wx:if="{{butlerChat && !loading}}" class="btn {{canResume ? 'btn--secondary' : 'btn--primary'}}" bindtap="openChat">打开写信会话</button>
+        <button wx:if="{{butlerChat && !loading && !canResume}}" class="btn btn--ghost" bindtap="reset">返回写信页</button>
+        <view class="detail" role="button" bindtap="togglePrompt" hover-class="row--hover">
+          <text>{{showPrompt ? '收起写信请求' : '查看写信请求'}}</text>
+          <view class="icon-chevron {{showPrompt ? 'icon-chevron--up' : 'icon-chevron--down'}}" />
+        </view>
+        <text class="letter-prompt" wx:if="{{showPrompt}}" user-select="{{true}}">{{prompt}}</text>
+      </view>
+      <button wx:if="{{!loading && !receiving}}" class="text-link" bindtap="openPicker">从以前的来信摘句</button>
+      <button class="btn btn--ghost" disabled="{{loading}}" data-style="summary" bindtap="selectStyle">返回年度回顾</button>
+    </block>
+
+    <block wx:elif="{{!loading}}">
+      <view class="review-head">
+        <text class="review-title">这一年，AI 眼里的你</text>
+        <view class="years">
+          <button wx:for="{{years}}" wx:key="*this" class="year {{item === year ? 'year--active' : ''}}"
+            aria-pressed="{{item === year}}" bindtap="chooseYear" data-year="{{item}}">{{item}}</button>
+        </view>
+      </view>
+      <view class="summary-entry">
+        <image class="summary-art" src="/assets/year-review/night.jpg" mode="widthFix" aria-hidden="true" />
+        <view class="summary-content">
+          <view class="entry-kicker">FREEBUDDY　/　{{year}}</view>
+          <view class="entry-title">年度数据长图</view>
+          <view class="entry-caption">一个字，一句话，写下这一年的你。</view>
+          <view wx:if="{{canResume}}" class="entry-note">回到上次的长图，继续收取题字和短句。不会重复发送请求。</view>
+          <view wx:elif="{{summaryThrough}}" class="entry-note">上次统计至 {{year}}.{{summaryThrough}}。想更新数据和题字，可以重新生成。</view>
+          <view wx:else class="entry-note">AI 会回顾你已授权的会话和记忆，结合年度数据为你题字。请求和回复会保留在新会话里。</view>
+          <button wx:if="{{!signedIn}}" class="btn summary-action" bindtap="connect">{{demo ? '退出演示并连接电脑' : '登录并连接电脑'}}</button>
+          <block wx:elif="{{summaryThrough && !canResume}}">
+            <button class="btn summary-action" bindtap="openPrevious">查看上次长图</button>
+            <button class="text-link regenerate" bindtap="generate">重新生成，请 AI 题字</button>
+          </block>
+          <button wx:else class="btn summary-action" bindtap="generate">{{canResume ? '继续收取题字' : '生成长图，请 AI 题字'}}</button>
+        </view>
+      </view>
+      <view class="card stack" wx:if="{{error}}">
+        <view class="notice" aria-live="polite">{{error}}</view>
+        <button wx:if="{{signedIn}}" class="text-link" bindtap="connect">检查电脑连接</button>
+      </view>
+      <view class="mail-entry" role="button" data-style="letter" bindtap="selectStyle" hover-class="row--hover">
+        <view class="entry-kicker">FREEBUDDY　/　{{year}}</view>
+        <view class="entry-title">AI 来信</view>
+        <view class="entry-caption">从这一年的对话里，写一封给你的信。</view>
+        <view class="mail-open">{{hasLetter ? '查看来信' : '去收信'}}<view class="icon-chevron icon-chevron--right" /></view>
+        <view class="envelope" aria-hidden="true"><view class="flap" /><view class="seal">F</view></view>
+      </view>
+      <view class="note scope">按手机本地时间，统计这台电脑所有未归档会话中 {{year}} 年的用户消息。共用电脑可能包含其他人的记录。{{devLan ? '本次直连期间可回看，结束直连后清除。' : '本机记住上次的长图和来信位置，退出登录后清除。'}}信件正文留在电脑上。</view>
+    </block>
+  </view>
+</view>

@@ -2,6 +2,20 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.25] - 2026-12-29
+
+### 新功能
+
+- remember annual reviews and show poster generation progress
+- highlight yearly Agent and model usage in review posters
+- add full-year activity posters and streaming AI letters
+- add private year reviews and shareable posters
+
+### 问题修复
+
+- open cached chat previews and avoid repeated image downloads
+- preserve message order when prompts and replies share a timestamp
+
 ## [0.11.24] - 2026-12-25
 
 ### 新功能

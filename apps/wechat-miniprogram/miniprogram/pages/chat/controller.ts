@@ -17,7 +17,8 @@
 import type { AdminConnection } from "../../services/adminConnection";
 import { subscribeHostUpdates } from "../../services/pageSubscriptions";
 import { describeErrorCode, isTransientReadError } from "../../stores/connectionStore";
-import { buildChatView, butlerRoute, chatRoute, type ChatView } from "../../services/pageViews";
+import { buildChatView, butlerRoute, chatRoute, formatAttachmentSize, type ChatView } from "../../services/pageViews";
+import type { ImagePreviewState } from "../../services/attachmentClient";
 import { MAX_MESSAGES_PER_THREAD } from "../../stores/messageStore";
 import type { InputEventLike, PageRuntime } from "../../platform/pageRuntime";
 import type { WechatApi } from "../../platform/wechatApi";
@@ -65,12 +66,25 @@ export const EMPTY_MODEL_PICKER: ChatModelPicker = {
   open: false, loading: false, saving: false, current: null, models: [], error: ""
 };
 
+interface GalleryImage {
+  readonly attachmentId: RemoteId;
+  readonly src: string;
+  readonly sizeLabel: string;
+  readonly originalStatus?: ImagePreviewState["originalStatus"];
+}
+
+interface ImageGallery {
+  readonly items: readonly GalleryImage[];
+  readonly current: number;
+}
+
 export interface ChatPageData extends ChatView {
   /** Keep the existing input mounted but disabled while reconnecting to the same host. */
   readonly showComposer: boolean;
   readonly modelPicker: ChatModelPicker;
   readonly canPickModel: boolean;
   readonly attachmentPickerOpen: boolean;
+  readonly imageGallery: ImageGallery | null;
   /** Plan usage of the provider behind this conversation's agent (Codex / Antigravity only). */
   readonly usagePill: UsagePillView | null;
   readonly usageSheetOpen: boolean;
@@ -113,6 +127,10 @@ export interface ChatController {
   onRemoveDraftAttachment(localId: unknown): void;
   onRetryDraftAttachment(localId: unknown): void;
   onPreviewMessageImage(attachmentId: unknown, messageId: unknown, original?: boolean): void;
+  onGalleryChange(current: number): void;
+  onDownloadGalleryOriginal(attachmentId: unknown): void;
+  onCloseImageGallery(): void;
+  onGalleryImageError(attachmentId: unknown): void;
   onMessageImageError(attachmentId: unknown, messageId: unknown): void;
   onOpenMessageAttachment(attachmentId: unknown, messageId: unknown): void;
   onForwardMessageAttachment(attachmentId: unknown, messageId: unknown): void;
@@ -218,6 +236,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   let attachmentPickerOpen = false;
   let attachmentActionInFlight = false;
   let pendingImage: { hostId: string; messageId: string; attachmentId: string; original: boolean } | null = null;
+  let gallery: { hostId: RemoteId; messageId: RemoteId; view: ImageGallery } | null = null;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   let schedulePickerOpen = false;
   let scheduleDetailOpen = false;
@@ -258,21 +277,31 @@ export function createChatController(options: ChatControllerOptions): ChatContro
     const images = message?.attachments?.filter(att => att.kind === "image") ?? [];
     if (!images.some(att => att.attachmentId === attachmentId)) return cancelImagePreview();
 
-    // Passing even a valid media ticket to wx.previewImage makes the desktop stream the
-    // original again. Build the swipe gallery from local files already available to this host.
-    const urls: string[] = [];
-    let current = "";
+    // Freeze the swipe order at open time. New background thumbnails must not move the
+    // current image, and passing a media ticket here would stream the original again.
+    const items: GalleryImage[] = [];
     for (const image of images) {
       const id = image.attachmentId;
       const cached = connection.attachments.imageSrc?.(hostId, id);
       const src = (id === attachmentId && downloadedPath) || cached?.originalSrc || cached?.src;
       if (!src) continue;
-      if (id === attachmentId) current = src;
-      urls.push(src);
+      items.push({
+        attachmentId: id,
+        src,
+        sizeLabel: formatAttachmentSize(image.size),
+        ...(cached?.originalStatus ? { originalStatus: cached.originalStatus } : {})
+      });
     }
-    if (!current) return;
+    const current = items.findIndex(item => item.attachmentId === attachmentId);
+    if (current < 0) return;
     cancelImagePreview();
-    void options.api?.previewImage?.({ current, urls }).catch(() => {
+    // Native preview has no slot for a download button. Keep it for all-local originals.
+    if (items.some(item => item.originalStatus) || !options.api?.previewImage) {
+      gallery = { hostId, messageId, view: { items, current } };
+      render();
+      return;
+    }
+    void options.api.previewImage({ current: items[current].src, urls: items.map(item => item.src) }).catch(() => {
       if (!started || connection.getHostId() !== hostId) return;
       connection.attachments.invalidateImagePreview?.(hostId, attachmentId);
       runtime.showToast({ title: "图片预览失败，请重试", icon: "none" });
@@ -280,6 +309,21 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   }
 
   function onAttachmentChange(): void {
+    if (gallery && gallery.hostId === connection.getHostId()) {
+      const { hostId, view } = gallery;
+      const items = view.items.map(item => {
+        if (!item.originalStatus) return item;
+        const cached = connection.attachments.imageSrc?.(hostId, item.attachmentId);
+        if (cached?.originalSrc) {
+          return { attachmentId: item.attachmentId, sizeLabel: item.sizeLabel, src: cached.originalSrc };
+        }
+        const originalStatus = cached?.originalStatus ?? "available";
+        return originalStatus === item.originalStatus ? item : { ...item, originalStatus };
+      });
+      if (items.some((item, index) => item !== view.items[index])) {
+        gallery.view = { ...view, items };
+      }
+    }
     if (pendingImage) {
       const { hostId, attachmentId, original } = pendingImage;
       if (connection.getHostId() !== hostId) cancelImagePreview();
@@ -439,6 +483,9 @@ export function createChatController(options: ChatControllerOptions): ChatContro
   function build(): ChatPageData {
     const thread = connection.stores.messages.thread(conversationId);
     const hostId = connection.getHostId();
+    if (gallery && (gallery.hostId !== hostId || !thread.items.some(m => m.messageId === gallery?.messageId))) {
+      gallery = null;
+    }
     const isOnline = connection.stores.connection.getState().status === "online";
     if (hostId && isOnline) {
       const newestImageIds: RemoteId[] = [];
@@ -569,6 +616,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       canPickModel: view.canSend && !view.activeRun?.isRunning &&
         view.sendPhase !== "sending" && view.sendPhase !== "unknown" && !picker.saving,
       attachmentPickerOpen: attachmentPickerOpen && view.canAttach,
+      imageGallery: gallery?.view ?? null,
       usagePill,
       usageSheetOpen: usageSheetOpen && usagePill !== null,
       digestRail,
@@ -1023,6 +1071,7 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       retryMessagesHost = null;
       retryModelsHost = null;
       cancelImagePreview();
+      gallery = null;
       jumpToken += 1;
       clearHighlightTimer();
       clearPostRunDigestTimer();
@@ -1248,10 +1297,6 @@ export function createChatController(options: ChatControllerOptions): ChatContro
       if (!started || typeof attachmentId !== "string" || typeof messageId !== "string") return;
       const hostId = connection.getHostId();
       if (!hostId) return;
-      if (typeof options.api?.previewImage !== "function") {
-        runtime.showToast({ title: "当前微信环境暂不支持图片预览", icon: "none" });
-        return;
-      }
       const rawAtt = findStoredAttachment(connection.stores.messages.thread(conversationId).items, messageId, attachmentId);
       if (rawAtt?.kind !== "image") return;
       cancelImagePreview();
@@ -1272,6 +1317,48 @@ export function createChatController(options: ChatControllerOptions): ChatContro
         cancelImagePreview();
         runtime.showToast({ title: res.message, icon: "none" });
       });
+    },
+
+    onGalleryChange(current) {
+      if (!started || !gallery || !Number.isInteger(current) || !gallery.view.items[current] ||
+          gallery.view.current === current) return;
+      gallery.view = { ...gallery.view, current };
+      render();
+    },
+
+    onDownloadGalleryOriginal(attachmentId) {
+      const session = gallery;
+      if (!started || !session || connection.getHostId() !== session.hostId) return;
+      const item = session.view.items[session.view.current];
+      if (item.attachmentId !== attachmentId || item.originalStatus !== "available") return;
+      const attachment = findStoredAttachment(
+        connection.stores.messages.thread(conversationId).items, session.messageId, item.attachmentId
+      );
+      if (attachment?.kind !== "image") return;
+      // The shared attachment subscription upgrades the right slide in place, even if
+      // the user swipes away or reopens this message before the transfer completes.
+      void connection.attachments.downloadToTempFile(session.hostId, attachment).then(result => {
+        if (!result.ok && started && gallery === session && connection.getHostId() === session.hostId &&
+            session.view.items[session.view.current].attachmentId === attachmentId) {
+          runtime.showToast({ title: result.message, icon: "none" });
+        }
+      });
+    },
+
+    onCloseImageGallery() {
+      if (!gallery) return;
+      gallery = null;
+      render();
+    },
+
+    onGalleryImageError(attachmentId) {
+      if (!started || !gallery || gallery.hostId !== connection.getHostId() ||
+          gallery.view.items[gallery.view.current].attachmentId !== attachmentId) return;
+      const { hostId } = gallery;
+      gallery = null;
+      connection.attachments.invalidateImagePreview?.(hostId, attachmentId);
+      runtime.showToast({ title: "图片预览失败，请重试", icon: "none" });
+      render();
     },
 
     onMessageImageError(attachmentId, _messageId) {

@@ -38,6 +38,7 @@ function makePageData(overrides: Partial<ChatPageData> = {}): ChatPageData {
     modelPicker: EMPTY_MODEL_PICKER,
     canPickModel: false,
     attachmentPickerOpen: false,
+    imageGallery: null,
     usagePill: null,
     usageSheetOpen: false,
     digestRail: EMPTY_DIGEST_RAIL,

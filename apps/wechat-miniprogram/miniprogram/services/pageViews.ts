@@ -1291,7 +1291,7 @@ export function roleLabelOf(role: MessageSummary["role"]): string {
 export const DEV_SEND_NOTICE = "本地 DEV 直连：可发送消息、图片与文件；运行结果以服务端为准。";
 export const ADMIN_CHAT_NOTICE = "微信管理员控制：可发送消息、图片与文件，停止运行并响应审批；结果以主机确认为准。";
 
-function formatAttachmentSize(bytes: number): string {
+export function formatAttachmentSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;

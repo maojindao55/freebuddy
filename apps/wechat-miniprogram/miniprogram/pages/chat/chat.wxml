@@ -53,6 +53,22 @@
   <view wx:else class="msg__agent-avatar msg__agent-avatar--fallback"><text>✦</text></view>
 </template>
 
+<template name="galleryOriginal">
+  <button class="image-gallery__original" wx:if="{{att.originalStatus}}"
+    data-id="{{att.attachmentId}}" catchtap="onDownloadGalleryOriginal"
+    disabled="{{att.originalStatus === 'loading'}}"
+    aria-label="{{att.originalStatus === 'loading' ? '正在下载原图' : '下载原图 ' + att.sizeLabel}}">
+    <block wx:if="{{att.originalStatus === 'loading'}}">
+      <view class="conv-spinner" aria-hidden="true" />
+      <text>下载中…</text>
+    </block>
+    <block wx:else>
+      <view class="image-gallery__download" aria-hidden="true" />
+      <text>原图 · {{att.sizeLabel}}</text>
+    </block>
+  </button>
+</template>
+
 <view class="theme-root theme--{{theme}}">
 <view class="chat-header" style="padding-top: {{headerInsets.top}}px;">
   <view class="chat-header__row" style="height: {{headerInsets.height}}px; padding-right: {{headerInsets.right}}px;">
@@ -909,4 +925,32 @@
     wx:if="{{showComposer || usagePill || scheduledSend.pill.visible}}"
   />
 </view>
+
+<page-container show="{{!!imageGallery}}" position="center" duration="{{150}}"
+  custom-style="width:100%;height:100%;background:#000;" bind:beforeleave="onCloseImageGallery">
+  <view wx:if="{{imageGallery}}" class="image-gallery" aria-role="dialog" aria-label="图片预览"
+    aria-modal="{{true}}" catchtouchmove="onGalleryTouchMove">
+    <swiper class="image-gallery__frame" current="{{imageGallery.current}}" duration="{{220}}"
+      bindchange="onGalleryChange" bindtap="onCloseImageGallery">
+      <swiper-item wx:for="{{imageGallery.items}}" wx:key="attachmentId">
+        <movable-area class="image-gallery__frame" scale-area="{{true}}"
+          wx:if="{{index >= imageGallery.current - 1 && index <= imageGallery.current + 1}}">
+          <movable-view class="image-gallery__frame" scale="{{true}}" scale-min="{{1}}" scale-max="{{6}}"
+            direction="{{galleryZoomed && index === imageGallery.current ? 'all' : 'none'}}"
+            data-id="{{item.attachmentId}}" bindscale="onGalleryScale">
+            <image class="image-gallery__frame" src="{{item.src}}" mode="aspectFit" webp="{{true}}"
+              show-menu-by-longpress="{{true}}" data-id="{{item.attachmentId}}" binderror="onGalleryImageError" />
+          </movable-view>
+        </movable-area>
+      </swiper-item>
+    </swiper>
+    <view class="image-gallery__header" style="top: {{headerInsets.top}}px; height: {{headerInsets.height}}px;">
+      <view class="image-gallery__close" role="button" aria-label="关闭图片预览" catchtap="onCloseImageGallery">
+        <view class="icon-close" aria-hidden="true" />
+      </view>
+      <text class="image-gallery__count" wx:if="{{imageGallery.items.length > 1}}">{{imageGallery.current + 1}} / {{imageGallery.items.length}}</text>
+    </view>
+    <template is="galleryOriginal" data="{{att: imageGallery.items[imageGallery.current]}}" />
+  </view>
+</page-container>
 </view>

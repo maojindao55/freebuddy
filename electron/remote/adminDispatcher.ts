@@ -149,7 +149,7 @@ export class AdminDispatcher {
   }
   private async invoke(method: RemoteMethod, params: Record<string, unknown>): Promise<any> {
     switch (method) {
-      case "host.status": return this.snapshots.snapshot(1).host;
+      case "host.status": return this.snapshots.hostStatus();
       case "sync.snapshot": return this.snapshots.snapshot(params.conversationLimit as number | undefined);
       case "project.list": return this.snapshots.paged(this.snapshots.projects(), params.cursor as string | undefined, params.limit as number | undefined);
       case "agent.list":

@@ -157,6 +157,7 @@
 
   <view class="callout callout--error chat-callout" wx:if="{{error}}">
     <text>{{error}}</text>
+    <button class="btn btn--ghost btn--sm" disabled="{{loading}}" bindtap="onRetryMessages">重新加载消息</button>
   </view>
 
   <view class="callout callout--warn chat-callout" wx:if="{{truncated}}">

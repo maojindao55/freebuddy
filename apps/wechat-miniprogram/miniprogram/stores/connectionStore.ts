@@ -112,6 +112,11 @@ export function isTerminalStatus(status: ConnectionStatus): boolean {
   return status === "forbidden" || status === "incompatible" || status === "signedOut";
 }
 
+export function isTransientReadError(error: { code: RemoteErrorCode; retryable: boolean }): boolean {
+  return error.code === "host_offline" || error.code === "rpc_timeout" || error.code === "backpressure" ||
+    (error.code === "internal_error" && error.retryable);
+}
+
 export function describeErrorCode(code: RemoteErrorCode | null): string {
   switch (code) {
     case "unauthorized":

@@ -13,7 +13,8 @@
 
 import type { AdminConnection } from "../../services/adminConnection";
 import { createChatNavigation } from "../../services/chatNavigation";
-import { subscribeConnectionStatus, subscribeRunSummaries } from "../../services/pageSubscriptions";
+import { subscribeConnectionStatus, subscribeHostUpdates, subscribeRunSummaries } from "../../services/pageSubscriptions";
+import { describeErrorCode, isTransientReadError } from "../../stores/connectionStore";
 import type { PairingOutcome } from "../../services/pairingClient";
 import {
   ROUTES,
@@ -30,7 +31,14 @@ import { previewText } from "../../utils/view";
 import { isAgentIconKey } from "../../utils/agentAvatar";
 
 type Choice = { id: RemoteId; name: string };
-type ChoiceList = { items: Choice[]; cursor: string | null; loading: boolean; error: boolean };
+type ChoiceList = {
+  items: Choice[];
+  cursor: string | null;
+  loading: boolean;
+  error: string;
+  offline: boolean;
+  retryOnHostOnline: boolean;
+};
 type ChoiceKind = "projects" | "agents";
 
 type CreateMode = "project" | "butler";
@@ -103,7 +111,30 @@ export interface ConversationsController {
   reconnect(): void;
 }
 
-const emptyChoices = (): ChoiceList => ({ items: [], cursor: null, loading: false, error: false });
+const emptyChoices = (): ChoiceList => ({
+  items: [], cursor: null, loading: false, error: "", offline: false, retryOnHostOnline: false
+});
+
+function applyChoices(current: CreateForm, kind: ChoiceKind, rows: readonly unknown[], cursor: string | null): void {
+  const list = current[kind];
+  const indexKey = kind === "projects" ? "projectIndex" : "agentIndex";
+  const selectedId = list.items[current[indexKey]]?.id;
+  // A live first page replaces the snapshot. Preserve selections by ID, never by position.
+  const items = list.cursor ? list.items : [];
+  const known = new Set(items.map(item => item.id));
+  for (const row of rows) {
+    const project = kind === "projects" ? pickProject(row) : null;
+    const agent = kind === "agents" ? pickAgent(row) : null;
+    const id = project?.projectId ?? (agent?.available ? agent.agentId : undefined);
+    if (!id || known.has(id)) continue;
+    items.push({ id, name: previewText(project?.name ?? agent?.name ?? "", 80) || id });
+    known.add(id);
+  }
+  list.items = items;
+  list.cursor = cursor;
+  const target = selectedId ?? (kind === "projects" ? current.presetProjectId : null);
+  current[indexKey] = target ? items.findIndex(item => item.id === target) : items.length === 1 && !cursor ? 0 : -1;
+}
 
 export function createConversationsController(
   options: ConversationsControllerOptions
@@ -219,7 +250,10 @@ export function createConversationsController(
       title: form.title,
       canChooseButlerMode: form.presetProjectId === null && canCreateButler
     } : null;
-    const canSubmitCreate = createForm !== null && (
+    const offline = createForm?.projects.offline || createForm?.agents.offline || host?.online === false;
+    // A cached green dot is misleading when neither live picker read got through.
+    const bothReadsFailed = createForm?.projects.retryOnHostOnline && createForm.agents.retryOnHostOnline;
+    const canSubmitCreate = createForm !== null && !offline && (
       createForm.mode === "butler"
         ? canCreateButler
         : editable && createForm.projectIndex >= 0 && createForm.agentIndex >= 0
@@ -227,7 +261,8 @@ export function createConversationsController(
     return {
       ...view,
       hostName: hostName ?? (hostId === null ? "" : "当前电脑"),
-      hostOnline: host?.online === true,
+      hostOnline: host?.online === true && !offline && !bothReadsFailed &&
+        connection.stores.connection.getState().status === "online",
       showButlerGroup,
       canCreateButler,
       creatingButlerChat,
@@ -320,17 +355,13 @@ export function createConversationsController(
     }
   }
 
-  function handleHostChange(): void {
+  function handleHostChange(freshOnline: boolean): void {
     syncHostScope();
     const hostId = connection.getHostId();
     const hostState = connection.stores.host.getState();
-    const hasOnlineSnapshot =
-      hostId !== null &&
-      hostState.baseSeq !== null &&
-      hostState.host !== null &&
-      hostState.host.hostId === hostId &&
-      hostState.host.online === true;
-    if (hasOnlineSnapshot) {
+    const recovered = freshOnline && hostId !== null && hostState.host?.hostId === hostId;
+    if (recovered) retryChoices();
+    if (recovered && hostState.baseSeq !== null) {
       const retryConversations = conversationsFailedHostId === hostId;
       const retryProjects = projectsFailedHostId === hostId;
       if (retryConversations) {
@@ -362,6 +393,7 @@ export function createConversationsController(
     const previous = lastStatus;
     lastStatus = status;
     if (status === "online" && previous !== "online") {
+      retryChoices();
       void load(true);
       void loadProjects();
       void connection.butler.refreshOverview();
@@ -394,13 +426,21 @@ export function createConversationsController(
     render();
   }
 
+  function retryChoices(manual = false): void {
+    if (!form || !started) return;
+    for (const kind of ["projects", "agents"] as const) {
+      if (form[kind].retryOnHostOnline || (manual && form[kind].error)) void loadChoices(kind);
+    }
+  }
+
   async function loadChoices(kind: ChoiceKind, deferRender = false): Promise<void> {
     const current = form;
     if (!current || current.hostId !== connection.getHostId() || !connection.canWrite()) return;
     const list = current[kind];
     if (list.loading) return;
     list.loading = true;
-    list.error = false;
+    list.error = "";
+    list.retryOnHostOnline = false;
     if (!deferRender) {
       render();
     }
@@ -410,40 +450,19 @@ export function createConversationsController(
         ? await connection.reads.listProjects(page)
         : await connection.reads.listAgents(page);
       if (form !== current || current.hostId !== connection.getHostId()) return;
+      list.offline = !result.ok && result.error.code === "host_offline";
       if (!result.ok) {
-        list.error = true;
+        list.retryOnHostOnline = isTransientReadError(result.error);
+        if (!list.retryOnHostOnline && !list.cursor) applyChoices(current, kind, [], null);
+        const reason = describeErrorCode(result.error.code) || "加载失败";
+        list.error = list.offline ? "电脑已离线，恢复连接后会重试" :
+          reason + (list.items.length && !list.cursor ? "，暂时显示上次同步的选项" : "，请重试");
         return;
       }
-      const known = new Set(list.items.map(item => item.id));
-      const rawItems = Array.isArray(result.value?.items) ? result.value.items : [];
-      for (const rawItem of rawItems) {
-        if (kind === "projects") {
-          const picked = pickProject(rawItem);
-          if (!picked || known.has(picked.projectId)) continue;
-          list.items.push({ id: picked.projectId, name: previewText(picked.name, 80) || picked.projectId });
-          known.add(picked.projectId);
-        } else {
-          const picked = pickAgent(rawItem);
-          if (!picked || !picked.available || known.has(picked.agentId)) continue;
-          list.items.push({ id: picked.agentId, name: previewText(picked.name, 80) || picked.agentId });
-          known.add(picked.agentId);
-        }
-      }
-      list.cursor = result.value.nextCursor === list.cursor ? null : result.value.nextCursor;
-      if (kind === "projects" && current.projectIndex === -1) {
-        if (current.presetProjectId) {
-          const presetIndex = list.items.findIndex(item => item.id === current.presetProjectId);
-          if (presetIndex >= 0) {
-            current.projectIndex = presetIndex;
-          }
-        } else if (list.items.length === 1 && !list.cursor) {
-          current.projectIndex = 0;
-        }
-      } else if (kind === "agents" && current.agentIndex === -1 && list.items.length === 1 && !list.cursor) {
-        current.agentIndex = 0;
-      }
+      const { items, nextCursor } = result.value;
+      applyChoices(current, kind, Array.isArray(items) ? items : [], nextCursor === list.cursor ? null : nextCursor);
     } catch {
-      list.error = true;
+      list.error = "加载失败，请重试";
     } finally {
       list.loading = false;
       render();
@@ -501,10 +520,11 @@ export function createConversationsController(
       unsubscribeList = connection.stores.conversations.subscribe(render);
       unsubscribeRuns = subscribeRunSummaries(connection.stores.runs, render);
       unsubscribeMessages = connection.stores.messages.subscribe(render);
-      unsubscribeHost = connection.stores.host.subscribe(handleHostChange);
+      unsubscribeHost = subscribeHostUpdates(connection.stores.host, handleHostChange);
       unsubscribeCreate = connection.creations.subscribe(handleCreationChange);
       unsubscribeButler = connection.butler.subscribe(render);
       handleCreationChange();
+      retryChoices();
       void load(true);
       void loadProjects();
       void loadComputers();
@@ -535,6 +555,7 @@ export function createConversationsController(
 
     refresh() {
       projectCursors = {};
+      retryChoices(true);
       void loadComputers();
       void Promise.all([load(true), loadProjects(), connection.butler.refreshOverview({ force: true })]).then(() =>
         runtime.stopPullDownRefresh()
@@ -616,6 +637,11 @@ export function createConversationsController(
       const createState = connection.creations.getState();
       if (createState.phase === "idle" && createState.error) {
         connection.creations.reset();
+      }
+      const snapshot = connection.stores.host.getState();
+      if (snapshot.host?.hostId === hostId && snapshot.baseSeq !== null) {
+        applyChoices(form, "projects", snapshot.projects, null);
+        applyChoices(form, "agents", snapshot.agents, null);
       }
       void loadChoices("projects", true);
       void loadChoices("agents", true);

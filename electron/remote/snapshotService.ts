@@ -190,10 +190,12 @@ export function projectMessageContent(role: "user" | "assistant" | "system", sto
 }
 
 function projectRemoteMessage(
-  message: ConversationMessage,
+  message: ConversationMessage & { contentOmitted?: true },
   context?: AttachmentProjectionContext & { attachmentService?: RemoteAttachmentService }
 ): MessageSummary {
-  const projected = projectMessageContent(message.role, message.content);
+  const projected = message.contentOmitted
+    ? { content: "", truncated: true }
+    : projectMessageContent(message.role, message.content);
   const attachments = (context?.attachmentService ?? remoteAttachmentService)
     .projectMessageAttachments(message, context);
   return {
@@ -398,6 +400,14 @@ export class SnapshotService {
     const context = this.attachmentContextForConversation(conversation);
     return listMessages(conversationId).map(message => projectRemoteMessage(message, context));
   }
+  latestMessage(conversationId: string): MessageSummary | undefined {
+    const conversation = getConversation(conversationId);
+    if (!conversation) return undefined;
+    const { messages } = listMessagesPageBefore(conversationId, {
+      limit: 1, maxAssistantBytes: MAX_PERSISTED_STREAM_BYTES
+    });
+    return messages[0] && projectRemoteMessage(messages[0], this.attachmentContextForConversation(conversation));
+  }
   rehydrateAttachments(): void {
     for (const conversation of listConversations({ limit: PAGE_MAX })) {
       this.messages(conversation.id);
@@ -411,6 +421,7 @@ export class SnapshotService {
     const size = Math.max(1, Math.min(PAGE_MAX, limit ?? 50));
     const { messages: candidates, hasMore: dbHasMore } = listMessagesPageBefore(conversationId, {
       limit: size,
+      maxAssistantBytes: MAX_PERSISTED_STREAM_BYTES,
       ...parsedCursor
     });
 

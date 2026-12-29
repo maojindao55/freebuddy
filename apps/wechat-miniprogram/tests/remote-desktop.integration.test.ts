@@ -633,7 +633,9 @@ async function provision(options: { readonly reseed: boolean }): Promise<ThreeEn
 async function waitForHostReachable(threeEnd: ThreeEnd): Promise<void> {
   const deadline = Date.now() + 30_000;
   for (;;) {
-    const result = await threeEnd.session.connection.reads.hostStatus();
+    // The DEV host doesn't announce status on connect like paired desktops do.
+    // Route the real status response through the same host store as a paired event.
+    const result = await threeEnd.session.connection.state.loadHostStatus();
     if (result.ok) {
       return;
     }
@@ -873,6 +875,7 @@ describe("three-end acceptance: mini program against a real Relay and a real des
     async () => {
       const threeEnd = await provision({ reseed: true });
       let restarted: DesktopHost | undefined;
+      let chat: ReturnType<typeof createChatController> | undefined;
       try {
         const { session, runtime, wire, fixture, host } = threeEnd;
         const connection = session.connection;
@@ -991,10 +994,35 @@ describe("three-end acceptance: mini program against a real Relay and a real des
           "a failed read must not wipe the cache the operator is looking at"
         );
 
-        /* ---- the desktop restarts: the stale cursor forces the snapshot --------- */
+        const chatPages: ChatPageData[] = [];
+        chat = createChatController({
+          connection,
+          runtime,
+          conversationId: TARGET_CONVERSATION,
+          setData: (data) => chatPages.push(data)
+        });
+        chat.start();
+        await waitFor(
+          () => chatPages.at(-1)?.error === "主机离线" ? true : null,
+          10_000,
+          "the open chat to report the host offline"
+        );
+
+        /* ---- the desktop restarts: the open chat recovers before a socket reconnect ---- */
         restarted = await startDesktopHost(fixture, { reseed: false });
         await waitForHostReachable(threeEnd);
+        await waitFor(
+          () => {
+            const page = chatPages.at(-1);
+            return page?.error === null && page.messages.length === MESSAGE_PAGE ? true : null;
+          },
+          10_000,
+          "fresh host status to recover the open chat without reopening or refreshing it"
+        );
+        assert.equal(rpcRequests(wire.sent, "message.list").length, 2);
+        chat.stop();
 
+        /* ---- the stale cursor forces the snapshot --------- */
         const snapshotsBeforeRestart = framesOfType(wire.received, "snapshot").length;
         connection.close("desktop restarted");
         connection.connect("desktop restarted");
@@ -1047,6 +1075,7 @@ describe("three-end acceptance: mini program against a real Relay and a real des
 
         conversations.stop();
       } finally {
+        chat?.stop();
         await restarted?.stop().catch(() => undefined);
         await threeEnd.dispose();
       }

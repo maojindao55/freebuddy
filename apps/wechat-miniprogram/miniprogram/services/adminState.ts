@@ -24,7 +24,7 @@
  * are unreachable in this read-only stage.
  */
 
-import { describeErrorCode } from "../stores/connectionStore";
+import { describeErrorCode, isTransientReadError } from "../stores/connectionStore";
 import {
   pickAgentPresentation,
   pickConversation,
@@ -63,7 +63,7 @@ export type LoadReason = "no_host" | "dropped" | "rpc_error";
 
 export type LoadOutcome =
   | { readonly ok: true }
-  | { readonly ok: false; readonly reason: LoadReason; readonly message: string };
+  | { readonly ok: false; readonly reason: LoadReason; readonly message: string; readonly retryOnHostOnline?: boolean };
 
 export type ProjectConversationsLoadOutcome =
   | { readonly ok: true; readonly nextCursor: string | null; readonly count: number }
@@ -552,7 +552,7 @@ export function createAdminState(options: AdminStateOptions): AdminState {
     if (!result.ok) {
       const message = failureMessage(result.error);
       store.fail(conversationId, fetchSeq, message);
-      return errorOutcome("rpc_error", message);
+      return { ...errorOutcome("rpc_error", message), retryOnHostOnline: isTransientReadError(result.error) };
     }
     const cleanItems = (Array.isArray(result.value.items) ? result.value.items : [])
       .map(pickMessage)

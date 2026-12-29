@@ -1,5 +1,19 @@
 import type { ConnectionState, ConnectionStore } from "../stores/connectionStore";
+import type { HostStore } from "../stores/hostStore";
 import type { RunStore, RunStoreState } from "../stores/runStore";
+
+/** The phone can stay connected to Relay throughout a desktop restart. Only a
+ * new snapshot or host status confirms recovery, not a local project/run update. */
+export function subscribeHostUpdates(store: HostStore, onChange: (freshOnline: boolean) => void): () => void {
+  let previous = store.getState();
+  return store.subscribe(next => {
+    const prev = previous;
+    previous = next;
+    onChange(next.host?.online === true && (
+      next.agents !== prev.agents || !prev.host?.online || next.host.serverTime !== prev.host.serverTime
+    ));
+  });
+}
 
 /** Ignore cursor-only updates on every frame. Diagnostics also signal pairing recovery. */
 export function subscribeConnectionStatus(store: ConnectionStore, onChange: () => void): () => void {

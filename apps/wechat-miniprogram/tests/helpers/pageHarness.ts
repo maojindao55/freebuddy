@@ -41,6 +41,7 @@ export interface Responders {
   "project.list"?: Responder;
   "agent.list"?: Responder;
   "conversation.list"?: Responder;
+  "conversation.models"?: Responder;
   "message.list"?: Responder;
   "conversation.get"?: Responder;
 }

@@ -1151,11 +1151,12 @@ export interface ListMessagesPageBeforeOptions {
   limit: number;
   beforeCreatedAt?: string;
   beforeSequence?: number;
+  maxAssistantBytes?: number;
 }
 
 export interface ListMessagesPageBeforeResult {
   /** Ordered newest-first (DESC by created_at, rowid) so callers can apply a byte budget from the newest edge. */
-  messages: ConversationMessage[];
+  messages: (ConversationMessage & { contentOmitted?: true })[];
   hasMore: boolean;
 }
 
@@ -1174,17 +1175,25 @@ export function listMessagesPageBefore(
     where += " AND (created_at < ? OR (created_at = ? AND rowid < ?))";
     params.push(options.beforeCreatedAt, options.beforeCreatedAt, options.beforeSequence);
   }
+  // Match the remote stream limit before materializing old tool output in the
+  // Electron main process. Keep the row (and therefore its pagination cursor).
   const rows = getDb()
     .prepare(
-      `SELECT *, rowid AS message_sequence FROM conversation_messages
+      `SELECT id, rowid AS message_sequence, conversation_id, role, status,
+         CASE WHEN role = 'assistant' AND octet_length(content) > ? THEN NULL ELSE content END AS content,
+         attachments, skill_snapshot, task_id, agent_id, agent_name, adapter, role_label,
+         workflow_run_id, workflow_step_row_id, author_username, created_at, updated_at
+       FROM conversation_messages
        WHERE ${where}
        ORDER BY created_at DESC, rowid DESC
        LIMIT ?`
     )
-    .all(...params, limit + 1) as any[];
+    .all(options.maxAssistantBytes ?? Number.MAX_SAFE_INTEGER, ...params, limit + 1) as any[];
   const hasMore = rows.length > limit;
   return {
-    messages: rows.slice(0, limit).map(rowToMessage),
+    messages: rows.slice(0, limit).map(row => row.content === null
+      ? { ...rowToMessage({ ...row, content: "" }), contentOmitted: true as const }
+      : rowToMessage(row)),
     hasMore
   };
 }

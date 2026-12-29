@@ -43,6 +43,9 @@ const MAX_TOOL_INPUT_SCAN_CHARS = 65_536;
 const DATA_IMAGE_URL_SOURCE = "data:image\\/(?:png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=]+";
 const IMAGE_PATH_EXT_SOURCE = "png|jpe?g|webp|gif|bmp|svg";
 const READ_TOOL_NAME_RE = /^(read|view|cat|ls|list|glob|grep|find|search|stat)(?:[_\-\s]|$)/i;
+// A protocol-relative URL in agent output is also a Windows network share
+// path. Even realpathSync on an unreachable share can stall Electron's UI.
+const NETWORK_PATH_RE = /^[\\/]{2}/;
 
 /** Raster magic bytes plus BMP, used only for agent-generated inline images. */
 function detectGeneratedImageMagic(buffer: Buffer): { ext: string; mime: string } | null {
@@ -399,7 +402,7 @@ function decodeMarkdownTarget(rawTarget: string): string {
 
 function resolveCandidateFilePath(rawPath: string, cwd?: string): string {
   const trimmed = rawPath.trim();
-  if (!trimmed) return "";
+  if (!trimmed || NETWORK_PATH_RE.test(trimmed)) return "";
   const lower = trimmed.toLowerCase();
   if (
     lower.startsWith("freebuddy-file://") ||
@@ -1472,18 +1475,31 @@ export class RemoteAttachmentService {
   ): MessageAttachment[] {
     const projected: MessageAttachment[] = [];
     const seenRealPaths = new Set<string>();
+    // Tool input, output and the final answer often mention the same file.
+    // Keep misses local to this projection so a later read can discover it.
+    const files = new Map<string, { realPath: string; stat: fs.Stats } | null>();
 
     for (const candidate of rawCandidates) {
       if (projected.length >= MAX_MESSAGE_ATTACHMENTS) break;
-      let realPath: string;
-      let stat: fs.Stats;
-      try {
-        realPath = fs.realpathSync(candidate.filePath);
-        stat = fs.statSync(realPath);
-      } catch {
-        continue;
+      const { filePath } = candidate;
+      if (candidate.deliverableOnly) {
+        // Check again after file URL decoding and workspace resolution. Only
+        // inferred outputs are filtered here, not explicit user attachments.
+        if (NETWORK_PATH_RE.test(filePath)) continue;
+        if (!ASSISTANT_DELIVERABLE_EXTENSIONS.has(path.extname(filePath).slice(1).toLowerCase())) continue;
       }
-      if (!stat.isFile()) continue;
+      let file = files.get(filePath);
+      if (file === undefined) {
+        try {
+          const realPath = fs.realpathSync(filePath);
+          file = { realPath, stat: fs.statSync(realPath) };
+        } catch {
+          file = null;
+        }
+        files.set(filePath, file);
+      }
+      if (!file || !file.stat.isFile()) continue;
+      const { realPath, stat } = file;
       if (stat.size > MAX_ATTACHMENT_BYTES) continue;
       if (!candidate.allowZeroBytes && stat.size <= 0) continue;
       if (seenRealPaths.has(realPath)) continue;

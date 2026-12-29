@@ -294,9 +294,10 @@ test("turn write parameter schemas reject invalid requests before reserving the 
   t.after(() => database.close());
   const guard = setup(database);
   const sendParams = { conversationId: "conv_review", content: "Test message" };
-  const stopParams = { runId: "run_review" };
-  const permissionParams = { decisionId: "dec_perm_1", allow: true };
-  const authParams = { decisionId: "dec_auth_1", allow: false };
+  // Existing desktop IDs can start with '-' or '_'. A leading dot is still invalid.
+  const stopParams = { runId: "-run_review" };
+  const permissionParams = { decisionId: "_dec_perm_1", allow: true };
+  const authParams = { decisionId: "-dec_auth_1", allow: false };
   const cases = [
     ["conversation.send", { content: sendParams.content }],
     ["conversation.send", { ...sendParams, conversationId: [] }],
@@ -304,15 +305,15 @@ test("turn write parameter schemas reject invalid requests before reserving the 
     ["conversation.send", { ...sendParams, content: "x".repeat(32769) }],
     ["conversation.send", { ...sendParams, agentId: "agent_other" }],
     ["run.stop", {}],
-    ["run.stop", { runId: "-invalid" }],
+    ["run.stop", { runId: ".invalid" }],
     ["run.stop", { ...stopParams, ownerId: "owner_other" }],
     ["permission.respond", { decisionId: "dec_perm_1" }],
     ["permission.respond", { decisionId: "dec_perm_1", allow: "yes" }],
-    ["permission.respond", { decisionId: "-bad", allow: true }],
+    ["permission.respond", { decisionId: ".bad", allow: true }],
     ["permission.respond", { ...permissionParams, extra: 1 }],
     ["authentication.respond", { allow: true }],
     ["authentication.respond", { decisionId: "dec_auth_1", allow: 1 }],
-    ["authentication.respond", { decisionId: "-bad", allow: false }],
+    ["authentication.respond", { decisionId: ".bad", allow: false }],
     ["authentication.respond", { ...authParams, optionId: "forged" }]
   ];
   let callbackCount = 0;

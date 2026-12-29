@@ -14,7 +14,7 @@ import { buildYearReview, campaignYear, yearLetterPrompt, YearSummaryUnsupported
 import type { SavedLetter } from "../../services/yearReviewHistory";
 import { evaluationFromReply, evaluationPrompt } from "../../services/yearButler";
 import {
-  creditName, letterAgent, letterFromReply, letterPreview, readSavedLetter, toggleLetterQuote, type YearLetter
+  creditName, letterAgent, letterFromReply, letterPreview, readSavedLetter, recoverLetterStatus, toggleLetterQuote, type YearLetter
 } from "../../services/yearLetter";
 
 const emptyPoster = {
@@ -499,17 +499,20 @@ Page({
       if (!active() || !this.data.receiving) return;
       this.pollTimer = null;
       if (connection.getSnapshot().status !== "online") return stop("电脑已离线，重新连接后可以继续收信。");
+      const recovered = currentRun() ? undefined : await recoverLetterStatus(connection.reads, id, runId);
+      if (!active()) return;
       const current = currentRun();
-      if (current && (current.conversationId !== id || current.status === "failed" || current.status === "stopped")) {
+      const status = current?.status ?? recovered;
+      if ((current && current.conversationId !== id) || status === "failed" || status === "stopped") {
         return stop("这次写信没有完成，请打开写信会话查看。", false);
       }
-      if (current?.status === "running") {
+      if (status === "running") {
         paintStream();
-      } else {
+      } else if (status === "finished") {
         const page = await connection.reads.listMessages(id, { limit: 10 }).catch(() => null);
         if (!active()) return;
         if (!page?.ok) return stop("暂时无法读取这封信，请检查电脑连接后继续收信。");
-        const reply = letterFromReply(page.value.items, id, runId, currentRun()?.status);
+        const reply = letterFromReply(page.value.items, id, runId, currentRun()?.status ?? status);
         if (reply === "incomplete") return stop("没能读到完整的信，请到写信会话查看。", false);
         if (reply) return showLetter(reply);
       }

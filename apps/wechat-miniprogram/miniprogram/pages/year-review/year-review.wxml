@@ -11,7 +11,7 @@
             <view wx:if="{{loading}}" class="entry-caption">正在汇总活跃天数、会话和模型使用情况。</view>
             <view wx:elif="{{needsApproval}}" class="entry-caption">请在 AI 会话中确认授权，回来后点「继续收取题字」。</view>
             <view wx:elif="{{drawing}}" class="entry-caption">这一年，你在 {{poster.days}} 天里发出了 {{poster.messages}} 条消息。</view>
-            <view wx:else class="entry-caption">长图已画好，等年度一字和短句写好后一起展示。</view>
+            <view wx:else class="entry-caption">长图已画好，AI 正在为你挑选年度汉字、写下年度短句。</view>
           </view>
           <view class="preparation-steps">
             <view wx:for="{{[
@@ -40,7 +40,7 @@
       <view wx:if="{{poster.style === 'summary'}}" aria-live="polite">
         <view wx:if="{{evaluating}}" class="note center">{{progress}}</view>
         <view wx:elif="{{error}}" class="notice">{{error}}</view>
-        <view wx:elif="{{poster.word}}" class="center word-note">AI 送你的年度一字「{{poster.word}}」</view>
+        <view wx:elif="{{poster.word}}" class="center word-note">AI 送你的年度汉字「{{poster.word}}」</view>
         <button wx:if="{{needsApproval}}" class="text-link" bindtap="openChat">打开 AI 会话确认授权</button>
         <button wx:elif="{{canResume}}" class="text-link" bindtap="receiveEvaluation">继续收取题字</button>
       </view>
@@ -58,7 +58,7 @@
           <text>长图署名（选填）</text><text>{{quoteLength}} / {{signatureLimit}}</text>
         </view>
         <input class="signature" value="{{poster.text}}" maxlength="{{signatureLimit}}" disabled="{{saving || !posterReady}}"
-          bindinput="editPoster" placeholder="{{poster.word ? '默认显示「我的年度一字」' : '默认显示「我的协作足迹」'}}" />
+          bindinput="editPoster" placeholder="{{poster.word ? '默认显示「一个字总结我这一年」' : '默认显示「我的协作足迹」'}}" />
         <block wx:if="{{poster.lineup}}">
           <view class="note">柱高代表每月活跃天数，金色为最活跃月份。头像是当月完成轮次最多的 Agent。</view>
           <view class="detail lineup-toggle" role="button" aria-expanded="{{showLineup}}" hover-class="row--hover" bindtap="toggleLineup">

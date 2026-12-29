@@ -1,4 +1,4 @@
-import { circle, label, type Context } from "./yearArt";
+import { circle, drawMiniProgramCode, label, type Context } from "./yearArt";
 import { drawSummary, SUMMARY_HEIGHT, type SummaryAssets, type SummaryPoster } from "./yearSummary";
 
 export const POSTER_WIDTH = 1080;
@@ -134,7 +134,7 @@ function letter(ctx: Context, poster: YearPoster, layout: ReturnType<typeof meas
   drawQuote(ctx, layout);
   label(ctx, `— ${poster.year} · 年度信笺`, 606, 1116 + extra, '38px "Songti SC", STSong, serif', red);
   ctx.fillStyle = "#d8bfa4";
-  ctx.fillRect(120, 1202 + extra, 840, 2);
+  ctx.fillRect(120, 1190 + extra, 840, 2);
 }
 
 export type PosterCredit = { model: string; agent: string; avatar?: string };
@@ -205,9 +205,7 @@ export function drawPoster(canvas: WechatMiniprogram.Canvas, poster: YearPoster,
     label(ctx, hint, x + (assets.code ? 358 : 502), baseline - 2, "32px sans-serif", "#88513e");
   }
   if (assets.code) {
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(POSTER_WIDTH - x - 164, 1218 + extra, 164, 164);
-    ctx.drawImage(assets.code, POSTER_WIDTH - x - 158, 1224 + extra, 152, 152);
+    drawMiniProgramCode(ctx, assets.code, POSTER_WIDTH - x - 88, 1292 + extra, 152, "#D8BFA4");
   }
 }
 

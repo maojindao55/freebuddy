@@ -965,7 +965,7 @@ test("the letter keeps the open-ended request and follows the review year", () =
   assert.match(prompt, /请不要局限于我们最近的聊天/);
   assert.match(prompt, /我想读一封真正写给我的、属于2026年的信。/);
   assert.match(prompt, /在正文中用 \*\*整句原话。\*\*/);
-  assert.doesNotMatch(prompt, /亲爱的你|单独一行开头/);
-  assert.match(prompt, /——你的 AI/);
+  assert.match(prompt, /开头和结尾都由你决定/);
+  assert.doesNotMatch(prompt, /亲爱的你|单独一行|——你的 AI|落款/);
   assert.doesNotMatch(yearLetterPrompt(2027), /2026/);
 });

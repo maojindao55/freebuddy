@@ -103,6 +103,13 @@ test("annual reviews use the active develop LAN session for statistics, inscript
     assert.equal(send.conversationId, conversationId);
     await respond("message.list", { items: [], nextCursor: null });
     await respond("conversation.list", { items: [], nextCursor: null });
+    if (conversationId === "letter") {
+      // No run events were delivered. Recover the finished task without a sign-off.
+      await respond("task.list", {
+        items: [{ taskId: runId, conversationId, status: "completed", title: "写信", updatedAt: new Date().toISOString() }],
+        nextCursor: null
+      });
+    }
     await respond("message.list", {
       items: [messageSummary({ role: "assistant", conversationId, runId, content })], nextCursor: null
     });
@@ -122,7 +129,7 @@ test("annual reviews use the active develop LAN session for statistics, inscript
 
   page.selectStyle({ currentTarget: { dataset: { style: "letter" } } });
   const letter = page.generate();
-  assert.match(await answerAI("letter", "**愿你继续执笔。**\n——你的 AI"), /请给我写一封信/);
+  assert.match(await answerAI("letter", "**愿你继续执笔。**"), /请给我写一封信/);
   await respond("butler.overview", null);
   await respond("conversation.models", { models: [] });
   await letter;
@@ -140,7 +147,7 @@ test("annual reviews use the active develop LAN session for statistics, inscript
   page.selectStyle({ currentTarget: { dataset: { style: "letter" } } });
   const reread = page.openPrevious();
   const read = await respond("message.list", {
-    items: [messageSummary({ role: "assistant", conversationId: "letter", runId: "run-letter", content: "**愿你继续执笔。**\n——你的 AI" })],
+    items: [messageSummary({ role: "assistant", conversationId: "letter", runId: "run-letter", content: "**愿你继续执笔。**" })],
     nextCursor: null
   });
   assert.equal(read.conversationId, "letter");

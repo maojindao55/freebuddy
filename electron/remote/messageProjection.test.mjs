@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, readFileSync, realpathSync, mkdtempSync, utimesSync, writeFileSync, rmSync } from "node:fs";
+import fs, { mkdirSync, readFileSync, realpathSync, mkdtempSync, utimesSync, writeFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -12,7 +12,7 @@ import { AdminDispatcher } from "../../dist-electron/remote/adminDispatcher.js";
 import { projectMessageContent, SnapshotService } from "../../dist-electron/remote/snapshotService.js";
 import { RemoteAttachmentService } from "../../dist-electron/remote/attachmentService.js";
 import { createTurnWriteDispatcher } from "../../dist-electron/remote/turnWriteDispatcher.js";
-import { appendMessage, bindConversationReadNotifier, createConversation } from "../../dist-electron/cli/conversations.js";
+import { appendMessage, bindConversationNotifier, bindConversationReadNotifier, createConversation } from "../../dist-electron/cli/conversations.js";
 import { insertTask } from "../../dist-electron/cli/runtimeShared.js";
 import { migrate, setDbForTest } from "../../dist-electron/cli/db.js";
 import { createProject, listProjects } from "../../dist-electron/cli/projects.js";
@@ -267,6 +267,64 @@ test("remote history skips oversized assistant bodies before scanning attachment
   assert.ok(page.nextCursor);
   assert.equal(snapshots.messagePage("conv_projection", page.nextCursor, 1).items[0].messageId, "old");
 }));
+
+test("sending a follow-up never probes old files, and remote previews skip inferred network paths", (t) => withStore(() => {
+  const host = createReadonlyRemoteHost({ hostId, status });
+  const sent = [];
+  const detach = host.attachEvents({ send: frame => { sent.push(frame); return true; } });
+  const probes = [];
+  // Never contact a real file server, even on Windows when the guard regresses.
+  t.mock.method(fs, "realpathSync", file => {
+    probes.push(file);
+    throw new Error("unreachable fixture");
+  });
+  const content = JSON.stringify([
+    { kind: "text", role: "assistant", content: "![remote](//cdn.example.invalid/game.png)" },
+    { kind: "file-edit", path: "\\\\files.example.invalid\\share\\result.pdf" },
+    { kind: "content-block", blockType: "resource_link", uri: "/api/attachment?path=%5C%5Cserver%5Cshare%5Cx.png" },
+    { kind: "command-output", content: "//cdn.example.invalid/hero.png" },
+    { kind: "file-edit", path: "/src/game.ts" },
+    { kind: "file-edit", path: "/output/local.pdf" }
+  ]);
+  try {
+    bindConversationNotifier(conversationId => broadcastEvent("messages://changed", { conversationId }));
+    addMessage("previous_reply", "assistant", content);
+    assert.deepEqual(probes, ["/output/local.pdf"], "only inspect supported local files");
+    probes.length = 0;
+    addMessage("follow_up", "user", "next");
+    appendMessage({ id: "placeholder", conversationId: "conv_projection", role: "assistant", status: "running", content: "[]" });
+    assert.deepEqual(sent.map(frame => frame.payload.data.messageId), ["previous_reply", "follow_up", "placeholder"]);
+    assert.deepEqual(probes, [], "neither write should touch files in an earlier message");
+    const page = host.snapshots.messagePage("conv_projection");
+    assert.equal(page.items.length, 3);
+    assert.ok(!page.items[0].attachments?.length);
+    assert.deepEqual(probes, ["/output/local.pdf"]);
+  } finally {
+    bindConversationNotifier(null);
+    detach();
+  }
+}));
+
+test("repeated missing local paths are checked once per reply and can appear on the next read", (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "fb-output-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "result.pdf");
+  const service = new RemoteAttachmentService({ managedDir: dir });
+  const message = {
+    role: "assistant",
+    content: JSON.stringify(Array.from({ length: 130 }, () => ({ kind: "file-edit", path: "result.pdf" })))
+  };
+  let checks = 0;
+  t.mock.method(fs, "realpathSync", (input, ...args) => {
+    if (input === file) checks++;
+    return realpathSync(input, ...args);
+  });
+  assert.deepEqual(service.projectMessageAttachments(message, { cwd: dir }), []);
+  assert.equal(checks, 1);
+  writeFileSync(file, "result");
+  assert.equal(service.projectMessageAttachments(message, { cwd: dir }).length, 1);
+  assert.equal(checks, 2);
+});
 
 test("message summaries preserve stored message IDs and expose the linked run ID", () => withStore(() => {
   const messageId = "r_message_fixture";

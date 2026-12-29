@@ -2619,7 +2619,13 @@ async function bootstrap(): Promise<void> {
     const payload = options?.silent
       ? { conversationId, silent: true }
       : { conversationId };
+    // Both message inserts run this synchronous fan-out before cli:run.
+    const startedAt = performance.now();
     broadcastEvent("messages://changed", payload);
+    const durationMs = Math.round(performance.now() - startedAt);
+    if (durationMs >= 500) {
+      logMain().warn("main", "slow message change broadcast", { conversationId, durationMs });
+    }
     for (const win of BrowserWindow.getAllWindows()) {
       safeSendToWebContents(win.webContents, "messages://changed", payload);
     }

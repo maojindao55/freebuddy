@@ -98,6 +98,8 @@ Page({
     canAttach: false,
     draftAttachments: [],
     attachmentPickerOpen: false,
+    imageGallery: null,
+    galleryZoomed: false,
     draft: "",
     sendPhase: null,
     sendHint: "",
@@ -119,6 +121,7 @@ Page({
     composerScrollable: false,
     headerInsets: { top: 0, height: 44, right: 104 }
   } as ChatPageData & ThemePageData & {
+    galleryZoomed: boolean;
     composerFocused: boolean;
     composerMultiline: boolean;
     composerScrollable: boolean;
@@ -533,6 +536,37 @@ Page({
   onPreviewMessageImage(event: DatasetEventLike) {
     const dataset = event?.currentTarget?.dataset ?? {};
     this.controller?.onPreviewMessageImage(dataset.id, dataset.key, dataset.kind === "original");
+  },
+
+  onGalleryChange(event: { detail: { current: number } }) {
+    const { current } = event.detail;
+    if (!Number.isInteger(current) || current === this.data.imageGallery?.current) return;
+    if (this.data.galleryZoomed) this.setData({ galleryZoomed: false });
+    this.controller?.onGalleryChange(current);
+  },
+
+  onGalleryScale(event: DatasetEventLike & { detail: { scale: number } }) {
+    const gallery = this.data.imageGallery;
+    if (!gallery || gallery.items[gallery.current].attachmentId !== event.currentTarget.dataset.id) return;
+    const galleryZoomed = event.detail.scale > 1.01;
+    if (galleryZoomed !== this.data.galleryZoomed) this.setData({ galleryZoomed });
+  },
+
+  onGalleryTouchMove() {
+    // Keep gestures inside the viewer instead of scrolling the conversation behind it.
+  },
+
+  onDownloadGalleryOriginal(event: DatasetEventLike) {
+    this.controller?.onDownloadGalleryOriginal(event.currentTarget.dataset.id);
+  },
+
+  onCloseImageGallery() {
+    if (this.data.galleryZoomed) this.setData({ galleryZoomed: false });
+    this.controller?.onCloseImageGallery();
+  },
+
+  onGalleryImageError(event: DatasetEventLike) {
+    this.controller?.onGalleryImageError(event.currentTarget.dataset.id);
   },
 
   onMessageImageError(event: DatasetEventLike) {

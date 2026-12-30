@@ -313,7 +313,7 @@ describe("attachmentClient unit behaviour", () => {
     ]);
   });
 
-  test("tapping a queued image prioritizes it, previews local files and downloads the original only on request", async t => {
+  test("fullscreen preview prioritizes queued images and upgrades only the requested slide, even across swipes", async t => {
     const previews: Array<{ current: string; urls: readonly string[] }> = [];
     const downloads: string[] = [];
     const finish = new Map<string, (status?: number) => void>();
@@ -362,47 +362,78 @@ describe("attachmentClient unit behaviour", () => {
     assert.deepEqual(downloads, ["thumb-a", "thumb-b", "thumb-d"]);
     finish.get("thumb-d")!();
     await h.settle();
-    const gallery = ["/wxtmp/thumb-b", "/wxtmp/thumb-d"];
-    assert.deepEqual(previews, [{ current: gallery[1], urls: gallery }]);
-
-    // The relay could take a minute to send an original. Ordinary taps must not wait for it.
-    tap("b");
-    assert.deepEqual(previews.at(-1), { current: gallery[0], urls: gallery });
+    const gallery = () => view.imageGallery!;
+    const current = () => gallery().items[gallery().current];
+    assert.deepEqual(gallery().items.map(item => item.src), ["/wxtmp/thumb-b", "/wxtmp/thumb-d"]);
+    assert.equal(current().attachmentId, "d");
+    assert.equal(current().originalStatus, "available");
+    assert.equal(current().sizeLabel, "3.8 MB");
+    assert.deepEqual(previews, []);
+    controller.onGalleryChange(0);
+    controller.onGalleryChange(42);
+    assert.equal(current().src, "/wxtmp/thumb-b");
+    controller.onDownloadGalleryOriginal("d"); // stale tap after a swipe
     assert.deepEqual(downloads, ["thumb-a", "thumb-b", "thumb-d", "thumb-c"]);
     const before = view;
-    tap("b", true);
-    tap("b", true);
+    controller.onDownloadGalleryOriginal("b");
+    controller.onDownloadGalleryOriginal("b");
+    assert.equal(current().originalStatus, "loading");
     assert.equal(view.messages[0].imageAttachments?.[1].originalStatus, "loading");
+    assert.equal(diffChatPageData(before, view)?.imageGallery, gallery());
     assert.ok(diffChatPageData(before, view)?.["messages[0].imageAttachments"]);
     assert.equal(downloads.filter(id => id === "original-b").length, 1);
+    controller.onGalleryChange(1);
+    finish.get("thumb-c")!();
     finish.get("original-b")!();
     await h.settle();
+    assert.equal(current().src, "/wxtmp/thumb-d");
+    assert.deepEqual(gallery().items.map(item => item.src), ["/wxtmp/original-b", "/wxtmp/thumb-d"]);
+    assert.equal(gallery().items[0].originalStatus, undefined);
+    assert.equal(view.messages[0].imageAttachments?.[1].renderUrl, "/wxtmp/thumb-b");
     assert.equal(view.messages[0].imageAttachments?.[1].originalStatus, undefined);
-    assert.equal(previews.length, 3);
-    assert.deepEqual(previews.at(-1), { current: "/wxtmp/original-b", urls: ["/wxtmp/original-b", gallery[1]] });
+    controller.onCloseImageGallery();
+    assert.equal(view.imageGallery, null);
     tap("b");
-    assert.equal(previews.at(-1)?.current, "/wxtmp/original-b");
+    assert.equal(current().src, "/wxtmp/original-b");
+    controller.onDownloadGalleryOriginal("b");
     assert.equal(downloads.length, 5);
 
-    tap("d", true);
+    controller.onGalleryChange(2);
+    controller.onDownloadGalleryOriginal("d");
     finish.get("original-d")!(503);
     await h.settle();
     assert.match(runtime.toasts.at(-1)!, /离线/);
-    tap("d");
-    assert.equal(previews.at(-1)?.current, gallery[1]);
+    assert.equal(current().src, "/wxtmp/thumb-d");
+    assert.equal(current().originalStatus, "available");
+    controller.onDownloadGalleryOriginal("d");
+    controller.onCloseImageGallery();
+    finish.get("original-d")!();
+    await h.settle();
+    assert.equal(view.imageGallery, null);
+    assert.equal(previews.length, 0);
+    assert.equal(attachments.imageSrc!(PAGE_HOST, "d").originalSrc, "/wxtmp/original-d");
+
     tap("a");
     controller.stop();
     finish.get("thumb-a")!();
     await h.settle();
-    assert.equal(previews.length, 5);
+    assert.equal(view.imageGallery, null);
     controller.start();
     await h.pump();
-    tap("d", true);
-    h.connection.setHostId(PAGE_HOST_2);
-    finish.get("original-d")!();
+    tap("a", true);
+    tap("a", true);
+    assert.equal(downloads.filter(id => id === "original-a").length, 1);
+    finish.get("original-a")!();
     await h.settle();
-    assert.equal(attachments.imageSrc!(PAGE_HOST, "d").src, "");
-    assert.equal(previews.length, 5);
+    assert.equal(current().src, "/wxtmp/original-a");
+    controller.onGalleryChange(2);
+    controller.onDownloadGalleryOriginal("c");
+    h.connection.setHostId(PAGE_HOST_2);
+    finish.get("original-c")!();
+    await h.settle();
+    assert.equal(attachments.imageSrc!(PAGE_HOST, "c").src, "");
+    assert.equal(view.imageGallery, null);
+    assert.equal(previews.length, 0);
   });
 
   test("long threads do not cycle through evicted thumbnails on every attachment notification", async t => {
@@ -680,6 +711,7 @@ describe("sendFlow, view models, controller & demo sandbox attachments", () => {
       modelPicker: { open: false, loading: false, saving: false, current: null, models: [], error: "" },
       canPickModel: true,
       attachmentPickerOpen: false,
+      imageGallery: null,
       usagePill: null,
       usageSheetOpen: false,
       digestRail: EMPTY_DIGEST_RAIL,
@@ -1214,16 +1246,20 @@ describe("E2E with real Go remote-relay streaming pipe (zero Relay persistence)"
     assert.deepEqual(readFileSync(thumb), thumbnailBytes);
     ctrl.onPreviewMessageImage("att_e2e_up_1", "m_user_e2e");
     ctrl.onPreviewMessageImage("att_e2e_gen_img_1", "m_asst_e2e");
-    assert.deepEqual(previews, [uploadFile, thumb]);
+    assert.deepEqual(previews, [uploadFile]);
+    const fullscreenImage = () => controllerView?.imageGallery?.items[0];
+    assert.equal(fullscreenImage()?.src, thumb);
+    assert.equal(fullscreenImage()?.originalStatus, "available");
     assert.deepEqual(imageTransfers, ["thumb"]);
-    ctrl.onPreviewMessageImage("att_e2e_gen_img_1", "m_asst_e2e", true);
-    await waitFor(() => previews.length === 3, 10_000, "requested original was delivered");
-    const original = previews[2];
+    ctrl.onDownloadGalleryOriginal("att_e2e_gen_img_1");
+    await waitFor(() => !!fullscreenImage() && !fullscreenImage()?.originalStatus, 10_000, "requested original was delivered");
+    const original = fullscreenImage()!.src;
     assert.ok(original.startsWith(join(tmpdir(), "fb-wx-dl-")));
     t.after(() => rmSync(dirname(original), { recursive: true, force: true }));
     assert.deepEqual(readFileSync(original), genChartBytes);
+    ctrl.onCloseImageGallery();
     ctrl.onPreviewMessageImage("att_e2e_gen_img_1", "m_asst_e2e");
-    assert.equal(previews[3], original);
+    assert.deepEqual(previews, [uploadFile, original]);
     assert.deepEqual(imageTransfers, ["thumb", "original"]);
 
     // 4. Verify Relay tempDir only contains SQLite files (zero attachment artifacts on disk)

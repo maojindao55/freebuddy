@@ -51,6 +51,7 @@ const SCALAR_KEYS = [
   "showComposer",
   "canAttach",
   "attachmentPickerOpen",
+  "imageGallery",
   "draft",
   "sendPhase",
   "sendHint",
@@ -720,6 +721,7 @@ export function isPureStreamingUpdate(prev: ChatPageData | null, next: ChatPageD
     prev.draft !== next.draft ||
     prev.canAttach !== next.canAttach ||
     prev.attachmentPickerOpen !== next.attachmentPickerOpen ||
+    prev.imageGallery !== next.imageGallery ||
     prev.sendPhase !== next.sendPhase ||
     prev.sendHint !== next.sendHint ||
     prev.usageSheetOpen !== next.usageSheetOpen ||

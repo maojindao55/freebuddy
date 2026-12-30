@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Readable, Writable } from "node:stream";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { createRemoteMcpTransport, type RemoteMcpConfig } from "../cli/remoteMcpTransport.js";
 
 export interface RemoteMcpBridgeOptions {
@@ -29,6 +30,7 @@ export async function runRemoteMcpBridge(options: RemoteMcpBridgeOptions = {}): 
   const stdio = new StdioServerTransport(stdin, stdout);
   let stopped = false;
   let remoteReady!: Promise<void>;
+  let initialized = false;
   let initializeId: string | number | undefined;
   let resolveDone!: () => void;
   let rejectDone!: (error: Error) => void;
@@ -60,6 +62,16 @@ export async function runRemoteMcpBridge(options: RemoteMcpBridgeOptions = {}): 
 
   stdio.onmessage = (message) => {
     if (stopped) return;
+    // This bridge requires initialize to negotiate the version and clear its
+    // startup timeout. Let discovery-first clients fall back locally, before
+    // an initialize-only endpoint can reject the probe with a fatal HTTP 400.
+    if (!initialized && "method" in message && message.method === "server/discover" && "id" in message) {
+      void stdio.send({
+        jsonrpc: "2.0", id: message.id,
+        error: { code: ErrorCode.MethodNotFound, message: "Method not found" }
+      }).catch(onFailure);
+      return;
+    }
     if ("method" in message && message.method === "initialize" && "id" in message) {
       initializeId = message.id;
     }
@@ -79,6 +91,7 @@ export async function runRemoteMcpBridge(options: RemoteMcpBridgeOptions = {}): 
         remote.setProtocolVersion?.(result.protocolVersion);
       }
       clearTimeout(timeout);
+      initialized = true;
       initializeId = undefined;
     }
     void stdio.send(message).catch(onFailure);

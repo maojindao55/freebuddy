@@ -39,6 +39,10 @@ async function fixture(t, { transport = "http", mode = "ok", target, authorizati
       return;
     }
     if (req.method === "GET") {
+      if (transport === "http" && mode === "initialize-first") {
+        res.writeHead(405).end();
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.write(": connected\n\n");
       eventStreams.add(res);
@@ -52,6 +56,11 @@ async function fixture(t, { transport = "http", mode = "ok", target, authorizati
     for await (const chunk of req) body += chunk;
     const message = JSON.parse(body);
     messages.push(message);
+    if (mode === "initialize-first" && messages[0].method !== "initialize") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: "server-error", error: { code: -32020, message: secret } }));
+      return;
+    }
     let result;
     if (message.method === "initialize") {
       result = {
@@ -160,6 +169,37 @@ function wire(stdioInput, stdioOutput) {
 }
 
 for (const transport of ["http", "sse"]) {
+  test(`${transport} bridge lets discovery-first clients fall back to initialize`, async (t) => {
+    const remote = await fixture(t, { transport, mode: "initialize-first" });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const rpc = wire(input, output);
+    const running = runRemoteMcpBridge({
+      stdin: input, stdout: output,
+      env: { FREEBUDDY_REMOTE_MCP_CONFIG: JSON.stringify(remote.config) }
+    });
+    t.after(async () => { input.end(); await running; });
+
+    // Antigravity probes discovery before negotiating the older protocol.
+    rpc.send({
+      id: "probe", method: "server/discover",
+      params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }
+    });
+    const reply = await Promise.race([rpc.next((message) => message.id === "probe"), running]);
+    assert.deepEqual(reply, {
+      jsonrpc: "2.0", id: "probe", error: { code: -32601, message: "Method not found" }
+    });
+    const initialized = await rpc.request("initialize", {
+      protocolVersion: "2025-11-25", capabilities: {},
+      clientInfo: { name: "antigravity-client", version: "v1.0.0" }
+    });
+    assert.equal(initialized.protocolVersion, "2025-11-25");
+    rpc.send({ method: "notifications/initialized", params: {} });
+    assert.equal((await rpc.request("tools/list", {})).tools[0].name, "echo");
+    assert.equal(remote.messages[0].method, "initialize");
+    assert.ok(!remote.messages.some((message) => message.method === "server/discover"));
+  });
+
   test(`${transport} self-check initializes, paginates tools, authenticates GET/POST and closes streams`, async (t) => {
     const remote = await fixture(t, { transport });
     assert.deepEqual(await selfCheckRemoteMcpServer(remote.config), ["echo", "second"]);

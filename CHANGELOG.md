@@ -2,6 +2,21 @@
 
 记录面向用户的版本变更。每次执行 `npm run release` 时，系统会从上一个 tag 之后的提交生成初稿；如需使用人工或 Agent 润色的文案，可传入 `--notes-file <路径>`。
 
+## [0.11.26] - 2026-12-30
+
+### 新功能
+
+- download originals from the fullscreen chat image viewer
+
+### 问题修复
+
+- skip inferred network paths and deduplicate attachment lookups on Windows
+- recover chat history and new conversation choices after timeouts
+
+### 体验优化
+
+- avoid full snapshots and history scans for status and live messages
+
 ## [0.11.25] - 2026-12-29
 
 ### 新功能

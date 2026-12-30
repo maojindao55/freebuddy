@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ButlerState } from "../miniprogram/services/butlerFlow";
-import { letterAgent, letterFromReply, letterPreview, toggleLetterQuote } from "../miniprogram/services/yearLetter";
+import { letterAgent, letterFromReply, letterPreview, recoverLetterStatus, toggleLetterQuote } from "../miniprogram/services/yearLetter";
+import type { TaskSummary } from "../miniprogram/protocol/remote.generated";
 import { letterPoster, LETTER_LIMIT } from "../miniprogram/services/yearPoster";
 
 const message = {
@@ -29,7 +30,25 @@ test("only a complete assistant message for the acknowledged letter can be extra
   const reconnect = (content: string) => letterFromReply([{ ...message, content }], "letter-chat", "run-letter", undefined);
   assert.equal(reconnect("亲爱的你，\n我只写了一半。"), null);
   assert.equal(reconnect("这段话还没写完，我是你的 AI"), null);
-  assert.deepEqual(reconnect(message.content), read(message.content));
+  assert.equal(reconnect(message.content), null);
+  assert.equal(read(message.content).lines.at(-1), "——你的 AI");
+  assert.equal(read("愿你常有好奇心。\n明年见，老朋友").lines.at(-1), "明年见，老朋友");
+});
+
+test("a missing live run can only be confirmed by its own completed letter task", async () => {
+  const task: TaskSummary = {
+    taskId: message.runId, conversationId: message.conversationId, status: "completed",
+    title: "写信", updatedAt: message.createdAt
+  };
+  const recover = (patch: Partial<TaskSummary>) => recoverLetterStatus({
+    async listTasks() { return { ok: true, value: { items: [{ ...task, ...patch }], nextCursor: null } }; }
+  }, message.conversationId, message.runId);
+  assert.equal(await recover({}), "finished");
+  assert.equal(await recover({ taskId: "other" }), undefined);
+  assert.equal(await recover({ conversationId: "other" }), undefined);
+  assert.equal(await recover({ status: "running" }), "running");
+  assert.equal(await recover({ status: "failed" }), "failed");
+  assert.equal(await recover({ status: "cancelled" }), "stopped");
 });
 
 test("a natural opening survives streaming and selection even when a greeting appears later", () => {

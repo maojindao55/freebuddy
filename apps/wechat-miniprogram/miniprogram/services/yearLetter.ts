@@ -1,4 +1,4 @@
-import { pickMessage } from "../stores/entityFields";
+import { pickMessage, pickTask } from "../stores/entityFields";
 import type { ButlerState } from "./butlerFlow";
 import { agentAvatarSrc, inferAgentIconKey } from "../utils/agentAvatar";
 import type { TrackedRunStatus } from "../stores/runStore";
@@ -98,17 +98,31 @@ function readLetter(source: string): YearLetter | null {
   return { lines, paragraphs, highlights, checked: lines.map(() => false), text: "", count: 0, length: 0 };
 }
 
+// A reconnect can lose the live run. Message rows are saved mid-stream, so
+// confirm the matching desktop task finished before reading the final text.
+export async function recoverLetterStatus(reads: Pick<ReadRpcApi, "listTasks">, conversationId: string,
+  runId: string): Promise<TrackedRunStatus | undefined> {
+  const page = await reads.listTasks({ limit: 100 }).catch(() => null);
+  if (!page?.ok || !Array.isArray(page.value?.items)) return;
+  for (const item of page.value.items) {
+    const task = pickTask(item);
+    if (task?.taskId !== runId || task.conversationId !== conversationId) continue;
+    if (task.status === "completed") return "finished";
+    if (task.status === "cancelled") return "stopped";
+    if (task.status === "failed") return "failed";
+    return "running";
+  }
+  return undefined;
+}
+
 export function letterFromReply(items: unknown[], conversationId: string, runId: string,
   status: TrackedRunStatus | undefined): YearLetter | "incomplete" | null {
-  if (!conversationId || !runId || (status && status !== "finished")) return null;
+  if (!conversationId || !runId || status !== "finished") return null;
   for (const item of items) {
     const message = pickMessage(item);
     if (!message || message.role !== "assistant" || message.conversationId !== conversationId ||
       message.runId !== runId) continue;
     if (message.truncated || /^Error:\s/m.test(message.content)) return "incomplete";
-    // Message rows are persisted while streaming. After a reconnect the run
-    // may no longer be tracked, so require the requested sign-off in that case.
-    if (!status && !/(?:^|\n)\s*(?:\*\*)?——\s*你的\s*AI(?:\*\*)?\s*$/i.test(message.content)) return null;
     return readLetter(message.content);
   }
   return null;

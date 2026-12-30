@@ -1,5 +1,5 @@
 import { yearLineup, type YearLineup } from "./yearAgents";
-import { circle, label, type Context } from "./yearArt";
+import { circle, drawMiniProgramCode, label, type Context } from "./yearArt";
 import type { YearReview } from "./yearReview";
 
 export const SUMMARY_HEIGHT = 2100;
@@ -36,7 +36,7 @@ function fit(ctx: Context, text: string, size: number, width: number, family = "
 
 function header(ctx: Context, poster: SummaryPoster) {
   // An optional signature belongs to this image only. We never look up a profile here.
-  const name = poster.text.trim() || (poster.word ? "我的年度一字" : "我的协作足迹");
+  const name = poster.text.trim() || (poster.word ? "一个字总结我这一年" : "我的协作足迹");
   const x = poster.word ? 252 : 68;
   if (poster.word) {
     ctx.save();
@@ -297,9 +297,7 @@ export function drawSummary(ctx: Context, poster: SummaryPoster, assets: Summary
   label(ctx, "AI 会送你哪个字？", 52, 1995, "bold 43px sans-serif", "#FFF8E8");
   label(ctx, "统计未归档会话 · 按本地日期计算", 54, 2051, "28px sans-serif", "#B3C7DE");
   if (assets.code) {
-    label(ctx, "微信扫码回顾", 646, 1993, "bold 33px sans-serif", "#FFDC8F");
-    ctx.fillStyle = "#FFFFFF";
-    ctx.fillRect(884, 1924, 152, 152);
-    ctx.drawImage(assets.code, 890, 1930, 140, 140);
+    label(ctx, "微信扫码回顾", 646, 2008, "bold 33px sans-serif", "#FFDC8F");
+    drawMiniProgramCode(ctx, assets.code, 960, 1996, 140, "#D5B778");
   } else label(ctx, "微信搜一搜 · FreeBuddy", 654, 1992, "bold 32px sans-serif", "#FFDC8F");
 }

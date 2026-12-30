@@ -117,9 +117,10 @@ test("a summary draws the monthly calendar, fits large numbers and exports its f
   assert.equal(images[0], "/assets/year-review/night.jpg");
   assert.equal(images.filter(src => src === "/assets/year-review/metrics.png").length, 7);
   assert.ok(labels.includes("48,000") && labels.includes("12,345"));
-  assert.ok(labels.includes("拓") && labels.includes("我的年度一字") && labels.includes("AI 题字") && labels.includes("AI 搭档"));
+  assert.ok(labels.includes("拓") && labels.includes("一个字总结我这一年") && labels.includes("AI 题字") && labels.includes("AI 搭档"));
   assert.ok(labels.includes(poster.phrase));
   assert.match(labels.join(""), /统计未归档会话/);
+  assert.ok(labels.includes("微信搜一搜 · FreeBuddy"));
   assert.doesNotMatch(labels.join(""), /private-/);
   labels.length = 0;
   drawPoster(canvas, { ...poster, partners: 0, word: "", text: "新署名" }, credit);
@@ -139,6 +140,39 @@ test("a summary draws the monthly calendar, fits large numbers and exports its f
     options.success?.({ tempFilePath: "summary.png", errMsg: "ok" });
   } };
   assert.equal(await exportPoster(canvas), "summary.png");
+});
+
+test("both poster footers clip the square code to a circle with room for the WeChat mark", () => {
+  const code = {} as WechatMiniprogram.Image;
+  const summary: SummaryPoster = {
+    style: "summary", year: 2026, through: "12.29", word: "", phrase: "", text: "",
+    days: 1, months: [1], conversations: 1, messages: 1, longestStreak: 1, partners: 1, peakCount: 1, earlyDays: 0
+  };
+  for (const poster of [summary, letterPoster(2026, "年度来信。")!]) {
+    let radius = 0;
+    let center: number[] = [];
+    let clipped = false;
+    let drawn = false;
+    const ctx = new Proxy({
+      measureText: () => ({ width: 20 }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      arc(x: number, y: number, r: number) { center = [x, y]; radius = r; },
+      clip() { clipped = true; },
+      restore() { clipped = false; },
+      drawImage(image: unknown, x: number, y: number, w: number, h: number) {
+        assert.equal(image, code);
+        assert.ok(clipped);
+        assert.deepEqual(center, [x + w / 2, y + h / 2]);
+        assert.equal(w, poster.style === "summary" ? 140 : 152);
+        assert.equal(h, w);
+        assert.ok(radius >= w / 2 + 6 && radius < Math.hypot(w, h) / 2);
+        drawn = true;
+      }
+    }, { get(target, key) { return Reflect.get(target, key) ?? (() => {}); } });
+    const canvas = { getContext: () => ctx } as unknown as WechatMiniprogram.Canvas;
+    drawPoster(canvas, poster, { model: "", agent: "" }, { code });
+    assert.ok(drawn && !clipped);
+  }
 });
 
 test("the Agent poster uses bundled icons, handles missing images, ties and unidentified models", async () => {

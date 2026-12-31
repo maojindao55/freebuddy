@@ -24,7 +24,7 @@ const edits = [
   { kind: "file-edit", path: "file.ts", action: "update", oldText: "temporary\nextra\n", newText: "final\n" }
 ];
 
-function components(selection, extra = {}, stored) {
+function components(selection, extra = {}, stored, cwd) {
   const exports = {};
   const state = { counts: {}, selection, ...extra };
   const useFileDiffStore = selector => selector(state);
@@ -41,7 +41,7 @@ function components(selection, extra = {}, stored) {
       } };
       if (name === "@/utils/fileDiff") return diffUtils;
       if (name === "@/store/fileDiffStore") return { useFileDiffStore };
-      if (name === "@/store/conversationStore") return { useConversationStore: selector => selector({ conversations: [], activeId: "conversation" }) };
+      if (name === "@/store/conversationStore") return { useConversationStore: selector => selector({ conversations: [{ id: "conversation", cwd }], activeId: "conversation" }) };
       if (name === "@/services/cli/client") return { cliClient: {} };
       if (name === "./conversationProjectGrouping") return { conversationWorktreePath: () => undefined };
       if (name === "@/utils/clipboard") return {};
@@ -65,6 +65,30 @@ test("running turns hide the changes card; finished turns index files without ca
   assert.equal(markup.includes('class="is-add"'), false);
   assert.ok(markup.includes("fileDiff.view"));
   assert.equal(markup.includes("fileDiff.editCount"), false);
+});
+
+test("restoring Windows tool history keeps one snapshot per file in the card and picker", () => {
+  const cwd = "D:\\Projects\\example.app";
+  const dir = "application/library/Model/Instance/Example";
+  const snapshots = ["Cmd.php", "Comm.php"].map(name => ({
+    kind: "file-edit", action: "update", source: "snapshot", turnKey: name, path: cwd + "\\" + dir.replaceAll("/", "\\") + "\\" + name
+  }));
+  const items = ["/d:/Projects/example.app/" + dir + "/Cmd.php", dir + "/Comm.php"].map(path => ({
+    kind: "file-edit", action: "update", path, oldText: "before", newText: "temporary"
+  }));
+  // Replayed history can supply paths absent from the shortened stored message.
+  const coveredPaths = snapshots.map(edit => edit.path);
+  const indexed = diffUtils.indexFileEdits(diffUtils.mergeStoredFileEdits(items, snapshots, coveredPaths, cwd));
+  const { FileChangesCard, FileDiffPanel } = components({
+    conversationId: "conversation", messageId: "message", edits: indexed, index: 0
+  }, {}, { key: JSON.stringify(["conversation", "message", "task"]), edits: snapshots, coveredPaths }, cwd);
+  const card = renderToStaticMarkup(createElement(FileChangesCard, { items, conversationId: "conversation", messageId: "message", storedTaskId: "task" }));
+  assert.equal((card.match(/class="file-change-entry"/g) ?? []).length, 2);
+  assert.equal(card.includes("fileDiff.showMore"), false);
+  assert.deepEqual(indexed, snapshots);
+  const panel = renderToStaticMarkup(createElement(FileDiffPanel));
+  assert.equal((panel.match(/<option/g) ?? []).length, 2);
+  assert.ok(panel.includes("1/2"));
 });
 
 test("resources are excluded from card rows, overflow counts, and the diff picker", () => {

@@ -5,6 +5,18 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import os from "node:os";
 
+test("Windows tool pathnames resolve through saved workspace aliases without merging other files", async () => {
+  const { snapshotPathIdentities } = await import("../dist-electron/cli/turnFileSnapshotScan.js");
+  const roots = [{ path: "D:\\project", complete: true, aliases: [{ path: "C:\\link", target: "D:\\project" }] }];
+  const ids = file => snapshotPathIdentities(file, roots);
+  for (const file of ["src/Cmd.php", "D:\\project\\src\\Cmd.php", "/d:/PROJECT/src/Cmd.php", "/C:/link/src\\Cmd.php"]) {
+    assert.deepEqual(ids(file), ["d:/project/src/cmd.php"]);
+  }
+  assert.deepEqual(ids("/D:/project/lib/Cmd.php"), ["d:/project/lib/cmd.php"]);
+  assert.deepEqual(ids("/E:/project/src/Cmd.php"), ["e:/project/src/cmd.php"]);
+  assert.deepEqual(ids("/C:/link-old/src/Cmd.php"), ["c:/link-old/src/cmd.php"]);
+});
+
 test("expired snapshot scans do not launch Git and preserve unknown ending versions", async () => {
   const originalExecFile = childProcess.execFile;
   const calls = [];

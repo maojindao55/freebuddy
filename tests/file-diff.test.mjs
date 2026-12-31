@@ -288,7 +288,14 @@ ${patchContent}
   assert.equal(diff.removed, 2);
 });
 
-const { relativePath, pickerLabels } = await import(`data:text/javascript;base64,${Buffer.from(output).toString("base64")}`);
+const { relativePath, pickerLabels, mergeStoredFileEdits } = await import(`data:text/javascript;base64,${Buffer.from(output).toString("base64")}`);
+
+test("restored paths respect worktree boundaries, unchanged coverage, and POSIX case", () => {
+  const restored = ["./src/Cmd.php", "D:/source/src/Cmd.php", "lib/Cmd.php", "E:/work/src/Cmd.php"].map(path => edit({ path }));
+  assert.deepEqual(mergeStoredFileEdits(restored, [], ["d:/work/src/cmd.php"], "D:\\work"), restored.slice(1));
+  const posix = [edit({ path: "Cmd.php" }), edit({ path: "cmd.php" })];
+  assert.deepEqual(mergeStoredFileEdits(posix, [], ["/repo/cmd.php"], "/repo"), [posix[0]]);
+});
 
 test("relativePath strips the longest matching workspace root", () => {
   const file = "/Users/me/www/app/src/types/a.d.ts";
@@ -303,6 +310,8 @@ test("relativePath keeps paths outside every root and avoids partial segment mat
   assert.equal(relativePath("/Users/me/www/app-old/x.ts", ["/Users/me/www/app"]), "/Users/me/www/app-old/x.ts");
   assert.equal(relativePath("src/a.ts", ["/Users/me/www/app"]), "src/a.ts");
   assert.equal(relativePath("C:\\repo\\src\\a.ts", ["C:\\repo"]), "src/a.ts");
+  assert.equal(relativePath("/D:/repo/src/Cmd.php", ["D:\\repo"]), "src/Cmd.php");
+  assert.equal(relativePath("/D:/repo-old/src/Cmd.php", ["D:\\repo"]), "/D:/repo-old/src/Cmd.php");
 });
 
 test("pickerLabels shows file name only and adds directory for name clashes", () => {

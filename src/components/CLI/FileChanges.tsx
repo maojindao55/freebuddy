@@ -27,6 +27,7 @@ export function FileChangesCard({ items, conversationId, messageId, storedTaskId
 }) {
   const { t } = useTranslation();
   const roots = useWorkspaceRoots(conversationId);
+  const cwd = roots.find(Boolean);
   const storedKey = JSON.stringify([conversationId, messageId, storedTaskId]);
   const [stored, setStored] = useState<{ key: string; edits: FileEdit[]; coveredPaths: string[]; capture?: FileEditPage["capture"] }>();
   const [finalizing, setFinalizing] = useState(false);
@@ -36,9 +37,9 @@ export function FileChangesCard({ items, conversationId, messageId, storedTaskId
   const edits = useMemo(() => {
     if (isRunning || (storedTaskId && stored?.key !== storedKey)) return [] as FileEdit[];
     const saved = stored?.key === storedKey ? stored : undefined;
-    const changes = mergeStoredFileEdits(collectFileEdits(items), saved?.edits, saved?.coveredPaths);
+    const changes = mergeStoredFileEdits(collectFileEdits(items), saved?.edits, saved?.coveredPaths, cwd);
     return indexFileEdits(changes);
-  }, [items, stored, storedKey, storedTaskId, isRunning]);
+  }, [items, stored, storedKey, storedTaskId, isRunning, cwd]);
   useEffect(() => {
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;

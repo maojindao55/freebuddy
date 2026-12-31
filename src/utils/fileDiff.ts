@@ -184,12 +184,26 @@ export function collectFileEdits(items: CliStreamItem[]): FileEdit[] {
   });
 }
 
-export function mergeStoredFileEdits(inline: FileEdit[], stored?: FileEdit[], coveredPaths?: string[]): FileEdit[] {
+function normalizeDiffPath(path: string): string {
+  return path.replace(/\\/g, "/").replace(/^\/(?=[a-z]:\/)/i, "");
+}
+
+export function mergeStoredFileEdits(inline: FileEdit[], stored?: FileEdit[], coveredPaths?: string[], cwd?: string): FileEdit[] {
   if (!stored) return inline;
-  const paths = new Set(coveredPaths ?? stored.map(edit => edit.path));
+  const restored = inline.filter(edit => !edit.blobKey);
+  if (!restored.length) return stored;
+  // Replayed tool paths may be missing from the saved message's aliases. Resolve
+  // relative paths against the active worktree only, keeping other roots distinct.
+  const root = cwd && normalizeRoot(cwd);
+  const key = (path: string) => {
+    const normalized = normalizeDiffPath(path);
+    const full = root && !/^(?:[a-z]:)?\//i.test(normalized) ? root + "/" + normalized.replace(/^\.\//, "") : normalized;
+    return /^[a-z]:\//i.test(full) ? full.toLowerCase() : full;
+  };
+  const paths = new Set((coveredPaths ?? stored.map(edit => edit.path)).map(key));
   return [
-    ...inline.filter(edit => !edit.blobKey && (!paths.has(edit.path) ||
-      (coveredPaths === undefined && (edit.patch !== undefined || edit.oldText !== undefined || edit.newText !== undefined)))),
+    ...restored.filter(edit => !paths.has(key(edit.path)) ||
+      (coveredPaths === undefined && (edit.patch !== undefined || edit.oldText !== undefined || edit.newText !== undefined))),
     ...stored
   ];
 }
@@ -268,7 +282,7 @@ export function inlineHighlights(rows: DiffRow[]): Map<DiffRow, [number, number]
 }
 
 function normalizeRoot(root: string): string {
-  return root.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalizeDiffPath(root.trim()).replace(/\/+$/, "");
 }
 
 /**
@@ -277,7 +291,7 @@ function normalizeRoot(root: string): string {
  * so macOS / Windows paths with differing case still collapse.
  */
 export function relativePath(path: string, roots: ReadonlyArray<string | undefined>): string {
-  const normalized = path.replace(/\\/g, "/");
+  const normalized = normalizeDiffPath(path);
   const lower = normalized.toLowerCase();
   let best = "";
   for (const raw of roots) {

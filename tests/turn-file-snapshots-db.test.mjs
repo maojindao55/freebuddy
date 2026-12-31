@@ -462,6 +462,36 @@ saved("symlinks outside roots are excluded and replaced symlinks cannot leak con
   assert.equal(JSON.parse(row.after_version).state, "unavailable"); assert.equal(row.after_blob, null);
 });
 
+saved("Windows drive paths from tools do not duplicate the two saved turn diffs", async t => {
+  const env = setup(t);
+  const files = ["Cmd.php", "Comm.php"];
+  for (const name of files) fs.writeFileSync(env.file(name), "before\n");
+  const capture = await env.prepare();
+  for (const name of files) fs.writeFileSync(env.file(name), "after\n");
+  await finalizeTurnFileCapture(capture);
+
+  // Replay a saved Windows turn on any test host, retaining the real version blobs.
+  const root = "D:\\Projects\\example.app";
+  const dir = "application/library/Model/Instance/Example";
+  env.db.prepare("UPDATE turn_file_capture_runs SET roots = ? WHERE task_id = 'run'")
+    .run(JSON.stringify([{ path: root, complete: true }]));
+  const paths = files.map(name => path.win32.join(root, dir, name));
+  for (const [i, file] of paths.entries()) {
+    env.db.prepare("UPDATE turn_file_versions SET path = ?, identity = ? WHERE task_id = 'run' AND path = ?")
+      .run(file, file.replaceAll("\\", "/").toLowerCase(), path.join(capture.roots[0].path, files[i]));
+  }
+  const aliases = paths.map(file => "/" + file.replaceAll("\\", "/"));
+  persistFileEditItems({ conversationId: "conversation", sessionId: "run" }, aliases.map(path =>
+    ({ kind: "file-edit", path, action: "update", oldText: "before\n", newText: "intermediate\n" })));
+  const inline = files.map(name => ({ kind: "file-edit", path: dir + "/" + name, action: "update" }));
+  env.db.prepare("UPDATE conversation_messages SET content = ? WHERE id = 'message'").run(JSON.stringify(inline));
+
+  const page = index();
+  assert.deepEqual(page.edits.map(edit => [edit.path, edit.source]), paths.map(file => [file, "snapshot"]));
+  for (const alias of [...aliases, ...inline.map(edit => edit.path)]) assert.ok(page.coveredPaths.includes(alias), alias);
+  for (const edit of page.edits) assert.equal(read(edit).newText, "after\n");
+});
+
 saved("Windows case and slash variants identify the same file", async t => {
   if (process.platform !== "win32") { t.skip("Windows path identity"); return; }
   const env = setup(t); fs.writeFileSync(env.file("File.md"), "before");

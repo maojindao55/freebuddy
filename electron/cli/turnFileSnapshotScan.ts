@@ -21,13 +21,16 @@ export function compareSnapshotVersions(before: Version, after: Version): "uncha
   if (before.bytes !== undefined && after.bytes !== undefined && before.bytes !== after.bytes) return "changed";
   return "unknown";
 }
+// A saved drive-qualified path keeps Windows semantics even when read on another host.
+const snapshotPaths = (root: string) => /^[a-z]:[\\/]/i.test(root) ? path.win32 : path;
 export const snapshotPathIdentity = (filePath: string) => {
-  const normalized = path.resolve(filePath).replace(/\\/g, "/");
-  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+  const paths = snapshotPaths(filePath);
+  const normalized = paths.resolve(filePath).replace(/\\/g, "/");
+  return paths === path.win32 ? normalized.toLowerCase() : normalized;
 };
-export const within = (filePath: string, root: string) => {
-  const relative = path.relative(root, filePath);
-  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
+export const within = (filePath: string, root: string, paths = path) => {
+  const relative = paths.relative(root, filePath);
+  return relative === "" || (!relative.startsWith(`..${paths.sep}`) && relative !== ".." && !paths.isAbsolute(relative));
 };
 const entryName = (name: string) => process.platform === "win32" ? name.toLowerCase() : name;
 // A file can become a FIFO or symlink between lstat and open. Nonblocking,
@@ -35,11 +38,15 @@ const entryName = (name: string) => process.platform === "win32" ? name.toLowerC
 const READ_FLAGS = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NONBLOCK | constants.O_NOFOLLOW);
 /** Resolve saved workspace aliases without consulting today's filesystem. */
 export function snapshotPathIdentities(filePath: string, roots: Root[]): string[] {
-  const paths = path.isAbsolute(filePath) ? [filePath] : roots.map(root => path.resolve(root.path, filePath));
+  const paths = snapshotPaths(roots[0]?.path ?? filePath);
+  // Tools may send a URL pathname (/D:/repo/file). Strip its leading slash
+  // before resolving workspace aliases so Windows doesn't prepend another drive.
+  const localPath = paths === path.win32 ? filePath.replace(/^\/(?=[a-z]:[\\/])/i, "") : filePath;
+  const candidates = paths.isAbsolute(localPath) ? [localPath] : roots.map(root => paths.resolve(root.path, localPath));
   const aliases = roots.flatMap(root => root.aliases ?? []).sort((a, b) => b.path.length - a.path.length);
-  return [...new Set(paths.map(candidate => {
-    const alias = aliases.find(alias => within(candidate, alias.path));
-    return snapshotPathIdentity(alias ? path.resolve(alias.target, path.relative(alias.path, candidate)) : candidate);
+  return [...new Set(candidates.map(candidate => {
+    const alias = aliases.find(alias => within(candidate, alias.path, paths));
+    return snapshotPathIdentity(alias ? paths.resolve(alias.target, paths.relative(alias.path, candidate)) : candidate);
   }))];
 }
 
